@@ -198,12 +198,44 @@ fn refuses_runtime_syntax_host(failure: &ash::driver::FileFailure) {
 }
 
 #[test]
+fn bare_foreign_scope_summary_retains_its_representation_dependency() {
+    let fixture = Fixture::new(include_str!(
+        "fixtures/value-usage/foreign_scope_summary.ash"
+    ));
+    let program = compile_path(fixture.configuration())
+        .expect("a foreign Scope representation must retain its own hidden dependency");
+    assert_eq!(execute(&program).unwrap().value_display(), "42");
+}
+
+#[test]
+fn private_factory_foreign_scope_summary_retains_its_representation_dependency() {
+    let fixture = Fixture::new(
+        "import @builtin.foreign as F\npub foreign linear type Authority<S: Scope> : F.Address @ {S}\nkeep<A> : A -> ((Unit -> A) @ {support(A)})\nkeep value = fn(()) {\n    value\n}\nmain : Unit -> Int\nmain () = 42\n",
+    );
+    let program = compile_path(fixture.configuration())
+        .expect("foreign summary dependencies cannot depend on private factory visibility");
+    assert_eq!(execute(&program).unwrap().value_display(), "42");
+}
+
+#[test]
+fn opaque_import_foreign_scope_summary_retains_its_representation_dependency() {
+    let fixture = Fixture::new(
+        "import provider as P\nprobe<S: Scope> : P.Authority<S> -> P.Authority<S>\nprobe value = value\nmain : Unit -> Int\nmain () = 42\n",
+    );
+    fs::write(
+        fixture.0.join("provider.ash"),
+        "import @builtin.foreign as F\npub foreign linear type Authority<S: Scope> : F.Address @ {S}\n",
+    )
+    .unwrap();
+    let program = compile_path(fixture.configuration())
+        .expect("an opaque import must carry its defining hidden representation facts");
+    assert_eq!(execute(&program).unwrap().value_display(), "42");
+}
+
+#[test]
 fn public_factory_keeps_the_qualified_foreign_scope_no_macro_baseline() {
-    // The original private-factory and bare-foreign reductions expose an
-    // inherited summary-publication bug. Their pinned sources and traces are
-    // retained in target/codex-main-integration/verification/qualified-baseline-probe.
-    // This control checks the supported public factory without classifying the
-    // unresolved internal diagnostic as a language refusal.
+    // Public terms can also retain Address. The bare/private controls above
+    // require the representation itself to supply that dependency root.
     let start = QUALIFIED_MACRO_MODULE
         .find("pub syntax declaration:")
         .unwrap();
@@ -220,6 +252,21 @@ fn public_factory_keeps_the_qualified_foreign_scope_no_macro_baseline() {
     let fixture = Fixture::new(&source);
     let program = compile_path(fixture.configuration()).unwrap();
     assert_eq!(execute(&program).unwrap().value_display(), "42");
+}
+
+#[test]
+fn opaque_newtype_summary_retains_the_same_representation_dependency() {
+    for declaration in [
+        "pub newtype Shell = Shell(F.Address)",
+        "pub opaque newtype Shell = Shell(F.Address)",
+        "pub opaque newtype Shell = Shell(Int)",
+    ] {
+        let fixture = Fixture::new(&format!(
+            "import @builtin.foreign as F\n{declaration}\nmain : Unit -> Int\nmain () = 42\n"
+        ));
+        let program = compile_path(fixture.configuration()).unwrap();
+        assert_eq!(execute(&program).unwrap().value_display(), "42");
+    }
 }
 
 #[test]

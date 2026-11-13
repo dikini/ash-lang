@@ -104,6 +104,93 @@ fn decoded(bytes: &[u8]) -> PureImage {
 }
 
 #[test]
+fn foreign_scope_summary_opaque_import_survives_transforms_and_checked_image() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.0.join("scoped_native.ash")).unwrap();
+    fs::remove_file(fixture.0.join("scoped_resource.ash")).unwrap();
+    fs::write(
+        fixture.0.join("provider.ash"),
+        include_str!("../../tests/fixtures/value-usage/foreign_scope_summary.ash"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("entry.ash"),
+        "import provider as P\nprobe<S: Scope> : P.Authority<S> -> P.Authority<S>\nprobe value = value\nmain : Unit -> Int\nmain () = 42\n",
+    )
+    .unwrap();
+    let compiled = compile_path(RunConfiguration {
+        entry: fixture.0.join("entry.ash"),
+        roots: ModuleRoots::empty(),
+    })
+    .unwrap();
+    let (original, provenance) = compiled.effect_build_input().unwrap();
+    let guards = compiled.effect_build_quote_guards().unwrap();
+    assert!(
+        guards.is_empty(),
+        "these sources have no quotation adapters"
+    );
+    let sources = provenance
+        .iter()
+        .map(|(_, source)| source.as_ref())
+        .collect::<Vec<_>>();
+    let modules = provenance
+        .iter()
+        .map(|(module, source)| (*module, source.id()))
+        .collect::<Vec<_>>();
+    let mut wires = Vec::new();
+    for rebuilt in [
+        crate::core::transform::identity_effect_traversal(original).unwrap(),
+        crate::core::transform::fold_effect_literal_primitives(original).unwrap(),
+    ] {
+        let checked = crate::core::validate_effect_modules(rebuilt, &sources, &modules).unwrap();
+        assert_ne!(checked.root(), original.root());
+        assert!(Arc::ptr_eq(checked.registry(), original.registry()));
+        assert_eq!(
+            crate::eval::evaluate_effect(&checked)
+                .unwrap()
+                .value
+                .to_string(),
+            "42"
+        );
+        let build = encode_effect_for_build(
+            &checked,
+            provenance,
+            guards,
+            super::super::NATIVE_TARGET,
+            &mut TypeWorkBudget::default(),
+        )
+        .unwrap();
+        let bytes = build
+            .image
+            .encode_bytes(&mut TypeWorkBudget::default())
+            .unwrap();
+        let expected = build
+            .image
+            .encode_native_expectations(&mut TypeWorkBudget::default())
+            .unwrap();
+        wires.push((bytes, expected, build.quote_guards));
+    }
+    drop(compiled);
+    drop(fixture);
+    for (bytes, expected, guards) in wires {
+        let image = decoded(&bytes);
+        image
+            .admit_expected_native_facts(&expected, &mut TypeWorkBudget::default())
+            .unwrap();
+        let restored = image
+            .restore_effect_checked(&expected, &guards, &mut TypeWorkBudget::default())
+            .unwrap();
+        assert_eq!(
+            crate::eval::evaluate_effect(&restored.program)
+                .unwrap()
+                .value
+                .to_string(),
+            "42"
+        );
+    }
+}
+
+#[test]
 fn scoped_nominal_roles_erasure_support_and_original_roots_match_exact_expected_facts() {
     let (bytes, facts, quote_guards) = connected_wire();
     let baseline = decoded(&bytes);

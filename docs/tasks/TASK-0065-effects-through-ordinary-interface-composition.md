@@ -1,7 +1,7 @@
 # TASK-0065: Effects and Resources through Ordinary Interfaces
 
 - ID: `TASK-0065`
-- Status: active main integration; broader replacement planned
+- Status: active broader replacement; bounded foreign Scope summary repair implemented
 - Related: [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md),
   [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md),
   [TASK-0066](TASK-0066-effects-resources-syntax-and-dx.md),
@@ -133,6 +133,118 @@ under the named usage gap and actual retained restrictions. A nominal-wrapper
 reader, a Source refusal, or an unconsumed Core fixture is not this evidence.
 
 ## Progress
+
+### Foreign Scope summary repair, 2026-11-13
+
+The user authorized the next slice after the accepted local main merge:
+repair ordinary foreign Scope summary publication. The starting branch is
+`codex/explicit-linear-tokens` at
+`5d27791cd729065a936e55ee44081ba003e220ca`, with a clean checkout.
+The [merge acceptance](../../target/codex-main-integration/verification/acceptance/final-acceptance.md)
+records seven fresh stages, 146 targets and 4,761 passing tests. It accepts
+that integration only; the broader replacement criteria below remain open.
+
+This is a correctness repair under the existing
+[foreign-abstract declaration](../../spec/static-semantics.md#source-foreign-declarations)
+and [module-summary](../../spec/static-semantics.md#globals-and-modules)
+rules, with no new type form or semantic permission. Bare declarations and
+private factories must not depend on an unrelated public factory to retain
+the representation facts needed for publication. Three failing regressions
+confirmed the missing-root diagnosis. The repair scans stored canonical
+representations with the existing paid nominal-identity walker before hidden
+fact selection. Authentication, visibility and the query registry are unchanged;
+no transitive worklist or broader registry fallback is introduced.
+
+The developer is `verification_writer`, the independent reviewer is
+`verification_reviewer`, and root owns coordination, task documentation and
+acceptance. The developer is the sole product/test writer and Cargo operator,
+using one job and the compatible `target/codex-qualified-capture` cache.
+Evidence belongs to `target/codex-foreign-scope-summary/verification`.
+No push or main movement is included. Macro-coordinate transport, executable
+phase linking, new capture rules and legacy deletion remain outside this slice.
+
+The independently reviewed boundary agreement is:
+
+| Producer and consumer | Required transfer and check |
+| --- | --- |
+| Checked canonical representation to summary dependency selection | Retain its actual nominal dependencies before filtering the available checked facts. Preserve defining identity, parameters, kinds, origin and representation provenance; do not import a broader registry or grant a name-based exception. |
+| Published summary to intrinsic usage and opaque import | Supply the hidden facts needed by the existing query while preserving constructor and representation visibility. Exercise bare, private-factory and public-factory providers through real publication and opaque consumers. |
+| Linked program to independent Core, transforms and images | Preserve the admitted qualified/Scope/foreign facts through existing consumers. Reuse suitable connected fixtures and retain precise malformed-metadata and ownership refusals. No source-body reopening supplies a missing summary fact. |
+| Dependency traversal to bounded failure and publication | Charge actual work on the existing ledger, preserve caps and failure causes, and publish neither a module nor summary on failure. Check refusal and a fresh successful retry where this path exposes a controllable boundary. |
+
+Ordered work and completion checks:
+
+1. Reproduce the original bare/private failures and retain the public-factory
+   comparison. Trace the missing fact to its first producer and independently
+   review the smallest repair before changing production code.
+2. Implement the dependency-closure repair. Check opaque imports, visibility,
+   exact representation authority and bounded failure alongside the regression.
+3. Verify affected summary, native/Scope, independent Core, transform and
+   image consumers; run formatting and affected Clippy checks. Freeze the
+   reviewed inputs and retain commands, results and precise evidence scope.
+4. Resolve independent findings, retain the verified change and read back its
+   bounded acceptance. Keep the other integration limits and broader foundation
+   obligations explicitly open.
+
+The [bounded repair outcome](../../target/codex-foreign-scope-summary/verification/final-acceptance.md)
+owns final lint, independent review and retained-commit status. Focused tests
+pass on the repaired product: 2,437 library tests and 121 tests across nine
+affected integration targets, for 2,558 outer test passes across ten targets.
+Six nested library child summaries are excluded. The checks include:
+
+- Bare, private-factory and opaque-import foreign Scope declarations execute
+  to `42`; the public-factory comparison remains valid. Transparent and opaque
+  newtypes verify that the dependency comes from the shared representation
+  carrier rather than a privileged foreign-type spelling.
+- An authentic summary retains exactly the needed hidden canonical Address
+  header while keeping the foreign type opaque and constructorless. Five
+  mutations refuse missing dependency, changed Scope kind, changed canonical
+  support, changed representation and changed provenance. The support mutation
+  keeps its original written provenance; it is not the separate header test
+  described below.
+- The existing root walker costs four units for this qualified Address
+  representation, after the map-entry precharge. Prefixes `0` and `17`,
+  insufficient allowances, whole-freeze one-short refusal and fresh exact
+  retries check cumulative work and unchanged source-Arc counts.
+- A provider without an exported Address-bearing helper reaches an opaque
+  consumer, independent Core, both supported transforms, fresh independent
+  validation and checked-image restoration/evaluation after its temporary
+  Source files are deleted. The library also refreshes all three existing
+  transformed/source-removed native controls and the original small-stack
+  stress case.
+
+The first full library diagnostic passed 2,435 and failed two fixture directory
+creations with `AlreadyExists`, before their semantic checks. A fresh task-owned
+`TMPDIR`, explicitly recorded per command, resolves the sandbox PID-reuse
+collision; the complete rerun passes 2,437. Old directories remain untouched.
+No unrelated fixture or production workaround is added.
+
+A separate [summary-reauthentication observation](../../target/codex-foreign-scope-summary/verification/unique-header-support-reauth-observation.json)
+remains open: erasing the unique exported nominal header's support while
+retaining its canonical representation and provenance is accepted by isolated
+summary reauthentication. The unchanged authenticator has no corresponding
+unique-header mirror check. Its fields are private, and this Rust-test mutation
+does not establish a forgeable Source path or a Core/image/runtime safety
+counterexample. Source/Core foreign-declaration correspondence separately
+compares support and representation against reconstructed source, and checked
+images separately compare exact expected facts. The original failing mutation
+receipt is preserved; it is not relabeled as a language rejection or silently
+counted as a passing guard. Repairing that helper-local consistency gap is
+outside the selected dependency-root fix.
+
+The initial conditional estimate for this complete bounded chain is roughly
+1.5–3 active hours, including reconstruction/RED, repair, connected checks,
+lint, review and acceptance. The exact model runtime is unavailable; the range
+depends on confirming the existing diagnosis and reusing suitable consumer
+fixtures. Revise it if the actual repair crosses additional boundaries.
+
+This delivery requires focused verification and independent review, rather
+than automatically repeating the preceding full gate. The next fresh full
+gate is due at the next combined summary/linker checkpoint before its dependent
+deliveries advance, or before integration into main, whichever occurs first;
+root owns that checkpoint and the developer runs it. Escalate this slice to a
+full checkpoint if investigation reveals broader changes. The earlier full
+gate does not verify the new inputs.
 
 ### Main integration, 2026-11-13
 

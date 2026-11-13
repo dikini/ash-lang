@@ -11696,6 +11696,16 @@ impl ExportSummary {
 
         let mut referenced_nominals = HashSet::new();
 
+        // Opaque headers keep their representations in a separate carrier.
+        // Their dependencies are still required by deferred authentication.
+        type_work
+            .charge(summary.canonical_representations.len())
+            .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+        for fact in summary.canonical_representations.values() {
+            collect_nominal_identities(&fact.representation, &mut referenced_nominals, type_work)
+                .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+        }
+
         for fact in summary.resource_types.values() {
             for ty in [&fact.input.ty, &fact.state.ty, &fact.result.ty] {
                 collect_nominal_identities(ty, &mut referenced_nominals, type_work)
@@ -21784,6 +21794,198 @@ mod tests {
         }
     }
     use super::*;
+
+    fn foreign_scope_summary_fixture() -> (ResolvedModule, CheckedModule) {
+        use crate::{
+            elaborate::check_module,
+            module::{ModuleRoots, load_module_graph},
+            resolve::{DependencyExports, resolve_module},
+        };
+        let entry = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/value-usage/foreign_scope_summary.ash");
+        let graph = load_module_graph(&entry, &ModuleRoots::empty()).unwrap();
+        let mut checked = Vec::<CheckedModule>::new();
+        for loaded in graph.modules() {
+            let dependencies = loaded
+                .dependencies()
+                .iter()
+                .map(|edge| {
+                    DependencyExports::new(
+                        edge,
+                        checked
+                            .iter()
+                            .find(|module| module.module() == edge.target())
+                            .unwrap()
+                            .exports(),
+                    )
+                    .unwrap()
+                })
+                .collect::<Vec<_>>();
+            let resolved = resolve_module(loaded, &dependencies).unwrap();
+            if loaded.id() == graph.entry() {
+                let complete =
+                    check_module(resolve_module(loaded, &dependencies).unwrap()).unwrap();
+                return (resolved, complete);
+            }
+            checked.push(check_module(resolved).unwrap());
+        }
+        unreachable!("the loaded graph contains its entry")
+    }
+
+    #[test]
+    fn foreign_scope_summary_roots_are_exact_paid_and_retryable() {
+        let (resolved, checked) = foreign_scope_summary_fixture();
+        let freeze = |work: &mut TypeWorkBudget| {
+            ExportSummary::freeze(
+                &resolved,
+                &checked.schemes,
+                &checked.interface_facts,
+                &checked.checked_implementations,
+                &checked.implementation_facts,
+                work,
+                &mut crate::interface::InterfaceConstraintBudget::default(),
+            )
+        };
+        let mut measured = TypeWorkBudget::unbounded();
+        let summary = freeze(&mut measured).unwrap();
+        let authority = summary.nominal("Authority").unwrap();
+        assert_eq!(authority.access, ExportedTypeAccess::Opaque);
+        assert_eq!(authority.usage, crate::types::ValueUsage::Linear);
+        assert_eq!(authority.parameters.len(), 1);
+        assert_eq!(authority.parameters[0].kind, Kind::Scope);
+        assert!(authority.representation.is_none());
+        assert!(authority.representation_provenance.is_none());
+        assert!(authority.constructors.is_empty());
+        assert!(summary.terms.is_empty());
+        assert!(!summary.nominals.contains_key("Address"));
+        assert!(summary.constructors.is_empty());
+        let fact = summary
+            .canonical_representations
+            .get(&authority.id)
+            .unwrap();
+        let Type::Qualified(shape, usage, support) = &fact.representation else {
+            panic!("the source representation is qualified Address");
+        };
+        let Type::Nominal(address) = shape.as_ref() else {
+            panic!("the original representation names its nominal directly");
+        };
+        assert!(is_builtin_address(*address));
+        assert_eq!(*usage, crate::types::ValueUsage::Unrestricted);
+        assert_eq!(support.atoms(), authority.support.as_ref().unwrap().atoms());
+        let hidden = summary.hidden_nominals.get(address).unwrap();
+        assert_eq!(hidden.id, resolved.imported.nominal(*address).unwrap().id);
+        assert_eq!(hidden.access, ImportedTypeAccess::Hidden);
+        assert!(hidden.constructors.is_empty());
+        assert_eq!(summary.hidden_nominals.len(), 1);
+
+        // Root scheduling, one support atom, child scheduling, first identity
+        // retention: four units, independently of summary construction.
+        for prefix in [0, 17] {
+            for allowance in 0..4 {
+                let mut roots = HashSet::new();
+                let mut work = TypeWorkBudget::with_limit(prefix + allowance);
+                work.charge(prefix).unwrap();
+                assert!(
+                    collect_nominal_identities(&fact.representation, &mut roots, &mut work)
+                        .is_err()
+                );
+                assert!(roots.is_empty());
+            }
+            let mut roots = HashSet::new();
+            let mut work = TypeWorkBudget::with_limit(prefix + 4);
+            work.charge(prefix).unwrap();
+            collect_nominal_identities(&fact.representation, &mut roots, &mut work).unwrap();
+            assert_eq!(work.used(), prefix + 4);
+            assert_eq!(roots, HashSet::from([*address]));
+
+            let source = &resolved.defining_sources[0].1;
+            let references = Arc::strong_count(source);
+            let mut short = TypeWorkBudget::with_limit(prefix + measured.used() - 1);
+            short.charge(prefix).unwrap();
+            assert!(matches!(
+                freeze(&mut short),
+                Err(ResolvedBuildFailure::TypeResource)
+            ));
+            assert_eq!(Arc::strong_count(source), references);
+            for _ in 0..2 {
+                let mut exact = TypeWorkBudget::with_limit(prefix + measured.used());
+                exact.charge(prefix).unwrap();
+                let retry = freeze(&mut exact).unwrap();
+                assert_eq!(exact.used(), prefix + measured.used());
+                assert!(retry.hidden_nominals.contains_key(address));
+                drop(retry);
+                assert_eq!(Arc::strong_count(source), references);
+            }
+        }
+    }
+
+    #[test]
+    fn foreign_scope_summary_still_authenticates_each_retained_fact() {
+        let (resolved, checked) = foreign_scope_summary_fixture();
+        for mutation in 0..5 {
+            let mut summary = ExportSummary::freeze(
+                &resolved,
+                &checked.schemes,
+                &checked.interface_facts,
+                &checked.checked_implementations,
+                &checked.implementation_facts,
+                &mut TypeWorkBudget::default(),
+                &mut crate::interface::InterfaceConstraintBudget::default(),
+            )
+            .unwrap();
+            let authority = summary.nominal("Authority").unwrap().id;
+            match mutation {
+                0 => {
+                    let address = *summary.hidden_nominal_order.first().unwrap();
+                    summary.hidden_nominal_order.retain(|id| *id != address);
+                    summary
+                        .hidden_nominals
+                        .remove(&address)
+                        .unwrap()
+                        .discard_iteratively();
+                }
+                1 => summary.nominals.get_mut("Authority").unwrap().parameters[0].kind = Kind::Type,
+                2 => {
+                    let fact = summary
+                        .canonical_representations
+                        .get_mut(&authority)
+                        .unwrap();
+                    let Type::Qualified(_, _, support) = &mut fact.representation else {
+                        unreachable!("the source representation is qualified Address");
+                    };
+                    *support = ScopeSupport::empty();
+                }
+                3 => {
+                    let fact = summary
+                        .canonical_representations
+                        .get_mut(&authority)
+                        .unwrap();
+                    let old = std::mem::replace(&mut fact.representation, Type::Int);
+                    discard_type_iteratively(old);
+                }
+                4 => {
+                    summary
+                        .canonical_representations
+                        .get_mut(&authority)
+                        .unwrap()
+                        .provenance = canonical_representation_provenance_for_test()
+                }
+                _ => unreachable!(),
+            }
+            for _ in 0..2 {
+                assert!(
+                    matches!(
+                        summary.authenticate(
+                            &mut TypeWorkBudget::default(),
+                            &mut crate::interface::InterfaceConstraintBudget::default()
+                        ),
+                        Err(ResolvedBuildFailure::InvalidState)
+                    ),
+                    "mutation {mutation}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn admitted_effect_summary_reauthenticates_and_releases_its_source() {
