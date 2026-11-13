@@ -1441,7 +1441,8 @@ fn linked_higher_kinded_core_revalidates_after_both_transforms() {
             }
             ResolvedDefinitionKind::Equational(_)
             | ResolvedDefinitionKind::ForeignConstant(_)
-            | ResolvedDefinitionKind::InlineOperational(_) => None,
+            | ResolvedDefinitionKind::InlineOperational(_)
+            | ResolvedDefinitionKind::ForeignCallable(_) => None,
         })
         .expect("relay should retain its resolved global identity");
     let relay = resolved_relay.name.id;
@@ -1588,7 +1589,8 @@ fn linked_higher_kinded_core_revalidates_after_both_transforms() {
             }
             ResolvedDefinitionKind::Equational(_)
             | ResolvedDefinitionKind::ForeignConstant(_)
-            | ResolvedDefinitionKind::InlineOperational(_) => None,
+            | ResolvedDefinitionKind::InlineOperational(_)
+            | ResolvedDefinitionKind::ForeignCallable(_) => None,
         })
         .expect("the checked entry should retain main");
     let [main_equation] = main.equations.as_slice() else {
@@ -1905,7 +1907,8 @@ fn linked_relational_program_crosses_facade_diamond_transforms_and_runtime() {
                     }
                     ResolvedDefinitionKind::Equational(_)
                     | ResolvedDefinitionKind::ForeignConstant(_)
-                    | ResolvedDefinitionKind::InlineOperational(_) => None,
+                    | ResolvedDefinitionKind::InlineOperational(_)
+                    | ResolvedDefinitionKind::ForeignCallable(_) => None,
                 })
                 .expect("the checked base should retain relay");
             let ResolvedExprKind::Apply(call) = &relay.equations[0].body.kind else {
@@ -1955,7 +1958,8 @@ fn linked_relational_program_crosses_facade_diamond_transforms_and_runtime() {
                     }
                     ResolvedDefinitionKind::Equational(_)
                     | ResolvedDefinitionKind::ForeignConstant(_)
-                    | ResolvedDefinitionKind::InlineOperational(_) => None,
+                    | ResolvedDefinitionKind::InlineOperational(_)
+                    | ResolvedDefinitionKind::ForeignCallable(_) => None,
                 })
                 .expect("the checked entry should retain main");
             let ResolvedExprKind::Apply(reveal_call) = &main.equations[0].body.kind else {
@@ -2114,6 +2118,8 @@ fn structurally_validates_higher_kinded_outer_instantiation() {
                 representation_provenance: None,
                 id: pair,
                 declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: ash::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 spelling: "Pair".into(),
                 constructors: vec![pair_value].into_boxed_slice(),
@@ -2400,6 +2406,8 @@ fn rejects_non_type_ordinary_core_annotation() {
             representation_provenance: None,
             id: option,
             declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: ash::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             spelling: "Option".into(),
             constructors: Box::new([option_value]),
@@ -2709,6 +2717,8 @@ fn validates_registry_tuples_constructors_and_structured_matches() {
             representation_provenance: None,
             id: nominal,
             declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: ash::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             spelling: "Choice".into(),
             constructors: vec![empty].into_boxed_slice(),
@@ -2757,6 +2767,8 @@ fn rejects_malformed_data_registries_and_constructor_annotations() {
             representation_provenance: None,
             id: nominal,
             declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: ash::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             spelling: "Empty".into(),
             constructors: Box::new([]),
@@ -2776,6 +2788,8 @@ fn rejects_malformed_data_registries_and_constructor_annotations() {
             representation_provenance: None,
             id: nominal,
             declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: ash::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             spelling: "One".into(),
             constructors: vec![constructor].into_boxed_slice(),
@@ -2812,6 +2826,8 @@ fn rejects_constructor_payload_variables_outside_the_owner_parameters() {
                 representation_provenance: None,
                 id: nominal,
                 declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: ash::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 spelling: "Wrap".into(),
                 constructors: vec![constructor].into_boxed_slice(),
@@ -2857,6 +2873,8 @@ fn rejects_higher_kinded_constructor_payload_as_a_value_type() {
                 representation_provenance: None,
                 id: nominal,
                 declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: ash::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 spelling: "Holder".into(),
                 constructors: Box::new([constructor]),
@@ -2901,6 +2919,8 @@ fn rejects_polymorphic_constructor_payloads_in_the_registry() {
             representation_provenance: None,
             id: nominal,
             declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: ash::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             spelling: "Wrap".into(),
             constructors: vec![constructor].into_boxed_slice(),
@@ -2938,6 +2958,8 @@ fn rejects_registry_type_parameter_identities_out_of_source_order() {
                 representation_provenance: None,
                 id: nominal,
                 declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: ash::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 spelling: "Pair".into(),
                 constructors: vec![constructor].into_boxed_slice(),
@@ -2991,6 +3013,8 @@ fn rejects_nominal_parameters_reused_as_type_abstraction_binders() {
                 representation_provenance: None,
                 id: nominal,
                 declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: ash::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 spelling: "Box".into(),
                 constructors: vec![constructor].into_boxed_slice(),
@@ -3065,6 +3089,8 @@ fn validates_ten_thousand_constructor_owner_links_without_pairwise_scanning() {
             representation_provenance: None,
             id: nominal,
             declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: ash::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             spelling: "Wide".into(),
             constructors: ids.into_boxed_slice(),
@@ -3102,6 +3128,8 @@ fn rejects_registry_identity_order_spelling_and_source_forgery() {
             representation_provenance: None,
             id: skipped,
             declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: ash::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             spelling: "Skipped".into(),
             constructors: vec![skipped_constructor].into_boxed_slice(),
@@ -3123,6 +3151,8 @@ fn rejects_registry_identity_order_spelling_and_source_forgery() {
         representation_provenance: None,
         id: nominal,
         declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+        usage: ash::types::ValueUsage::Unrestricted,
+        support: None,
         representation: None,
         spelling: "Choice".into(),
         constructors: vec![first, second].into_boxed_slice(),
@@ -3146,6 +3176,8 @@ fn rejects_registry_identity_order_spelling_and_source_forgery() {
         vec![ResolvedNominalType {
             representation_provenance: None,
             declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: ash::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             spelling: "lowercase".into(),
             ..nominal_entry.clone()
@@ -3173,6 +3205,8 @@ fn rejects_registry_identity_order_spelling_and_source_forgery() {
                 representation_provenance: None,
                 id: first_nominal,
                 declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: ash::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 spelling: "FirstType".into(),
                 constructors: vec![first_constructor].into_boxed_slice(),
@@ -3182,6 +3216,8 @@ fn rejects_registry_identity_order_spelling_and_source_forgery() {
                 representation_provenance: None,
                 id: second_nominal,
                 declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: ash::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 spelling: "SecondType".into(),
                 constructors: vec![second_constructor].into_boxed_slice(),
@@ -3228,6 +3264,8 @@ fn rejects_and_destroys_overdeep_registry_payloads_on_a_small_stack() {
                         representation_provenance: None,
                         id: nominal,
                         declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: ash::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         spelling: "Bounded".into(),
                         constructors: vec![constructor].into_boxed_slice(),
@@ -3261,6 +3299,8 @@ fn rejects_and_destroys_overdeep_registry_payloads_on_a_small_stack() {
                         representation_provenance: None,
                         id: nominal,
                         declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: ash::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         spelling: "Bounded".into(),
                         constructors: vec![constructor].into_boxed_slice(),
@@ -3312,6 +3352,8 @@ fn rejects_and_destroys_overdeep_registry_parameter_origins_on_a_small_stack() {
                             representation_provenance: None,
                             id: nominal,
                             declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                            usage: ash::types::ValueUsage::Unrestricted,
+                            support: None,
                             representation: None,
                             spelling: "Bounded".into(),
                             constructors: vec![constructor].into_boxed_slice(),
@@ -3365,6 +3407,8 @@ fn rejects_and_destroys_replaced_registry_parameter_ids_on_a_small_stack() {
                             representation_provenance: None,
                             id: nominal,
                             declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                            usage: ash::types::ValueUsage::Unrestricted,
+                            support: None,
                             representation: None,
                             spelling: "Bounded".into(),
                             constructors: vec![constructor].into_boxed_slice(),
@@ -3433,6 +3477,8 @@ fn rejects_and_destroys_replaced_registry_parameter_owners_on_a_small_stack() {
                             representation_provenance: None,
                             id: nominal,
                             declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                            usage: ash::types::ValueUsage::Unrestricted,
+                            support: None,
                             representation: None,
                             spelling: "Bounded".into(),
                             constructors: vec![constructor].into_boxed_slice(),
@@ -3564,6 +3610,8 @@ fn oversized_unchecked_match_maps_coverage_exhaustion_to_resource() {
             representation_provenance: None,
             id: nominal,
             declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: ash::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             spelling: "TooWide".into(),
             constructors: constructors.clone().into_boxed_slice(),
@@ -3770,6 +3818,8 @@ fn validates_a_deep_guarded_initializer_on_a_small_stack() {
                         representation_provenance: None,
                         id: nominal,
                         declaration_kind: ash::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: ash::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         spelling: "Chain".into(),
                         constructors: vec![step].into_boxed_slice(),

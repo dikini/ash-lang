@@ -52,6 +52,7 @@ where
             ResolvedDefinitionKind::InlineOperational(global) => {
                 push_block(&mut pending, &global.body, budget)?;
             }
+            ResolvedDefinitionKind::ForeignCallable(_) => {}
         }
     }
     for implementation in implementations {
@@ -248,7 +249,7 @@ fn push_block<'a>(
             }
             ResolvedLocalDeclaration::Binding(_) => 1,
             ResolvedLocalDeclaration::Recursive(group) => group.members.len(),
-            ResolvedLocalDeclaration::Newtype(_) => 0,
+            ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => 0,
         };
         additional = additional
             .checked_add(initializers)
@@ -270,7 +271,7 @@ fn push_block<'a>(
             ResolvedLocalDeclaration::Recursive(group) => {
                 pending.extend(group.members.iter().map(|member| &member.initializer));
             }
-            ResolvedLocalDeclaration::Newtype(_) => {}
+            ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {}
         }
     }
     Ok(())

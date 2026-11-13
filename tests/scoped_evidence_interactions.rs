@@ -1321,13 +1321,13 @@ fn exported_generic_factory_keeps_nested_lexical_nominals_through_public_routes(
             r#"effect Hidden {
     ask : Unit -> Int
 }
-pub make<A> : A -> (Unit -> A)
+pub make<A> : A -> ((Unit -> A) @ {support(A)})
 make value = {
     let unused : Unit -> Int !{Hidden} = fn(ignored) {
         42
     }
-    newtype Outer = Outer(A)
-    newtype Inner = Inner(Outer)
+    newtype Outer<B> = Outer(B)
+    newtype Inner<B> = Inner(Outer<B>)
     let saved = Inner(Outer(value))
     fn(ignored) {
         match saved {

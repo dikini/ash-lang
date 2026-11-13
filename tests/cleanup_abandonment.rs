@@ -237,9 +237,7 @@ main () = {
 
 #[test]
 fn one_generic_discard_keeps_its_lexical_row_at_two_instantiations() {
-    assert_eq!(
-        check(
-            r#"effect Log<T> {
+    let source = r#"effect Log<T> {
     log : T -> Unit
 }
 effect Stop {
@@ -267,10 +265,12 @@ main () = {
     }
     first + second
 }
-"#
-        ),
-        Ok("14".into())
-    );
+"#;
+    assert_eq!(check(source), Err("type.value-usage".into()));
+    let source = source
+        .replace("log : T -> Unit", "log : Unit -> Unit")
+        .replace("perform Log<T>.log value", "perform Log<T>.log ()");
+    assert_eq!(check(&source), Ok("14".into()));
 }
 
 #[test]

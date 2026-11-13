@@ -335,3 +335,37 @@ fn generated_generic_cell_host_preserves_function_snapshot_after_source_removal(
         assert!(output.stderr.is_empty());
     }
 }
+
+#[test]
+fn generated_executable_preserves_linear_imported_state_after_sources_disappear() {
+    let fixture = Fixture::new(include_str!("fixtures/value-usage/entry.ash"));
+    fs::write(
+        fixture.0.join("state.ash"),
+        include_str!("fixtures/value-usage/state.ash"),
+    )
+    .unwrap();
+    let checked = compile_path(fixture.source()).unwrap();
+    fs::remove_file(fixture.0.join("entry.ash")).unwrap();
+    fs::remove_file(fixture.0.join("state.ash")).unwrap();
+    let mut configuration = BuildConfiguration::new(fixture.0.join("program"));
+    let cache = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
+    configuration.cargo_target_directory = Some(cache.join("ffi-native-hosts"));
+    let prepared = prepare_program(&checked, configuration).unwrap();
+    drop(checked);
+    let built = build_prepared(prepared).unwrap_or_else(|error| {
+        let log = error
+            .build_log()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        panic!("{error}\n{log}");
+    });
+    let output = Command::new(built.executable()).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "21");
+}

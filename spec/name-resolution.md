@@ -191,13 +191,40 @@ A foreign library introduces a defining library identity without a nested source
 namespace. Each symbol introduces a module-owned effect with one `call` operation.
 Symbols share the ordinary effect spelling namespace and inherit the library's
 publication mode. The profile and C link name are declaration data, not term
-binders or executable values. Symbols have no type or row parameters.
+binders or executable values. Symbols may declare ordered Scope parameters;
+other symbol parameter kinds remain unsupported. A `callable` clause binds an
+ordinary module term name with the symbol's visibility. It preserves the exact
+operation identity and its ordered parameter correspondence; neither the
+callable's spelling nor a display alias grants native authority.
 
 Imports and re-exports preserve the defining effect, operation, library and
 signature identities. Body-free summaries retain selected or signature-referenced
 facts. A private effect referenced by a public signature remains a hidden checking
 fact without exposing its source name. Aliases do not replace defining provenance.
 A passive import performs no native call or initialization.
+
+### Lexical Scope identities and foreign-abstract names
+
+`scope<S> { body }` binds a fresh lexical nominal identity of kind `Scope` in the
+body's type namespace. It binds no term value or constructor and is distinct
+from an ordinary local newtype. Its static identity is tied to this exact source
+binder; every runtime entry creates a fresh activation. Scope parameters in
+ordinary declarations likewise have distinct resolved identities and fixed
+kinds. Equal spelling does not make two parameters or activations equal.
+
+Within a finite type-support bound, `support(A)` resolves A to its exact existing
+type-parameter identity. Its kind must be Type. The projection does not introduce
+an implicit parameter; ordinary occurrences elsewhere in the declaration may
+already bind one under the existing rules. A nominal type, unbound name, Scope
+or row parameter, higher-kinded parameter, qualified name or arbitrary type
+expression is not an admitted projection. The original atom span and resolved
+role remain authenticated across publication and imports.
+
+A foreign-abstract declaration binds its nominal type name with the declared
+visibility and no constructor or representation-elimination name. Defining
+modules obey the same construction restriction as importers. Imported checking
+facts retain its identity, permissions, support, erasure and provenance even
+when its source spelling is hidden.
 
 ## Imports and namespaces
 

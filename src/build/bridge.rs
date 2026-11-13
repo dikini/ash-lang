@@ -1,4 +1,4 @@
-//! Typed pointer/void Rust calls for the supported source signatures.
+//! Typed pointer Rust calls for the supported source signatures.
 use crate::{
     foreign::checked_source::{
         CheckedForeignSymbol, NativeArgument, NativeResult, authenticate_foreign_symbol,
@@ -114,10 +114,10 @@ pub(super) fn render_bridge_named(
     writeln!(
         output,
         ") -> {};",
-        if plan.symbol.result() == NativeResult::Void {
-            "()"
-        } else {
-            "*mut core::ffi::c_void"
+        match plan.symbol.result() {
+            NativeResult::Void => "()",
+            NativeResult::Address => "*mut core::ffi::c_void",
+            NativeResult::PointerPair => "ash::foreign::source_runtime::NativePointerPair",
         }
     )?;
     output.write_str("    }\n    // SAFETY: the Ash declaration supplies the native signature and memory assumptions.\n    let result = unsafe { native(")?;
@@ -136,12 +136,15 @@ pub(super) fn render_bridge_named(
         )?;
     }
     output.write_str(") };\n")?;
-    if plan.symbol.result() == NativeResult::Void {
-        output.write_str(
+    match plan.symbol.result() {
+        NativeResult::Void => output.write_str(
             "    let () = result;\n    Ok(ash::foreign::source_runtime::NativeReply::Void)\n}\n",
-        )
-    } else {
-        output.write_str("    Ok(ash::foreign::source_runtime::NativeReply::Address(result))\n}\n")
+        ),
+        NativeResult::Address => output
+            .write_str("    Ok(ash::foreign::source_runtime::NativeReply::Address(result))\n}\n"),
+        NativeResult::PointerPair => output.write_str(
+            "    Ok(ash::foreign::source_runtime::NativeReply::PointerPair(result))\n}\n",
+        ),
     }
 }
 #[cfg(test)]

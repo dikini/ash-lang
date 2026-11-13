@@ -119,13 +119,13 @@ impl<'scope> KindVariableObserver<'scope> {
 
 pub(crate) fn binder_kind_is_admitted(kind: &Kind, allow_effect_row: bool) -> bool {
     match kind {
-        Kind::Type => true,
+        Kind::Type | Kind::Scope => true,
         Kind::EffectRow => allow_effect_row,
         Kind::Arrow(_, _) => {
             let mut work = vec![kind];
             while let Some(kind) = work.pop() {
                 match kind {
-                    Kind::Type => {}
+                    Kind::Type | Kind::Scope => {}
                     Kind::EffectRow => return false,
                     Kind::Arrow(domain, codomain) => {
                         work.push(codomain);
@@ -1277,6 +1277,9 @@ pub(crate) struct KindEnvironments<'a> {
     row_resource_families: HashMap<NominalTypeId, (crate::types::ResourceDefinitionId, Span)>,
     row_resource_owners: HashMap<crate::types::ResourceDefinitionId, ResourceKindFact<'a>>,
     owner_registry: Option<&'a ResolvedRegistry>,
+    qualification_registry: Option<ResolvedRegistry>,
+    // Only rejected source candidates may still carry unformed q/rho/chi facts.
+    unformed_source_contracts: bool,
     // Source modules retain local canonical records separately from imports.
     // The borrowed body-free inventory supplies original imported owner formals.
     imported_resource_owners: Option<&'a crate::resolved::ImportedFacts>,
@@ -1294,6 +1297,8 @@ impl<'a> KindEnvironments<'a> {
             row_resource_families: HashMap::new(),
             row_resource_owners: HashMap::new(),
             owner_registry: None,
+            qualification_registry: None,
+            unformed_source_contracts: false,
             imported_resource_owners: None,
             written_effect_arities: &[],
             iota: HashMap::new(),
@@ -1306,6 +1311,14 @@ impl<'a> KindEnvironments<'a> {
             owner_registry: Some(registry),
             ..Self::new()
         }
+    }
+
+    pub(crate) fn install_qualification_registry(&mut self, registry: ResolvedRegistry) {
+        self.qualification_registry = Some(registry);
+    }
+
+    pub(crate) fn qualification_registry(&self) -> Option<&crate::resolved::ResolvedRegistry> {
+        self.qualification_registry.as_ref()
     }
 
     fn install_effects(
@@ -1795,7 +1808,7 @@ impl<'a> KindEnvironments<'a> {
         budget: &mut impl KindWorkLedger,
     ) -> Result<(), KindFailure> {
         let root_domain_mirror = match (payload, value_type) {
-            (Some(payload), Type::Function(_, _)) => Some(payload),
+            (Some(payload), Type::Function(_, _) | Type::EffectfulFunction(_, _)) => Some(payload),
             (None, _) => None,
             (Some(_), _) => {
                 return Err(KindFailure::internal_cause(
@@ -3024,6 +3037,371 @@ impl<'a> KindEnvironments<'a> {
         Ok(())
     }
 
+    fn authenticate_contract_scope(
+        &self,
+        scope: crate::types::ScopeAtom,
+        variables: &mut KindVariableObserver<'_>,
+        span: Span,
+        budget: &mut SynthesisLedger<'_>,
+    ) -> Result<(), KindFailure> {
+        budget.charge(1).map_err(|()| {
+            KindFailure::resource(
+                span,
+                "scope contract authentication exceeded its work budget",
+            )
+        })?;
+        let found = match scope {
+            crate::types::ScopeAtom::Inference(_) => {
+                return Err(KindFailure::internal_cause(
+                    span,
+                    KindInternalCause::InvalidTypeProvenance,
+                ));
+            }
+            crate::types::ScopeAtom::Variable(id) => {
+                if !variables.observe(id) {
+                    return Err(KindFailure::internal_cause(
+                        span,
+                        KindInternalCause::BodyFreeConstructorOwner,
+                    ));
+                }
+                self.delta.get(&id).map(|fact| fact.fact.kind)
+            }
+            crate::types::ScopeAtom::Nominal(id) => self.xi.get(&id).map(|fact| &fact.kind),
+        }
+        .ok_or_else(|| KindFailure::internal_cause(span, KindInternalCause::MissingVariableKind))?;
+        if found != &Kind::Scope {
+            match budget {
+                SynthesisLedger::Resolved(work) => {
+                    return Err(KindFailure::Source(Box::new(structured_error(
+                        KindReason::Argument,
+                        span,
+                        "a lifetime contract requires a name of kind Scope",
+                        &Kind::Scope,
+                        found,
+                        None,
+                        work,
+                    )?)));
+                }
+                SynthesisLedger::BodyFree(_) => {
+                    return Err(KindFailure::internal_cause(
+                        span,
+                        KindInternalCause::LinkedValueType,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn qualification_failure(
+        failure: crate::resolved::ResolvedQualificationFailure,
+        span: Span,
+    ) -> KindFailure {
+        if failure == crate::resolved::ResolvedQualificationFailure::Resource {
+            KindFailure::resource(
+                span,
+                "value-contract authentication exceeded its work budget",
+            )
+        } else {
+            KindFailure::internal_cause(span, KindInternalCause::InvalidTypeProvenance)
+        }
+    }
+
+    fn authenticate_support_parameter(
+        &self,
+        id: TypeVariableId,
+        variables: &mut KindVariableObserver<'_>,
+        span: Span,
+        budget: &mut SynthesisLedger<'_>,
+    ) -> Result<(), KindFailure> {
+        if !variables.observe(id) {
+            return Err(KindFailure::internal_cause(
+                span,
+                KindInternalCause::BodyFreeConstructorOwner,
+            ));
+        }
+        let found = self
+            .delta
+            .get(&id)
+            .map(|fact| fact.fact.kind)
+            .ok_or_else(|| {
+                KindFailure::internal_cause(span, KindInternalCause::MissingVariableKind)
+            })?;
+        if found != &Kind::Type {
+            return Err(match budget {
+                SynthesisLedger::Resolved(work) => KindFailure::Source(Box::new(structured_error(
+                    KindReason::Argument,
+                    span,
+                    "support projection requires a name of kind Type",
+                    &Kind::Type,
+                    found,
+                    None,
+                    work,
+                )?)),
+                SynthesisLedger::BodyFree(_) => {
+                    KindFailure::internal_cause(span, KindInternalCause::LinkedValueType)
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn authenticate_qualification(
+        &self,
+        ty: &Type,
+        node: Option<&ResolvedTypeProvenanceNode>,
+        variables: &mut KindVariableObserver<'_>,
+        span: Span,
+        budget: &mut SynthesisLedger<'_>,
+    ) -> Result<(), KindFailure> {
+        let Type::Qualified(shape, usage, bound) = ty else {
+            return Err(KindFailure::internal_cause(
+                span,
+                KindInternalCause::InvalidTypeProvenance,
+            ));
+        };
+        if !self.unformed_source_contracts {
+            let empty = ResolvedRegistry::default();
+            let registry = self
+                .qualification_registry
+                .as_ref()
+                .or(self.owner_registry)
+                .unwrap_or(&empty);
+            let intrinsic_usage = registry
+                .value_usage_of_type_with_budget(shape, &mut |units| budget.charge(units))
+                .map_err(|why| Self::qualification_failure(why, span))?;
+            if usage.intersect(intrinsic_usage) != *usage {
+                return Err(KindFailure::internal_cause(
+                    span,
+                    KindInternalCause::InvalidTypeProvenance,
+                ));
+            }
+            let intrinsic = registry
+                .retained_support_of_type_with_budget(shape, &mut |units| budget.charge(units))
+                .map_err(|why| Self::qualification_failure(why, span))?;
+            for atom in intrinsic.atoms() {
+                budget
+                    .charge(bound.atoms().len().saturating_add(1))
+                    .map_err(|()| {
+                        KindFailure::resource(
+                            span,
+                            "retained-support comparison exceeded its work budget",
+                        )
+                    })?;
+                if !bound.atoms().contains(atom) {
+                    return Err(KindFailure::internal_cause(
+                        span,
+                        KindInternalCause::InvalidTypeProvenance,
+                    ));
+                }
+            }
+            if let Some(ResolvedTypeProvenanceNode::Qualified {
+                usage: written_usage,
+                support: written_support,
+                ..
+            }) = node
+            {
+                if *usage != written_usage.unwrap_or(intrinsic_usage) {
+                    return Err(KindFailure::internal_cause(
+                        span,
+                        KindInternalCause::InvalidTypeProvenance,
+                    ));
+                }
+                let expected = if let Some(occurrences) = written_support {
+                    crate::types::ScopeSupport::new_with_charge(
+                        occurrences.iter().map(|occurrence| occurrence.atom),
+                        &mut |units| budget.charge(units),
+                    )
+                    .map_err(|()| {
+                        KindFailure::resource(
+                            span,
+                            "written support authentication exceeded its work budget",
+                        )
+                    })?
+                } else {
+                    intrinsic
+                };
+                budget
+                    .charge(
+                        expected
+                            .atoms()
+                            .len()
+                            .saturating_add(bound.atoms().len())
+                            .saturating_add(1),
+                    )
+                    .map_err(|()| {
+                        KindFailure::resource(
+                            span,
+                            "written support comparison exceeded its work budget",
+                        )
+                    })?;
+                if &expected != bound {
+                    return Err(KindFailure::internal_cause(
+                        span,
+                        KindInternalCause::InvalidTypeProvenance,
+                    ));
+                }
+            }
+        } else if let Some(ResolvedTypeProvenanceNode::Qualified {
+            support: Some(occurrences),
+            ..
+        }) = node
+        {
+            // Written Scope names remain kinded even if completion stopped before
+            // deriving the canonical bound of this private source candidate.
+            for occurrence in occurrences.iter() {
+                match occurrence.atom {
+                    crate::types::SupportAtom::Scope(scope) => {
+                        self.authenticate_contract_scope(scope, variables, occurrence.span, budget)?
+                    }
+                    crate::types::SupportAtom::TypeParameter(id) => {
+                        budget.charge(1).map_err(|()| {
+                            KindFailure::resource(
+                                occurrence.span,
+                                "support projection authentication exceeded its work budget",
+                            )
+                        })?;
+                        self.authenticate_support_parameter(
+                            id,
+                            variables,
+                            occurrence.span,
+                            budget,
+                        )?;
+                    }
+                    crate::types::SupportAtom::Evidence(_) => {
+                        return Err(KindFailure::internal_cause(
+                            occurrence.span,
+                            KindInternalCause::InvalidTypeProvenance,
+                        ));
+                    }
+                }
+            }
+        }
+        for atom in bound.atoms() {
+            budget.charge(1).map_err(|()| {
+                KindFailure::resource(
+                    span,
+                    "retained-support authentication exceeded its work budget",
+                )
+            })?;
+            match *atom {
+                crate::types::SupportAtom::Scope(scope) => {
+                    self.authenticate_contract_scope(scope, variables, span, budget)?
+                }
+                crate::types::SupportAtom::TypeParameter(id) => {
+                    self.authenticate_support_parameter(id, variables, span, budget)?;
+                }
+                crate::types::SupportAtom::Evidence(_) => {}
+            }
+        }
+        self.authenticate_callable_authority(ty, None, variables, span, budget)
+    }
+
+    fn authenticate_callable_authority(
+        &self,
+        ty: &Type,
+        node: Option<&ResolvedTypeProvenanceNode>,
+        variables: &mut KindVariableObserver<'_>,
+        span: Span,
+        budget: &mut SynthesisLedger<'_>,
+    ) -> Result<(), KindFailure> {
+        let mut shape = ty;
+        loop {
+            budget.charge(1).map_err(|()| {
+                KindFailure::resource(
+                    span,
+                    "callable qualification traversal exceeded its work budget",
+                )
+            })?;
+            match shape {
+                Type::Qualified(inner, _, _) => shape = inner,
+                _ => break,
+            }
+        }
+        let Some(view) = shape.function_view() else {
+            return Ok(());
+        };
+        let identity = crate::types::AuthorityContract::identity();
+        let contract = view.authority().unwrap_or(&identity);
+        for step in contract.steps() {
+            self.authenticate_contract_scope(step.scope(), variables, span, budget)?;
+        }
+        for (left, right) in contract.apartness() {
+            self.authenticate_contract_scope(*left, variables, span, budget)?;
+            self.authenticate_contract_scope(*right, variables, span, budget)?;
+        }
+        if let Some(ResolvedTypeProvenanceNode::Function { authority, .. }) = node {
+            let written = crate::types::AuthorityContract::with_apartness_with_charge(
+                authority.iter().map(|occurrence| occurrence.step),
+                [],
+                &mut |units| budget.charge(units),
+            )
+            .map_err(|why| match why {
+                crate::types::QualificationFailure::Resource => KindFailure::resource(
+                    span,
+                    "written authority authentication exceeded its work budget",
+                ),
+                crate::types::QualificationFailure::Invalid => {
+                    KindFailure::internal_cause(span, KindInternalCause::InvalidTypeProvenance)
+                }
+            })?;
+            budget
+                .charge(
+                    written
+                        .steps()
+                        .len()
+                        .saturating_add(contract.steps().len())
+                        .saturating_add(1),
+                )
+                .map_err(|()| {
+                    KindFailure::resource(
+                        span,
+                        "written authority comparison exceeded its work budget",
+                    )
+                })?;
+            if written.steps() != contract.steps() {
+                return Err(KindFailure::internal_cause(
+                    span,
+                    KindInternalCause::InvalidTypeProvenance,
+                ));
+            }
+        }
+        if !self.unformed_source_contracts && !contract.is_identity() {
+            let empty = ResolvedRegistry::default();
+            let registry = self
+                .qualification_registry
+                .as_ref()
+                .or(self.owner_registry)
+                .unwrap_or(&empty);
+            let formed = registry
+                .formed_callable_authority_with_budget(ty, &mut |units| budget.charge(units))
+                .map_err(|why| Self::qualification_failure(why, span))?;
+            budget
+                .charge(
+                    formed
+                        .steps()
+                        .len()
+                        .saturating_add(formed.apartness().len())
+                        .saturating_add(contract.steps().len())
+                        .saturating_add(contract.apartness().len())
+                        .saturating_add(1),
+                )
+                .map_err(|()| {
+                    KindFailure::resource(
+                        span,
+                        "formed authority comparison exceeded its work budget",
+                    )
+                })?;
+            if &formed != contract {
+                return Err(KindFailure::internal_cause(
+                    span,
+                    KindInternalCause::InvalidTypeProvenance,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn authenticate_effect_type_queue<'environment>(
         &'environment self,
         effects: Option<
@@ -3060,6 +3438,31 @@ impl<'a> KindEnvironments<'a> {
                 }
             };
             match ty {
+                Type::Qualified(shape, _, _) => {
+                    let child = match node {
+                        Some(ResolvedTypeProvenanceNode::Qualified { ty, .. }) => Some(*ty),
+                        None => None,
+                        _ => {
+                            return Err(KindFailure::internal_cause(
+                                span,
+                                KindInternalCause::EffectTypeProvenanceShape,
+                            ));
+                        }
+                    };
+                    budget.charge(1).map_err(|()| {
+                        KindFailure::resource(
+                            span,
+                            "qualified effect provenance exceeded its work budget",
+                        )
+                    })?;
+                    pending.try_reserve(1).map_err(|_| {
+                        KindFailure::resource(
+                            span,
+                            "qualified effect provenance could not reserve storage",
+                        )
+                    })?;
+                    pending.push((shape, child));
+                }
                 Type::ResourceApply(resource, arguments) => {
                     let roots = match node {
                         Some(ResolvedTypeProvenanceNode::Resource {
@@ -3167,6 +3570,7 @@ impl<'a> KindEnvironments<'a> {
                             domain,
                             codomain,
                             effect_arguments,
+                            ..
                         }) if effect_arguments.len() == computation.effect_argument_count() => (
                             Some(*domain),
                             Some(*codomain),
@@ -3959,6 +4363,9 @@ impl<'a> KindEnvironments<'a> {
         }
 
         enum Continuation<'t, 'kind> {
+            Qualified {
+                span: Span,
+            },
             OwnerArgument {
                 expected: &'kind Kind,
                 remaining: Vec<(&'t Type, &'kind Kind, Option<usize>)>,
@@ -4052,6 +4459,54 @@ impl<'a> KindEnvironments<'a> {
                     };
                     let span = node.map_or(fallback_span, provenance_node_span);
                     match ty {
+                        Type::Qualified(shape, usage, support) => {
+                            charge_synthesis_cell(span, budget)?;
+                            let child = match node {
+                                Some(ResolvedTypeProvenanceNode::Qualified { ty, .. }) => Some(*ty),
+                                None => None,
+                                _ => {
+                                    return Err(KindFailure::internal_cause(
+                                        span,
+                                        KindInternalCause::InvalidTypeProvenance,
+                                    ));
+                                }
+                            };
+                            let mirror = match type_mirror {
+                                Some(Type::Qualified(inner, other_usage, other_support)) => {
+                                    budget
+                                        .charge(
+                                            support
+                                                .atoms()
+                                                .len()
+                                                .saturating_add(other_support.atoms().len())
+                                                .saturating_add(1),
+                                        )
+                                        .map_err(|()| {
+                                            KindFailure::resource(
+                                                span,
+                                                "qualified type mirror exceeded its work budget",
+                                            )
+                                        })?;
+                                    if usage != other_usage || support != other_support {
+                                        return Err(KindFailure::internal_cause(
+                                            span,
+                                            KindInternalCause::LinkedValueType,
+                                        ));
+                                    }
+                                    Some(inner.as_ref())
+                                }
+                                None => None,
+                                _ => {
+                                    return Err(KindFailure::internal_cause(
+                                        span,
+                                        KindInternalCause::LinkedValueType,
+                                    ));
+                                }
+                            };
+                            self.authenticate_qualification(ty, node, variables, span, budget)?;
+                            push_continuation!(work, Continuation::Qualified { span }, span);
+                            State::Visit(shape, mirror, child)
+                        }
                         Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {
                             charge_synthesis_cell(span, budget)?;
                             let mirror_matches = matches!(
@@ -4321,6 +4776,9 @@ impl<'a> KindEnvironments<'a> {
                             State::Visit(function, function_mirror, function_root)
                         }
                         Type::Function(_, _) | Type::EffectfulFunction(_, _) => {
+                            self.authenticate_callable_authority(
+                                ty, node, variables, span, budget,
+                            )?;
                             let (domain, codomain) = match ty {
                                 Type::Function(domain, codomain) => {
                                     (domain.as_ref(), codomain.as_ref())
@@ -4359,7 +4817,9 @@ impl<'a> KindEnvironments<'a> {
                                 | (
                                     Type::EffectfulFunction(_, mirror),
                                     Some(Type::Function(_, _)),
-                                ) if !mirror.effects().is_empty() => {
+                                ) if !mirror.effects().is_empty()
+                                    || !mirror.authority().is_identity() =>
+                                {
                                     return Err(KindFailure::internal_cause(
                                         span,
                                         KindInternalCause::LinkedComputationRow,
@@ -4380,7 +4840,13 @@ impl<'a> KindEnvironments<'a> {
                                             "computation-row authentication exceeded its owning work budget",
                                         )
                                     })?;
-                                    if !equal {
+                                    budget.charge(computation.authority().steps().len()
+                                        .saturating_add(computation.authority().apartness().len())
+                                        .saturating_add(mirror.authority().steps().len())
+                                        .saturating_add(mirror.authority().apartness().len()).saturating_add(1))
+                                        .map_err(|()| KindFailure::resource(span,
+                                            "callable authority mirror authentication exceeded its work budget"))?;
+                                    if !equal || computation.authority() != mirror.authority() {
                                         return Err(KindFailure::internal_cause(
                                             span,
                                             KindInternalCause::LinkedComputationRow,
@@ -4498,6 +4964,32 @@ impl<'a> KindEnvironments<'a> {
                         return Ok(found);
                     };
                     match continuation {
+                        Continuation::Qualified { span } => {
+                            if found.kind != &TYPE_KIND {
+                                if provenance.is_some() {
+                                    return Err(KindFailure::Source(Box::new(structured_error(
+                                        KindReason::ExpectedType,
+                                        found.occurrence,
+                                        "a value qualifier requires a shape of kind Type",
+                                        &TYPE_KIND,
+                                        found.kind,
+                                        found.origin.map(|origin| {
+                                            (origin, "the shape kind is declared here")
+                                        }),
+                                        budget.resolved_budget(span)?,
+                                    )?)));
+                                }
+                                return Err(KindFailure::internal_cause(
+                                    span,
+                                    KindInternalCause::LinkedValueType,
+                                ));
+                            }
+                            State::Complete(KindFact {
+                                kind: &TYPE_KIND,
+                                origin: None,
+                                occurrence: span,
+                            })
+                        }
                         Continuation::OwnerArgument {
                             expected,
                             mut remaining,
@@ -4893,6 +5385,55 @@ pub(crate) fn canonical_body_free_environments<'a>(
     discovery_budget: &mut impl KindWorkLedger,
     retention_budget: &mut TypeWorkBudget,
 ) -> Result<KindEnvironments<'a>, CanonicalEnvironmentFailure> {
+    fn retain_scope<'a>(
+        registry: &'a ResolvedRegistry,
+        scope: crate::types::ScopeAtom,
+        environments: &mut KindEnvironments<'a>,
+        discovery: &mut impl KindWorkLedger,
+        retention: &mut TypeWorkBudget,
+    ) -> Result<(), CanonicalEnvironmentFailure> {
+        discovery
+            .charge(1)
+            .map_err(|()| CanonicalEnvironmentFailure::ConstraintResource)?;
+        match scope {
+            crate::types::ScopeAtom::Inference(_) => {
+                return Err(CanonicalEnvironmentFailure::InvalidState);
+            }
+            crate::types::ScopeAtom::Variable(id) => {
+                let parameter = registry
+                    .type_variable(id)
+                    .ok_or(CanonicalEnvironmentFailure::InvalidState)?;
+                if parameter.kind != Kind::Scope {
+                    return Err(CanonicalEnvironmentFailure::InvalidState);
+                }
+                if !environments.contains_declared(id) {
+                    environments
+                        .insert_declared(
+                            id,
+                            &parameter.kind,
+                            parameter.origin.primary_span(),
+                            retention,
+                        )
+                        .map_err(map_canonical_environment_retention_failure)?;
+                }
+            }
+            crate::types::ScopeAtom::Nominal(id) => {
+                let Some(CanonicalNominalKind::Frozen { kind, origin }) = registry.nominal_kind(id)
+                else {
+                    return Err(CanonicalEnvironmentFailure::InvalidState);
+                };
+                if kind != &Kind::Scope {
+                    return Err(CanonicalEnvironmentFailure::InvalidState);
+                }
+                if !environments.contains_nominal(id) {
+                    environments
+                        .insert_frozen_nominal(id, kind, origin, retention)
+                        .map_err(map_canonical_environment_retention_failure)?;
+                }
+            }
+        }
+        Ok(())
+    }
     let mut environments = KindEnvironments::new_with_registry(registry);
     for identity in owner_parameters {
         discovery_budget
@@ -4925,6 +5466,48 @@ pub(crate) fn canonical_body_free_environments<'a>(
             .charge(1)
             .map_err(|()| CanonicalEnvironmentFailure::ConstraintResource)?;
         match ty {
+            Type::Qualified(shape, _, bound) => {
+                for atom in bound.atoms() {
+                    discovery_budget
+                        .charge(1)
+                        .map_err(|()| CanonicalEnvironmentFailure::ConstraintResource)?;
+                    match *atom {
+                        crate::types::SupportAtom::Scope(scope) => retain_scope(
+                            registry,
+                            scope,
+                            &mut environments,
+                            discovery_budget,
+                            retention_budget,
+                        )?,
+                        crate::types::SupportAtom::TypeParameter(id) => {
+                            let parameter = registry
+                                .type_variable(id)
+                                .ok_or(CanonicalEnvironmentFailure::InvalidState)?;
+                            if parameter.kind != Kind::Type {
+                                return Err(CanonicalEnvironmentFailure::InvalidState);
+                            }
+                            if !environments.contains_declared(id) {
+                                environments
+                                    .insert_declared(
+                                        id,
+                                        &parameter.kind,
+                                        parameter.origin.primary_span(),
+                                        retention_budget,
+                                    )
+                                    .map_err(map_canonical_environment_retention_failure)?;
+                            }
+                        }
+                        crate::types::SupportAtom::Evidence(_) => {}
+                    }
+                }
+                discovery_budget
+                    .charge(1)
+                    .map_err(|()| CanonicalEnvironmentFailure::ConstraintResource)?;
+                pending
+                    .try_reserve(1)
+                    .map_err(|_| CanonicalEnvironmentFailure::ConstraintResource)?;
+                pending.push(shape);
+            }
             Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {}
             Type::Variable(identity) => {
                 discovery_budget
@@ -5060,6 +5643,27 @@ pub(crate) fn canonical_body_free_environments<'a>(
                 pending.push(function);
             }
             Type::EffectfulFunction(domain, codomain) => {
+                for scope in codomain
+                    .authority()
+                    .steps()
+                    .iter()
+                    .map(|step| step.scope())
+                    .chain(
+                        codomain
+                            .authority()
+                            .apartness()
+                            .iter()
+                            .flat_map(|(left, right)| [*left, *right]),
+                    )
+                {
+                    retain_scope(
+                        registry,
+                        scope,
+                        &mut environments,
+                        discovery_budget,
+                        retention_budget,
+                    )?;
+                }
                 if let Some(tail) = codomain.effects().tail() {
                     let crate::types::EffectRowVariable::Rigid(identity) = tail.variable() else {
                         return Err(CanonicalEnvironmentFailure::InvalidState);
@@ -5172,6 +5776,42 @@ pub(crate) fn prepare_module_representation_kinds<'a>(
     written_effect_arities: &'a [crate::resolve::WrittenEffectArity],
     budget: &mut TypeWorkBudget,
 ) -> Result<KindEnvironments<'a>, KindFailure> {
+    prepare_module_representation_kinds_inner(
+        module,
+        constructor_payload_provenance,
+        written_effect_arities,
+        false,
+        budget,
+    )
+}
+
+/// Checks ordinary source shape on a candidate already rejected by formation.
+///
+/// This diagnostic-only environment never authenticates the unfinished derived
+/// value contract and must not be used to publish a resolved module. Imported
+/// contracts and written source Scope/authority metadata remain authenticated.
+pub(crate) fn prepare_rejected_module_representation_kinds<'a>(
+    module: &'a ResolvedModuleParts,
+    constructor_payload_provenance: &'a [Vec<crate::resolve::ConstructorPayloadProvenance>],
+    written_effect_arities: &'a [crate::resolve::WrittenEffectArity],
+    budget: &mut TypeWorkBudget,
+) -> Result<KindEnvironments<'a>, KindFailure> {
+    prepare_module_representation_kinds_inner(
+        module,
+        constructor_payload_provenance,
+        written_effect_arities,
+        true,
+        budget,
+    )
+}
+
+fn prepare_module_representation_kinds_inner<'a>(
+    module: &'a ResolvedModuleParts,
+    constructor_payload_provenance: &'a [Vec<crate::resolve::ConstructorPayloadProvenance>],
+    written_effect_arities: &'a [crate::resolve::WrittenEffectArity],
+    unformed_source_contracts: bool,
+    budget: &mut TypeWorkBudget,
+) -> Result<KindEnvironments<'a>, KindFailure> {
     authenticate_declaration_order(module, constructor_payload_provenance, budget)?;
     let mut environments = KindEnvironments::new_with_registry(&module.registry);
     environments.imported_resource_owners = Some(&module.imported);
@@ -5195,12 +5835,30 @@ pub(crate) fn prepare_module_representation_kinds<'a>(
             budget,
         )?;
         authenticate_owner_parameters(&module.registry, parameters, budget)?;
-        environments.insert_nominal(
-            nominal.id,
-            parameters,
-            nominal.origin.primary_span(),
-            budget,
-        )?;
+        if nominal.declaration_kind == crate::resolved::ResolvedNominalDeclarationKind::Scope {
+            if !parameters.is_empty()
+                || !nominal.constructors.is_empty()
+                || nominal.representation.is_some()
+            {
+                return Err(KindFailure::internal_cause(
+                    nominal.origin.primary_span(),
+                    KindInternalCause::InvalidTypeProvenance,
+                ));
+            }
+            environments.insert_frozen_nominal(
+                nominal.id,
+                &Kind::Scope,
+                nominal.origin.primary_span(),
+                budget,
+            )?;
+        } else {
+            environments.insert_nominal(
+                nominal.id,
+                parameters,
+                nominal.origin.primary_span(),
+                budget,
+            )?;
+        }
     }
     for resource in &module.resources {
         authenticate_owner_parameters(&module.registry, &resource.parameters, budget)?;
@@ -5254,7 +5912,30 @@ pub(crate) fn prepare_module_representation_kinds<'a>(
         )?;
     }
 
+    environments.qualification_registry = Some(
+        module
+            .registry
+            .qualification_view(&module.imported, budget)
+            .and_then(|view| {
+                view.with_imported_global_qualification_kinds(&module.imported, budget)
+            })
+            .map_err(|failure| {
+                if failure == crate::resolved::ResolvedBuildFailure::TypeResource {
+                    KindFailure::resource(
+                        module.span,
+                        "qualified kind inventory exceeded its work budget",
+                    )
+                } else {
+                    KindFailure::internal_cause(
+                        module.span,
+                        KindInternalCause::InvalidTypeProvenance,
+                    )
+                }
+            })?,
+    );
+
     authenticate_imported_environments(module, &mut environments, budget)?;
+    environments.unformed_source_contracts = unformed_source_contracts;
     // Imported carriers authenticate without source-error origins. Only fresh
     // written rows can use these admission-local diagnostic sites below.
     environments.written_effect_arities = written_effect_arities;
@@ -5461,7 +6142,34 @@ fn check_module_nominal_representation<'a>(
             KindInternalCause::NominalPayloadProvenance,
         ));
     }
-    if nominal.declaration_kind == ResolvedNominalDeclarationKind::Newtype {
+    if nominal.declaration_kind == ResolvedNominalDeclarationKind::ForeignAbstract {
+        if !nominal.constructors.is_empty() || !payload_provenance.is_empty() {
+            return Err(KindFailure::internal_cause(
+                nominal.origin.primary_span(),
+                KindInternalCause::InvalidTypeProvenance,
+            ));
+        }
+        let representation = nominal.representation.as_ref().ok_or_else(|| {
+            KindFailure::internal_cause(
+                nominal.origin.primary_span(),
+                KindInternalCause::NewtypeRepresentation,
+            )
+        })?;
+        let provenance = nominal.representation_provenance.as_ref().ok_or_else(|| {
+            KindFailure::internal_cause(
+                nominal.origin.primary_span(),
+                KindInternalCause::InvalidTypeProvenance,
+            )
+        })?;
+        environments.expect_value_type_parts(
+            representation,
+            provenance,
+            provenance
+                .span()
+                .unwrap_or_else(|| nominal.origin.primary_span()),
+            budget,
+        )?;
+    } else if nominal.declaration_kind == ResolvedNominalDeclarationKind::Newtype {
         let [constructor_id] = nominal.constructors.as_ref() else {
             return Err(KindFailure::internal_cause(
                 nominal.origin.primary_span(),
@@ -6279,6 +6987,16 @@ fn check_interface_application_kinds_in_owner_environments<'a>(
                     KindFailure::internal_cause(module.span, KindInternalCause::KindPreflightGlobal)
                 })?;
                 let (parameters, requirements) = match &definition.kind {
+                    ResolvedDefinitionKind::ForeignCallable(callable) => {
+                        authenticate_owner_parameters(
+                            &module.registry,
+                            &callable.type_parameters,
+                            budget,
+                        )?;
+                        environments
+                            .install_scheme_parameters(&callable.type_parameters, budget)?;
+                        continue;
+                    }
                     ResolvedDefinitionKind::Equational(global)
                     | ResolvedDefinitionKind::ForeignConstant(global) => (
                         &global.interface.type_parameters,
@@ -6375,6 +7093,7 @@ fn visit_interface_applications(
                     KindFailure::internal_cause(module.span, KindInternalCause::PreflightGlobal)
                 })?;
                 let requirements = match &definition.kind {
+                    ResolvedDefinitionKind::ForeignCallable(_) => continue,
                     ResolvedDefinitionKind::Equational(global)
                     | ResolvedDefinitionKind::ForeignConstant(global) => {
                         &global.interface.requirements
@@ -6417,6 +7136,20 @@ fn check_definition<'a>(
     budget: &mut TypeWorkBudget,
 ) -> Result<DeclarationKindOutcome, KindFailure> {
     match &definition.kind {
+        ResolvedDefinitionKind::ForeignCallable(callable) => {
+            authenticate_owner_parameters(registry, &callable.type_parameters, budget)?;
+            environments.install_scheme_parameters(&callable.type_parameters, budget)?;
+            let qualified_registry = environments
+                .qualification_registry
+                .as_ref()
+                .unwrap_or(registry);
+            let value = crate::types::IterativeTypeOwner::new(
+                qualified_registry
+                    .foreign_callable_value_type_with_budget(callable, budget)
+                    .map_err(|why| KindEnvironments::qualification_failure(why, callable.span))?,
+            );
+            environments.expect_body_free_value_type(&value, callable.span, budget)?;
+        }
         ResolvedDefinitionKind::Equational(global)
         | ResolvedDefinitionKind::ForeignConstant(global) => {
             authenticate_owner_parameters(registry, &global.interface.type_parameters, budget)?;
@@ -6519,6 +7252,25 @@ fn collect_type_variables(
             )
         })?;
         match ty {
+            Type::Qualified(shape, _, bound) => {
+                for atom in bound.atoms() {
+                    budget.charge(1).map_err(|()| {
+                        KindFailure::resource(
+                            span,
+                            "qualified determination exceeded its work budget",
+                        )
+                    })?;
+                    let id = match *atom {
+                        crate::types::SupportAtom::Scope(crate::types::ScopeAtom::Variable(id))
+                        | crate::types::SupportAtom::TypeParameter(id) => Some(id),
+                        _ => None,
+                    };
+                    if let Some(id) = id {
+                        retain_determined_variable(id, output, span, budget)?;
+                    }
+                }
+                push_determination_work(&mut work, shape, span, budget)?;
+            }
             Type::Variable(identity) => {
                 if !contains_type_variable_with_budget(output, *identity, span, budget)? {
                     budget.charge(1).map_err(|()| {
@@ -6555,6 +7307,29 @@ fn collect_type_variables(
                 push_determination_work(&mut work, function, span, budget)?;
             }
             Type::EffectfulFunction(domain, codomain) => {
+                for scope in codomain
+                    .authority()
+                    .steps()
+                    .iter()
+                    .map(|step| step.scope())
+                    .chain(
+                        codomain
+                            .authority()
+                            .apartness()
+                            .iter()
+                            .flat_map(|(left, right)| [*left, *right]),
+                    )
+                {
+                    budget.charge(1).map_err(|()| {
+                        KindFailure::resource(
+                            span,
+                            "authority determination exceeded its work budget",
+                        )
+                    })?;
+                    if let crate::types::ScopeAtom::Variable(id) = scope {
+                        retain_determined_variable(id, output, span, budget)?;
+                    }
+                }
                 if let Some(tail) = codomain.effects().tail() {
                     let crate::types::EffectRowVariable::Rigid(identity) = tail.variable() else {
                         return Err(KindFailure::internal_cause(
@@ -6602,6 +7377,24 @@ fn collect_type_variables(
             | Type::Inference(_)
             | Type::Nominal(_) => {}
         }
+    }
+    Ok(())
+}
+
+fn retain_determined_variable(
+    identity: TypeVariableId,
+    output: &mut Vec<TypeVariableId>,
+    span: Span,
+    budget: &mut TypeWorkBudget,
+) -> Result<(), KindFailure> {
+    if !contains_type_variable_with_budget(output, identity, span, budget)? {
+        budget.charge(1).map_err(|()| {
+            KindFailure::resource(span, "determination metadata exceeded its work budget")
+        })?;
+        output.try_reserve(1).map_err(|_| {
+            KindFailure::resource(span, "determination metadata could not reserve storage")
+        })?;
+        output.push(identity);
     }
     Ok(())
 }
@@ -7001,6 +7794,7 @@ enum BodyWork<'a> {
     ResourceExit(&'a crate::resolved::ResolvedTypeVariable),
     Declaration(&'a ResolvedLocalDeclaration),
     LexicalNewtype(&'a crate::resolved::ResolvedNominalType),
+    LexicalScope(&'a crate::resolved::ResolvedNominalType),
     RecursiveMember(&'a ResolvedRecursiveMember),
 }
 
@@ -7069,12 +7863,44 @@ fn check_expression_work<'a>(
                         )?;
                     }
                 }
-                ResolvedLocalDeclaration::Newtype(_) => {
+                ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {
                     unreachable!("lexical nominal markers are scheduled with their facts")
                 }
             },
             BodyWork::LexicalNewtype(nominal) => {
                 check_lexical_newtype(nominal, registry, environments, budget)?;
+            }
+            BodyWork::LexicalScope(nominal) => {
+                let parameters = registry
+                    .canonical_nominal_parameters(nominal.id)
+                    .ok_or_else(|| {
+                        KindFailure::internal_cause(
+                            span,
+                            KindInternalCause::LookupNominalParameters,
+                        )
+                    })?;
+                if nominal.declaration_kind
+                    != crate::resolved::ResolvedNominalDeclarationKind::Scope
+                    || !nominal.id.is_lexical()
+                    || !parameters.is_empty()
+                    || !nominal.constructors.is_empty()
+                    || nominal.representation.is_some()
+                    || nominal.representation_provenance.is_some()
+                    || nominal.usage != crate::types::ValueUsage::Unrestricted
+                    || nominal
+                        .support
+                        .as_ref()
+                        .is_none_or(|bound| !bound.is_empty())
+                    || environments
+                        .xi
+                        .get(&nominal.id)
+                        .is_none_or(|fact| fact.kind != Kind::Scope)
+                {
+                    return Err(KindFailure::internal_cause(
+                        span,
+                        KindInternalCause::InvalidTypeProvenance,
+                    ));
+                }
             }
             BodyWork::RecursiveMember(member) => {
                 environments.expect_value_type(&member.annotation, budget)?;
@@ -7480,6 +8306,15 @@ fn schedule_block_work<'a>(
                 )?;
                 BodyWork::LexicalNewtype(nominal)
             }
+            ResolvedLocalDeclaration::Scope(owner) => {
+                let nominal = required_lookup(
+                    registry.nominal(*owner),
+                    block.span,
+                    KindInternalCause::LookupLexicalNominal,
+                    budget,
+                )?;
+                BodyWork::LexicalScope(nominal)
+            }
             _ => BodyWork::Declaration(declaration),
         };
         push_body_work(work, item, body_work_span(item), budget)?;
@@ -7514,7 +8349,7 @@ fn local_declaration_span(declaration: &ResolvedLocalDeclaration) -> Span {
         ResolvedLocalDeclaration::Evidence(source) => source.span,
         ResolvedLocalDeclaration::Binding(binding) => binding.span,
         ResolvedLocalDeclaration::Recursive(group) => group.span,
-        ResolvedLocalDeclaration::Newtype(_) => {
+        ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {
             unreachable!("local newtypes are not scheduled as expression annotations")
         }
     }
@@ -7529,7 +8364,9 @@ fn body_work_span(item: BodyWork<'_>) -> Span {
         BodyWork::NetworkBody(network) => network.acquisition.span,
         BodyWork::ResourceExit(identity) => identity.origin.primary_span(),
         BodyWork::Declaration(declaration) => local_declaration_span(declaration),
-        BodyWork::LexicalNewtype(nominal) => nominal.origin.primary_span(),
+        BodyWork::LexicalNewtype(nominal) | BodyWork::LexicalScope(nominal) => {
+            nominal.origin.primary_span()
+        }
         BodyWork::RecursiveMember(member) => member.span,
     }
 }
@@ -7631,7 +8468,7 @@ fn charge_kind_descendants_with_ledger(
         return charge_kind_descendants(kind, type_work);
     }
     match kind {
-        Kind::Type | Kind::EffectRow => Ok(()),
+        Kind::Type | Kind::EffectRow | Kind::Scope => Ok(()),
         Kind::Arrow(domain, codomain) => {
             charge_kind_with_charge(domain, || budget.charge(1))?;
             charge_kind_with_charge(codomain, || budget.charge(1))
@@ -7716,6 +8553,7 @@ fn not_applicable_error(
 fn provenance_node_span(node: &ResolvedTypeProvenanceNode) -> Span {
     match node {
         ResolvedTypeProvenanceNode::Fact(span)
+        | ResolvedTypeProvenanceNode::Qualified { span, .. }
         | ResolvedTypeProvenanceNode::Tuple { span, .. }
         | ResolvedTypeProvenanceNode::Function { span, .. }
         | ResolvedTypeProvenanceNode::Application { span, .. }
@@ -7769,6 +8607,62 @@ mod tests {
                 );
                 assert_eq!(result.is_ok(), ty == mirror);
             }
+        }
+    }
+
+    #[test]
+    fn callable_kind_mirrors_preserve_authority_contracts() {
+        use crate::types::{
+            AuthorityContract, AuthorityStep, ComputationType, ScopeAtom, ScopePhase,
+        };
+        let source = crate::source::SourceFile::new("callable-kind-mirror.ash", "S").unwrap();
+        let span = source
+            .span(crate::source::ByteRange::new(0, 1).unwrap())
+            .unwrap();
+        let scope = TypeVariableId::generated(901);
+        let scope_kind = Kind::Scope;
+        let mut environments = KindEnvironments::new();
+        environments
+            .insert_declared(scope, &scope_kind, span, &mut TypeWorkBudget::unbounded())
+            .unwrap();
+        let plain = Type::Function(Box::new(Type::Unit), Box::new(Type::Unit));
+        let supported = Type::function_computation(
+            Type::Unit,
+            ComputationType::with_authority(
+                Type::Unit,
+                EffectRow::empty(),
+                AuthorityContract::new_with_budget(
+                    [AuthorityStep::new(
+                        ScopeAtom::Variable(scope),
+                        ScopePhase::Live,
+                        ScopePhase::Live,
+                    )],
+                    &mut TypeWorkBudget::unbounded(),
+                )
+                .unwrap(),
+            ),
+        );
+        for (actual, mirror, accepted) in [
+            (&plain, &plain, true),
+            (&supported, &supported, true),
+            (&plain, &supported, false),
+            (&supported, &plain, false),
+        ] {
+            let mut work = TypeWorkBudget::unbounded();
+            let result = environments.synthesize_with_ledger(
+                actual,
+                None,
+                Some(mirror),
+                None,
+                &mut KindVariableObserver::separate(None, None),
+                span,
+                &mut SynthesisLedger::Resolved(&mut work),
+            );
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "actual={actual:?}; mirror={mirror:?}"
+            );
         }
     }
 
@@ -8229,8 +9123,14 @@ mod tests {
         // comparisons and one IOTA record. With no applications or methods,
         // the admitted immutable header needs no repeated consumer pass.
         // The representation stage visits the one declaration before cycles.
+        // The qualification view authenticates signature coverage (2), retains
+        // two binder slots and their record/Kind copies (2 + 2 * (1 + 1)),
+        // one shared owner definition (1 + 2 + 1), and its signature mirror
+        // (two IDs, one row and one insertion). There are no payloads to omit.
         const REPRESENTATION_SCAN: usize = 1;
-        const EXACT_WORK: usize = (1 + 1 + 1 + 1) + (1 + 2 + 2 + 1) + REPRESENTATION_SCAN;
+        const QUALIFICATION_INVENTORY: usize = 2 + (2 + 2 * (1 + 1)) + (1 + 2 + 1) + (2 + 1 + 1);
+        const EXACT_WORK: usize =
+            (1 + 1 + 1 + 1) + (1 + 2 + 2 + 1) + REPRESENTATION_SCAN + QUALIFICATION_INVENTORY;
         let mut one_short = TypeWorkBudget::with_limit(EXACT_WORK - 1);
         assert!(matches!(
             check_resolved_module_with_budget(&parts, &[], &mut one_short),
@@ -9295,8 +10195,9 @@ mod tests {
         )
         .expect("the no-edge predecessor should require and accept every interface parameter");
         let no_edge_work = no_edge_measured.used();
-        // Three admitted scalar IDs plus the complete shared synthesis walk.
-        assert_eq!(no_edge_work, 17);
+        // Three admitted scalar IDs plus the complete shared synthesis walk,
+        // including one callable-authority shape authentication for the arrow.
+        assert_eq!(no_edge_work, 17 + 1);
         let mut no_edge_short = TypeWorkBudget::with_limit(no_edge_work - 1);
         assert!(matches!(
             check(
@@ -9720,7 +10621,8 @@ mod tests {
         let function = Type::Function(Box::new(Type::Int), Box::new(Type::Bool));
         // S(function)=1 + S(Int)+P(Type,Type) + S(Bool)+P(Type,Type)=5.
         // W retains one reusable current-state slot and one continuation: 7.
-        const FUNCTION_WORK: usize = 7;
+        // Callable-authority shape authentication adds one unit for the arrow.
+        const FUNCTION_WORK: usize = 7 + 1;
         let mut short = TypeWorkBudget::with_limit(FUNCTION_WORK - 1);
         assert!(matches!(
             environments.synthesize(&function, None, span, &mut short),
@@ -9821,6 +10723,7 @@ mod tests {
                         domain: 0,
                         codomain: 1,
                         effect_arguments: Box::new([3]),
+                        authority: Box::new([]),
                     },
                 ],
                 4,
@@ -9955,6 +10858,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: nominal_id,
                 spelling: "MissingParameters".into(),
@@ -9977,6 +10882,8 @@ mod tests {
         let nominal = |constructors: Vec<ConstructorId>| ResolvedNominalType {
             representation_provenance: None,
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             id: nominal_id,
             spelling: "Pairing".into(),
@@ -10069,6 +10976,8 @@ mod tests {
                 0,
             )),
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Newtype,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: Some(Type::Nominal(nominal_id)),
             id: nominal_id,
             spelling: "Loop".into(),
@@ -10111,6 +11020,8 @@ mod tests {
                 .map(|index| ResolvedNominalType {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: NominalTypeId::new(module, index as u32),
                     spelling: format!("T{index}"),
@@ -10202,6 +11113,8 @@ mod tests {
         let nominal = ResolvedNominalType {
             representation_provenance: None,
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             id: nominal_id,
             spelling: "Owner".into(),
@@ -10261,6 +11174,8 @@ mod tests {
                     vec![ResolvedNominalType {
                         representation_provenance: None,
                         declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         id: nominal_id,
                         spelling: "Deep".into(),

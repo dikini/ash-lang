@@ -61,6 +61,9 @@ fn member(parser: &mut Parser<'_>) -> bool {
     } else if at_word(parser, "symbol") {
         let _ = parser.bump();
         expect_upper_identifier(parser);
+        if parser.at(&TokenKind::Less) {
+            let _ = type_parameters(parser, TypeParameterOwnerBoundary::InterfaceMethod);
+        }
         let _ = parser.expect(&TokenKind::Colon, ExpectedForm::Colon);
         type_expression(parser);
         let _ = parser.expect(&TokenKind::LeftBrace, ExpectedForm::LeftBrace);
@@ -71,6 +74,13 @@ fn member(parser: &mut Parser<'_>) -> bool {
         string(parser);
         if parser.at(&TokenKind::LineEnd) {
             let _ = parser.bump();
+        }
+        if at_word(parser, "callable") {
+            let _ = parser.bump();
+            expect_lower_identifier(parser);
+            if parser.at(&TokenKind::LineEnd) {
+                let _ = parser.bump();
+            }
         }
         let _ = parser.expect(&TokenKind::RightBrace, ExpectedForm::RightBrace);
         true

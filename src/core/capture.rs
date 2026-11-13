@@ -1005,6 +1005,27 @@ fn capture_projections<F: CoreOperationFamily>(
     capture_ports: &[usize],
     budget: &mut TypeWorkBudget,
 ) -> Result<CaptureProjections, Failure> {
+    capture_projections_by::<F>(
+        |id| nodes.get(id).map(|node| &node.kind),
+        root,
+        parameters,
+        methods,
+        capture_ports,
+        budget,
+    )
+}
+
+fn capture_projections_by<'a, F: CoreOperationFamily>(
+    kind_at: impl Fn(usize) -> Option<&'a F::Kind>,
+    root: usize,
+    parameters: &[BinderId],
+    methods: &MethodUses<'_>,
+    capture_ports: &[usize],
+    budget: &mut TypeWorkBudget,
+) -> Result<CaptureProjections, Failure>
+where
+    F::Kind: 'a,
+{
     const LEXICAL: u8 = 1;
     const ABSTRACT: u8 = 2;
     let mut pending = copy_slice(&[(root, LEXICAL | ABSTRACT)], budget)?;
@@ -1032,7 +1053,7 @@ fn capture_projections<F: CoreOperationFamily>(
         }
         // Lexical validation precedes its capture-port cut. Abstract-only
         // invalid input belongs to the deferred abstract phase instead.
-        let node = nodes.get(id);
+        let node = kind_at(id);
         if concerns & LEXICAL != 0 && node.is_none() {
             return Err(Failure::Invalid);
         }
@@ -1074,7 +1095,7 @@ fn capture_projections<F: CoreOperationFamily>(
         let mut binders = Vec::new();
         let mut failed = false;
         if concerns & LEXICAL != 0 {
-            F::visit_operation_binders(&node.kind, &mut |binder| {
+            F::visit_operation_binders(node, &mut |binder| {
                 if charge(budget, 1).is_err() || binders.try_reserve(1).is_err() {
                     failed = true;
                 } else {
@@ -1084,7 +1105,7 @@ fn capture_projections<F: CoreOperationFamily>(
             if failed {
                 return Err(Failure::Resource);
             }
-            match F::pure(&node.kind) {
+            match F::pure(node) {
                 Some(PureExprKind::Variable(variable)) => {
                     charge(budget, 1)?;
                     result
@@ -1120,7 +1141,7 @@ fn capture_projections<F: CoreOperationFamily>(
                 _ => {}
             }
         }
-        let child_count = F::child_count(&node.kind);
+        let child_count = F::child_count(node);
         charge(budget, binders.len() + child_count)?;
         bound
             .try_reserve(binders.len())
@@ -1130,7 +1151,7 @@ fn capture_projections<F: CoreOperationFamily>(
             .try_reserve(child_count)
             .map_err(|_| Failure::Resource)?;
         for ordinal in 0..child_count {
-            let Some(child) = F::child_at(&node.kind, ordinal) else {
+            let Some(child) = F::child_at(node, ordinal) else {
                 if concerns & LEXICAL != 0 {
                     return Err(Failure::Invalid);
                 }
@@ -1148,6 +1169,25 @@ fn capture_projections<F: CoreOperationFamily>(
 
 /// Reuse the ordinary function projection for physical term-capture operands.
 /// Selected method routes are supplied by the existing completed-module phase.
+pub(in crate::core) fn function_capture_binders<F: CoreOperationFamily>(
+    nodes: &[StoredNode<F>],
+    function: &super::function::FunctionNode,
+    budget: &mut TypeWorkBudget,
+) -> Result<Vec<BinderId>, Failure> {
+    function_body_capture_binders(nodes, function.body(), function.parameter().id(), budget)
+}
+
+pub(in crate::core) fn function_body_capture_binders<F: CoreOperationFamily>(
+    nodes: &[StoredNode<F>],
+    body: NodeId,
+    parameter: BinderId,
+    budget: &mut TypeWorkBudget,
+) -> Result<Vec<BinderId>, Failure> {
+    let methods = MethodUses::new(&[], budget)?;
+    let projected = capture_projections(nodes, index(body), &[parameter], &methods, &[], budget)?;
+    ordered_capture_binders(projected.free_values, budget)
+}
+
 pub(in crate::core) fn closure_capture_binders<F: CoreOperationFamily>(
     nodes: &[StoredNode<F>],
     code: &super::region::RegionClosureCode,
@@ -1164,20 +1204,81 @@ pub(in crate::core) fn closure_capture_binders<F: CoreOperationFamily>(
         &[],
         budget,
     )?;
+    ordered_capture_binders(projected.free_values, budget)
+}
+
+fn ordered_capture_binders(
+    free_values: Vec<BinderId>,
+    budget: &mut TypeWorkBudget,
+) -> Result<Vec<BinderId>, Failure> {
     let mut seen = HashSet::new();
     let mut binders = Vec::new();
-    charge(budget, projected.free_values.len())?;
-    seen.try_reserve(projected.free_values.len())
+    charge(budget, free_values.len())?;
+    seen.try_reserve(free_values.len())
         .map_err(|_| Failure::Resource)?;
     binders
-        .try_reserve(projected.free_values.len())
+        .try_reserve(free_values.len())
         .map_err(|_| Failure::Resource)?;
-    for binder in projected.free_values {
+    for binder in free_values {
         if seen.insert(binder) {
             binders.push(binder);
         }
     }
     Ok(binders)
+}
+
+#[derive(Debug)]
+pub(in crate::core) struct ExecutionMetadata {
+    by_node: Box<[Option<Box<[BinderId]>>]>,
+    scope_nominals: Box<[crate::types::NominalTypeId]>,
+}
+
+impl ExecutionMetadata {
+    pub(in crate::core) fn scope_nominals(&self) -> &[crate::types::NominalTypeId] {
+        &self.scope_nominals
+    }
+
+    pub(in crate::core) fn get(&self, index: usize) -> Option<&[BinderId]> {
+        self.by_node.get(index)?.as_deref()
+    }
+}
+
+/// Immutable derived capture layout for every actual ordinary Function node.
+/// Completed Core contains the selected evidence routes as actual term operands.
+pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
+    nodes: &[StoredNode<F>],
+    registry: &crate::resolved::ResolvedRegistry,
+    budget: &mut TypeWorkBudget,
+) -> Result<ExecutionMetadata, Failure> {
+    charge(budget, nodes.len())?;
+    let mut table = Vec::new();
+    table
+        .try_reserve_exact(nodes.len())
+        .map_err(|_| Failure::Resource)?;
+    for node in nodes {
+        let captures = match F::pure(&node.kind) {
+            Some(PureExprKind::Value(PureValue::Function(function))) => {
+                Some(function_capture_binders(nodes, function, budget)?.into_boxed_slice())
+            }
+            _ => None,
+        };
+        table.push(captures);
+    }
+    charge(budget, registry.lexical_nominals().len())?;
+    let mut scope_nominals = Vec::new();
+    for nominal in registry.lexical_nominals() {
+        if nominal.declaration_kind == crate::resolved::ResolvedNominalDeclarationKind::Scope {
+            charge(budget, 1)?;
+            scope_nominals
+                .try_reserve(1)
+                .map_err(|_| Failure::Resource)?;
+            scope_nominals.push(nominal.id);
+        }
+    }
+    Ok(ExecutionMetadata {
+        by_node: table.into_boxed_slice(),
+        scope_nominals: scope_nominals.into_boxed_slice(),
+    })
 }
 
 pub(crate) fn prepare_region_closures(

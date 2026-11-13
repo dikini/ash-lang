@@ -226,14 +226,14 @@ effect Stop<A> {
     stop : A -> Unit
 }
 effect Touch<A> {
-    touch : A -> Unit
+    touch : Unit -> Unit
 }
 pub impl Measure<Int> {
     measure value = value
 }
 pub impl<A> Measure<Box<A>> where Measure<A> {
     measure (Box(value)) = handle (handle (cleanup fn(ignored) {
-        perform Touch<A>.touch value
+        perform Touch<A>.touch ()
     } {
         let ignored = perform Stop<A>.stop value
         0

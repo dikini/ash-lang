@@ -13,8 +13,15 @@ pub mod region;
 
 pub mod recursion;
 
+pub(crate) mod authority;
+pub(crate) mod authority_inference;
+#[cfg(test)]
+pub(crate) mod native_entry_fixture;
+pub(crate) mod qualification;
+pub(crate) mod qualified;
 pub mod transform;
 pub mod type_ops;
+pub(crate) mod usage;
 pub mod validate;
 pub mod variable;
 
@@ -45,3 +52,9 @@ pub(crate) use validate::check_ordinary_effect_modules_with_budget_for_test;
 
 #[cfg(test)]
 mod native_interpret_tests;
+
+#[cfg(test)]
+mod continuation_control_tests;
+
+#[cfg(test)]
+mod generic_capture_tests;

@@ -134,7 +134,8 @@ fn main_body(module: &ResolvedModule) -> &ResolvedExpr {
             }
             ResolvedDefinitionKind::Equational(_)
             | ResolvedDefinitionKind::ForeignConstant(_)
-            | ResolvedDefinitionKind::InlineOperational(_) => None,
+            | ResolvedDefinitionKind::InlineOperational(_)
+            | ResolvedDefinitionKind::ForeignCallable(_) => None,
         })
         .expect("fixture should declare equational main")
 }
@@ -635,7 +636,8 @@ fn a_mid_module_type_failure_prevents_checked_module_and_core_completion() {
     let second_body_span = match &module.definitions()[1].kind {
         ResolvedDefinitionKind::Equational(definition)
         | ResolvedDefinitionKind::ForeignConstant(definition) => definition.equations[0].body.span,
-        ResolvedDefinitionKind::InlineOperational(_) => {
+        ResolvedDefinitionKind::InlineOperational(_)
+        | ResolvedDefinitionKind::ForeignCallable(_) => {
             panic!("second should be equational")
         }
     };

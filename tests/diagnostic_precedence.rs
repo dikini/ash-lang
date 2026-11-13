@@ -435,3 +435,54 @@ fn well_kinded_acyclic_declarations_still_compile_through_core() {
     ));
     compile_path(fixture.configuration()).expect("all staged checks should accept valid source");
 }
+
+#[test]
+fn omitted_qualification_does_not_hide_a_later_representation_kind_error() {
+    let source = format!(
+        "linear type Owner = Owner(Int)\nlinear type Good = Good(Owner @ {{}})\ntype Bad = Bad(Bad<Int>)\n{MAIN}"
+    );
+    rejected(&source, "kind.not-applicable", "Bad<Int>");
+    let repaired = Fixture::new(&source.replace("Bad(Bad<Int>)", "Bad(Int)"));
+    compile_path(repaired.configuration()).expect("the earlier qualified payload is well formed");
+}
+
+fn assert_retained_support_refusal(source: &str) {
+    let fixture = Fixture::new(source);
+    let failure =
+        compile_path(fixture.configuration()).expect_err("the contract must still reject");
+    let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {
+        panic!("retain the original contract refusal: {failure:?}");
+    };
+    assert_eq!(error.reason, ash::resolve::ResolveReason::TypeKind);
+    assert_eq!(
+        error.diagnostic().primary.message(),
+        "this value contract does not preserve its shape permissions or retained support"
+    );
+    let span = error.diagnostic().primary.span().range();
+    assert_eq!(
+        &source[span.start() as usize..span.end() as usize],
+        "Box<S> @ {} -> Int"
+    );
+    assert!(
+        failure
+            .compilation_work()
+            .unwrap()
+            .final_elaboration
+            .is_none(),
+        "a rejected contract cannot reach publication"
+    );
+}
+
+const INVALID_SUPPORT: &str = "type Box<S: Scope> = Box(Int @ {S})\nf<S: Scope> : Box<S> @ {} -> Int\nf value = match value {\n    Box(n) => 1\n}\n";
+
+#[test]
+fn well_kinded_contract_refusal_cannot_publish_after_diagnostic_checking() {
+    assert_retained_support_refusal(&format!("{INVALID_SUPPORT}{MAIN}"));
+}
+
+#[test]
+fn a_representation_cycle_stops_rejected_contract_diagnosis_before_later_kind_errors() {
+    assert_retained_support_refusal(&format!(
+        "newtype Loop = Loop(Loop)\n{INVALID_SUPPORT}interface Later<F: Type -> Type> {{\n    later : F -> Int\n}}\n{MAIN}"
+    ));
+}

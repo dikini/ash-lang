@@ -2750,6 +2750,8 @@ fn scheme_only_nominal_retention_charges_only_hidden_metadata() {
         .retain_scheme_nominal_fact(
             ImportedNominalFactRef {
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 representation_provenance: None,
                 id: nominal,
@@ -2785,6 +2787,8 @@ fn scheme_only_nominal_retention_charges_only_hidden_metadata() {
         .retain_scheme_nominal_fact(
             ImportedNominalFactRef {
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 representation_provenance: None,
                 id: nominal,

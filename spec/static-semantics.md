@@ -3,18 +3,25 @@
 Ash has `Int`, `Bool`, `Unit`, `String`, `Bytes`, rigid type variables, structural tuples,
 parameterized nominal algebraic data types, unary functions, and effect rows. A
 tuple contains at least two element types. A function has a value domain and a
-computation codomain `A ! epsilon`, where `A` is a value type and `epsilon` is
-an effect row. Source kinds contain `Type`, `EffectRow`, and right-associative
-function kinds, subject to the binder restrictions below.
+computation codomain `A ! epsilon` with an optional phase contract, where `A`
+is a value type and `epsilon` is an effect row. Qualified value types additionally
+retain use permissions and lexical support. Source kinds contain `Type`,
+`Scope`, `EffectRow`, and right-associative function kinds, subject to the binder
+restrictions below.
 
 Type equality is one shared rule. `Int`, `Bool`, `Unit`, `String` and `Bytes` equal themselves;
 tuples, term functions and their computation codomains, and unary type
 applications compare structurally; type
 variables compare by binder identity; nominal constructors compare by stable
 declaration identity. Equal spelling or constructor shape does not make two
-nominal declarations equal. Interface requirements are constraints rather
-than monotypes. They do not participate in monotype equality or ordinary
-unification. Effect rows are computation requirements rather than interface
+nominal declarations equal. Qualified types compare their underlying shape,
+permissions and canonical retained-support bound exactly. Computation codomains
+compare their value type, operation row and canonical phase contract, including
+apartness. An empty operation row does not erase a nonempty phase contract.
+The outer value-restriction relation described below is distinct from equality;
+it introduces no structural subtyping of domains, results, rows or contracts.
+Interface requirements are constraints rather than monotypes. They do not
+participate in monotype equality or ordinary unification. Effect rows are computation requirements rather than interface
 requirements and never select implementation evidence.
 
 The typing environment `GAMMA` maps resolved `BinderId` identities to rank-1
@@ -53,7 +60,9 @@ occurrence can name it without instantiating every method parameter.
 The immutable effect registry `PHI` maps every accessible `EffectId` to its
 ordered fixed-kinded parameters, ordered operations, visibility, and
 provenance. Each operation record contains its stable `OperationId`, spelling,
-and one pure value-function type. `PHI` authenticates operation typing; it is
+and one value-function type. Ordinary operation signatures are pure; the bounded
+sealed-native signatures may retain checked phase contracts with empty original
+operation rows. `PHI` authenticates operation typing; it is
 not a provider environment or handler registry.
 
 The judgment `GAMMA |- expression ⇒ A ! epsilon` synthesizes a value type and
@@ -77,9 +86,10 @@ instance formation:
 - `IOTA` maps every accessible `InterfaceId` to its nonempty ordered canonical
   parameter records and optional ordered determinant positions.
 
-A nominal declared with ordered parameter kinds `kind_1` through `kind_n` has
-the constructor kind obtained by the right fold
-`kind_1 -> ... -> kind_n -> Type`. The declaration's ordered parameter records
+An ordinary value nominal declared with ordered parameter kinds `kind_1`
+through `kind_n` has the constructor kind obtained by the right fold
+`kind_1 -> ... -> kind_n -> Type`. A constructorless lexical Scope nominal
+instead has kind `Scope`. The declaration's ordered parameter records
 are authoritative; any retained nominal-kind cache must equal this derivation.
 Imported nominal and interface kinds come from authenticated body-free summary
 facts and retain their defining identities.
@@ -157,6 +167,13 @@ family kind-synthesis:
     ===>
     DELTA; OMEGA; XI |- Function(domain, codomain) => Type
 
+  K-Qualified :=
+    DELTA; OMEGA; XI |- shape => Type
+    usage in {Unrestricted, Affine, Linear}
+    support formed under the in-scope parameter, nominal and evidence facts
+    ===>
+    DELTA; OMEGA; XI |- Qualified(shape, usage, support) => Type
+
   K-Value-Type :=
     DELTA; OMEGA; XI |- monotype => Type
     ===>
@@ -170,6 +187,12 @@ family kind-synthesis:
     ===>
     DELTA; OMEGA; XI; IOTA |- constraint Interface(arguments) ok
 ```
+
+In `K-Qualified`, a Scope atom must synthesize `Scope`. A type-support
+projection refers to an in-scope ordinary type parameter, and an evidence-support
+projection refers to its exact checked requirement. Unknown support facts do not
+establish an empty bound. This is type formation; introduction and use additionally
+establish the permission, support and phase obligations below.
 
 An unsaturated nominal constructor synthesizes its derived function kind. A
 partial application synthesizes its residual kind. Either form is valid when
@@ -206,9 +229,16 @@ authenticated compiler-generated Core evidence position.
 Resource-family metadata preserves its ordered Type/Row argument kinds.
 `EffectRow` cannot occur within a written function-kind annotation. Ordinary
 nominal, interface, implementation, effect and method parameter lists admit
-only their existing ordinary kinds. A row tail must resolve to an in-scope
+Scope indices alongside their ordinary kinds; this does not add general
+EffectRow arguments to these declarations. A row tail must resolve to an in-scope
 `EffectRow` binder. A row variable cannot occur in an ordinary value position,
 ordinary nominal, interface or effect argument, or pattern.
+
+`Scope` is an index kind, not a value type or a resource kind. A Scope variable
+or lexical Scope nominal may occur as a positional Scope argument and in support
+or phase metadata; it cannot occupy an ordinary value position. Flexible Scope
+indices created by inference must resolve consistently before publication.
+Neither a Scope kind nor a lexical name establishes live authority.
 
 Every omitted declaration kind annotation and every binder introduced by an
 omitted implementation binder list is fixed to `Type`. An omitted global list
@@ -218,6 +248,229 @@ has kind `Type`; one occurring only as an effect-row tail has kind `EffectRow`;
 using the same name in both roles is invalid. Ash does not infer a function
 kind from use. This is the current phase-dependent language constraint, not a
 commitment against a later bounded declaration-local inference rule.
+
+### Value usage permissions
+
+Every module nominal declaration has fixed value usage: unrestricted by default,
+affine with `affine`, or linear with `linear`. This metadata changes neither
+the nominal identity nor its kind. It survives opaque and hidden imports.
+The permissions are:
+
+| Usage | Omission | Repeated use |
+| --- | --- | --- |
+| Unrestricted | Permitted | Permitted |
+| Affine | Permitted | Forbidden |
+| Linear | Forbidden | Forbidden |
+
+Primitive values and closed ordinary function code are unrestricted. A tuple
+supports a permission exactly when all fields support it. A fully applied
+nominal uses its declaration's permissions; these are not inferred from its
+payload. Every constructor payload and newtype representation must support all
+permissions promised by its declaration. Thus an unrestricted wrapper cannot
+contain a linear or affine field; a linear wrapper may contain unrestricted
+fields. Matching consumes the wrapper and checks its fields under their own
+types. A linear wrapper with unrestricted fields can therefore be explicitly
+destructured and those fields omitted.
+
+Current type parameters have unrestricted permission contracts. An application
+cannot supply a restricted nominal or restricted structural product as a type
+argument. This also applies to inferred instantiation and higher-kinded
+arguments. A concrete method signature may mention restricted nominals while
+quantifying unrestricted service parameters. Function argument and result
+permissions do not restrict the function code value itself.
+
+Use checking accounts for resolved binder identities on every normal syntactic
+path. Passing, returning, storing or matching a variable counts as its use.
+Sequence adds demands; alternatives take their minimum and maximum. Counts
+saturate at two, representing more than one use. An absent binder has demand
+`[0,0]`; a variable occurrence has demand `[1,1]`. Repeated child edges count
+separately even when they share one Core node. Function parameters, sequential
+bindings and pattern binders discharge their own obligations. A linear binding
+requires minimum and maximum both one; an affine binding requires maximum at
+most one. A wildcard cannot discard a linear value.
+
+The following rules define the demand operations and the check at a binding.
+Here `d(e,x) = [l,h]` summarizes occurrences of binder `x`, and `sat(n)` is
+`min(n,2)`. An ordinary typing derivation remains required in every case.
+
+```sequent
+family value-use:
+  U-Sequence :=
+    d(e_1,x) = [l_1,h_1]
+    d(e_2,x) = [l_2,h_2]
+    ===>
+    d(sequence(e_1,e_2),x) = [sat(l_1+l_2),sat(h_1+h_2)]
+
+  U-Alternative :=
+    d(e_1,x) = [l_1,h_1]
+    d(e_2,x) = [l_2,h_2]
+    ===>
+    d(alternative(e_1,e_2),x) = [min(l_1,l_2),max(h_1,h_2)]
+
+  U-Binding :=
+    d(body,x) = [l,h]
+    usage(A) permits omission or l = 1
+    usage(A) permits repeated use or h <= 1
+    ===>
+    x : A satisfies its use obligation in body
+```
+
+Function bodies check latent use separately from transferring actual captures
+at closure creation, as described below. Polymorphic abstractions and recursive
+closures do not admit unsupported restricted captures. The permissions of a
+`forall` value follow its body value type. Restricted global values and
+restricted recursive values are not admitted; functions may accept and return
+restricted values explicitly. Local nominal declarations remain unrestricted,
+and generated restricted nominal declarations are not admitted.
+
+A checking graph containing restricted nominal or actual qualified/Scope facts uses the bounded
+control subset: ordinary code plus authenticated compiler-generated default
+host construction. It rejects source handlers, legacy implicit capture,
+resource primitives, pinned worker networks and custom region providers,
+including in delayed or imported helper bodies. The default host exception
+requires the canonical provider and exact generated allocation forwarding
+adapter, not a row label or a written empty row.
+
+Local declaration, binder, capture and instantiation checks complete before
+module-summary publication. The complete graph's control admission is checked
+at source-owned linked-program typing, after composing checked modules and
+before independent Core validation. Core independently repeats both judgments.
+An opaque importer does not reconstruct dependency source bodies to perform
+its local checks. These are value-use rules: transferring a value
+does not establish eventual callback invocation, physical release, allocation
+freshness or native ownership. The qualified judgment below additionally checks
+lexical support and authority. Existing resource rules below continue to govern
+programs admitted by their own boundary.
+
+### Qualified values and lexical authority
+
+A qualified value type records an ordinary shape, use permission and retained
+lexical support. `linear (A -> B) @ {S}` qualifies the callable value;
+`(linear A) -> B` instead restricts its argument. A bare function arrow
+specifies unrestricted code. A support-only qualification preserves its
+underlying permission. An unannotated closure derives its permission from its
+actual captured values, evidence and backing. Introducing the closure transfers
+each restricted captured field once. Checking the latent body is a separate judgment:
+it checks argument and local use on every normal invocation. A closed reusable
+function may therefore accept and consume a fresh linear argument on each call.
+
+An annotation may remove inferred permissions or widen retained support. It
+cannot permit duplication or omission that the actual value forbids, erase
+support, change the underlying shape, or change a callable's operation row or
+phase contract. This restriction applies only to the qualified value boundary;
+qualifications nested inside its shape remain invariant. Unresolved Scope-index
+comparisons are checked after ordinary shape inference resolves their indices;
+unresolved or invalid comparisons reject before publication. Generic type parameters do not acquire a restricted-value
+permission contract by instantiation.
+
+Retained support is distinct from the Scope names appearing anywhere in a type,
+operation row, computation contract, evidence or executable code metadata. Even
+an unrestricted value may retain support. Conversely, closed code may name a
+Scope in a latent parameter, result or phase contract without retaining a supported field. All such names
+must be in lexical scope. Nominal support templates and selected evidence retain
+their actual dependency information across opaque imports; missing information
+cannot establish an empty support bound. Free code names include erased type
+actuals and local declaration representations, even when the runtime value has
+empty retained support. Locally bound names are checked in their own scope.
+The bounded callable judgment requires free Scope, type and row dependencies
+from actual captured value types, selected evidence and latent code metadata
+to be represented in the full stored callable type, including its requirements
+and phase contract. Names bound inside the code are excluded from this free
+dependency check. Unresolved dependency coverage refuses admission. This check
+does not add retained support merely because a name occurs in code or a type.
+For a captured unrestricted generic value of type `A`, inferred callable support
+retains `support(A)`. A written empty support bound still refuses that capture.
+A support projection is not a full occurrence of `A`: substituting an actual
+type can expose latent Scope names absent from its retained support. The stored
+callable must retain each free captured type parameter as a full type occurrence,
+such as an ordinary domain, result or nominal actual; a locally bound occurrence
+does not cover an outer free parameter. The existing unrestricted Type formal
+does not admit a linear or affine actual through this rule. Unsupported symbolic
+evidence and unsupported recursive or type-abstraction capture cases remain
+refused.
+Explicit qualifications in an implementation candidate's head or declared
+prerequisite arguments are not admitted by this bounded checker. Ordinary
+nominal and generic candidate heads remain available. Qualified method types
+and instantiated ordinary requirements retain their own checking rules; this
+restriction does not erase their metadata or admit additional head overlap.
+The bounded checker refuses lexical nominal dependencies whose free Scope names
+cannot be recovered from authenticated actuals or support.
+
+The phase context maps Scope identities to `Unissued`, `Live` or `Closed`.
+`state {S: Live -> Closed}` records a callable precondition and its normal-return
+postcondition. `Live -> Live` remains a live-authority precondition, including
+when the operation row is empty. Transitions are monotone in the order
+`Unissued < Live < Closed`; a closed activation cannot become live or unissued
+again. Unmentioned scopes are unchanged. Bodies compose phase changes in
+execution order; alternatives must agree on outgoing phases.
+Writing endpoints does not prove that a body implements them. The body judgment
+also records required apartness between Scope actuals. Substitution rechecks
+phase collisions and apartness; different formal names supply no apartness
+proof. In this bounded formation rule, a changing Scope must be apart from
+every other Scope named in the full callable contract: domain, result, rows,
+requirements, selected evidence, retained support and free code metadata.
+Equal or proven-equal Scope atoms remain one atom. Unknown type/evidence
+projections cannot prove this apartness and reject where it is required;
+identity use may propagate the support-validity premise of an ordinary input.
+A successful ordinary call establishes validity of its authenticated declared
+result after checking its argument, lexical dependencies, phase contract and
+held frame. Type-parameter support remains symbolic; concrete result scopes
+must already be live in the poststate. Neither a widened annotation nor a type
+parameter alone establishes this validity premise or empty support. The premise
+grants no additional use permission or apartness. A successful changing transition
+invalidates earlier symbolic validity facts; alternatives retain only facts
+established on every arm.
+Unresolved Scope and evidence projections remain unavailable to this bounded
+judgment.
+The operation row describes required operations, not their execution order or
+their implementation's authority.
+
+Every safe read, move, projection, capture, argument transfer, invocation or
+return of a supported value requires its support to be live. Early close changes
+the phase while leaving the lexical name visible. An unused unrestricted value
+may become inert after close and be omitted. A value already evaluated for a
+pending application or aggregate remains protected until that operation consumes
+it. In particular, argument evaluation preserves the evaluated callee's support.
+The latent body receives validity premises for its actual captured fields and
+ordinary argument. Every invocation must recheck the stored support in its
+current phase context; creation-time validity does not revive retired support.
+An identity phase contract may still require concrete retained or argument
+support to be live. Such entry premises must remain live at normal return
+unless the declared contract explicitly changes their phase. They do not change
+the stored phase contract, copy arbitrary ambient validity facts, or authorize
+an undeclared close.
+A consuming call transfers captured fields into its body; active storage backing
+and required outside linear completion remain valid through the call and any
+retirement it performs.
+
+`scope<S> { body }` introduces a constructorless lexical identity of kind
+`Scope`, initially `Unissued`. It creates no owner value or live authority.
+Acquisition through an admitted contract changes it to `Live`; release changes
+it to `Closed`. Exit permits only `Unissued` or `Closed`. Neither the result nor
+its complete type, requirements, evidence or retained roots may export this
+lexical identity. Exiting an inner scope preserves actual changes to outer
+phases. An ordinary local newtype introduces no authority.
+
+Generated payload constructors retain the live preconditions of their actual
+payload support. A closed constructor callable remains unrestricted even when
+its domain is linear. Packing and unpacking transfer actual fields; neither
+issues authority. An ordinary linear nominal over unrestricted Address fields
+therefore proves use of the wrapper, not native ownership or release.
+An ordinary pending wrapper may contain both authority and an actual linear
+callable that needs a supported view and takes/returns that authority. Settlement
+unpacks and invokes the callable before reconstructing a ready-to-close value.
+A phantom state label or omission of that invocation does not establish this
+completion protocol. No wrapper name receives special typing or execution rules.
+
+This bounded judgment admits ordinary sequential functions and the authenticated
+default Host allocation route. It also admits exact authenticated native
+boundaries whose Scope arguments and contracts remain in the ordinary types.
+Source handlers, legacy implicit capture and resource primitives, custom region
+providers and pinned worker networks remain refused when the new judgment is
+active. Unsupported restricted captures in type abstractions, recursive closures
+or evidence remain refused. These rules establish normal-path use and validity;
+they do not establish exception, cancellation, abort or suspension cleanup,
+concurrent replay, owning stack cloning or rollback.
 
 ### Computation types and effect rows
 
@@ -1013,10 +1266,10 @@ main () = true + 1
 
 A `foreign library` is passive. It has exactly one profile,
 `"x86_64-unknown-linux-gnu"`, and zero or more symbols. Each symbol has a nonempty
-NUL-free native link name and a closed source function type. Unsupported profiles
-and signatures reject statically. The declaration has no representation,
-operand, status, owner, host, output or lifecycle clauses, and neither libraries
-nor symbols bind type or row parameters.
+NUL-free native link name and an admitted source function type. Symbols may bind
+Scope parameters under the bounded foreign-abstract rules below; other generic
+symbol parameters are unsupported. Unsupported profiles and signatures reject
+statically. The library adds no provider or source lifecycle clauses.
 
 The canonical `@builtin.foreign.Address` is an opaque nominal of kind `Type`.
 Ordinary import, opacity and nominal identity rules apply. The builtin functions
@@ -1027,21 +1280,32 @@ Pointer equality proves neither validity nor allocation identity. Raw Address
 values have no resource dependency, ownership witness or escape restriction.
 Ordinary modules may encapsulate them with existing data, handlers and cleanup.
 
-The native mapping is fixed by the whole source domain and result:
+The native mapping is fixed by the whole source domain and result. An
+Address-like slot is the canonical Address or a saturated foreign-abstract
+nominal whose authenticated representation erases directly to it; the nominal's
+native indices must all be Scope parameters with kind-correct Scope actuals.
+Other primitive representations or alias chains do not supply this ABI:
 
 | Source position | C mapping |
 | --- | --- |
 | Whole `Unit` domain | No arguments. |
-| Whole canonical `Address` domain | One data pointer, preserving null. |
-| Whole `Bytes` domain | One readonly data pointer. |
-| Flat tuple of Address/Bytes | One pointer per component in source order. |
-| Canonical `Address` result | Data pointer, preserving null. |
+| Whole Address-like domain | One data pointer, preserving null, under its authenticated erasure. |
+| Whole `Bytes` domain, for an unscoped symbol | One readonly data pointer. |
+| Flat tuple of Address-like/eligible Bytes slots | One pointer per component in source order. |
+| Address-like result | Data pointer, preserving null, under its authenticated erasure. |
+| Flat pair of Address-like results | Fixed C pair of two data pointers in source order. |
 | `Unit` result | Actual C void; no native result is read. |
 
 Bytes results, numeric slots, String inputs, out-pointers, Unit tuple components,
-nested tuples, variadics, callbacks and structs by value are unsupported. An
+nested tuples, variadics, callbacks and other structs by value are unsupported. An
 ordinary same-shaped nominal does not become Address. There is no implicit
 length, encoding, NUL, scalar conversion or ABI output storage.
+
+Bytes arguments are admitted only when the symbol has no Scope parameters and
+an empty phase contract. A symbol with Scope parameters or any phase
+precondition/change rejects Bytes until managed borrowing and nonretention have
+separate rules. Flattening a source tuple into pointer arguments does not pass
+its managed tuple representation to C.
 
 Bytes retains its ordinary immutable managed semantics. Its backing is held
 through the synchronous native call. Empty Bytes supplies no readable byte and
@@ -1052,10 +1316,44 @@ through every subsequent native use. An Address result does not capture or
 infer that relation. There is no Address-to-Bytes/String or arbitrary memory
 read/write operation.
 
+A foreign-abstract declaration, for example
+`pub foreign linear type Authority<S: Scope> : F.Address @ {S}`, declares an
+ordinary nominal type with a checked representation, permissions and retained
+support. The bounded declaration correspondence admits direct primitive
+representations or the authenticated canonical imported Address, under supported
+Type/Scope parameters and qualifications. Other complex representations and
+alias chains are unsupported. Native ABI admission is narrower: it requires direct
+Address erasure and only Scope indices. Ash provides no constructor,
+representation conversion or pattern elimination, including in the defining
+module. These restrictions preserve the native boundary; they do not prove the
+native implementation's freshness, association, isolation or physical release.
+
+A symbol may quantify explicit Scope parameters and retain a checked phase
+contract on its otherwise empty original operation row. The bounded native
+signature requires a bare outer function arrow; an outer callable qualification
+is unsupported. Domain and result qualifications follow the slot rules above.
+An optional `callable name` clause introduces an ordinary function with the
+library's visibility, bound to that exact original operation. Its requirements
+and phase contract survive instantiation, opaque
+imports and first-class use. The authenticated native boundary discharges its
+exact locally instantiated requirement without capturing an Ash continuation.
+It does not authorize an ordinary source handler when qualified control
+admission forbids one.
+
+Source signatures and native maps retain the original operation and ordered
+Scope formal correspondence. Erasure does not equate Scope actuals, supply live
+authority or discharge apartness. A flat pair of Address-like results uses the
+fixed C pair of data pointers in source order; all fallible work needed to
+accept and publish an owned reply completes before entering C. Managed Ash
+closures, tuple representations and evidence cannot cross this boundary as
+native arguments or retained callbacks. Only the listed pointer slots cross;
+the admitted pair result is materialized as an ordinary Ash tuple.
+
 Each symbol supplies one ordinary effect instance with operation
-`call : Domain -> Result`. A request retains that symbol in the ordinary effect
-row, including when Result is Unit. Ordinary exact handlers may implement it
-using the usual clause, continuation and row rules. For a native program entry,
+`call : Domain -> Result`, retaining its declared phase contract. A request
+retains that symbol in the ordinary effect row, including when Result is Unit.
+Outside the activated qualified fragment, ordinary exact handlers may implement
+admitted symbols using the usual clause, continuation and row rules. For a native program entry,
 the generated linked host interprets the remaining required admitted symbol
 effects; only those exact instances are subtracted from the entry row. Residual
 ordinary effects and open rows reject under the existing entry rules. Compilation
@@ -1067,8 +1365,9 @@ its exact entry. These associations do not establish table completeness.
 A source signature and link name assert an `extern "C"` signature and behavior;
 the compiler does not establish the native assertion. Module-authored functions
 supply null tests, length checks, errors, lifetime interpretation and cleanup.
-The ordinary resource, handler, capture, scoped cleanup, work and depth rules
-remain unchanged. Nonbuiltin provider instantiation is unsupported; no source
+Existing resource, handler and cleanup rules remain in force for their admitted
+programs; qualified programs additionally satisfy the support and authority
+judgments above. Existing work and depth limits remain in force. Nonbuiltin provider instantiation is unsupported; no source
 native-State resource declaration or compiler-interpreted foreign lifecycle is
 introduced by this boundary.
 
@@ -2582,6 +2881,7 @@ family module-and-program-typing:
     every inference variable allocated by these premises is in domain(THETA)
     checked_definitions
       = freeze_occurrence_evidence(body-checked definitions, apply(THETA))
+    nominal payload permissions and checked definition uses satisfy value-use checking
     freeze_module_and_public(module, checked_definitions, admitted_impls,
       staged public name and implementation re-exports, apply(THETA))
       = checked_module, summary
@@ -2633,6 +2933,9 @@ Defining checks establish complete interface-application arity and positional
 kinds before classifying detached prerequisite pairs. New combinations retain
 the same current-then-earlier source order and complete-before-key identity
 precedence as source header admission.
+Publication also checks nominal usage permissions and all ordinary body uses
+before issuing a summary. Opaque and hidden nominal facts retain their fixed
+permissions for dependent checking; they do not grant constructor access.
 Publication also completes capture inference and retains the inferred control
 summary of each exported function value. These private summaries carry the
 type and effect identities needed to check calls after specialization, without
@@ -2700,6 +3003,12 @@ checking owns missing or extra arguments as `interface.argument-count` before
 kind checking owns an arity-correct positional failure. Interface admission
 owns an invalid partition as `interface.determination-parameter` and an
 incomplete method seed as `interface.method-parameter`.
+
+Value-use checking owns `type.value-usage` for forbidden omission, duplication,
+capture, permission-erasing payloads and unsupported restricted combinations.
+It follows ordinary type and evidence checks and precedes summary publication.
+Exhaustion of its bounded work is a resource diagnostic. Independent Core
+validation rejects forged permissions or bodies as internal validation failures.
 
 For local `newtype`, resolution additionally owns sequential visibility and
 lexical identity assignment; kind checking owns the representation under the

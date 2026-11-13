@@ -283,7 +283,80 @@ Success would let release consume an established current completion fact or a su
 
 The foundational distinction is useful: a proposition is a semantic relation or predicate; a law is a required instance for identified entities; a proof establishes a law under stated premises. This study adds an explicit account of requirement and justification status. General source law and proof facilities remain a future direction. [DN-0001 sections 14 to 16](https://github.com/dikini/ash-lang/blob/954c174b/docs/design/DN-0001-reboot-foundations.md#14-propositions-laws-and-proofs).
 
-Statements need meaningful subjects. Depending on the claim, these may include types, effect instances, resource identities, particular implementations or static refinements of values. A symbol name alone does not identify an unchanged implementation. Whether subjects require additional kinds, explicit static entities or other mechanisms is open.
+Statements need meaningful subjects. Depending on the claim, these may include
+types, effect instances, resource identities, particular implementations or
+static refinements of values. A symbol name alone does not identify an
+unchanged implementation.
+
+### Subject-indexed proposition facts
+
+The current exploratory direction gives each compiler-known object a stable
+identity and a compile-time collection of named proposition properties. A
+subject may be a type or type expression, an implementation, an operation, or
+a value or symbolic parameter known to the compiler. This is a proposed
+account of static facts, not an extension implemented by current Ash.
+
+A simple witness states `P(subject) = true`. The compiler may derive further
+facts under defined rules. Facts may also be stated directly about any of
+these subjects; an interface need not mediate every witness. How a user
+establishes an admissible fact, how it is registered, and what syntax names
+each subject remain open. A written assertion does not verify itself, and
+this direction does not require a general proof language as its first step.
+
+For example, read the following hypothetical declaration fragment as an
+implication:
+
+```text
+interface I<T> witnesses P(T) is true
+
+applicable I<T> implementation evidence, with prerequisites established,
+implies P(T) = true
+```
+
+The fact concerns the instantiated subject `T`. It does not concern the
+interface object `I`, establish `P(T)` for every possible `T`, or imply the
+converse that `P(T)` supplies an implementation of `I<T>`. Every accepted
+implementation covered by the declaration must satisfy that implication.
+An implementation cannot override it with `P(T) = false`. A direct fact
+about the implementation's own identity has a different subject and needs
+a defined rule before it establishes anything about `T`.
+
+Generic implementation prerequisites remain premises of the fact. An
+accepted `impl<X> I<Box<X>> where C<X>` yields `P(Box<Int>) = true` only
+when its instantiated implementation evidence and `C<Int>` are established.
+Otherwise the consequence remains conditional on those requirements; merely
+accepting the generic declaration does not establish the unconditional fact.
+
+Facts from different sources must agree for the same resolved subject and
+fully instantiated property. For this candidate, an explicit `P(s) = true`
+and `P(s) = false`, whether declared or derived, are a compile-time error;
+there is no precedence rule that silently chooses one. An unknown property
+is not false. A restriction on permitted use must also remain distinct from
+a claim about physical support: forbidding replay does not assert that the
+captured data is incapable of replay.
+
+A type fact propagates to values only through a defined rule. A static value
+subject may name a runtime value, but its fact must hold uniformly for every
+runtime instance admitted for that subject. A fact about a symbolic parameter
+cannot depend on the actual argument secretly satisfying a stronger
+condition. Instance-dependent facts need a specified refinement or state
+contract; a type annotation or a name does not supply one. Identity through
+substitution, aliases, imports and transformations must preserve the subject
+relationship or re-establish it.
+
+These facts carry neither methods nor runtime payload. The compiler owns the
+meaning and contracts of properties consumed by its rules. Ordinary interface
+methods remain callable terms; their function types do not by themselves
+denote effect requests, captured control, or a proof of a property. This
+exploration uses no hooks. Proposition metadata is erased by default in the
+candidate model, with no required runtime witness table. Erasure does not
+remove the runtime values, ownership state or control machinery needed to
+implement the promised behavior; actual erasure has not been demonstrated.
+
+The [effect-interface examples](effects-logic/interface-witness-examples.md)
+apply this distinction to operation policy and actual captured support. They
+replace the earlier method-bearing witness sketch while leaving fact
+validation, subject formation and the effect-to-handler mapping open.
 
 ### Requirement and evidence status
 

@@ -1,5 +1,13 @@
 //! Reusable, stage-preserving Ash pipeline orchestration.
 
+#[cfg(test)]
+mod continuation_control_tests;
+#[cfg(test)]
+mod generic_capture_tests;
+mod native_entry;
+#[cfg(test)]
+mod scoped_resource_tests;
+
 use std::{collections::HashMap, error::Error, fmt, io, path::PathBuf, sync::Arc};
 
 use crate::surface::{SurfaceImport, SurfaceImportItem, SurfaceImportSelection};
@@ -80,23 +88,12 @@ struct ObservationMetadata {
 }
 
 impl CompiledProgram {
-    /// Borrows the independently checked outer interpreter, never a second
-    /// copied requirements vector or native executable authority.
+    /// Borrows checked Core containing an actual native interpreter.
     pub(crate) fn source_native_entry(
         &self,
-    ) -> Option<(&ValidatedEffectProgram, &crate::core::NativeInterpretNode)> {
-        match &self.core {
-            CompiledCore::Effect(program) => {
-                let crate::core::EffectExprKind::Operation(
-                    crate::core::EffectOperation::NativeInterpret(boundary),
-                ) = &program.node(program.root())?.kind
-                else {
-                    return None;
-                };
-                Some((program, boundary))
-            }
-            CompiledCore::Pure(_) => None,
-        }
+        work: &mut TypeWorkBudget,
+    ) -> Result<Option<&ValidatedEffectProgram>, RuntimeFailure> {
+        native_entry::find(&self.core, work)
     }
 
     pub(crate) fn pure_build_input(&self) -> Option<(&ValidatedProgram, &SourceProvenance)> {
@@ -2498,7 +2495,7 @@ where
                 )
             }),
     };
-    let (unchecked, final_work) = finished.map_err(|(failure, used)| {
+    let (unchecked, mut final_work) = finished.map_err(|(failure, used)| {
         let failure = match failure {
             crate::elaborate::NativeEntryFinishFailure::ResidualEffects => entry_failure(
                 EntryReason::MainEffects,
@@ -2511,6 +2508,26 @@ where
         failure.with_phase_work(
             crate::compiler_work::CompilationPhase::FinalElaboration
                 .assess_with_allowance(used, final_limit)
+                .incomplete(),
+        )
+    })?;
+    let mut usage_work = TypeWorkBudget::with_limit(final_limit.saturating_sub(final_work));
+    let usage = unchecked.check_source_value_usage(&mut usage_work);
+    final_work = final_work.saturating_add(usage_work.used());
+    usage.map_err(|error| {
+        let failure = if error.resource {
+            TypeError::Internal(crate::elaborate::ElaborationFailure::TypeResourceExhausted)
+        } else if let Some(span) = error.span.or(native_entry_span) {
+            TypeError::source(crate::diagnostic::Diagnostic::new(
+                crate::elaborate::TypeReason::ValueUsage,
+                crate::diagnostic::SourceLabel::new(span, error.message),
+            ))
+        } else {
+            TypeError::Internal(crate::elaborate::ElaborationFailure::InvalidState)
+        };
+        FileFailure::from(PipelineFailure::Typing(failure)).with_phase_work(
+            crate::compiler_work::CompilationPhase::FinalElaboration
+                .assess_with_allowance(final_work, final_limit)
                 .incomplete(),
         )
     })?;
@@ -2645,17 +2662,8 @@ const fn projection_reason(error: ProjectionError) -> &'static str {
 }
 
 fn refuse_unbound_source_native_entry(core: &CompiledCore) -> Result<(), RuntimeFailure> {
-    if let CompiledCore::Effect(program) = core {
-        let root = program
-            .node(program.root())
-            .ok_or(RuntimeFailure::MissingNode)?;
-        if let crate::core::EffectExprKind::Operation(
-            crate::core::EffectOperation::NativeInterpret(boundary),
-        ) = &root.kind
-            && !boundary.interpretations().is_empty()
-        {
-            return Err(RuntimeFailure::ForeignBinding);
-        }
+    if native_entry::find(core, &mut TypeWorkBudget::default())?.is_some() {
+        return Err(RuntimeFailure::ForeignBinding);
     }
     Ok(())
 }
@@ -2675,17 +2683,17 @@ pub fn execute_with_source_native_bindings(
     program: &CompiledProgram,
     bindings: &mut crate::foreign::source_runtime::SourceNativeBindings,
 ) -> Result<Observation, FileFailure> {
-    let Some((core, boundary)) = program.source_native_entry() else {
-        return execute(program);
-    };
-    if boundary.interpretations().is_empty() {
-        return execute(program);
-    }
     let preparation_failure = |failure| {
         FileFailure::from(PipelineFailure::Runtime(failure))
             .with_compilation_work(program.compilation_work)
     };
     let mut work = TypeWorkBudget::default();
+    let Some(core) = program
+        .source_native_entry(&mut work)
+        .map_err(preparation_failure)?
+    else {
+        return execute(program);
+    };
     let admitted =
         crate::foreign::source_runtime::admit_source_native_program(core, bindings, &mut work)
             .map_err(preparation_failure)?;
@@ -2720,6 +2728,177 @@ mod tests {
         source::{ByteRange, Origin},
         types::{InferenceVariableId, NominalTypeId, TypeVariableId},
     };
+
+    fn nested_native_entry_fixture() -> CompiledProgram {
+        use crate::core::{EffectExprKind, EffectOperation};
+
+        let source = TestSource::write(
+            "foreign library Fixture {\n\
+                profile \"x86_64-unknown-linux-gnu\"\n\
+                symbol Touch : Unit -> Unit { name \"fixture_touch\" }\n\
+            }\n\
+            main : Unit -> Unit !{Touch}\n\
+            main () = perform Touch.call ()\n",
+        );
+        compile_path_with_consumers_internal(
+            source.configuration(),
+            &mut InterfaceConstraintBudget::default(),
+            validate_interface_evidence_with_budget,
+            |unchecked, sources, modules, linked| {
+                let phase = crate::compiler_work::CompilationPhase::IndependentCore;
+                let (mut work, _, _) = modular_phase_work(phase, sources).unwrap();
+                let original = crate::core::validate::validate_effect_modules_linked_with_work(
+                    unchecked, sources, modules, linked, &mut work,
+                )
+                .expect("original source Core independently validates");
+                assert!(matches!(&original.node(original.root()).unwrap().kind,
+            EffectExprKind::Operation(EffectOperation::NativeInterpret(boundary))
+                if !boundary.interpretations().is_empty()));
+                let checked = crate::core::validate::validate_effect_modules_linked_with_work(
+                    crate::core::native_entry_fixture::nest(&original),
+                    sources,
+                    modules,
+                    linked,
+                    &mut work,
+                )
+                .expect("nested native boundary independently validates");
+                assert!(!matches!(
+                    &checked.node(checked.root()).unwrap().kind,
+                    EffectExprKind::Operation(EffectOperation::NativeInterpret(_))
+                ));
+                Ok((
+                    checked,
+                    Some(phase.assess_with_allowance(work.used(), work.limit())),
+                ))
+            },
+            true,
+            ProvenanceRetention::Retain,
+        )
+        .expect("native fixture compiles")
+    }
+
+    #[test]
+    fn nested_native_entry_requires_supplied_bindings() {
+        let compiled = nested_native_entry_fixture();
+        assert!(
+            compiled
+                .source_native_entry(&mut TypeWorkBudget::default())
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            refuse_unbound_source_native_entry(&compiled.core),
+            Err(RuntimeFailure::ForeignBinding)
+        );
+    }
+
+    #[test]
+    fn nested_native_entry_executes_with_checked_binding_after_source_removal() {
+        use crate::foreign::source_runtime::{
+            NativeArgument, NativeCallError, NativeReply, SourceNativeBindings,
+        };
+        thread_local! { static CALLS: Cell<usize> = const { Cell::new(0) }; }
+        fn touch(arguments: &[NativeArgument]) -> Result<NativeReply, NativeCallError> {
+            if !arguments.is_empty() {
+                return Err(NativeCallError);
+            }
+            CALLS.with(|calls| calls.set(calls.get() + 1));
+            Ok(NativeReply::Void)
+        }
+        let compiled = nested_native_entry_fixture();
+        assert!(
+            compiled
+                .provenance
+                .iter()
+                .all(|(_, source)| !std::path::Path::new(source.display_path()).exists())
+        );
+        let CompiledCore::Effect(core) = &compiled.core else {
+            unreachable!()
+        };
+        let symbol = core
+            .nodes()
+            .iter()
+            .find_map(|node| match &node.kind {
+                crate::core::EffectExprKind::Operation(
+                    crate::core::EffectOperation::NativeInterpret(boundary),
+                ) => boundary
+                    .interpretations()
+                    .first()
+                    .map(|entry| Arc::clone(entry.symbol())),
+                _ => None,
+            })
+            .unwrap();
+        let mut bindings = SourceNativeBindings::default();
+        bindings
+            .insert(symbol, touch, &mut TypeWorkBudget::default())
+            .unwrap();
+        CALLS.with(|calls| calls.set(0));
+        assert_eq!(
+            execute_with_source_native_bindings(&compiled, &mut bindings)
+                .unwrap()
+                .value_display(),
+            "()"
+        );
+        CALLS.with(|calls| assert_eq!(calls.get(), 1));
+    }
+
+    #[test]
+    fn nested_native_entry_discovery_charges_every_examined_node() {
+        let compiled = nested_native_entry_fixture();
+        let mut measured = TypeWorkBudget::unbounded();
+        assert!(
+            compiled
+                .source_native_entry(&mut measured)
+                .unwrap()
+                .is_some()
+        );
+        let cost = measured.used();
+        let CompiledCore::Effect(core) = &compiled.core else {
+            unreachable!()
+        };
+        assert_eq!(
+            cost,
+            core.node_count(),
+            "the interpreter follows all other original nodes"
+        );
+        for limit in 0..cost {
+            assert_eq!(
+                compiled
+                    .source_native_entry(&mut TypeWorkBudget::with_limit(limit))
+                    .unwrap_err(),
+                RuntimeFailure::ForeignBinding
+            );
+        }
+        let mut exact = TypeWorkBudget::with_limit(cost);
+        assert!(compiled.source_native_entry(&mut exact).unwrap().is_some());
+        assert_eq!(exact.used(), cost);
+    }
+
+    #[test]
+    fn passive_native_entry_declarations_do_not_require_bindings() {
+        let source = TestSource::write(
+            "foreign library Fixture {\n\
+                profile \"x86_64-unknown-linux-gnu\"\n\
+                symbol Touch : Unit -> Unit { name \"fixture_touch\" }\n\
+            }\nmain : Unit -> Int\nmain () = 42\n",
+        );
+        let compiled = compile_path(source.configuration()).expect("passive declaration compiles");
+        assert!(
+            compiled
+                .source_native_entry(&mut TypeWorkBudget::default())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            execute_with_source_native_bindings(
+                &compiled,
+                &mut crate::foreign::source_runtime::SourceNativeBindings::default()
+            )
+            .unwrap()
+            .value_display(),
+            "42"
+        );
+    }
 
     #[test]
     fn copied_macro_fragments_have_distinct_checked_local_identities() {
@@ -4177,14 +4356,22 @@ wrong input = {
         ] {
             fs::remove_file(directory.join(name)).expect("compiled source should be removable");
         }
-        let (_, boundary) = compiled
-            .source_native_entry()
+        let core = compiled
+            .source_native_entry(&mut TypeWorkBudget::default())
+            .expect("native discovery succeeds")
             .expect("native entry is present");
         let mut bindings = SourceNativeBindings::default();
-        let symbol = boundary
-            .interpretations()
+        let symbol = core
+            .nodes()
             .iter()
-            .map(|interpretation| interpretation.symbol())
+            .filter_map(|node| match &node.kind {
+                crate::core::EffectExprKind::Operation(
+                    crate::core::EffectOperation::NativeInterpret(boundary),
+                ) => Some(boundary),
+                _ => None,
+            })
+            .flat_map(|boundary| boundary.interpretations().iter())
+            .map(crate::core::NativeInterpretation::symbol)
             .find(|symbol| symbol.symbol().name() == "EchoBytes")
             .expect("the checked boundary retains EchoBytes");
         bindings
@@ -5112,14 +5299,47 @@ wrong input = {
         // Foreign, Region, base, short, long_one, long_two and entry, then
         // linking and independent evidence. The two service modules contribute
         // their real declarations/rows; user modules retain their full closure.
-        // Resolve/check debits: Foreign 0/129, Region 14/243, base 74/1532,
-        // short 727/399, long_one 727/399, long_two 731/410, entry 845/581;
-        // structural linking adds 214 and the new entry evidence adds 129.
+        // Previous resolve/check debits: Foreign 0/129, Region 14/243,
+        // base 74/1532, short 727/399, long_one 727/399, long_two 731/410,
+        // entry 845/581; linking adds 214 and independent evidence adds 129.
+        // Each repeated Wrap fact now compares one retained support atom on
+        // each side. The independent publication census established four
+        // ordinary scheme/head routes, one constructor effect-closure route,
+        // and seven capture-graph type routes.
+        // Entry additionally compares one deduplicated Wrap identity through
+        // its alternate implementation route. No other fixture nominal has
+        // nonempty support; checking, linking and evidence debits are unchanged.
+        const SUPPORT_PAIR_WORK: usize = 2;
+        const ORDINARY_WRAP_COMPARISONS: usize = 4;
+        const CONSTRUCTOR_EFFECT_CLOSURE_COMPARISONS: usize = 1;
+        const CAPTURE_WRAP_COMPARISONS: usize = 7;
+        const FIRST_ROUTE_WORK: usize = SUPPORT_PAIR_WORK
+            * (ORDINARY_WRAP_COMPARISONS
+                + CONSTRUCTOR_EFFECT_CLOSURE_COMPARISONS
+                + CAPTURE_WRAP_COMPARISONS);
+        const ALTERNATE_ROUTE_WORK: usize = SUPPORT_PAIR_WORK;
+        const TOTAL_SUPPORT_WORK: usize = 4 * FIRST_ROUTE_WORK + ALTERNATE_ROUTE_WORK;
         const EXPECTED_BOUNDARIES: [usize; 17] = [
-            0, 0, 129, 143, 386, 460, 1_992, 2_719, 3_118, 3_845, 4_244, 4_975, 5_385, 6_230,
-            6_811, 7_025, 7_154,
+            0,
+            0,
+            129,
+            143,
+            386,
+            460,
+            1_992,
+            2_719 + FIRST_ROUTE_WORK,
+            3_118 + FIRST_ROUTE_WORK,
+            3_845 + 2 * FIRST_ROUTE_WORK,
+            4_244 + 2 * FIRST_ROUTE_WORK,
+            4_975 + 3 * FIRST_ROUTE_WORK,
+            5_385 + 3 * FIRST_ROUTE_WORK,
+            6_230 + TOTAL_SUPPORT_WORK,
+            6_811 + TOTAL_SUPPORT_WORK,
+            7_025 + TOTAL_SUPPORT_WORK,
+            7_154 + TOTAL_SUPPORT_WORK,
         ];
-        const EXACT_CONSTRAINT_WORK: usize = 7_154;
+        const EXACT_CONSTRAINT_WORK: usize = 7_154 + TOTAL_SUPPORT_WORK;
+
         let source = relational_interface_graph_source();
         let directory = source
             .0

@@ -2,6 +2,8 @@
 
 #[path = "foreign_grammar.rs"]
 mod foreign;
+#[path = "qualified_grammar.rs"]
+mod qualified;
 
 use crate::lexer::TokenKind;
 
@@ -23,6 +25,7 @@ pub(super) enum ExpressionPrefixForm {
     Resource,
     Region,
     RegionSelection,
+    Scope,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -151,6 +154,7 @@ const CURRENT_ASH_DIALECT: ParserDialect = ParserDialect {
         ExpressionPrefixForm::Resource,
         ExpressionPrefixForm::Region,
         ExpressionPrefixForm::RegionSelection,
+        ExpressionPrefixForm::Scope,
     ],
     expression: ExpressionDialect {
         primary_forms: &[
@@ -428,8 +432,32 @@ fn expect_upper_identifier(parser: &mut Parser<'_>) {
     }
 }
 
+fn usage_modifier(kind: Option<&TokenKind>) -> bool {
+    matches!(kind, Some(TokenKind::Identifier(name)) if name == "linear" || name == "affine")
+}
+
+fn consume_usage_modifier(parser: &mut Parser<'_>) {
+    if usage_modifier(parser.current()) {
+        let _ = parser.bump();
+    }
+}
+
+fn starts_usage_declaration(parser: &Parser<'_>) -> bool {
+    let mut offset = usize::from(parser.at(&TokenKind::Pub));
+    if parser.nth(offset) == Some(&TokenKind::Opaque) {
+        offset += 1;
+    }
+    usage_modifier(parser.nth(offset))
+        && matches!(
+            parser.nth(offset + 1),
+            Some(TokenKind::Type | TokenKind::Newtype)
+        )
+}
+
 fn starts_module_declaration(parser: &Parser<'_>) -> bool {
-    foreign::starts_library(parser)
+    qualified::starts_foreign_abstract(parser)
+        || starts_usage_declaration(parser)
+        || foreign::starts_library(parser)
         || parser.at(&TokenKind::Type)
         || parser.at(&TokenKind::Newtype)
         || parser.at(&TokenKind::Resource)
@@ -455,7 +483,19 @@ fn starts_module_declaration(parser: &Parser<'_>) -> bool {
 }
 
 fn module_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
-    if starts_syntax_declaration(parser) {
+    if qualified::starts_foreign_abstract(parser) {
+        qualified::foreign_abstract(parser)
+    } else if starts_usage_declaration(parser) {
+        let mut offset = usize::from(parser.at(&TokenKind::Pub));
+        if parser.nth(offset) == Some(&TokenKind::Opaque) {
+            offset += 1;
+        }
+        if parser.nth(offset + 1) == Some(&TokenKind::Newtype) {
+            newtype_declaration(parser)
+        } else {
+            type_declaration(parser)
+        }
+    } else if starts_syntax_declaration(parser) {
         syntax_declaration(parser);
         TypeParametersOutcome::Complete
     } else if foreign::starts_library(parser) {
@@ -1332,6 +1372,7 @@ fn type_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
             let _ = parser.bump();
         }
     }
+    consume_usage_modifier(parser);
     let _ = parser.expect(&TokenKind::Type, ExpectedForm::Type);
     if parser.at_upper_identifier() {
         let _ = parser.bump();
@@ -1371,6 +1412,7 @@ fn newtype_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
             let _ = parser.bump();
         }
     }
+    consume_usage_modifier(parser);
     let _ = parser.expect(&TokenKind::Newtype, ExpectedForm::Type);
     if parser.at_upper_identifier() {
         let _ = parser.bump();
@@ -1827,6 +1869,7 @@ pub(super) fn expression(parser: &mut Parser<'_>) {
         Some(ExpressionPrefixForm::Resource) => resource_expression(parser),
         Some(ExpressionPrefixForm::Region) => region_expression(parser),
         Some(ExpressionPrefixForm::RegionSelection) => region_selection_expression(parser),
+        Some(ExpressionPrefixForm::Scope) => qualified::scope_expression(parser),
 
         None => expression::operator_expression(parser),
     }
@@ -1846,6 +1889,7 @@ fn expression_prefix_form(parser: &Parser<'_>) -> Option<ExpressionPrefixForm> {
             ExpressionPrefixForm::Resource => parser.at(&TokenKind::Resource),
             ExpressionPrefixForm::Region => parser.at(&TokenKind::Region),
             ExpressionPrefixForm::RegionSelection => parser.at(&TokenKind::Using),
+            ExpressionPrefixForm::Scope => qualified::starts_scope(parser),
         })
 }
 
@@ -2478,7 +2522,9 @@ fn kind_atom(parser: &mut Parser<'_>, owner: TypeParameterOwnerBoundary) -> bool
         return false;
     }
     match parser.current() {
-        Some(TokenKind::UpperIdentifier(name)) if name == "Type" || name == "EffectRow" => {
+        Some(TokenKind::UpperIdentifier(name))
+            if name == "Type" || name == "EffectRow" || name == "Scope" =>
+        {
             let _ = parser.bump();
             true
         }
@@ -2531,7 +2577,8 @@ fn at_kind_owner(parser: &Parser<'_>, owner: TypeParameterOwnerBoundary) -> bool
         TypeParameterOwnerBoundary::OperationalGlobal if parser.at(&TokenKind::LeftParen) => {
             !matches!(
                 parser.nth(1),
-                Some(TokenKind::UpperIdentifier(name)) if name == "Type"
+                Some(TokenKind::UpperIdentifier(name))
+                    if name == "Type" || name == "EffectRow" || name == "Scope"
             ) && parser.nth(1) != Some(&TokenKind::LeftParen)
         }
         TypeParameterOwnerBoundary::Implementation => {
@@ -2701,7 +2748,7 @@ fn typed_pattern(parser: &mut Parser<'_>) {
 
 fn type_expression(parser: &mut Parser<'_>) {
     parser.start(NodeKind::Type);
-    atomic_type(parser);
+    qualified::atomic_type(parser);
     if parser.at(&TokenKind::Arrow) {
         let _ = parser.bump();
         if parser.enter_structure() {
@@ -2714,6 +2761,7 @@ fn type_expression(parser: &mut Parser<'_>) {
             let _ = parser.bump();
             effect_row(parser);
         }
+        qualified::authority(parser);
     }
     parser.finish();
 }
@@ -2724,6 +2772,7 @@ fn computation_type(parser: &mut Parser<'_>) {
         let _ = parser.bump();
         effect_row(parser);
     }
+    qualified::authority(parser);
 }
 
 fn effect_row(parser: &mut Parser<'_>) {
@@ -2764,7 +2813,9 @@ fn effect_instance(parser: &mut Parser<'_>) {
 }
 
 fn starts_type(parser: &Parser<'_>) -> bool {
-    atomic_type_form(parser).is_some() || starts_lowercase_qualification(parser)
+    qualified::starts_usage(parser)
+        || atomic_type_form(parser).is_some()
+        || starts_lowercase_qualification(parser)
 }
 
 fn atomic_type(parser: &mut Parser<'_>) {
@@ -3131,6 +3182,7 @@ mod tests {
             ShadowPrefixForm::Existing(ExpressionPrefixForm::RegionSelection) => {
                 "region selection parser"
             }
+            ShadowPrefixForm::Existing(ExpressionPrefixForm::Scope) => "scope parser",
 
             ShadowPrefixForm::Mock(node) => mock_nested_feature::parse(node),
         }

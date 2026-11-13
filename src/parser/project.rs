@@ -2,6 +2,8 @@
 
 #[path = "foreign_project.rs"]
 mod foreign;
+#[path = "qualified_project.rs"]
+mod qualified;
 
 use crate::{
     lexer::{Token, TokenKind},
@@ -411,6 +413,8 @@ fn source_structural_depth_exceeds_budget(root: &ConcreteNode) -> bool {
 pub(crate) fn structural_weight(node: &ConcreteNode) -> usize {
     match node.kind {
         NodeKind::Block
+        | NodeKind::ScopeExpression
+        | NodeKind::QualifiedType
         | NodeKind::RegionExpression
         | NodeKind::RegionSelectionExpression
         | NodeKind::RegistrationExpression
@@ -504,6 +508,15 @@ fn validate_shallow_shape(
 ) -> Result<(), ProjectionError> {
     let mut shape = ShapeCursor::with_admission(node, tokens, admission);
     match node.kind {
+        NodeKind::ForeignAbstractDeclaration
+        | NodeKind::QualifiedType
+        | NodeKind::ScopeSupport
+        | NodeKind::SupportProjection
+        | NodeKind::AuthorityContract
+        | NodeKind::AuthorityStep
+        | NodeKind::ScopeExpression => {
+            return qualified::validate_shape(node, tokens, admission);
+        }
         NodeKind::ForeignLibrary | NodeKind::ForeignMember => {
             return foreign::validate_shape(node, tokens);
         }
@@ -513,6 +526,7 @@ fn validate_shallow_shape(
                 shape.token(&TokenKind::LineEnd)?;
             }
             while shape.peek_node_is(NodeKind::ForeignLibrary)
+                || shape.peek_node_is(NodeKind::ForeignAbstractDeclaration)
                 || shape.peek_node_is(NodeKind::TypeDeclaration)
                 || shape.peek_node_is(NodeKind::NewtypeDeclaration)
                 || shape.peek_node_is(NodeKind::InterfaceDeclaration)
@@ -713,6 +727,11 @@ fn validate_shallow_shape(
                 shape.token(&TokenKind::Pub)?;
                 shape.optional_token(&TokenKind::Opaque)?;
             }
+            if shape.peek_token_is(&TokenKind::Identifier("linear".into()))
+                || shape.peek_token_is(&TokenKind::Identifier("affine".into()))
+            {
+                shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(name) if name == "linear" || name == "affine"))?;
+            }
             shape.token(&TokenKind::Type)?;
             shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
             if shape.peek_node_is(NodeKind::TypeParameters) {
@@ -731,6 +750,11 @@ fn validate_shallow_shape(
             if shape.peek_token_is(&TokenKind::Pub) {
                 shape.token(&TokenKind::Pub)?;
                 shape.optional_token(&TokenKind::Opaque)?;
+            }
+            if shape.peek_token_is(&TokenKind::Identifier("linear".into()))
+                || shape.peek_token_is(&TokenKind::Identifier("affine".into()))
+            {
+                shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(name) if name == "linear" || name == "affine"))?;
             }
             shape.token(&TokenKind::Newtype)?;
             shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
@@ -946,6 +970,9 @@ fn validate_shallow_shape(
             if shape.peek_token_is(&TokenKind::Bang) {
                 shape.token(&TokenKind::Bang)?;
                 shape.node(NodeKind::EffectRow)?;
+            }
+            if shape.peek_node_is(NodeKind::AuthorityContract) {
+                shape.node(NodeKind::AuthorityContract)?;
             }
             if shape.peek_node_is(NodeKind::WhereClause) {
                 shape.node(NodeKind::WhereClause)?;
@@ -1367,13 +1394,20 @@ fn validate_shallow_shape(
             shape.node(NodeKind::Type)?;
         }
         NodeKind::Type => {
-            shape.node(NodeKind::AtomicType)?;
+            if shape.peek_node_is(NodeKind::QualifiedType) {
+                shape.node(NodeKind::QualifiedType)?;
+            } else {
+                shape.node(NodeKind::AtomicType)?;
+            }
             if shape.peek_token_is(&TokenKind::Arrow) {
                 shape.token(&TokenKind::Arrow)?;
                 shape.node(NodeKind::Type)?;
                 if shape.peek_token_is(&TokenKind::Bang) {
                     shape.token(&TokenKind::Bang)?;
                     shape.node(NodeKind::EffectRow)?;
+                }
+                if shape.peek_node_is(NodeKind::AuthorityContract) {
+                    shape.node(NodeKind::AuthorityContract)?;
                 }
             }
         }
@@ -1415,9 +1449,10 @@ fn validate_shallow_shape(
             if shape.peek_node_is(NodeKind::ParenthesizedKind) {
                 shape.node(NodeKind::ParenthesizedKind)?;
             } else {
-                shape.token_matching(
-                    |kind| matches!(kind, TokenKind::UpperIdentifier(name) if name == "Type" || name == "EffectRow"),
-                )?;
+                shape.token_matching(|kind| {
+                    matches!(kind, TokenKind::UpperIdentifier(name)
+                        if name == "Type" || name == "EffectRow" || name == "Scope")
+                })?;
             }
             if shape.peek_token_is(&TokenKind::Arrow) {
                 shape.token(&TokenKind::Arrow)?;
@@ -1786,6 +1821,10 @@ fn project_surface_module(
             NodeKind::NewtypeDeclaration => {
                 declaration_order.push(SurfaceDeclarationIndex::Type(type_declarations.len()));
                 type_declarations.push(project_newtype_declaration(source, child, tokens)?);
+            }
+            NodeKind::ForeignAbstractDeclaration => {
+                declaration_order.push(SurfaceDeclarationIndex::Type(type_declarations.len()));
+                type_declarations.push(qualified::foreign_abstract(source, child, tokens)?);
             }
             NodeKind::InterfaceDeclaration => {
                 declaration_order.push(SurfaceDeclarationIndex::Interface(interfaces.len()));
@@ -2156,6 +2195,9 @@ fn project_nominal_declaration(
     match declaration_kind {
         SurfaceNominalDeclarationKind::Data => require_kind(node, NodeKind::TypeDeclaration)?,
         SurfaceNominalDeclarationKind::Newtype => require_kind(node, NodeKind::NewtypeDeclaration)?,
+        SurfaceNominalDeclarationKind::ForeignAbstract => {
+            return qualified::foreign_abstract(source, node, tokens);
+        }
     }
     let public = direct_tokens(node, tokens).any(|token| token.kind == TokenKind::Pub);
     let opaque = direct_tokens(node, tokens).any(|token| token.kind == TokenKind::Opaque);
@@ -2172,10 +2214,16 @@ fn project_nominal_declaration(
     if !name_token.is_upper_identifier() {
         return malformed(InternalReason::UnexpectedShape);
     }
-    let constructors = child_nodes(node)
-        .filter(|child| child.kind == NodeKind::ConstructorDeclaration)
-        .map(|constructor| project_constructor_declaration(source, constructor, tokens))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut constructors = Vec::new();
+    for constructor in child_nodes(node) {
+        if constructor.kind == NodeKind::ConstructorDeclaration {
+            constructors.push(project_constructor_declaration(
+                source,
+                constructor,
+                tokens,
+            )?);
+        }
+    }
     if constructors.is_empty() {
         return malformed(InternalReason::UnexpectedShape);
     }
@@ -2219,10 +2267,22 @@ fn project_nominal_declaration(
     };
     Ok(SurfaceTypeDeclaration {
         declaration_kind,
+        usage: direct_tokens(node, tokens)
+            .find_map(|token| match &token.kind {
+                TokenKind::Identifier(name) if name == "linear" => {
+                    Some(crate::types::ValueUsage::Linear)
+                }
+                TokenKind::Identifier(name) if name == "affine" => {
+                    Some(crate::types::ValueUsage::Affine)
+                }
+                _ => None,
+            })
+            .unwrap_or_default(),
         visibility,
         name,
         parameters,
         constructors,
+        foreign_representation: None,
         span,
         generated_parameters,
     })
@@ -2242,10 +2302,12 @@ fn project_constructor_declaration(
     if !name_token.is_upper_identifier() {
         return malformed(InternalReason::UnexpectedShape);
     }
-    let fields = child_nodes(node)
-        .filter(|child| child.kind == NodeKind::Type)
-        .map(|field| project_type(source, field, tokens))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut fields = Vec::new();
+    for field in child_nodes(node) {
+        if field.kind == NodeKind::Type {
+            fields.push(project_type(source, field, tokens)?);
+        }
+    }
     Ok(SurfaceConstructorDeclaration {
         name: surface_name(name_token)?,
         fields,
@@ -2270,10 +2332,12 @@ fn project_definition(
                 tokens,
             )?;
             let requirements = project_requirements(source, interface, tokens)?;
-            let equations = child_nodes(node)
-                .filter(|child| child.kind == NodeKind::Equation)
-                .map(|equation| project_equation(source, equation, tokens))
-                .collect::<Result<Vec<_>, _>>()?;
+            let mut equations = Vec::new();
+            for equation in child_nodes(node) {
+                if equation.kind == NodeKind::Equation {
+                    equations.push(project_equation(source, equation, tokens)?);
+                }
+            }
             SurfaceDefinitionKind::Equational(EquationalGlobal {
                 interface: SurfaceExternalInterface {
                     name: interface_name,
@@ -2306,6 +2370,9 @@ fn project_definition(
                     parameters,
                     result_type,
                     result_effects,
+                    result_authority: optional_child_of_kind(header, NodeKind::AuthorityContract)?
+                        .map(|authority| qualified::authority(source, authority, tokens))
+                        .transpose()?,
                     requirements,
                     span: node_span(source, header, tokens)?,
                 },
@@ -2535,6 +2602,9 @@ pub(super) fn project_macro_expression(
     }
     validate_concrete_token_coverage(root, tree.tokens.len())?;
     let expression = expression_child(root)?;
+    if qualified::unsupported_macro_contract(expression, &tree.tokens) {
+        return malformed(InternalReason::UnexpectedShape);
+    }
     validate_node_shape_with_admission(expression, &tree.tokens, Some(admission_identifiers))?;
     let tokens = ProjectionTokens {
         tokens: &tree.tokens,
@@ -2787,6 +2857,21 @@ fn project_expression_with_fragments(
                         source, node, tokens,
                     )?));
                     tasks.push(ExpressionTask::Visit(value));
+                }
+                NodeKind::ScopeExpression => {
+                    let identity = direct_tokens(node, tokens)
+                        .find(ProjectionToken::is_upper_identifier)
+                        .ok_or(ProjectionError::MalformedTree(
+                            InternalReason::UnexpectedShape,
+                        ))?;
+                    tasks.push(ExpressionTask::FinishScope {
+                        identity: surface_name(identity)?,
+                        span: node_span(source, node, tokens)?,
+                    });
+                    tasks.push(ExpressionTask::Visit(only_child_of_kind(
+                        node,
+                        NodeKind::Block,
+                    )?));
                 }
 
                 NodeKind::ProviderResourceExpression => {
@@ -3469,6 +3554,22 @@ fn project_expression_with_fragments(
                     span,
                 });
             }
+            ExpressionTask::FinishScope { identity, span } => {
+                let body = projected.pop().ok_or(ProjectionError::MalformedTree(
+                    InternalReason::UnexpectedShape,
+                ))?;
+                let SurfaceExprKind::Block(body) = body.kind else {
+                    return malformed(InternalReason::UnexpectedShape);
+                };
+                projected.push(SurfaceExpr {
+                    diagnostic: None,
+                    kind: SurfaceExprKind::Scope(Box::new(crate::surface::SurfaceScopeExpr {
+                        identity,
+                        body,
+                    })),
+                    span,
+                });
+            }
             ExpressionTask::FinishFunction { parameter, span } => {
                 let body = projected.pop().ok_or(ProjectionError::MalformedTree(
                     InternalReason::UnexpectedShape,
@@ -3524,6 +3625,10 @@ fn project_expression_with_fragments(
 }
 
 enum ExpressionTask<'a> {
+    FinishScope {
+        identity: SurfaceName,
+        span: Span,
+    },
     Visit(&'a ConcreteNode),
     FinishDiagnostic {
         cause: Option<crate::syntax::MacroOrigin>,
@@ -3604,6 +3709,7 @@ enum ExpressionTask<'a> {
     ApplyGroupingSpan(Span),
 }
 
+#[allow(clippy::large_enum_variant)]
 enum PendingLocalDeclaration {
     Evidence(Box<PendingLexicalEvidence>),
     Binding(Box<PendingBinding>),
@@ -4194,6 +4300,7 @@ fn project_kind(
         let kind = match &token.kind {
             TokenKind::UpperIdentifier(name) if name == "Type" => SurfaceKindKind::Type,
             TokenKind::UpperIdentifier(name) if name == "EffectRow" => SurfaceKindKind::EffectRow,
+            TokenKind::UpperIdentifier(name) if name == "Scope" => SurfaceKindKind::Scope,
             _ => return malformed(InternalReason::UnexpectedShape),
         };
         SurfaceKind {
@@ -4268,12 +4375,21 @@ fn project_type(
                     continue;
                 }
                 require_kind(node, NodeKind::Type)?;
-                let atomic = only_child_of_kind(node, NodeKind::AtomicType)?;
+                let atomic = if let Some(qualified) =
+                    optional_child_of_kind(node, NodeKind::QualifiedType)?
+                {
+                    qualified
+                } else {
+                    only_child_of_kind(node, NodeKind::AtomicType)?
+                };
                 if let Some(codomain) = optional_child_of_kind(node, NodeKind::Type)? {
                     let effects = optional_child_of_kind(node, NodeKind::EffectRow)?;
                     tasks.push(TypeTask::FinishFunction {
                         span: node_span(source, node, tokens)?,
                         has_effects: effects.is_some(),
+                        authority: optional_child_of_kind(node, NodeKind::AuthorityContract)?
+                            .map(|authority| qualified::authority(source, authority, tokens))
+                            .transpose()?,
                     });
                     if let Some(row) = effects {
                         tasks.push(TypeTask::VisitType(row));
@@ -4285,6 +4401,21 @@ fn project_type(
                 }
             }
             TypeTask::VisitAtomic(node) => {
+                if node.kind == NodeKind::QualifiedType {
+                    let support = optional_child_of_kind(node, NodeKind::ScopeSupport)?
+                        .map(|support| qualified::support(source, support, tokens))
+                        .transpose()?;
+                    tasks.push(TypeTask::FinishQualified {
+                        usage: qualified::usage(node, tokens),
+                        support,
+                        span: node_span(source, node, tokens)?,
+                    });
+                    tasks.push(TypeTask::VisitAtomic(only_child_of_kind(
+                        node,
+                        NodeKind::AtomicType,
+                    )?));
+                    continue;
+                }
                 require_kind(node, NodeKind::AtomicType)?;
                 if let Some(group) = optional_child_of_kind(node, NodeKind::ParenthesizedType)? {
                     if let Some(tuple) = optional_child_of_kind(group, NodeKind::TupleType)? {
@@ -4371,7 +4502,29 @@ fn project_type(
                     diagnostic: None,
                 });
             }
-            TypeTask::FinishFunction { span, has_effects } => {
+            TypeTask::FinishQualified {
+                usage,
+                support,
+                span,
+            } => {
+                let ty = projected.pop().ok_or(ProjectionError::MalformedTree(
+                    InternalReason::UnexpectedShape,
+                ))?;
+                projected.push(SurfaceType {
+                    kind: SurfaceTypeKind::Qualified {
+                        ty: Box::new(ty),
+                        usage,
+                        support,
+                    },
+                    span,
+                    diagnostic: None,
+                });
+            }
+            TypeTask::FinishFunction {
+                span,
+                has_effects,
+                authority,
+            } => {
                 let effects = if has_effects {
                     let Some(SurfaceType {
                         kind: SurfaceTypeKind::RowArgument(row),
@@ -4395,6 +4548,7 @@ fn project_type(
                         domain: Box::new(domain),
                         codomain: Box::new(codomain),
                         effects,
+                        authority,
                     }),
                     span,
                     diagnostic: None,
@@ -4529,11 +4683,17 @@ fn project_operation_reference(
 }
 
 enum TypeTask<'a> {
+    FinishQualified {
+        usage: Option<crate::types::ValueUsage>,
+        support: Option<crate::surface::SurfaceScopeSupport>,
+        span: Span,
+    },
     VisitType(&'a ConcreteNode),
     VisitAtomic(&'a ConcreteNode),
     FinishFunction {
         span: Span,
         has_effects: bool,
+        authority: Option<crate::surface::SurfaceAuthorityContract>,
     },
     FinishRow {
         shapes: Vec<(SurfaceReference, usize, Span)>,
@@ -4664,6 +4824,7 @@ const fn is_expression_kind(kind: NodeKind) -> bool {
     matches!(
         kind,
         NodeKind::Block
+            | NodeKind::ScopeExpression
             | NodeKind::SyntaxInvocation
             | NodeKind::FunctionExpression
             | NodeKind::MatchExpression

@@ -1762,6 +1762,14 @@ fn finish_module_resolution(
     type_work: &mut TypeWorkBudget,
     admission: ResolvedModuleAdmission,
 ) -> Result<ResolvedModule, ResolveModuleError> {
+    let admission = match admission {
+        ResolvedModuleAdmission::Complete(candidate) => candidate,
+        ResolvedModuleAdmission::Rejected { candidate, error } => {
+            return Err(diagnose_rejected_source_contract(
+                candidate, error, type_work,
+            ));
+        }
+    };
     let environments = crate::kind::prepare_module_representation_kinds(
         &admission.parts,
         &admission.constructor_payload_provenance,
@@ -1810,10 +1818,63 @@ fn finish_module_resolution(
     Ok(resolved)
 }
 
-struct ResolvedModuleAdmission {
+enum ResolvedModuleAdmission {
+    Complete(ResolvedModuleCandidate),
+    Rejected {
+        candidate: ResolvedModuleCandidate,
+        error: ResolveError,
+    },
+}
+
+struct ResolvedModuleCandidate {
     parts: ResolvedModuleParts,
     constructor_payload_provenance: Vec<Vec<ConstructorPayloadProvenance>>,
     written_effect_arities: Vec<WrittenEffectArity>,
+}
+
+// A rejected candidate can recover an earlier kind diagnostic, but can never
+// produce a resolved module or proceed through foreign/export publication.
+#[inline(never)]
+fn diagnose_rejected_source_contract(
+    candidate: ResolvedModuleCandidate,
+    error: ResolveError,
+    type_work: &mut TypeWorkBudget,
+) -> ResolveModuleError {
+    let original = ResolveModuleError::Resolution(error);
+    let environments = match crate::kind::prepare_rejected_module_representation_kinds(
+        &candidate.parts,
+        &candidate.constructor_payload_provenance,
+        &candidate.written_effect_arities,
+        type_work,
+    ) {
+        Ok(environments) => environments,
+        Err(
+            failure @ (crate::kind::KindFailure::Source(_) | crate::kind::KindFailure::Resource(_)),
+        ) => {
+            return ResolveModuleError::Kind(failure);
+        }
+        Err(_) => return original,
+    };
+    if let Err(failure) =
+        crate::elaborate::check_newtype_representation_cycles(&candidate.parts.registry, type_work)
+    {
+        return if matches!(
+            failure,
+            crate::elaborate::TypeError::Internal(
+                crate::elaborate::ElaborationFailure::TypeResourceExhausted
+            )
+        ) {
+            ResolveModuleError::Representation(failure)
+        } else {
+            original
+        };
+    }
+    match crate::kind::check_remaining_module_kinds(&candidate.parts, environments, type_work) {
+        Err(
+            failure @ (crate::kind::KindFailure::Source(_) | crate::kind::KindFailure::Resource(_)),
+        ) => ResolveModuleError::Kind(failure),
+        Ok(()) | Err(_) => original,
+    }
 }
 
 /// Admission-only origins for malformed written rows. These scalar diagnostics
@@ -2018,24 +2079,31 @@ fn resolve_module_names_with_budget<'a>(
                 .iter()
                 .map(|library| Arc::clone(&library.prepared)),
         );
-        let mut declarations = resolver.resolve_declarations(surface)?;
-        resolver.bind_source_foreign(
-            surface,
-            &prepared_foreign,
-            &mut declarations,
-            dependencies,
-        )?;
+        let mut declarations = resolver.resolve_declarations_for_module(surface)?;
+        let rejected_contract = declarations.rejected_contract.take();
+        if rejected_contract.is_none() {
+            resolver.bind_source_foreign(
+                surface,
+                &prepared_foreign,
+                &mut declarations,
+                dependencies,
+            )?;
+        }
         let imported = std::mem::take(&mut resolver.imported);
-        let export_candidate = build_export_candidate(
-            resolver.module,
-            surface,
-            &declarations.registry,
-            &declarations.interfaces,
-            &declarations.effects,
-            &declarations.definitions,
-            std::mem::take(&mut resolver.public_import_candidate),
-            &mut resolver.type_work,
-        )?;
+        let export_candidate = if rejected_contract.is_none() {
+            build_export_candidate(
+                resolver.module,
+                surface,
+                &declarations.registry,
+                &declarations.interfaces,
+                &declarations.effects,
+                &declarations.definitions,
+                std::mem::take(&mut resolver.public_import_candidate),
+                &mut resolver.type_work,
+            )?
+        } else {
+            ResolvedExportCandidate::default()
+        };
         let declaration_order = foreign::retain_module_declaration_order(
             surface,
             &prepared_foreign,
@@ -2051,7 +2119,7 @@ fn resolve_module_names_with_budget<'a>(
             implementations,
             definitions,
         ) = declarations.into_parts();
-        if let Some(catalogue) = catalogue {
+        if let Some(catalogue) = catalogue.filter(|_| rejected_contract.is_none()) {
             resolver
                 .type_work
                 .charge(resolver.source_foreign_libraries.len())
@@ -2073,7 +2141,7 @@ fn resolve_module_names_with_budget<'a>(
                 })?;
             catalogue.extend(resolver.source_foreign_libraries.iter().map(Arc::clone));
         }
-        Ok(ResolvedModuleAdmission {
+        let candidate = ResolvedModuleCandidate {
             parts: ResolvedModuleParts {
                 module,
                 registry,
@@ -2091,6 +2159,10 @@ fn resolve_module_names_with_budget<'a>(
             },
             constructor_payload_provenance,
             written_effect_arities: std::mem::take(&mut resolver.written_effect_arities),
+        };
+        Ok(match rejected_contract {
+            Some(error) => ResolvedModuleAdmission::Rejected { candidate, error },
+            None => ResolvedModuleAdmission::Complete(candidate),
         })
     })();
     *type_work = std::mem::take(&mut resolver.type_work);
@@ -2187,7 +2259,15 @@ fn build_export_candidate(
     mut candidate: ResolvedExportCandidate,
     type_work: &mut TypeWorkBudget,
 ) -> Result<ResolvedExportCandidate, ResolveError> {
-    for (source, resolved) in surface.definitions.iter().zip(definitions) {
+    type_work
+        .charge(definitions.len().saturating_mul(2))
+        .map_err(|()| {
+            export_candidate_resource_error(surface.span, "source global selection work exhausted")
+        })?;
+    let ordinary = definitions.iter().filter(|definition| {
+        !matches!(definition.kind, ResolvedDefinitionKind::ForeignCallable(_))
+    });
+    for (source, resolved) in surface.definitions.iter().zip(ordinary) {
         if !source.public {
             let binder = definition_binder(resolved);
             candidate
@@ -2226,6 +2306,92 @@ fn build_export_candidate(
                     "local export candidate retention exceeded its type-work budget",
                 )
             })?;
+    }
+
+    let mut foreign_definitions = definitions
+        .iter()
+        .filter(|definition| matches!(definition.kind, ResolvedDefinitionKind::ForeignCallable(_)));
+    for library in &surface.foreign_libraries {
+        for member in &library.members {
+            type_work.charge(1).map_err(|()| {
+                export_candidate_resource_error(
+                    library.span,
+                    "foreign callable export work exhausted",
+                )
+            })?;
+            let crate::surface::SurfaceForeignMember::Symbol(symbol) = member else {
+                continue;
+            };
+            let Some(name) = &symbol.callable else {
+                continue;
+            };
+            let resolved = foreign_definitions.next().ok_or_else(|| {
+                error(
+                    ResolveReason::InternalState,
+                    name.span,
+                    "missing foreign callable export definition",
+                )
+            })?;
+            let ResolvedDefinitionKind::ForeignCallable(callable) = &resolved.kind else {
+                return Err(error(
+                    ResolveReason::InternalState,
+                    name.span,
+                    "mismatched foreign callable export role",
+                ));
+            };
+            type_work.charge(name.text.len()).map_err(|()| {
+                export_candidate_resource_error(
+                    name.span,
+                    "foreign callable export name work exhausted",
+                )
+            })?;
+            if callable.name.spelling != name.text
+                || callable.span != name.span
+                || resolved.span != symbol.span
+            {
+                return Err(error(
+                    ResolveReason::InternalState,
+                    name.span,
+                    "mismatched authored foreign callable",
+                ));
+            }
+            let binder = &callable.name;
+            if library.public {
+                candidate.try_insert_term(
+                    binder.spelling.clone(),
+                    CandidateGlobal {
+                        binder: binder.id,
+                        source: CandidateFactSource::Local,
+                        origin: binder.origin.clone(),
+                    },
+                    type_work,
+                )
+            } else {
+                candidate.try_insert_withheld(
+                    WithheldNamespace::Term,
+                    binder.spelling.clone(),
+                    WithheldExport {
+                        kind: WithheldExportKind::Private,
+                        owner: None,
+                        origin: Some(binder.origin.clone()),
+                    },
+                    type_work,
+                )
+            }
+            .map_err(|()| {
+                export_candidate_resource_error(
+                    name.span,
+                    "foreign callable export storage exhausted",
+                )
+            })?;
+        }
+    }
+    if foreign_definitions.next().is_some() {
+        return Err(error(
+            ResolveReason::InternalState,
+            surface.span,
+            "unexpected appended source definition",
+        ));
     }
 
     for (source, resolved) in surface.type_declarations.iter().zip(registry.nominals()) {
@@ -2513,6 +2679,7 @@ fn definition_binder(definition: &ResolvedDefinition) -> &Binder {
         ResolvedDefinitionKind::Equational(global)
         | ResolvedDefinitionKind::ForeignConstant(global) => &global.interface.name,
         ResolvedDefinitionKind::InlineOperational(global) => &global.header.name,
+        ResolvedDefinitionKind::ForeignCallable(global) => &global.name,
     }
 }
 
@@ -2742,6 +2909,8 @@ fn resolved_newtype_fact_pair(
         ResolvedNominalType {
             id,
             declaration_kind: ResolvedNominalDeclarationKind::Newtype,
+            usage: declaration.usage,
+            support: None,
             spelling: nominal_spelling,
             constructors: Box::new([constructor_id]),
             representation: Some(representation.into_inner()),
@@ -2799,6 +2968,7 @@ struct PreparedDeclarationSetup {
     global_type_parameters: ImportedTypeVariableRows,
     global_binders: ResolvedBinderIterator,
     pending_implementations: PendingImplementationBuffer,
+    foreign_callables: ResolvedDefinitionBuffer,
 }
 
 struct ImportedTypeVariableRows(std::vec::IntoIter<Vec<ResolvedTypeVariable>>);
@@ -2853,6 +3023,7 @@ struct ResolvedDeclarations {
     implementations: Vec<ResolvedImplementation>,
     definitions: Vec<ResolvedDefinition>,
     resources: Vec<crate::resolved::ResolvedResourceDefinition>,
+    rejected_contract: Option<ResolveError>,
 }
 
 type ResolvedDeclarationParts = (
@@ -3094,6 +3265,13 @@ impl Resolver<'_, '_> {
                     })?;
                     for member in &library.members {
                         if let crate::surface::SurfaceForeignMember::Symbol(symbol) = member {
+                            if let Some(callable) = &symbol.callable {
+                                self.validate_local_term_name(
+                                    callable,
+                                    Some(symbol.span),
+                                    &mut term_names,
+                                )?;
+                            }
                             self.validate_local_type_name(
                                 &symbol.name,
                                 LocalTypeDeclarationKind::Effect,
@@ -3736,7 +3914,7 @@ impl Resolver<'_, '_> {
                         .expect("a resolved annotation is retained")
                         .ty
                         .function_view();
-                    if shape.is_none_or(|view| view.effects().is_some()) {
+                    if shape.is_none_or(|view| view.effects().is_some_and(|row| !row.is_empty())) {
                         return Err(error(
                             ResolveReason::EffectOperationShape,
                             operation.annotation.span,
@@ -7036,6 +7214,12 @@ impl Resolver<'_, '_> {
                 }
             };
             match ty {
+                Type::Qualified(shape, _, _) => {
+                    // Summary admission authenticates the support contract and
+                    // excludes escaping lexical Scope names. Ordinary nominal
+                    // dependencies remain in this qualified value's shape.
+                    pending.push(Task::Type(shape));
+                }
                 Type::ResourceApply(resource, arguments) => {
                     let family = summary.resource_family_by_id(*resource).ok_or_else(|| {
                         error(
@@ -7186,8 +7370,11 @@ impl Resolver<'_, '_> {
                 problem: "missing",
             })
         })?;
-        if exported.declaration_kind == ResolvedNominalDeclarationKind::Newtype
-            && exported.access == ImportedTypeAccess::Opaque
+        if matches!(
+            exported.declaration_kind,
+            ResolvedNominalDeclarationKind::Newtype
+                | ResolvedNominalDeclarationKind::ForeignAbstract
+        ) && exported.access == ImportedTypeAccess::Opaque
         {
             return summary.canonical_nominal_fact(id).ok_or_else(|| {
                 error(
@@ -7326,6 +7513,8 @@ impl Resolver<'_, '_> {
         let candidate = crate::resolved::ImportedNominalFactRef {
             id: exported.id,
             declaration_kind: exported.declaration_kind,
+            usage: exported.usage,
+            support: exported.support.as_ref(),
             parameter_count: exported.parameter_count,
             constructor_count: exported.constructor_count,
             parameters: &exported.parameters,
@@ -7352,8 +7541,11 @@ impl Resolver<'_, '_> {
             let canonical_representation = summary
                 .canonical_nominal_fact(exported.id)
                 .and_then(|fact| Some((fact.representation?, fact.representation_provenance?)));
-            if exported.declaration_kind == ResolvedNominalDeclarationKind::Newtype
-                && canonical_representation.is_none()
+            if matches!(
+                exported.declaration_kind,
+                ResolvedNominalDeclarationKind::Newtype
+                    | ResolvedNominalDeclarationKind::ForeignAbstract
+            ) && canonical_representation.is_none()
             {
                 return Err(error(
                     ResolveReason::InternalState,
@@ -9080,6 +9272,7 @@ impl Resolver<'_, '_> {
                 )
             })?;
 
+        let mut foreign_callable_parameters = Vec::new();
         let mut next_ordinary_effect = 0;
         let mut next_foreign_library = 0;
         for declaration in &surface.declaration_order {
@@ -9114,6 +9307,28 @@ impl Resolver<'_, '_> {
                                     symbol,
                                 },
                             )?);
+                            if symbol.callable.is_some() {
+                                self.type_work.charge(1).map_err(|()| {
+                                    error(
+                                        ResolveReason::TypeResourceExhausted,
+                                        symbol.span,
+                                        "foreign callable parameter work exhausted",
+                                    )
+                                })?;
+                                foreign_callable_parameters.try_reserve(1).map_err(|_| {
+                                    error(
+                                        ResolveReason::TypeResourceExhausted,
+                                        symbol.span,
+                                        "foreign callable parameter storage exhausted",
+                                    )
+                                })?;
+                                foreign_callable_parameters.push(
+                                    self.allocate_effect_type_parameters(&EffectSource::Foreign {
+                                        public: library.public,
+                                        symbol,
+                                    })?,
+                                );
+                            }
                         }
                     }
                     next_foreign_library += 1;
@@ -9418,12 +9633,19 @@ impl Resolver<'_, '_> {
         }
         let global_registry_type_parameters =
             self.clone_global_type_parameters_for_registry(&global_type_parameters, surface.span)?;
+        let foreign_registry_type_parameters = self.clone_global_type_parameters_for_registry(
+            &foreign_callable_parameters,
+            surface.span,
+        )?;
+        let mut foreign_callable_parameters =
+            ImportedTypeVariableRows(foreign_callable_parameters.into_iter());
         let registry = registry
             .with_additional_type_variables(
                 interface_type_parameters
                     .into_iter()
                     .chain(effect_registry_parameters.into_vec())
                     .chain(global_registry_type_parameters)
+                    .chain(foreign_registry_type_parameters)
                     .chain(implementation_type_parameters),
             )
             .with_effects_with_budget(registry_effects.into_vec(), &mut self.type_work)
@@ -9445,9 +9667,118 @@ impl Resolver<'_, '_> {
                 )
             })?;
         let mut global_binders = vec![None; surface_definitions.len()];
+        let mut foreign_callables = ResolvedDefinitionBuffer(Vec::new());
         for declaration in &surface.declaration_order {
             match *declaration {
-                SurfaceDeclarationIndex::ForeignLibrary(_) => {}
+                SurfaceDeclarationIndex::ForeignLibrary(index) => {
+                    let library = surface.foreign_libraries.get(index).ok_or_else(|| {
+                        error(
+                            ResolveReason::InternalState,
+                            surface.span,
+                            "missing foreign library source",
+                        )
+                    })?;
+                    self.type_work.charge(library.members.len()).map_err(|()| {
+                        error(
+                            ResolveReason::TypeResourceExhausted,
+                            library.span,
+                            "foreign callable binding work exhausted",
+                        )
+                    })?;
+                    for member in &library.members {
+                        let crate::surface::SurfaceForeignMember::Symbol(symbol) = member else {
+                            continue;
+                        };
+                        let Some(name) = &symbol.callable else {
+                            continue;
+                        };
+                        let parameters = ImportedTypeVariableBuffer(
+                            foreign_callable_parameters.0.next().ok_or_else(|| {
+                                error(
+                                    ResolveReason::InternalState,
+                                    symbol.span,
+                                    "missing foreign callable parameters",
+                                )
+                            })?,
+                        );
+                        let effect_id = self
+                            .effect_names
+                            .get(&symbol.name.text)
+                            .copied()
+                            .ok_or_else(|| {
+                                error(
+                                    ResolveReason::InternalState,
+                                    symbol.span,
+                                    "missing foreign operation identity",
+                                )
+                            })?;
+                        let effect = effects
+                            .0
+                            .get(effect_id.declaration() as usize)
+                            .filter(|effect| effect.id == effect_id)
+                            .ok_or_else(|| {
+                                error(
+                                    ResolveReason::InternalState,
+                                    symbol.span,
+                                    "mismatched foreign operation declaration",
+                                )
+                            })?;
+                        let operation = effect
+                            .operations
+                            .first()
+                            .filter(|_| effect.operations.len() == 1)
+                            .ok_or_else(|| {
+                                error(
+                                    ResolveReason::InternalState,
+                                    symbol.span,
+                                    "mismatched foreign operation shape",
+                                )
+                            })?
+                            .id;
+                        self.type_work
+                            .charge(effect.parameters.len().saturating_add(1))
+                            .map_err(|()| {
+                                error(
+                                    ResolveReason::TypeResourceExhausted,
+                                    symbol.span,
+                                    "foreign callable correspondence work exhausted",
+                                )
+                            })?;
+                        let mut operation_parameters = Vec::new();
+                        operation_parameters
+                            .try_reserve_exact(effect.parameters.len())
+                            .map_err(|_| {
+                                error(
+                                    ResolveReason::TypeResourceExhausted,
+                                    symbol.span,
+                                    "foreign callable correspondence storage exhausted",
+                                )
+                            })?;
+                        operation_parameters
+                            .extend(effect.parameters.iter().map(|parameter| parameter.id));
+                        foreign_callables.0.try_reserve(1).map_err(|_| {
+                            error(
+                                ResolveReason::TypeResourceExhausted,
+                                symbol.span,
+                                "foreign callable definition storage exhausted",
+                            )
+                        })?;
+                        let binder =
+                            self.allocate_global_name(&name.text, name.span, symbol.span, 0)?;
+                        foreign_callables.0.push(ResolvedDefinition {
+                            kind: ResolvedDefinitionKind::ForeignCallable(
+                                crate::resolved::ResolvedForeignCallable {
+                                    name: binder,
+                                    type_parameters: parameters.into_vec().into_boxed_slice(),
+                                    operation,
+                                    operation_parameters: operation_parameters.into_boxed_slice(),
+                                    span: name.span,
+                                },
+                            ),
+                            span: symbol.span,
+                        });
+                    }
+                }
                 SurfaceDeclarationIndex::Global(index) => {
                     let definition = surface_definitions.get(index).ok_or_else(|| {
                         error(
@@ -9551,24 +9882,39 @@ impl Resolver<'_, '_> {
             global_type_parameters: ImportedTypeVariableRows(global_type_parameters.into_iter()),
             global_binders: ResolvedBinderIterator(global_binders.into_iter()),
             pending_implementations: PendingImplementationBuffer(pending_implementations),
+            foreign_callables,
         })
     }
 
+    #[cfg(test)]
+    #[inline(always)]
     fn resolve_declarations(
+        &mut self,
+        surface: &SurfaceModule,
+    ) -> Result<ResolvedDeclarations, ResolveError> {
+        let mut declarations = self.resolve_declarations_for_module(surface)?;
+        match declarations.rejected_contract.take() {
+            Some(error) => Err(error),
+            None => Ok(declarations),
+        }
+    }
+
+    fn resolve_declarations_for_module(
         &mut self,
         surface: &SurfaceModule,
     ) -> Result<ResolvedDeclarations, ResolveError> {
         let PreparedDeclarationSetup {
             registry,
             constructor_payload_provenance,
-            effects,
+            mut effects,
             mut global_type_parameters,
             mut global_binders,
             pending_implementations,
+            mut foreign_callables,
         } = self.prepare_declaration_setup(surface)?;
         let surface_definitions = &surface.definitions;
 
-        let resources = self.resolve_resource_definitions(&surface.resources)?;
+        let mut resources = self.resolve_resource_definitions(&surface.resources)?;
         for resource in &resources {
             self.resource_provider_interfaces
                 .insert(resource.family, resource.provider.interface.id);
@@ -9663,6 +10009,11 @@ impl Resolver<'_, '_> {
                         })
                     }
                     SurfaceDefinitionKind::InlineOperational(operational) => {
+                        let (result_authority, result_authority_provenance) = self
+                            .resolve_authority_contract(
+                                operational.header.result_authority.as_ref(),
+                            )?;
+
                         let requirements = ResolvedRequirementBuffer(
                             self.resolve_requirements(
                                 RequirementOwner::Global(global.id),
@@ -9808,6 +10159,8 @@ impl Resolver<'_, '_> {
                                 result_effects,
                                 result_effect_argument_provenance,
                                 result_effect_argument_roots,
+                                result_authority,
+                                result_authority_provenance,
                                 requirements: requirements.into_boxed_slice(),
                                 type_parameters: type_parameters.into_boxed_slice(),
                                 span: operational.header.span,
@@ -9826,7 +10179,29 @@ impl Resolver<'_, '_> {
             });
         }
 
-        let implementations = ResolvedImplementationBuffer(self.resolve_implementations(
+        self.type_work
+            .charge(foreign_callables.0.len())
+            .map_err(|()| {
+                error(
+                    ResolveReason::TypeResourceExhausted,
+                    surface.span,
+                    "foreign callable publication work exhausted",
+                )
+            })?;
+        definitions
+            .0
+            .try_reserve(foreign_callables.0.len())
+            .map_err(|_| {
+                error(
+                    ResolveReason::TypeResourceExhausted,
+                    surface.span,
+                    "foreign callable publication storage exhausted",
+                )
+            })?;
+        definitions.0.append(&mut foreign_callables.0);
+        foreign::order_definitions(surface, &mut definitions, &mut self.type_work)?;
+
+        let mut implementations = ResolvedImplementationBuffer(self.resolve_implementations(
             &surface.implementations,
             pending_implementations.into_vec(),
             surface.span,
@@ -9849,39 +10224,54 @@ impl Resolver<'_, '_> {
             ImportedTypeVariableBuffer(Vec::new()),
         )
         .into_vec();
-        let registry = Arc::new(
-            registry
-                .with_additional_type_variables(lexical_method_parameters)
-                .with_lexical_nominals_with_budget(
-                    lexical_nominals.into_vec(),
-                    lexical_constructors.into_vec(),
-                    lexical_parameters.into_vec(),
-                    &mut self.type_work,
+        let mut registry = registry
+            .with_additional_type_variables(lexical_method_parameters)
+            .with_lexical_nominals_with_budget(
+                lexical_nominals.into_vec(),
+                lexical_constructors.into_vec(),
+                lexical_parameters.into_vec(),
+                &mut self.type_work,
+            )
+            .and_then(|registry| {
+                registry.with_generated_parameter_orders(std::mem::take(
+                    &mut self.generated_parameter_orders,
+                ))
+            })
+            .map_err(|()| {
+                error(
+                    ResolveReason::TypeResourceExhausted,
+                    surface.span,
+                    "lexical nominal registry publication exceeded its type-work budget",
                 )
-                .and_then(|registry| {
-                    registry.with_generated_parameter_orders(std::mem::take(
-                        &mut self.generated_parameter_orders,
-                    ))
-                })
-                .map_err(|()| {
-                    error(
-                        ResolveReason::TypeResourceExhausted,
-                        surface.span,
-                        "lexical nominal registry publication exceeded its type-work budget",
-                    )
-                })?,
+            })?;
+        let mut interfaces = std::mem::replace(
+            &mut self.resolved_interfaces,
+            ResolvedInterfaceBuffer(Vec::new()),
         );
+        let rejected_contract = match self.complete_source_contracts(
+            &mut registry,
+            &constructor_payload_provenance,
+            &mut interfaces.0,
+            &mut effects.0,
+            &mut implementations.0,
+            &mut definitions.0,
+            &mut resources,
+            surface.span,
+        ) {
+            Ok(()) => None,
+            Err(error) if error.diagnostic().reason == ResolveReason::TypeKind => Some(error),
+            Err(error) => return Err(error),
+        };
+        let registry = Arc::new(registry);
 
         Ok(ResolvedDeclarations {
             registry,
             constructor_payload_provenance,
-            interfaces: std::mem::replace(
-                &mut self.resolved_interfaces,
-                ResolvedInterfaceBuffer(Vec::new()),
-            )
-            .into_vec(),
+            interfaces: interfaces.into_vec(),
             effects: effects.into_vec(),
             resources,
+
+            rejected_contract,
 
             implementations: implementations.into_vec(),
             definitions: definitions.into_vec(),
@@ -10432,11 +10822,16 @@ impl Resolver<'_, '_> {
             .map(|(declaration, identity)| ResolvedNominalType {
                 id: identity.id,
                 declaration_kind: match declaration.declaration_kind {
+                    SurfaceNominalDeclarationKind::ForeignAbstract => {
+                        ResolvedNominalDeclarationKind::ForeignAbstract
+                    }
                     SurfaceNominalDeclarationKind::Data => ResolvedNominalDeclarationKind::Data,
                     SurfaceNominalDeclarationKind::Newtype => {
                         ResolvedNominalDeclarationKind::Newtype
                     }
                 },
+                usage: declaration.usage,
+                support: None,
                 spelling: declaration.name.text.clone(),
                 constructors: identity.constructors.clone().into_boxed_slice(),
                 representation: None,
@@ -10506,6 +10901,28 @@ impl Resolver<'_, '_> {
                     .collect(),
             );
             let result = (|| -> Result<(), ResolveError> {
+                if declaration.declaration_kind == SurfaceNominalDeclarationKind::ForeignAbstract {
+                    if !declaration.constructors.is_empty() || !identity.constructors.is_empty() {
+                        return Err(error(
+                            ResolveReason::ForeignContract,
+                            declaration.span,
+                            "a foreign abstract declaration cannot publish constructors",
+                        ));
+                    }
+                    let representation = declaration.foreign_representation.as_ref().ok_or_else(|| {
+                        error(ResolveReason::ForeignContract, declaration.span,
+                            "a foreign abstract declaration requires its authenticated representation")
+                    })?;
+                    let ResolvedType {
+                        ty,
+                        provenance,
+                        origin,
+                        ..
+                    } = self.resolve_type(representation)?;
+                    discard_origin_iteratively(origin);
+                    nominals[nominal_index].representation = Some(ty);
+                    nominals[nominal_index].representation_provenance = Some(provenance);
+                }
                 for (constructor, id) in declaration.constructors.iter().zip(&identity.constructors)
                 {
                     let mut field_provenance = Vec::new();
@@ -10692,6 +11109,80 @@ impl Resolver<'_, '_> {
         self.resolve_type_mode(surface, false)
     }
 
+    fn resolve_scope_reference(
+        &mut self,
+        source: &SurfaceReference,
+    ) -> Result<crate::types::ScopeAtom, ResolveError> {
+        self.type_work.charge(1).map_err(|()| {
+            error(
+                ResolveReason::TypeResourceExhausted,
+                source.span(),
+                "scope name resolution exceeded its work budget",
+            )
+        })?;
+        if matches!(source, SurfaceReference::Unqualified(_))
+            && let Some(scope) = self.fresh_scope_nominal(source.member())?
+        {
+            return Ok(crate::types::ScopeAtom::Nominal(scope));
+        }
+        if matches!(source, SurfaceReference::Unqualified(_))
+            && let Some(variable) = self.contextual_type_variable(source.member())
+        {
+            return Ok(crate::types::ScopeAtom::Variable(variable));
+        }
+        Ok(crate::types::ScopeAtom::Nominal(
+            self.nominal_reference(source)?.id,
+        ))
+    }
+
+    fn resolve_authority_contract(
+        &mut self,
+        source: Option<&crate::surface::SurfaceAuthorityContract>,
+    ) -> Result<
+        (
+            crate::types::AuthorityContract,
+            Box<[crate::resolved::ResolvedAuthorityOccurrence]>,
+        ),
+        ResolveError,
+    > {
+        let Some(source) = source else {
+            return Ok((crate::types::AuthorityContract::identity(), Box::new([])));
+        };
+        self.type_work.charge(source.steps.len()).map_err(|()| {
+            error(
+                ResolveReason::TypeResourceExhausted,
+                source.span,
+                "authority metadata exceeded its work budget",
+            )
+        })?;
+        let mut occurrences = Vec::new();
+        occurrences
+            .try_reserve_exact(source.steps.len())
+            .map_err(|_| {
+                error(
+                    ResolveReason::TypeResourceExhausted,
+                    source.span,
+                    "authority metadata storage was refused",
+                )
+            })?;
+        for step in &source.steps {
+            let scope = self.resolve_scope_reference(&step.scope)?;
+            occurrences.push(crate::resolved::ResolvedAuthorityOccurrence {
+                step: crate::types::AuthorityStep::new(scope, step.before, step.after),
+                span: step.span,
+                before_span: step.before_span,
+                after_span: step.after_span,
+            });
+        }
+        let contract = crate::types::AuthorityContract::with_apartness_with_budget(
+            occurrences.iter().map(|occurrence| occurrence.step),
+            [],
+            &mut self.type_work,
+        )
+        .map_err(|failure| qualification_error(failure, source.span))?;
+        Ok((contract, occurrences.into_boxed_slice()))
+    }
+
     fn resolve_type_mode(
         &mut self,
         surface: &SurfaceType,
@@ -10784,6 +11275,11 @@ impl Resolver<'_, '_> {
         }
         enum Task<'a> {
             Visit(&'a SurfaceType),
+            Qualified(
+                &'a SurfaceType,
+                Option<crate::types::ValueUsage>,
+                Option<&'a crate::surface::SurfaceScopeSupport>,
+            ),
             Row(&'a crate::surface::SurfaceEffectRow, usize),
             Sequence(std::slice::Iter<'a, SurfaceType>),
             Tuple(usize, crate::source::Span),
@@ -10792,6 +11288,7 @@ impl Resolver<'_, '_> {
                 Option<&'a crate::surface::SurfaceEffectRow>,
                 usize,
                 bool,
+                Option<&'a crate::surface::SurfaceAuthorityContract>,
             ),
             EffectInstances(std::slice::Iter<'a, crate::surface::SurfaceEffectInstance>),
             EffectArguments(std::slice::Iter<'a, SurfaceType>),
@@ -10822,6 +11319,18 @@ impl Resolver<'_, '_> {
                         )
                     })?;
                     match &current.kind {
+                        SurfaceTypeKind::Qualified { ty, usage, support } => {
+                            if usage.is_none() && support.is_none() {
+                                return Err(error(
+                                    ResolveReason::TypeKind,
+                                    current.span,
+                                    "a qualified type has no written bounds",
+                                ));
+                            }
+                            tasks.push(Task::Qualified(current, *usage, support.as_ref()));
+                            tasks.push(Task::Visit(ty));
+                        }
+
                         SurfaceTypeKind::RowArgument(row) => {
                             let count = row
                                 .effects
@@ -10865,6 +11374,10 @@ impl Resolver<'_, '_> {
                         }
                         SurfaceTypeKind::Named(name) => {
                             let ty = if matches!(name, SurfaceReference::Unqualified(_))
+                                && let Some(scope) = self.fresh_scope_nominal(name.member())?
+                            {
+                                Type::Nominal(scope)
+                            } else if matches!(name, SurfaceReference::Unqualified(_))
                                 && let Some(variable) = self.contextual_type_variable(name.member())
                             {
                                 Type::Variable(variable)
@@ -10887,6 +11400,11 @@ impl Resolver<'_, '_> {
                             arguments,
                         } => {
                             let head = if matches!(constructor, SurfaceReference::Unqualified(_))
+                                && let Some(scope) =
+                                    self.fresh_scope_nominal(constructor.member())?
+                            {
+                                ApplicationHead::Nominal(scope)
+                            } else if matches!(constructor, SurfaceReference::Unqualified(_))
                                 && let Some(variable) =
                                     self.contextual_type_variable(constructor.member())
                             {
@@ -10950,6 +11468,7 @@ impl Resolver<'_, '_> {
                                 effect_argument_count,
                                 self.builtin_region.is_some()
                                     && !(operation_outer && std::ptr::eq(current, surface)),
+                                function.authority.as_ref(),
                             ));
                             if let Some(effects) = &function.effects {
                                 tasks.push(Task::EffectInstances(effects.effects.iter()));
@@ -11016,7 +11535,74 @@ impl Resolver<'_, '_> {
                         provenance.len() - 1,
                     ));
                 }
-                Task::Function(span, effects, effect_argument_count, expand_default) => {
+                Task::Qualified(current, usage, written_support) => {
+                    let (shape, root) = completed.pop_owned().ok_or_else(|| {
+                        error(
+                            ResolveReason::InternalState,
+                            current.span,
+                            "qualified type shape is missing",
+                        )
+                    })?;
+                    let mut scopes = Vec::new();
+                    if let Some(bound) = written_support {
+                        self.type_work.charge(bound.atoms.len()).map_err(|()| {
+                            error(
+                                ResolveReason::TypeResourceExhausted,
+                                current.span,
+                                "support metadata exceeded its work budget",
+                            )
+                        })?;
+                        scopes.try_reserve_exact(bound.atoms.len()).map_err(|_| {
+                            error(
+                                ResolveReason::TypeResourceExhausted,
+                                current.span,
+                                "support metadata storage was refused",
+                            )
+                        })?;
+                        for atom in &bound.atoms {
+                            let (atom, span) = match atom {
+                                crate::surface::SurfaceSupportAtom::Scope(scope) => (
+                                    crate::types::SupportAtom::Scope(
+                                        self.resolve_scope_reference(scope)?,
+                                    ),
+                                    scope.span(),
+                                ),
+                                crate::surface::SurfaceSupportAtom::TypeParameter {
+                                    name,
+                                    span,
+                                } => {
+                                    self.type_work.charge(1).map_err(|()| error(ResolveReason::TypeResourceExhausted, *span, "support projection resolution exhausted its work budget"))?;
+                                    let id = self.contextual_type_variable(name).ok_or_else(||
+                                        error(ResolveReason::TypeKind, *span, "support projection requires an already-bound Type formal"))?;
+                                    (crate::types::SupportAtom::TypeParameter(id), *span)
+                                }
+                            };
+                            scopes.push(crate::resolved::ResolvedSupportOccurrence { atom, span });
+                        }
+                    }
+                    let bound = crate::types::ScopeSupport::new_with_budget(
+                        scopes.iter().map(|occurrence| occurrence.atom),
+                        &mut self.type_work,
+                    )
+                    .map_err(|failure| qualification_error(failure, current.span))?;
+                    provenance.push(ResolvedTypeProvenanceNode::Qualified {
+                        span: current.span,
+                        ty: root,
+                        usage,
+                        support: written_support.map(|_| scopes.into_boxed_slice()),
+                    });
+                    // These are private candidates. Final formation derives omitted
+                    // bounds from completed nominal facts before publication.
+                    completed.push((
+                        Type::Qualified(
+                            Box::new(shape.into_inner()),
+                            usage.unwrap_or_default(),
+                            bound,
+                        ),
+                        provenance.len() - 1,
+                    ));
+                }
+                Task::Function(span, effects, effect_argument_count, expand_default, authority) => {
                     let mut effect_arguments = completed.split_off(
                         completed
                             .len()
@@ -11260,11 +11846,25 @@ impl Resolver<'_, '_> {
                             Vec::<usize>::new().into_boxed_slice(),
                         )
                     };
+                    let (authority, authority_provenance) =
+                        self.resolve_authority_contract(authority)?;
+                    let ty = match ty {
+                        Type::Function(domain, value) => Type::function_computation(
+                            *domain,
+                            ComputationType::with_authority(*value, EffectRow::empty(), authority),
+                        ),
+                        Type::EffectfulFunction(domain, mut computation) => {
+                            computation.authority = authority;
+                            Type::EffectfulFunction(domain, computation)
+                        }
+                        _ => unreachable!("the function task constructs a callable"),
+                    };
                     provenance.push(ResolvedTypeProvenanceNode::Function {
                         span,
                         domain: domain_root,
                         codomain: codomain_root,
                         effect_arguments: effect_argument_roots,
+                        authority: authority_provenance,
                     });
                     completed.push((ty, provenance.len() - 1));
                 }
@@ -11764,6 +12364,17 @@ impl Resolver<'_, '_> {
         let forwarded =
             crate::types::clone_effect_instance_with_budget(&effect.instance, &mut self.type_work)
                 .map_err(|()| exhausted())?;
+        // Retain the exact source argument arenas for the generated request.
+        // Each shared provenance owns its node arena and optional diagnostics.
+        let provenance_count = effect.argument_provenance.len();
+        self.type_work
+            .charge(provenance_count.saturating_mul(2).saturating_add(1))
+            .map_err(|()| exhausted())?;
+        let mut forwarded_argument_provenance = Vec::new();
+        forwarded_argument_provenance
+            .try_reserve_exact(provenance_count)
+            .map_err(|_| exhausted())?;
+        forwarded_argument_provenance.extend(effect.argument_provenance.iter().cloned());
         let contract = crate::resolved::HookRegistrationContract {
             target,
             span,
@@ -11805,7 +12416,7 @@ impl Resolver<'_, '_> {
                 kind: ResolvedExprKind::Perform(ResolvedPerformExpr {
                     effect: ResolvedEffectInstance {
                         instance: forwarded,
-                        argument_provenance: Box::new([]),
+                        argument_provenance: forwarded_argument_provenance.into_boxed_slice(),
                         origin: Origin::Source(target_span),
                         span: target_span,
                     },
@@ -12853,6 +13464,27 @@ impl Resolver<'_, '_> {
                 )
             })?;
         let mut method_binders = [handle.id; 3];
+        self.type_work.charge(2).map_err(|()| {
+            error(
+                ResolveReason::TypeResourceExhausted,
+                span,
+                "resource identity provenance exceeded its budget",
+            )
+        })?;
+        let mut identity_provenance_nodes = Vec::new();
+        identity_provenance_nodes
+            .try_reserve_exact(1)
+            .map_err(|_| {
+                error(
+                    ResolveReason::TypeResourceExhausted,
+                    span,
+                    "resource identity provenance could not be reserved",
+                )
+            })?;
+        identity_provenance_nodes.push(ResolvedTypeProvenanceNode::Fact(
+            identity.origin.primary_span(),
+        ));
+        let identity_provenance = ResolvedTypeProvenance::new(identity_provenance_nodes, 0);
         for (ordinal, &spelling) in api.method_names().iter().enumerate() {
             let binder = self.allocate_binder(spelling, span)?;
             method_binders[ordinal] = binder.id;
@@ -12875,11 +13507,37 @@ impl Resolver<'_, '_> {
                     "effect-argument retention exceeded its type-work budget",
                 )
             })?;
+            let argument_count = 1 + usize::from(payload.is_some());
+            // Each shared provenance retains its node arena and optional
+            // diagnostic arena; preserve the original payload root verbatim.
+            self.type_work
+                .charge(1 + 2 * argument_count)
+                .map_err(|()| {
+                    error(
+                        ResolveReason::TypeResourceExhausted,
+                        span,
+                        "resource request provenance exceeded its budget",
+                    )
+                })?;
+            let mut argument_provenance = Vec::new();
+            argument_provenance
+                .try_reserve_exact(argument_count)
+                .map_err(|_| {
+                    error(
+                        ResolveReason::TypeResourceExhausted,
+                        span,
+                        "resource request provenance could not be reserved",
+                    )
+                })?;
+            argument_provenance.push(identity_provenance.clone());
+            if let Some(payload) = payload.as_ref() {
+                argument_provenance.push(payload.provenance.clone());
+            }
             let request = ResolvedExpr {
                 diagnostic: None,
                 kind: ResolvedExprKind::Perform(ResolvedPerformExpr {
                     effect: ResolvedEffectInstance {
-                        argument_provenance: Box::new([]),
+                        argument_provenance: argument_provenance.into_boxed_slice(),
                         instance: crate::types::EffectInstance::from_type_arguments_with_budget(
                             api.ops(),
                             if let Some(payload) = payload.as_ref() {
@@ -13901,6 +14559,55 @@ impl Resolver<'_, '_> {
                     },
                 ));
             }
+            ResolveTask::FinishFreshScope {
+                identity,
+                checkpoint,
+                span,
+            } => {
+                let body = expressions.pop_owned().ok_or_else(|| {
+                    error(
+                        ResolveReason::InternalState,
+                        span,
+                        "fresh scope body is missing",
+                    )
+                })?;
+                if !matches!(body.kind, ResolvedExprKind::Block(_)) {
+                    return Err(error(
+                        ResolveReason::InternalState,
+                        span,
+                        "fresh scope body is not a block",
+                    ));
+                }
+                let ResolvedExprKind::Block(mut block) = body.into_inner().kind else {
+                    unreachable!("the block shape was checked");
+                };
+                self.type_work
+                    .charge(block.declarations.len().saturating_add(1))
+                    .map_err(|()| {
+                        error(
+                            ResolveReason::TypeResourceExhausted,
+                            span,
+                            "fresh scope marker exceeded its work budget",
+                        )
+                    })?;
+                block.declarations.try_reserve(1).map_err(|_| {
+                    error(
+                        ResolveReason::TypeResourceExhausted,
+                        span,
+                        "fresh scope marker could not reserve storage",
+                    )
+                })?;
+                block
+                    .declarations
+                    .insert(0, ResolvedLocalDeclaration::Scope(identity));
+                block.span = span;
+                self.lexical_nominal_scopes.truncate(checkpoint);
+                expressions.push(ResolvedExpr {
+                    diagnostic: None,
+                    kind: ResolvedExprKind::Block(block),
+                    span,
+                });
+            }
             ResolveTask::FinishBlock {
                 declaration_start,
                 scope_checkpoint,
@@ -14335,6 +15042,31 @@ impl Resolver<'_, '_> {
         expressions: &mut ResolvedExpressionBuffer,
     ) -> Result<(), ResolveError> {
         match &expression.kind {
+            SurfaceExprKind::Scope(source) => {
+                let checkpoint = self.lexical_nominal_scopes.len();
+                let identity = self.install_fresh_scope(&source.identity, expression.span)?;
+                self.type_work.charge(2).map_err(|()| {
+                    error(
+                        ResolveReason::TypeResourceExhausted,
+                        expression.span,
+                        "fresh scope scheduling exceeded its work budget",
+                    )
+                })?;
+                tasks.0.try_reserve(2).map_err(|_| {
+                    error(
+                        ResolveReason::TypeResourceExhausted,
+                        expression.span,
+                        "fresh scope scheduling could not reserve storage",
+                    )
+                })?;
+                tasks.push(ResolveTask::FinishFreshScope {
+                    identity,
+                    checkpoint,
+                    span: expression.span,
+                });
+                tasks.push(ResolveTask::VisitBlock(&source.body));
+            }
+
             SurfaceExprKind::SyntaxInvocation { name, captures } => {
                 if self.active_expansions >= crate::parser::STRUCTURAL_DEPTH_LIMIT {
                     let definition = self
@@ -15222,6 +15954,11 @@ impl Drop for PendingLexicalResolution<'_> {
 }
 
 enum ResolveTask<'a> {
+    FinishFreshScope {
+        identity: NominalTypeId,
+        checkpoint: usize,
+        span: Span,
+    },
     FinishResume {
         owner: ResumeId,
         span: Span,
@@ -15415,6 +16152,7 @@ impl ResolveTask<'_> {
             | Self::FinishNetwork { span, .. }
             | Self::FinishBinary { span, .. }
             | Self::FinishBlock { span, .. }
+            | Self::FinishFreshScope { span, .. }
             | Self::FinishFunction { span, .. }
             | Self::FinishTuple { span, .. } => *span,
             Self::FinishBinding(binding) => binding.span,
@@ -15507,6 +16245,18 @@ fn kind_context_error(
 
 fn error(reason: ResolveReason, span: crate::source::Span, message: &str) -> ResolveError {
     Diagnostic::new(reason, SourceLabel::new(span, message)).into()
+}
+
+fn qualification_error(failure: crate::types::QualificationFailure, span: Span) -> ResolveError {
+    error(
+        if failure == crate::types::QualificationFailure::Resource {
+            ResolveReason::TypeResourceExhausted
+        } else {
+            ResolveReason::TypeKind
+        },
+        span,
+        "invalid or exhausted value qualification metadata",
+    )
 }
 
 pub(crate) fn unavailable_syntax_export(name: &SurfaceName) -> ResolveError {
@@ -16047,6 +16797,12 @@ fn surface_kind_to_kind(root: &SurfaceKind, budget: &mut TypeWorkBudget) -> Resu
                 SURFACE_KIND_VISITS.set(SURFACE_KIND_VISITS.get().saturating_add(1));
                 budget.charge(1)?;
                 match &kind.kind {
+                    SurfaceKindKind::Scope => {
+                        rebuilt.push(Kind::Scope);
+                        #[cfg(test)]
+                        SURFACE_KIND_REBUILT.set(SURFACE_KIND_REBUILT.get().saturating_add(1));
+                    }
+
                     SurfaceKindKind::Type => {
                         rebuilt.push(Kind::Type);
                         #[cfg(test)]
@@ -16135,6 +16891,7 @@ fn collect_free_type_names<'a>(
         Visit(&'a SurfaceType),
         Slice(std::slice::Iter<'a, SurfaceType>),
         RowTail(&'a SurfaceName),
+        Scope(&'a SurfaceReference),
     }
 
     let mut work = vec![Task::Visit(root)];
@@ -16165,6 +16922,29 @@ fn collect_free_type_names<'a>(
                 )?;
                 continue;
             }
+            Task::Scope(reference) => {
+                budget.charge(1).map_err(|()| {
+                    error(
+                        ResolveReason::TypeResourceExhausted,
+                        reference.span(),
+                        "scope discovery exceeded its work budget",
+                    )
+                })?;
+                if let SurfaceReference::Unqualified(name) = reference
+                    && (declared.contains(name.text.as_str())
+                        || (!nominals.contains_key(&name.text)
+                            && !interfaces.contains_key(&name.text)))
+                {
+                    retain_free_type_name(
+                        name,
+                        FreeTypeNameRole::Type,
+                        seen,
+                        output,
+                        reject_mixed_roles,
+                    )?;
+                }
+                continue;
+            }
         };
         budget.charge(1).map_err(|()| {
             error(
@@ -16174,6 +16954,18 @@ fn collect_free_type_names<'a>(
             )
         })?;
         match &ty.kind {
+            SurfaceTypeKind::Qualified { ty, support, .. } => {
+                if let Some(support) = support {
+                    for atom in support.atoms.iter().rev() {
+                        if let crate::surface::SurfaceSupportAtom::Scope(scope) = atom {
+                            work.push(Task::Scope(scope));
+                        }
+                        // A projection never introduces or kind-infers a formal.
+                    }
+                }
+                work.push(Task::Visit(ty));
+            }
+
             SurfaceTypeKind::RowArgument(row) => {
                 if let Some(tail) = &row.tail {
                     work.push(Task::RowTail(tail));
@@ -16219,6 +17011,11 @@ fn collect_free_type_names<'a>(
             }
             SurfaceTypeKind::Tuple(elements) => work.push(Task::Slice(elements.iter())),
             SurfaceTypeKind::Function(function) => {
+                if let Some(authority) = &function.authority {
+                    for step in authority.steps.iter().rev() {
+                        work.push(Task::Scope(&step.scope));
+                    }
+                }
                 if let Some(effects) = &function.effects {
                     if let Some(tail) = &effects.tail {
                         work.push(Task::RowTail(tail));
@@ -16242,6 +17039,14 @@ fn collect_free_type_names<'a>(
 
 #[cfg(test)]
 mod module_tests;
+mod qualified;
+
+#[cfg(test)]
+mod qualified_tests;
+#[cfg(test)]
+mod registration_provenance_tests;
+#[cfg(test)]
+mod resource_provenance_tests;
 
 impl Resolver<'_, '_> {
     fn resolve_resource_definitions(
@@ -18457,7 +19262,12 @@ mod tests {
         const RAW_CONSTRAINT_WORK: usize = 4 * DEPTH + 12;
         const RAW_CONSTRAINT_PRE_CLOSE: usize = 4 * DEPTH + 9;
         const RAW_CONSTRAINT_PRE_REVERSE: usize = 4 * DEPTH + 10;
-        const RAW_TYPE_WORK: usize = 5 * DEPTH + 23;
+        // The query header retains Deep at 3 inventory cells, four spelling
+        // bytes and one Source origin (8). The fused scheme/payload-mirror
+        // walk authenticates D arrows plus the outer constructor arrow (D+1).
+        // The constructor's retained-payload premise query cuts at its outer
+        // function: one seed plus one four-cell task (5).
+        const RAW_TYPE_WORK: usize = 5 * DEPTH + 23 + 8 + DEPTH + 1 + 5;
         // First-route constraint work validates the two-cell owner shape,
         // retains one constructor-family transaction action, then discovers
         // nominal identities in the 2D+3-node physical scheme and independently
@@ -18896,6 +19706,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rejected_contract_diagnosis_keeps_the_spent_prefix_and_resource_failure() {
+        let fixture = ImportBudgetFixture::create(
+            concat!(
+                "type Box<S: Scope> = Box(Int @ {S})\n",
+                "f<S: Scope> : Box<S> @ {} -> Int\n",
+                "f value = match value {\n    Box(n) => 1\n}\n",
+                "main : Unit -> Int\nmain () = 0\n",
+            ),
+            "",
+        );
+        let graph = load_module_graph(&fixture.0.join("entry.ash"), &ModuleRoots::empty()).unwrap();
+        let checked = checked_import_dependencies(&graph);
+        let entry = graph.module(graph.entry()).unwrap();
+        let dependencies = entry
+            .dependencies()
+            .iter()
+            .map(|edge| {
+                DependencyExports::new(
+                    edge,
+                    checked
+                        .iter()
+                        .find(|module| module.module() == edge.target())
+                        .unwrap()
+                        .exports(),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let names = |work: &mut TypeWorkBudget| {
+            resolve_module_names_with_budget(
+                entry,
+                &dependencies,
+                work,
+                &mut InterfaceConstraintBudget::default(),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let mut measured = TypeWorkBudget::unbounded();
+        let admission = names(&mut measured);
+        assert!(matches!(
+            admission,
+            ResolvedModuleAdmission::Rejected { .. }
+        ));
+        let prefix = measured.used();
+        assert!(prefix > 0);
+        drop(admission);
+
+        let mut limited = TypeWorkBudget::with_limit(prefix);
+        let admission = names(&mut limited);
+        assert_eq!(limited.used(), prefix);
+        let failure = finish_module_resolution(entry, &dependencies, &mut limited, admission)
+            .expect_err("diagnostic work cannot reset the spent source prefix");
+        assert!(matches!(
+            failure,
+            ResolveModuleError::Kind(crate::kind::KindFailure::Resource(_))
+        ));
+        assert_eq!(limited.used(), prefix);
+
+        let mut retry = TypeWorkBudget::unbounded();
+        let admission = names(&mut retry);
+        let failure = finish_module_resolution(entry, &dependencies, &mut retry, admission)
+            .expect_err("diagnostic success cannot publish a rejected contract");
+        assert!(matches!(failure, ResolveModuleError::Resolution(error)
+            if error.diagnostic().reason == ResolveReason::TypeKind));
+        assert!(retry.used() > prefix);
+    }
+
     fn resolve_import_fixture_with_limit(
         entry: &str,
         limit: usize,
@@ -18983,7 +19864,12 @@ mod tests {
             None,
             None,
         )
-        .map(|admission| ResolvedModule::new(admission.parts));
+        .and_then(|admission| match admission {
+            ResolvedModuleAdmission::Complete(candidate) => {
+                Ok(ResolvedModule::new(candidate.parts))
+            }
+            ResolvedModuleAdmission::Rejected { error, .. } => Err(error),
+        });
         (result, constraint_work.used())
     }
 
@@ -19025,8 +19911,31 @@ mod tests {
             None,
             None,
         )
-        .map(|admission| ResolvedModule::new(admission.parts));
+        .and_then(|admission| match admission {
+            ResolvedModuleAdmission::Complete(candidate) => {
+                Ok(ResolvedModule::new(candidate.parts))
+            }
+            ResolvedModuleAdmission::Rejected { error, .. } => Err(error),
+        });
         (result, type_work.used())
+    }
+
+    fn import_only_contract_query_work(module: &ResolvedModule) -> usize {
+        assert!(module.registry().nominals().is_empty());
+        assert!(module.registry().lexical_nominals().is_empty());
+        assert!(module.interfaces().is_empty());
+        assert!(module.effects().is_empty());
+        assert!(module.implementations().is_empty());
+        assert!(module.definitions().is_empty());
+        assert!(module.resources().is_empty());
+        // With no declarations, support completion and the formation worklist
+        // are empty. The only late phase is this independently paid query.
+        let mut work = TypeWorkBudget::unbounded();
+        module
+            .registry()
+            .qualification_view(module.imported_facts(), &mut work)
+            .expect("the admitted import-only query view remains reusable");
+        work.used()
     }
 
     fn resolve_local_fixture_with_constraint_limit(
@@ -19476,7 +20385,11 @@ mod tests {
         // seven-node Type pair 14 plus its 2U nominal indexes; and Secret D=5
         // (header, one parameter
         // record/Origin/Kind, defining Origin).
-        const EXACT_CONSTRAINT_WORK: usize = 1 + 2 + 3 + 1 + 1 + (14 + 1 + 2) + 5;
+        // Secret<A> retains one symbolic support atom. The deduplicated
+        // closure comparison inspects that atom in both nominal headers.
+        const SUPPORT_PAIR_WORK: usize = 2;
+        const EXACT_CONSTRAINT_WORK: usize =
+            1 + 2 + 3 + 1 + 1 + (14 + 1 + 2) + 5 + SUPPORT_PAIR_WORK;
 
         let fixture = ImportBudgetFixture::create(ENTRY, FACADE);
         fs::write(fixture.0.join("base.ash"), BASE)
@@ -19769,17 +20682,34 @@ mod tests {
 
         let (private, private_used) =
             resolve_import_fixture_with_type_limit(PRIVATE, DEPENDENCY, TYPE_WORK_LIMIT);
-        private.expect("the private name import should establish the staging baseline");
+        let private =
+            private.expect("the private name import should establish the staging baseline");
+        let contract_query_work = import_only_contract_query_work(&private);
 
         let exact_limit = private_used + 2;
-        let (short, short_used) =
-            resolve_import_fixture_with_type_limit(PUBLIC, DEPENDENCY, exact_limit - 1);
+        let (short, short_used) = resolve_import_fixture_with_type_limit(
+            PUBLIC,
+            DEPENDENCY,
+            exact_limit - contract_query_work - 1,
+        );
         let error = short.expect_err(
             "one missing candidate-order unit should reject resolution before summary freeze",
         );
         assert_eq!(error.reason, ResolveReason::TypeResourceExhausted);
         assert_eq!(error.primary.span().range().start(), 23);
-        assert_eq!(short_used, private_used);
+        assert_eq!(short_used, private_used - contract_query_work);
+
+        let (late, late_used) =
+            resolve_import_fixture_with_type_limit(PUBLIC, DEPENDENCY, exact_limit - 1);
+        let late =
+            late.expect_err("the whole one-short allowance must refuse late contract formation");
+        assert_eq!(late.reason, ResolveReason::TypeResourceExhausted);
+        assert_eq!(late.primary.span().range().start(), 0);
+        assert_eq!(
+            late.primary.message(),
+            "value contract formation exceeded its work budget"
+        );
+        assert!(late_used < exact_limit);
 
         let (exact, exact_used) =
             resolve_import_fixture_with_type_limit(PUBLIC, DEPENDENCY, exact_limit);
@@ -19795,13 +20725,15 @@ mod tests {
             OPAQUE_DEPENDENCY,
             TYPE_WORK_LIMIT,
         );
-        private_opaque.expect("the private opaque import should establish its staging baseline");
+        let private_opaque = private_opaque
+            .expect("the private opaque import should establish its staging baseline");
+        let opaque_query_work = import_only_contract_query_work(&private_opaque);
 
         let opaque_exact_limit = private_opaque_used + 6;
         let (opaque_short, opaque_short_used) = resolve_import_fixture_with_type_limit(
             PUBLIC_OPAQUE,
             OPAQUE_DEPENDENCY,
-            opaque_exact_limit - 1,
+            opaque_exact_limit - opaque_query_work - 1,
         );
         let error = opaque_short
             .expect_err("the opaque-family withheld entry should exhaust candidate staging");
@@ -19811,7 +20743,10 @@ mod tests {
             "{error:?}"
         );
         assert_eq!(error.primary.span().range().start(), 23);
-        assert_eq!(opaque_short_used, private_opaque_used + 3);
+        assert_eq!(
+            opaque_short_used,
+            private_opaque_used - opaque_query_work + 3
+        );
 
         let (opaque_exact, opaque_exact_used) = resolve_import_fixture_with_type_limit(
             PUBLIC_OPAQUE,
@@ -19852,11 +20787,16 @@ mod tests {
         let public = targeted(true);
         let (private_result, private_used) =
             resolve_import_fixture_with_type_limit(&private, DEPENDENCY, TYPE_WORK_LIMIT);
-        private_result.expect("the private wide import should establish the staging baseline");
+        let private =
+            private_result.expect("the private wide import should establish the staging baseline");
+        let contract_query_work = import_only_contract_query_work(&private);
 
         let exact_limit = private_used + ALIAS_COUNT * 2;
-        let (short, _) =
-            resolve_import_fixture_with_type_limit(&public, DEPENDENCY, exact_limit - 1);
+        let (short, _) = resolve_import_fixture_with_type_limit(
+            &public,
+            DEPENDENCY,
+            exact_limit - contract_query_work - 1,
+        );
         let error = short.expect_err("the final public alias should exhaust candidate staging");
         assert_eq!(error.reason, ResolveReason::TypeResourceExhausted);
         assert_eq!(
@@ -19938,11 +20878,16 @@ mod tests {
 
         let (private, private_used) =
             resolve_import_fixture_with_type_limit(PRIVATE, DEPENDENCY, TYPE_WORK_LIMIT);
-        private.expect("the private repeated aliases should establish the scan baseline");
+        let private =
+            private.expect("the private repeated aliases should establish the scan baseline");
+        let contract_query_work = import_only_contract_query_work(&private);
 
         let exact_limit = private_used + RETAINED_CANDIDATE_WORK + 2 * WITHHELD_ENTRY_COUNT;
-        let (short, short_used) =
-            resolve_import_fixture_with_type_limit(PUBLIC, DEPENDENCY, exact_limit - 1);
+        let (short, short_used) = resolve_import_fixture_with_type_limit(
+            PUBLIC,
+            DEPENDENCY,
+            exact_limit - contract_query_work - 1,
+        );
         let error =
             short.expect_err("the second complete withheld-order scan should fail atomically");
         assert_eq!(
@@ -19961,7 +20906,10 @@ mod tests {
                 .find("Token as SecondToken")
                 .expect("the repeated selector should exist"),
         );
-        assert_eq!(short_used, private_used + 2 + WITHHELD_ENTRY_COUNT + 6 + 2,);
+        assert_eq!(
+            short_used,
+            private_used - contract_query_work + 2 + WITHHELD_ENTRY_COUNT + 6 + 2,
+        );
 
         let (exact, exact_used) =
             resolve_import_fixture_with_type_limit(PUBLIC, DEPENDENCY, exact_limit);

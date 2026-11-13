@@ -1,5 +1,10 @@
 //! Effect operations hosted by the shared typed Core substrate.
 
+mod native_authority;
+#[cfg(test)]
+mod native_host_tests;
+mod value_usage;
+
 use std::sync::Arc;
 
 use super::{
@@ -613,6 +618,30 @@ impl CoreOperationFamily for EffectOperationFamily {
             EffectExprKind::Operation(_) => None,
         }
     }
+    fn value_usage_overrides<'a>(
+        node_count: usize,
+        kind_at: &dyn Fn(usize) -> Option<&'a Self::Kind>,
+        registry: &ResolvedRegistry,
+        charge: &mut dyn FnMut(usize) -> Result<(), ()>,
+    ) -> Result<std::collections::HashMap<usize, NodeId>, (bool, Option<usize>)> {
+        value_usage::overrides(node_count, kind_at, registry, charge)
+    }
+    fn native_authority_contract(
+        kind: &Self::Kind,
+        registry: &ResolvedRegistry,
+        scope_lookup: &dyn Fn(crate::types::TypeVariableId) -> bool,
+        charge: &mut dyn FnMut(usize) -> Result<(), ()>,
+    ) -> Result<Option<crate::types::AuthorityContract>, bool> {
+        native_authority::contract_with_scope_lookup(kind, registry, scope_lookup, charge)
+    }
+    fn check_native_host_backing<'a>(
+        root: NodeId,
+        node_count: usize,
+        kind_at: &dyn Fn(usize) -> Option<&'a Self::Kind>,
+        charge: &mut dyn FnMut(usize) -> Result<(), ()>,
+    ) -> Result<(), (bool, Option<usize>)> {
+        value_usage::native_pair_host_backing(root, node_count, kind_at, charge)
+    }
     fn region_closure(kind: &Self::Kind) -> Option<&super::region::RegionClosureNode> {
         match kind {
             EffectExprKind::Operation(EffectOperation::RegionClosure(closure)) => Some(closure),
@@ -644,6 +673,24 @@ impl CoreOperationFamily for EffectOperationFamily {
             EffectExprKind::Pure(kind) => Some(kind),
             EffectExprKind::Operation(_) => None,
         }
+    }
+
+    fn visit_operation_type_binders(
+        kind: &Self::Kind,
+        visit: &mut dyn FnMut(crate::types::TypeVariableId),
+    ) {
+        let identity = match kind {
+            EffectExprKind::Operation(EffectOperation::Region(scope)) => scope.identity,
+            EffectExprKind::Operation(EffectOperation::Resource(scope)) => {
+                scope.acquisition.identity
+            }
+            EffectExprKind::Operation(EffectOperation::Store(scope)) => scope.acquisition.identity,
+            EffectExprKind::Operation(EffectOperation::Network(scope)) => {
+                scope.acquisition.identity
+            }
+            _ => return,
+        };
+        visit(identity);
     }
 
     fn visit_operation_binders<'a>(

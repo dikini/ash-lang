@@ -182,6 +182,11 @@ and exclusions remain at their linked owners.
 
 ### Surface language, typing, and elaboration
 
+- [DN-0063: Effects and Resources through Typed Interfaces](DN-0063-resources-through-typed-capabilities-and-handlers.md)
+  — the shared design for ordinary CPS interfaces, lexical services, typed
+  resource dependencies, access decomposition and completion. [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md)
+  follows this exploring design; syntax sugar and DX have a separate follow-up,
+  and general usage remains a known gap.
 - [DN-0062: Hygienic Surface Macros](DN-0062-hygienic-surface-macros.md)
   — a smaller surface and Core, Ash-authored DSLs, hygienic expansion,
   compiler interfaces and diagnostics. The accepted expression-macro slice is
@@ -189,9 +194,9 @@ and exclusions remain at their linked owners.
   See its [design](macros/first-slice.md). Broader ideas remain exploratory.
 - [DN-0061: Effects and Resources as the First Typed Slice](DN-0061-effects-and-resources-first-slice.md)
   — the first semantic slice and its opaque data and function boundaries; its
-  [effects elaboration package](effects-resources/effect-interface-elaboration-proposal.md)
-  is accepted and unimplemented, while resource and cleanup design remains
-  exploratory.
+  shared foundation now follows DN-0063 and proposed CP-0032. The
+  [syntax and DX follow-up](effects-resources/effect-interface-elaboration-proposal.md)
+  is separate; the frozen worker delivery remains paused.
 - [DN-0060: A Roadmap Concept for Typed Data and Control](DN-0060-typed-data-and-control-roadmap.md)
   — a proposed delivery method for semantic fragments, connecting logical
   control judgments and replacing shared analysis with typed evidence.
@@ -205,6 +210,21 @@ and exclusions remain at their linked owners.
 
 ### Effects and dynamic composition
 
+- [DN-0064: A Logical Account of Ash Effects and Delimited Control](DN-0064-logical-account-of-ash-effects.md)
+  — bounded effect and context derivations, executable handler observations,
+  candidate logical accounts and their correspondence obligations.
+- [Effects and resources redesign catalogue](effects-logic/redesign-catalogue-and-proof-plan.md)
+  — current designs and worktrees, evidence limits, linear and affine captures,
+  and proof obligations for one-shot, multi-shot and discardable control.
+- [Common effects/resource typing judgments](effects-logic/common-typing-judgments.md)
+  — candidate usage, capture, live-authority and early-close rules, worked
+  derivations and current-check dispositions; general soundness remains open.
+- [Explicit linear token evaluation](effects-logic/explicit-linear-token-evaluation.md)
+  — checked sequential authority/completion protocol, exact demand algebra and
+  control-policy traces, with source/native realization limits.
+- [Qualified capture and fresh lexical authority](effects-logic/qualified-capture-and-fresh-authority.md)
+  — selected bounded contracts, checked capture/action/frame models, Scope
+  aliasing controls and the connected native realization boundary.
 - [DN-0043: Shorter Surface Alternatives](DN-0043-shorter-surface-alternatives.md)
   — requests and mutable-resource access; a catalogue of scope, handler,
   function, evidence and type-notation alternatives with checked authority.

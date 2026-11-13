@@ -207,6 +207,7 @@ fn checked_definition<'a>(checked: &'a CheckedModule, spelling: &str) -> &'a Che
             ResolvedDefinitionKind::InlineOperational(global) => {
                 global.header.name.spelling == spelling
             }
+            ResolvedDefinitionKind::ForeignCallable(callable) => callable.name.spelling == spelling,
         })
         .unwrap_or_else(|| panic!("checked definition {spelling:?} should be retained"))
 }
@@ -227,6 +228,7 @@ fn occurrence_selections(
                 schedule_local_declaration(declaration, &mut expressions);
             }
         }
+        ResolvedDefinitionKind::ForeignCallable(_) => {}
     }
 
     occurrences_in_expressions(expressions, term)
@@ -346,7 +348,7 @@ fn schedule_local_declaration<'a>(
         ResolvedLocalDeclaration::Recursive(group) => {
             expressions.extend(group.members.iter().map(|member| &member.initializer));
         }
-        ResolvedLocalDeclaration::Newtype(_) => {}
+        ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {}
     }
 }
 
@@ -866,6 +868,9 @@ fn link_modules_retains_the_checked_occurrences_evidence_selection() {
                 }
                 ResolvedDefinitionKind::InlineOperational(global) => {
                     global.header.name.spelling == "main"
+                }
+                ResolvedDefinitionKind::ForeignCallable(callable) => {
+                    callable.name.spelling == "main"
                 }
             })
             .expect("the linked entry group should retain main's checked definition"),

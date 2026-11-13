@@ -74,6 +74,7 @@ fn fixture(arm: u8, depth: usize, malformed: bool, empty: bool) -> (PureImage, u
         TypeTag::Nominal(NominalId {
             module: 0,
             local: 9,
+            lexical: false,
         }),
         &[],
     );

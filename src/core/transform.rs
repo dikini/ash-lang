@@ -2547,7 +2547,7 @@ mod tests {
                     depth += 1;
                     current = codomain;
                 }
-                Kind::Type | Kind::EffectRow => return depth,
+                Kind::Type | Kind::Scope | Kind::EffectRow => return depth,
             }
         }
     }

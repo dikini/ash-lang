@@ -192,6 +192,8 @@ pub enum SurfaceNominalDeclarationKind {
     Data,
     /// A representation-preserving nominal declaration.
     Newtype,
+    /// A constructorless native nominal with authenticated representation erasure.
+    ForeignAbstract,
 }
 
 /// One source nominal type declaration.
@@ -199,14 +201,18 @@ pub enum SurfaceNominalDeclarationKind {
 pub struct SurfaceTypeDeclaration {
     /// Whether this declaration is ordinary data or a representation-preserving newtype.
     pub declaration_kind: SurfaceNominalDeclarationKind,
+    /// Structural permissions of the defining nominal declaration.
+    pub usage: crate::types::ValueUsage,
     /// The declaration's module export mode.
     pub visibility: SurfaceTypeVisibility,
     /// The declared type spelling.
     pub name: SurfaceName,
     /// Ordered type parameters.
     pub parameters: Vec<SurfaceTypeParameter>,
-    /// Its nonempty constructor list.
+    /// Its constructor list, empty only for a foreign-abstract declaration.
     pub constructors: Vec<SurfaceConstructorDeclaration>,
+    /// The erasure/support contract of a foreign-abstract declaration, never an Ash constructor.
+    pub foreign_representation: Option<SurfaceType>,
     /// The complete declaration span.
     pub span: Span,
     pub(crate) generated_parameters: Option<Arc<crate::parser::ParsedParameterOrder>>,
@@ -396,6 +402,8 @@ pub struct SurfaceInlineOperationalHeader {
     pub result_type: SurfaceType,
     /// The optional explicit effect row on the result computation.
     pub result_effects: Option<SurfaceEffectRow>,
+    /// The optional written authority transition on the result computation.
+    pub result_authority: Option<SurfaceAuthorityContract>,
     /// Ordered explicit interface requirements.
     pub requirements: Vec<SurfaceRequirement>,
     /// The complete header span, excluding the body.
@@ -462,6 +470,8 @@ pub enum SurfaceExprKind {
     Block(SurfaceBlock),
     /// An anonymous unary function.
     Function(FunctionExpr),
+    /// A constructorless fresh lexical Scope binder and its body.
+    Scope(Box<SurfaceScopeExpr>),
     /// A structured total match.
     Match(SurfaceMatchExpr),
     /// An operation request with a primary operand.
@@ -557,6 +567,15 @@ pub struct SurfaceRegionSelectionExpr {
     /// The primary operand naming existing live region access.
     pub region: SurfaceExpr,
     /// The block evaluated with the selected allocation default.
+    pub body: SurfaceBlock,
+}
+
+/// Source ownership of one generative lexical Scope binder.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SurfaceScopeExpr {
+    /// The uppercase Scope identity, bound only over this body.
+    pub identity: SurfaceName,
+    /// The body checked and executed under one fresh activation.
     pub body: SurfaceBlock,
 }
 
@@ -681,6 +700,7 @@ pub struct SurfaceBlock {
 
 /// The closed Ash local-declaration family.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum SurfaceLocalDeclaration {
     /// Exact methods supplied to the following lexical remainder.
     Evidence(Box<SurfaceLexicalEvidence>),
@@ -807,6 +827,8 @@ pub enum SurfaceKindKind {
     Type,
     /// The kind of computation effect rows.
     EffectRow,
+    /// The kind of generative lexical scope identities.
+    Scope,
     /// A right-associated kind function.
     Function {
         /// The argument kind.
@@ -961,6 +983,15 @@ impl PartialEq for SurfaceType {
 /// The closed Ash type family.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SurfaceTypeKind {
+    /// Written permission and/or lexical support bounds on an atomic or grouped value type.
+    Qualified {
+        /// The type shape with its independently checked inner contract.
+        ty: Box<SurfaceType>,
+        /// Omitted on support-only annotations, preserving the underlying permissions.
+        usage: Option<crate::types::ValueUsage>,
+        /// The explicitly written retained support bound, including an empty bound.
+        support: Option<SurfaceScopeSupport>,
+    },
     /// A tagged complete row argument, admitted only in an owner application.
     RowArgument(SurfaceEffectRow),
     /// Arbitrary-precision integers.
@@ -997,6 +1028,50 @@ pub struct FunctionType {
     pub codomain: Box<SurfaceType>,
     /// The explicitly written latent row on this codomain, when present.
     pub effects: Option<SurfaceEffectRow>,
+    /// The optional explicitly written phase pre/post contract on this computation.
+    pub authority: Option<SurfaceAuthorityContract>,
+}
+
+/// One written finite retained-support bound.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SurfaceScopeSupport {
+    /// Scope references and Type projections in written order.
+    pub atoms: Vec<SurfaceSupportAtom>,
+    /// The complete `@ { ... }` span.
+    pub span: Span,
+}
+
+/// One finite support atom, before its exact binder/nominal authentication.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SurfaceSupportAtom {
+    Scope(SurfaceReference),
+    TypeParameter { name: SurfaceName, span: Span },
+}
+
+/// One written callable phase contract; apartness is inferred during formation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SurfaceAuthorityContract {
+    /// Written phase steps in source order.
+    pub steps: Vec<SurfaceAuthorityStep>,
+    /// The complete `state { ... }` span.
+    pub span: Span,
+}
+
+/// One phase precondition and postcondition for a scope.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SurfaceAuthorityStep {
+    /// The unresolved lexical scope reference.
+    pub scope: SurfaceReference,
+    /// The validated incoming phase.
+    pub before: crate::types::ScopePhase,
+    /// The validated outgoing phase.
+    pub after: crate::types::ScopePhase,
+    /// The exact incoming phase token span.
+    pub before_span: Span,
+    /// The exact outgoing phase token span.
+    pub after_span: Span,
+    /// The complete step span.
+    pub span: Span,
 }
 
 /// One written effect row on a computation codomain.

@@ -1,5 +1,10 @@
 //! Stable typed identities for resolved interfaces and implementations.
 
+#[cfg(test)]
+mod nominal_qualification_tests;
+#[cfg(test)]
+mod qualified_equality_tests;
+
 use std::{
     collections::{HashMap, HashSet},
     fmt,
@@ -75,6 +80,11 @@ impl InterfaceConstraintBudget {
         Ok(())
     }
 
+    fn charge_authority(&mut self, contract: &crate::types::AuthorityContract) -> Result<(), ()> {
+        let apartness = contract.apartness().len().checked_mul(2).ok_or(())?;
+        self.charge(contract.steps().len().checked_add(apartness).ok_or(())?)
+    }
+
     pub(crate) fn charge_type(&mut self, root: &Type) -> Result<(), ()> {
         enum Task<'a> {
             Type(&'a Type),
@@ -133,6 +143,11 @@ impl InterfaceConstraintBudget {
                 Task::Type(ty) => {
                     self.charge(1)?;
                     match ty {
+                        Type::Qualified(shape, _, support) => {
+                            self.charge(support.atoms().len() + 1)?;
+                            pending.try_reserve(1).map_err(|_| ())?;
+                            pending.push(Task::Type(shape));
+                        }
                         Type::Tuple(elements) => {
                             self.charge(1)?;
                             pending.try_reserve(1).map_err(|_| ())?;
@@ -150,6 +165,7 @@ impl InterfaceConstraintBudget {
                             pending.extend(arguments.iter().map(Task::Argument));
                         }
                         Type::EffectfulFunction(domain, codomain) => {
+                            self.charge_authority(codomain.authority())?;
                             row_children(codomain.effects(), &mut pending, self, 2)?;
                             pending.push(Task::Type(&codomain.value));
                             pending.push(Task::Type(domain));
@@ -206,7 +222,9 @@ impl InterfaceConstraintBudget {
         pending.push((left, right));
         while let Some((left, right)) = pending.pop() {
             match (left, right) {
-                (Kind::Type, Kind::Type) | (Kind::EffectRow, Kind::EffectRow) => {}
+                (Kind::Type, Kind::Type)
+                | (Kind::Scope, Kind::Scope)
+                | (Kind::EffectRow, Kind::EffectRow) => {}
                 (
                     Kind::Arrow(left_domain, left_codomain),
                     Kind::Arrow(right_domain, right_codomain),
@@ -336,6 +354,18 @@ impl InterfaceConstraintBudget {
                 (Type::Variable(left), Type::Variable(right)) if left == right => {}
                 (Type::Inference(left), Type::Inference(right)) if left == right => {}
 
+                (
+                    Type::Qualified(left, left_usage, left_support),
+                    Type::Qualified(right, right_usage, right_support),
+                ) => {
+                    self.charge(left_support.atoms().len() + 1)?;
+                    if left_usage != right_usage || left_support != right_support {
+                        return Ok(false);
+                    }
+                    pending.try_reserve(1).map_err(|_| ())?;
+                    pending.push(Task::Compare(left, right));
+                }
+
                 (Type::ResourceApply(left_id, left), Type::ResourceApply(right_id, right))
                     if left_id == right_id && left.len() == right.len() =>
                 {
@@ -369,6 +399,10 @@ impl InterfaceConstraintBudget {
                     Type::EffectfulFunction(left_domain, left),
                     Type::EffectfulFunction(right_domain, right),
                 ) => {
+                    self.charge_authority(left.authority())?;
+                    if left.authority() != right.authority() {
+                        return Ok(false);
+                    }
                     if !row_pairs(left.effects(), right.effects(), &mut pending, self, 2)? {
                         return Ok(false);
                     }
@@ -513,6 +547,7 @@ fn type_contains_any_variable(
     while let Some(ty) = pending.pop() {
         budget.charge(1)?;
         match ty {
+            Type::Qualified(_, _, _) => return Ok(true),
             Type::Variable(_) => return Ok(true),
             Type::Tuple(elements) => {
                 budget.charge(elements.len())?;
@@ -580,6 +615,11 @@ fn schedule_type_children<'a>(
     budget: &mut InterfaceConstraintBudget,
 ) -> Result<(), ()> {
     match ty {
+        Type::Qualified(shape, _, support) => {
+            budget.charge(1 + support.atoms().len())?;
+            pending.try_reserve(1).map_err(|_| ())?;
+            pending.push(shape);
+        }
         Type::Tuple(elements) => {
             budget.charge(elements.len())?;
             pending.try_reserve(elements.len()).map_err(|_| ())?;
@@ -684,6 +724,19 @@ pub(crate) fn collect_type_nominal_identities_with_constraint_budget(
     pending.push(root);
     while let Some(ty) = pending.pop() {
         match ty {
+            Type::Qualified(shape, _, support) => {
+                budget.charge(1)?;
+                pending.try_reserve(1).map_err(|_| ())?;
+                pending.push(shape);
+                for atom in support.atoms() {
+                    budget.charge(1)?;
+                    if let crate::types::SupportAtom::Scope(crate::types::ScopeAtom::Nominal(id)) =
+                        atom
+                    {
+                        nominal_identities.observe(*id, budget)?;
+                    }
+                }
+            }
             Type::Nominal(id) => nominal_identities.observe(*id, budget)?,
             Type::ResourceApply(_, arguments) => {
                 extend_owner_type_children_with_charge(arguments, &mut pending, &mut |cells| {
@@ -704,6 +757,20 @@ pub(crate) fn collect_type_nominal_identities_with_constraint_budget(
                     &mut pending,
                     &mut |cells| budget.charge(cells),
                 )?;
+                for step in codomain.authority().steps() {
+                    budget.charge(1)?;
+                    if let crate::types::ScopeAtom::Nominal(id) = step.scope() {
+                        nominal_identities.observe(id, budget)?;
+                    }
+                }
+                for (left, right) in codomain.authority().apartness() {
+                    budget.charge(2)?;
+                    for scope in [left, right] {
+                        if let crate::types::ScopeAtom::Nominal(id) = scope {
+                            nominal_identities.observe(*id, budget)?;
+                        }
+                    }
+                }
                 pending.push(&codomain.value);
                 pending.push(domain);
             }
@@ -861,6 +928,31 @@ fn same_type_with_constraint_budget_inner(
             continue;
         };
         budget.charge(1)?;
+        if let (Type::Qualified(left_shape, lq, ls), Type::Qualified(right_shape, rq, rs)) =
+            (left, right)
+        {
+            budget.charge(1 + ls.atoms().len() + rs.atoms().len())?;
+            if lq != rq || ls != rs {
+                return Ok(false);
+            }
+            if let Some(nominal_identities) = nominal_identities.as_deref_mut() {
+                for atom in ls.atoms() {
+                    if let crate::types::SupportAtom::Scope(crate::types::ScopeAtom::Nominal(id)) =
+                        atom
+                    {
+                        nominal_identities.observe(*id, budget)?;
+                    }
+                }
+            }
+            pending.try_reserve(1).map_err(|_| ())?;
+            pending.push(Task::Types(left_shape, right_shape));
+            continue;
+        }
+        if !crate::types::same_callable_contract_with_charge(left, right, |cells| {
+            budget.charge(cells)
+        })? {
+            return Ok(false);
+        }
         if let (Some(left_function), Some(right_function)) =
             (left.function_view(), right.function_view())
         {
@@ -1391,6 +1483,13 @@ where
             }
             continue;
         }
+        if !crate::types::same_callable_contract_with_charge(candidate, goal, |cells| {
+            constraint_budget
+                .charge(cells)
+                .map_err(|()| HeadMatchFailure::ConstraintResource)
+        })? {
+            return Ok(None);
+        }
         if let (Some(candidate_function), Some(goal_function)) =
             (candidate.function_view(), goal.function_view())
         {
@@ -1556,6 +1655,7 @@ fn validate_match_type(
             continue;
         }
         match ty {
+            Type::Qualified(_, _, _) => return Err(HeadMatchFailure::InvalidState),
             Type::ResourceApply(_, arguments) => {
                 if extend_owner_type_children_with_charge(arguments, &mut pending, &mut |cells| {
                     budget.charge(cells)
@@ -1633,6 +1733,28 @@ fn match_types_equal(
         budget
             .charge(1)
             .map_err(|()| HeadMatchFailure::ConstraintResource)?;
+        if let (Type::Qualified(left_shape, lq, ls), Type::Qualified(right_shape, rq, rs)) =
+            (left, right)
+        {
+            budget
+                .charge(1 + ls.atoms().len() + rs.atoms().len())
+                .map_err(|()| HeadMatchFailure::ConstraintResource)?;
+            if lq != rq || ls != rs {
+                return Ok(false);
+            }
+            pending
+                .try_reserve(1)
+                .map_err(|_| HeadMatchFailure::ConstraintResource)?;
+            pending.push((left_shape, right_shape));
+            continue;
+        }
+        if !crate::types::same_callable_contract_with_charge(left, right, |cells| {
+            budget
+                .charge(cells)
+                .map_err(|()| HeadMatchFailure::ConstraintResource)
+        })? {
+            return Ok(false);
+        }
         if let (Some(left_function), Some(right_function)) =
             (left.function_view(), right.function_view())
         {
@@ -2070,6 +2192,11 @@ where
             solutions.insert(variable, value);
             continue;
         }
+        if !crate::types::same_callable_contract_with_charge(left.ty, right.ty, |cells| {
+            budget.charge(cells).map_err(|()| OverlapFailure::Resource)
+        })? {
+            return Ok(false);
+        }
         if let (Some(left_function), Some(right_function)) =
             (left.ty.function_view(), right.ty.function_view())
         {
@@ -2409,6 +2536,7 @@ fn overlap_occurs<'a>(
             continue;
         }
         match head.ty {
+            Type::Qualified(_, _, _) => return Err(OverlapFailure::InvalidState),
             Type::ResourceApply(_, arguments) => {
                 if schedule_overlap_owner_children(arguments, head.side, &mut pending, budget)? {
                     return Err(OverlapFailure::InvalidState);
@@ -5162,6 +5290,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: option,
                 spelling: "Option".into(),
@@ -5506,6 +5636,8 @@ mod tests {
         let nominal = |id, spelling| ResolvedNominalType {
             representation_provenance: None,
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             id,
             spelling,
@@ -6323,6 +6455,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: option,
                 spelling: "Option".into(),

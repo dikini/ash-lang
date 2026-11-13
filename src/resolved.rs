@@ -1,6 +1,18 @@
 //! Name-resolved, source-spanned syntax passed to typed elaboration.
 
+#[cfg(test)]
+mod constructor_contract_tests;
 mod constructor_original;
+mod constructor_qualification;
+mod qualification;
+mod qualification_imports;
+#[cfg(test)]
+mod qualification_scope_lookup_tests;
+#[cfg(test)]
+mod qualification_view_tests;
+mod summary_qualification;
+mod value_restriction;
+pub(crate) use qualification::ResolvedQualificationFailure;
 #[cfg(test)]
 mod constructor_original_route_tests;
 pub(crate) use constructor_original::ConstructorOriginal;
@@ -14,6 +26,9 @@ use std::{
     hash::Hash,
     sync::Arc,
 };
+
+#[cfg(test)]
+use crate::types::ScopeAtom;
 
 use crate::{
     integer::Integer,
@@ -30,10 +45,11 @@ use crate::{
     resolve::GeneratedParameterOrder,
     source::{Origin, Span, discard_origin_iteratively},
     types::{
-        ConstructorId, EffectId, EffectRow, EffectRowVariable, IterativeTypeOwner, Kind,
-        NominalTypeId, OperationId, Type, TypeVariableId, TypeWorkBudget, charge_kind_with_charge,
-        charge_type_cells, clone_arrows_with_budget, clone_kind_with_budget,
-        clone_type_with_budget, discard_type_iteratively, same_kind_with_charge,
+        AuthorityContract, AuthorityStep, ConstructorId, EffectId, EffectRow, EffectRowVariable,
+        IterativeTypeOwner, Kind, NominalTypeId, OperationId, ScopeSupport, Type, TypeVariableId,
+        TypeWorkBudget, ValueUsage, charge_kind_with_charge, charge_type_cells,
+        clone_arrows_with_budget, clone_kind_with_budget, clone_type_with_budget,
+        discard_type_iteratively, same_kind_with_charge,
     },
 };
 
@@ -1234,6 +1250,12 @@ impl ResolvedModule {
     pub const fn module(&self) -> ModuleId {
         self.module
     }
+
+    pub(crate) fn retained_defining_sources(
+        &self,
+    ) -> &[(ModuleId, Arc<crate::source::SourceFile>)] {
+        &self.defining_sources
+    }
     /// Returns the module's resolved local registry.
     #[must_use]
     pub fn registry(&self) -> &Arc<ResolvedRegistry> {
@@ -1946,7 +1968,14 @@ impl CheckedModule {
                 payload: payload
                     .map(|payload| clone_type_with_budget(payload, work))
                     .transpose()?,
-                scheme: canonical_constructor_scheme(nominal.id, parameters, payload, work)?,
+                scheme: canonical_constructor_scheme(
+                    nominal.id,
+                    parameters,
+                    payload,
+                    &self.registry,
+                    work,
+                )
+                .map_err(|_| ())?,
                 origin: constructor.origin.clone(),
             });
         }
@@ -1966,6 +1995,8 @@ impl CheckedModule {
         Some(ImportedNominalFactRef {
             id,
             declaration_kind: nominal.declaration_kind,
+            usage: nominal.usage,
+            support: nominal.support.as_ref(),
             parameter_count: parameters.len(),
             constructor_count: nominal.constructors.len(),
             parameters,
@@ -2703,6 +2734,8 @@ impl ImportedFacts {
         Some(ImportedNominalFactRef {
             id: fact.id,
             declaration_kind: fact.declaration_kind,
+            usage: fact.usage,
+            support: fact.support.as_ref(),
             parameter_count: fact.parameter_count,
             constructor_count: fact.constructor_count,
             parameters: &fact.parameters,
@@ -3027,7 +3060,12 @@ impl ImportedFacts {
         constraint_work
             .charge(family_work)
             .map_err(|()| ImportedNominalMergeFailure::ConstraintResource)?;
-        if candidate.constructor_count == 0
+        if candidate.declaration_kind == ResolvedNominalDeclarationKind::Scope
+            || (candidate.constructor_count == 0
+                && candidate.declaration_kind != ResolvedNominalDeclarationKind::ForeignAbstract)
+            || (candidate.declaration_kind == ResolvedNominalDeclarationKind::ForeignAbstract
+                && (candidate.constructor_count != 0
+                    || candidate.access == ImportedTypeAccess::Transparent))
             || candidate.parameter_count != candidate.parameters.len()
             || match candidate.access {
                 ImportedTypeAccess::Transparent => {
@@ -3058,9 +3096,20 @@ impl ImportedFacts {
                 action: ValidatedImportedNominalAction::Insert,
             });
         };
+        constraint_work
+            .charge(
+                existing
+                    .support
+                    .as_ref()
+                    .map_or(0, |bound| bound.atoms().len())
+                    .saturating_add(candidate.support.map_or(0, |bound| bound.atoms().len())),
+            )
+            .map_err(|()| ImportedNominalMergeFailure::ConstraintResource)?;
         if existing.parameter_count != candidate.parameter_count
             || existing.constructor_count != candidate.constructor_count
             || existing.declaration_kind != candidate.declaration_kind
+            || existing.usage != candidate.usage
+            || existing.support.as_ref() != candidate.support
             || existing.parameters.len() != candidate.parameters.len()
             || existing.display_is_private != candidate.display_is_private
         {
@@ -3227,6 +3276,9 @@ impl ImportedFacts {
                         representation_provenance,
                         id: candidate.id,
                         declaration_kind: candidate.declaration_kind,
+                        usage: candidate.usage,
+                        support: clone_optional_support_with_budget(candidate.support, type_work)
+                            .map_err(|()| ImportedNominalMergeFailure::TypeResource)?,
                         parameter_count: candidate.parameter_count,
                         constructor_count: candidate.constructor_count,
                         parameters: parameters.into_boxed_slice(),
@@ -3432,6 +3484,8 @@ impl ImportedFacts {
             ImportedNominalFactRef {
                 id: fact.id,
                 declaration_kind: fact.declaration_kind,
+                usage: fact.usage,
+                support: fact.support.as_ref(),
                 parameter_count: fact.parameter_count,
                 constructor_count: fact.constructor_count,
                 parameters: &fact.parameters,
@@ -3620,7 +3674,11 @@ impl ImportedFacts {
 }
 
 fn imported_nominal_family_is_valid(fact: &ImportedNominalFact) -> bool {
-    if fact.constructor_count == 0
+    if fact.declaration_kind == ResolvedNominalDeclarationKind::Scope
+        || (fact.constructor_count == 0
+            && fact.declaration_kind != ResolvedNominalDeclarationKind::ForeignAbstract)
+        || (fact.declaration_kind == ResolvedNominalDeclarationKind::ForeignAbstract
+            && (fact.constructor_count != 0 || fact.access == ImportedTypeAccess::Transparent))
         || matches!(fact.declaration_kind, ResolvedNominalDeclarationKind::Data)
             && fact.representation.is_some()
         || matches!(
@@ -4873,6 +4931,10 @@ pub struct ImportedNominalFact {
     pub id: NominalTypeId,
     /// Whether this nominal is ordinary data or a representation-preserving newtype.
     pub declaration_kind: ResolvedNominalDeclarationKind,
+    /// Structural permissions of the defining nominal declaration.
+    pub usage: crate::types::ValueUsage,
+    /// Authenticated retained-support transformer; absent means unavailable.
+    pub support: Option<ScopeSupport>,
     /// Number of declared parameters.
     pub parameter_count: usize,
     /// Defining constructor-family cardinality, retained independently of access.
@@ -5705,6 +5767,10 @@ pub struct ExportedType {
     pub id: NominalTypeId,
     /// Whether this nominal is ordinary data or a representation-preserving newtype.
     pub declaration_kind: ResolvedNominalDeclarationKind,
+    /// Structural permissions of the defining nominal declaration.
+    pub usage: crate::types::ValueUsage,
+    /// Authenticated retained-support transformer; absence is unknown.
+    pub support: Option<ScopeSupport>,
     /// Number of declared parameters.
     pub parameter_count: usize,
     /// Defining constructor-family cardinality, retained independently of access.
@@ -5768,21 +5834,36 @@ fn canonical_constructor_scheme(
     owner: NominalTypeId,
     parameters: &[ResolvedTypeVariable],
     payload: Option<&Type>,
+    query_registry: &ResolvedRegistry,
     type_work: &mut TypeWorkBudget,
-) -> Result<ConstrainedScheme, ()> {
+) -> Result<ConstrainedScheme, ResolvedBuildFailure> {
+    let authority = payload
+        .map(|payload| {
+            query_registry
+                .constructor_scheme_authority_with_budget(payload, parameters, type_work)
+                .map_err(|failure| match failure {
+                    ResolvedQualificationFailure::Resource => ResolvedBuildFailure::TypeResource,
+                    _ => ResolvedBuildFailure::InvalidState,
+                })
+        })
+        .transpose()?;
     let payload = payload
         .map(|payload| clone_type_with_budget(payload, type_work).map(IterativeTypeOwner::new))
-        .transpose()?;
+        .transpose()
+        .map_err(|()| ResolvedBuildFailure::TypeResource)?;
 
-    type_work.charge(parameters.len())?;
+    type_work
+        .charge(parameters.len())
+        .map_err(|()| ResolvedBuildFailure::TypeResource)?;
     let mut type_parameters = Vec::new();
     type_parameters
         .try_reserve_exact(parameters.len())
-        .map_err(|_| ())?;
+        .map_err(|_| ResolvedBuildFailure::TypeResource)?;
     for parameter in parameters {
         type_parameters.push((
             parameter.id,
-            clone_kind_with_budget(&parameter.kind, type_work)?,
+            clone_kind_with_budget(&parameter.kind, type_work)
+                .map_err(|()| ResolvedBuildFailure::TypeResource)?,
         ));
     }
 
@@ -5790,8 +5871,10 @@ fn canonical_constructor_scheme(
         .len()
         .checked_mul(2)
         .and_then(|nodes| nodes.checked_add(1))
-        .ok_or(())?;
-    type_work.charge(result_nodes)?;
+        .ok_or(ResolvedBuildFailure::TypeResource)?;
+    type_work
+        .charge(result_nodes)
+        .map_err(|()| ResolvedBuildFailure::TypeResource)?;
     let mut result = Type::Nominal(owner);
     for parameter in parameters {
         result = Type::Application(Box::new(result), Box::new(Type::Variable(parameter.id)));
@@ -5799,10 +5882,16 @@ fn canonical_constructor_scheme(
     let result = IterativeTypeOwner::new(result);
 
     let value_type = if let Some(payload) = payload {
-        type_work.charge(1)?;
-        Type::Function(
-            Box::new(payload.into_inner()),
-            Box::new(result.into_inner()),
+        type_work
+            .charge(1)
+            .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+        Type::function_computation(
+            payload.into_inner(),
+            crate::types::ComputationType::with_authority(
+                result.into_inner(),
+                EffectRow::empty(),
+                authority.ok_or(ResolvedBuildFailure::InvalidState)?,
+            ),
         )
     } else {
         result.into_inner()
@@ -5998,6 +6087,10 @@ pub struct ExportedHiddenType {
     pub id: NominalTypeId,
     /// Whether this nominal is ordinary data or a representation-preserving newtype.
     pub declaration_kind: ResolvedNominalDeclarationKind,
+    /// Structural permissions of the defining nominal declaration.
+    pub usage: crate::types::ValueUsage,
+    /// Authenticated retained-support transformer; absence is unknown.
+    pub support: Option<ScopeSupport>,
     /// Number of declared parameters.
     pub parameter_count: usize,
     /// Defining constructor-family cardinality, retained independently of access.
@@ -6193,6 +6286,20 @@ fn visit_summary_variables<'a>(
     while let Some(task) = pending.pop() {
         charge(1)?;
         match task {
+            SummaryRoot::Type(Type::Qualified(shape, _, support)) => {
+                charge(support.atoms().len() + 1)?;
+                for atom in support.atoms() {
+                    if let crate::types::SupportAtom::Scope(crate::types::ScopeAtom::Variable(id))
+                    | crate::types::SupportAtom::TypeParameter(id) = atom
+                    {
+                        visit(*id)?;
+                    }
+                }
+                pending
+                    .try_reserve(1)
+                    .map_err(|_| ResolvedBuildFailure::ConstraintResource)?;
+                pending.push(SummaryRoot::Type(shape));
+            }
             SummaryRoot::Argument(crate::types::KindedArgument::TypeArg(ty)) => {
                 pending.push(SummaryRoot::Type(ty))
             }
@@ -6931,6 +7038,30 @@ fn same_resolved_type_provenance_with_charge(
     for (left, right) in left.nodes.iter().zip(right.nodes.iter()) {
         charge(1)?;
         match (left, right) {
+            (
+                ResolvedTypeProvenanceNode::Qualified {
+                    span: ls,
+                    ty: lt,
+                    usage: lq,
+                    support: lr,
+                },
+                ResolvedTypeProvenanceNode::Qualified {
+                    span: rs,
+                    ty: rt,
+                    usage: rq,
+                    support: rr,
+                },
+            ) => {
+                charge(
+                    lr.as_ref()
+                        .map_or(0, |atoms| atoms.len())
+                        .saturating_add(rr.as_ref().map_or(0, |atoms| atoms.len())),
+                )?;
+                if ls != rs || lt != rt || lq != rq || lr != rr {
+                    return Ok(false);
+                }
+            }
+
             (ResolvedTypeProvenanceNode::Fact(left), ResolvedTypeProvenanceNode::Fact(right)) => {
                 if left != right {
                     return Ok(false);
@@ -6957,19 +7088,23 @@ fn same_resolved_type_provenance_with_charge(
                     domain: left_domain,
                     codomain: left_codomain,
                     effect_arguments: left_effect_arguments,
+                    authority: left_authority,
                 },
                 ResolvedTypeProvenanceNode::Function {
                     span: right_span,
                     domain: right_domain,
                     codomain: right_codomain,
                     effect_arguments: right_effect_arguments,
+                    authority: right_authority,
                 },
             ) => {
                 charge(left_effect_arguments.len())?;
+                charge(left_authority.len().saturating_add(right_authority.len()))?;
                 if left_span != right_span
                     || left_domain != right_domain
                     || left_codomain != right_codomain
                     || left_effect_arguments != right_effect_arguments
+                    || left_authority != right_authority
                 {
                     return Ok(false);
                 }
@@ -7292,6 +7427,13 @@ pub(crate) fn same_imported_nominal_closure_with_constraint_budget(
     constraint_work
         .charge(1)
         .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
+    constraint_work
+        .charge(
+            left.support
+                .map_or(0, |bound| bound.atoms().len())
+                .saturating_add(right.support.map_or(0, |bound| bound.atoms().len())),
+        )
+        .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
     let defining_spelling_matches =
         !left.display_is_private || left.display_spelling == right.display_spelling;
     // Access belongs to the selected import route, not the defining nominal
@@ -7299,6 +7441,8 @@ pub(crate) fn same_imported_nominal_closure_with_constraint_budget(
     // the source access already retained through a different route.
     if left.id != right.id
         || left.declaration_kind != right.declaration_kind
+        || left.usage != right.usage
+        || left.support != right.support
         || left.parameter_count != right.parameter_count
         || left.constructor_count != right.constructor_count
         || left.parameters.len() != right.parameters.len()
@@ -7695,6 +7839,7 @@ fn same_summary_type_after_substitutions(
     parameters: &[ResolvedTypeVariable],
     arguments: &[crate::types::KindedArgument],
     actual: &Type,
+    registry: &ResolvedRegistry,
     constraint_work: &mut crate::interface::InterfaceConstraintBudget,
 ) -> Result<bool, ResolvedBuildFailure> {
     struct OwnedSubstitutions {
@@ -7764,15 +7909,16 @@ fn same_summary_type_after_substitutions(
             }
         }
     }
-    let substituted = crate::types::substitute_type_and_row_variables_with(
-        source,
-        &replacements.types,
-        &replacements.rows,
-        |units| constraint_work.charge(units),
-        || (),
-    )
-    .map_err(|()| ResolvedBuildFailure::ConstraintResource)?
-    .map_err(|_| ResolvedBuildFailure::InvalidState)?;
+    let substituted = registry
+        .substitute_type_and_row_variables_with(
+            source,
+            &replacements.types,
+            &replacements.rows,
+            |units| constraint_work.charge(units),
+            || (),
+        )
+        .map_err(|()| ResolvedBuildFailure::ConstraintResource)?
+        .map_err(|_| ResolvedBuildFailure::InvalidState)?;
     let owned = IterativeTypeOwner::new(substituted);
     same_type_with_constraint_budget(&owned, actual, constraint_work)
         .map_err(|()| ResolvedBuildFailure::ConstraintResource)
@@ -7807,6 +7953,7 @@ fn authenticate_method_requirement_mirror(
 fn authenticate_constructor_scheme(
     constructor: &ExportedConstructor,
     parameters: &[ResolvedTypeVariable],
+    query_registry: &ResolvedRegistry,
     type_work: &mut TypeWorkBudget,
     constraint_work: &mut crate::interface::InterfaceConstraintBudget,
 ) -> Result<(), ResolvedBuildFailure> {
@@ -7815,6 +7962,7 @@ fn authenticate_constructor_scheme(
         constructor.payload.as_ref(),
         &constructor.scheme,
         parameters,
+        query_registry,
         type_work,
         constraint_work,
     )
@@ -7828,6 +7976,7 @@ fn authenticate_constructor_scheme_parts(
     payload: Option<&Type>,
     scheme: &ConstrainedScheme,
     parameters: &[ResolvedTypeVariable],
+    query_registry: &ResolvedRegistry,
     type_work: &mut TypeWorkBudget,
     constraint_work: &mut crate::interface::InterfaceConstraintBudget,
 ) -> Result<(), ResolvedBuildFailure> {
@@ -7836,9 +7985,46 @@ fn authenticate_constructor_scheme_parts(
         return Err(ResolvedBuildFailure::InvalidState);
     }
     let result = match (&payload, scheme.value_type()) {
-        (Some(_), Type::Function(_, result)) => result.as_ref(),
+        (Some(payload), callable) => {
+            let Some(view) = callable.function_view() else {
+                return Err(ResolvedBuildFailure::InvalidState);
+            };
+            if !matches!(
+                callable,
+                Type::Function(_, _) | Type::EffectfulFunction(_, _)
+            ) || view.effects().is_some_and(|row| !row.is_empty())
+            {
+                return Err(ResolvedBuildFailure::InvalidState);
+            }
+            let expected = query_registry
+                .constructor_scheme_authority_with_budget(payload, parameters, type_work)
+                .map_err(|failure| match failure {
+                    ResolvedQualificationFailure::Resource => ResolvedBuildFailure::TypeResource,
+                    _ => ResolvedBuildFailure::InvalidState,
+                })?;
+            let actual = view.authority();
+            type_work
+                .charge(
+                    expected
+                        .steps()
+                        .len()
+                        .saturating_add(expected.apartness().len())
+                        .saturating_add(actual.map_or(0, |actual| {
+                            actual
+                                .steps()
+                                .len()
+                                .saturating_add(actual.apartness().len())
+                        })),
+                )
+                .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+            if actual.map_or(!expected.is_identity(), |actual| *actual != expected)
+                || expected.is_identity() != matches!(callable, Type::Function(_, _))
+            {
+                return Err(ResolvedBuildFailure::InvalidState);
+            }
+            view.value()
+        }
         (None, result) => result,
-        (Some(_), _) => return Err(ResolvedBuildFailure::InvalidState),
     };
     let mut result = result;
     for parameter in parameters.iter().rev() {
@@ -8446,11 +8632,11 @@ impl ExportSummary {
                 for (operation_index, operation) in effect.operations.iter().enumerate() {
                     if operation.id.owner() != effect.id
                         || usize::try_from(operation.id.operation()) != Ok(operation_index)
-                        || operation
-                            .annotation
-                            .ty
-                            .function_view()
-                            .is_none_or(|view| view.effects().is_some())
+                        || operation.annotation.ty.function_view().is_none_or(|view| {
+                            view.effects().is_some_and(|row| !row.is_empty())
+                                || (effect.native_contract.is_none()
+                                    && view.authority().is_some_and(|chi| !chi.is_identity()))
+                        })
                     {
                         return Err(ResolvedBuildFailure::InvalidState);
                     }
@@ -8480,6 +8666,8 @@ impl ExportSummary {
                 Option<&Type>,
                 Option<&ResolvedTypeProvenance>,
                 usize,
+                crate::types::ValueUsage,
+                Option<&ScopeSupport>,
             ),
         >::new();
         let nominal_carrier_count = self
@@ -8506,6 +8694,7 @@ impl ExportSummary {
             .charge(family_ordinal_work)
             .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
 
+        let mut deferred_representations = Vec::new();
         for (_, nominal) in self.nominals() {
             if let Some(api) = ResourceApi::for_module(nominal.id.module())
                 && (nominal.id.module() == self.module)
@@ -8524,10 +8713,15 @@ impl ExportSummary {
                 ),
             };
             if nominal.id.is_lexical()
+                || nominal.declaration_kind == ResolvedNominalDeclarationKind::Scope
                 || nominal.declaration_kind == ResolvedNominalDeclarationKind::Newtype
                     && !matches!(&nominal.origin, Origin::Source(_))
                 || nominal.parameter_count != nominal.parameters.len()
-                || nominal.constructor_count == 0
+                || (nominal.constructor_count == 0
+                    && nominal.declaration_kind != ResolvedNominalDeclarationKind::ForeignAbstract)
+                || (nominal.declaration_kind == ResolvedNominalDeclarationKind::ForeignAbstract
+                    && (nominal.constructor_count != 0
+                        || nominal.access != ExportedTypeAccess::Opaque))
                 || matches!(
                     nominal.declaration_kind,
                     ResolvedNominalDeclarationKind::Data
@@ -8544,12 +8738,20 @@ impl ExportSummary {
                         && (nominal.representation.is_none()
                             || nominal.representation_provenance.is_none()))
                 || nominal.access == ExportedTypeAccess::Opaque
-                    && nominal.declaration_kind == ResolvedNominalDeclarationKind::Newtype
+                    && matches!(
+                        nominal.declaration_kind,
+                        ResolvedNominalDeclarationKind::Newtype
+                            | ResolvedNominalDeclarationKind::ForeignAbstract
+                    )
                     && (canonical_representation.is_none()
                         || nominal.representation.is_some()
                         || nominal.representation_provenance.is_some())
                 || (nominal.access != ExportedTypeAccess::Opaque
-                    || nominal.declaration_kind != ResolvedNominalDeclarationKind::Newtype)
+                    || !matches!(
+                        nominal.declaration_kind,
+                        ResolvedNominalDeclarationKind::Newtype
+                            | ResolvedNominalDeclarationKind::ForeignAbstract
+                    ))
                     && canonical_representation.is_some()
                 || match nominal.access {
                     ExportedTypeAccess::Opaque => !nominal.constructors.is_empty(),
@@ -8581,9 +8783,25 @@ impl ExportSummary {
                 existing_representation,
                 existing_representation_provenance,
                 _,
+                usage,
+                support,
             )) = canonical_nominals.get(&nominal.id)
             {
-                if *declaration_kind != nominal.declaration_kind
+                constraint_work
+                    .charge(
+                        support
+                            .map_or(0, |bound| bound.atoms().len())
+                            .saturating_add(
+                                nominal
+                                    .support
+                                    .as_ref()
+                                    .map_or(0, |bound| bound.atoms().len()),
+                            ),
+                    )
+                    .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
+                if *support != nominal.support.as_ref()
+                    || *usage != nominal.usage
+                    || *declaration_kind != nominal.declaration_kind
                     || *access != nominal.access.into()
                     || *constructor_count != nominal.constructor_count
                     || !same_summary_resolved_type_variables_with_constraint_budget(
@@ -8633,16 +8851,19 @@ impl ExportSummary {
                     nominal.parameters.iter().map(|parameter| parameter.id),
                     type_work,
                 )?;
-                environments
-                    .expect_value_type_parts(
-                        representation,
-                        provenance,
-                        provenance
-                            .span()
-                            .unwrap_or_else(|| nominal.origin.primary_span()),
-                        type_work,
-                    )
-                    .map_err(map_summary_kind_failure)?;
+                type_work
+                    .charge(1)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+                deferred_representations
+                    .try_reserve(1)
+                    .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+                deferred_representations.push((
+                    representation,
+                    provenance,
+                    provenance
+                        .span()
+                        .unwrap_or_else(|| nominal.origin.primary_span()),
+                ));
             }
             canonical_nominals.insert(
                 nominal.id,
@@ -8656,6 +8877,8 @@ impl ExportSummary {
                     representation,
                     representation_provenance,
                     0,
+                    nominal.usage,
+                    nominal.support.as_ref(),
                 ),
             );
         }
@@ -8669,10 +8892,17 @@ impl ExportSummary {
                 }
             }
             if nominal.id.is_lexical()
+                || nominal.declaration_kind == ResolvedNominalDeclarationKind::Scope
                 || nominal.declaration_kind == ResolvedNominalDeclarationKind::Newtype
                     && !matches!(&nominal.origin, Origin::Source(_))
                 || nominal.parameter_count != nominal.parameters.len()
-                || nominal.constructor_count == 0
+                || (nominal.constructor_count == 0
+                    && nominal.declaration_kind != ResolvedNominalDeclarationKind::ForeignAbstract)
+                || (nominal.declaration_kind == ResolvedNominalDeclarationKind::ForeignAbstract
+                    && (nominal.constructor_count != 0
+                        || nominal.access == ImportedTypeAccess::Transparent
+                        || nominal.representation.is_none()
+                        || nominal.representation_provenance.is_none()))
                 || matches!(
                     nominal.declaration_kind,
                     ResolvedNominalDeclarationKind::Data
@@ -8739,16 +8969,19 @@ impl ExportSummary {
                     nominal.parameters.iter().map(|parameter| parameter.id),
                     type_work,
                 )?;
-                environments
-                    .expect_value_type_parts(
-                        representation,
-                        provenance,
-                        provenance
-                            .span()
-                            .unwrap_or_else(|| nominal.origin.primary_span()),
-                        type_work,
-                    )
-                    .map_err(map_summary_kind_failure)?;
+                type_work
+                    .charge(1)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+                deferred_representations
+                    .try_reserve(1)
+                    .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+                deferred_representations.push((
+                    representation,
+                    provenance,
+                    provenance
+                        .span()
+                        .unwrap_or_else(|| nominal.origin.primary_span()),
+                ));
             }
             canonical_nominals.insert(
                 nominal.id,
@@ -8762,8 +8995,21 @@ impl ExportSummary {
                     nominal.representation.as_ref(),
                     nominal.representation_provenance.as_ref(),
                     0,
+                    nominal.usage,
+                    nominal.support.as_ref(),
                 ),
             );
+        }
+
+        environments
+            .install_qualification_registry(self.qualification_registry_with_budget(type_work)?);
+
+        // Representations and operation signatures may name any retained
+        // nominal. Check them after every nominal header is registered.
+        for (representation, provenance, span) in deferred_representations {
+            environments
+                .expect_value_type_parts(representation, provenance, span, type_work)
+                .map_err(map_summary_kind_failure)?;
         }
 
         // Operation signatures may name any retained nominal. Check their
@@ -8796,7 +9042,11 @@ impl ExportSummary {
                 .get(spelling)
                 .ok_or(ResolvedBuildFailure::InvalidState)?;
             if nominal.access != ExportedTypeAccess::Opaque
-                || nominal.declaration_kind != ResolvedNominalDeclarationKind::Newtype
+                || !matches!(
+                    nominal.declaration_kind,
+                    ResolvedNominalDeclarationKind::Newtype
+                        | ResolvedNominalDeclarationKind::ForeignAbstract
+                )
             {
                 {
                     return Err(ResolvedBuildFailure::InvalidState);
@@ -8817,7 +9067,9 @@ impl ExportSummary {
             .charge(canonical_nominals.len())
             .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
         let mut matched_withheld_counts = 0usize;
-        for (identity, (_, _, constructor_count, _, access, _, _, _, _)) in &canonical_nominals {
+        for (identity, (_, _, constructor_count, _, access, _, _, _, _, _, _)) in
+            &canonical_nominals
+        {
             let retained_count = match access {
                 ImportedTypeAccess::Opaque => withheld_constructor_counts
                     .get(&(*identity, WithheldExportKind::OpaqueConstructor))
@@ -8836,7 +9088,7 @@ impl ExportSummary {
             }
             if (matches!(access, ImportedTypeAccess::Opaque)
                 || (*access == ImportedTypeAccess::Hidden && identity.module() == self.module))
-                && retained_count != Some(*constructor_count)
+                && retained_count.unwrap_or(0) != *constructor_count
             {
                 {
                     return Err(ResolvedBuildFailure::InvalidState);
@@ -9318,7 +9570,7 @@ impl ExportSummary {
                     return Err(ResolvedBuildFailure::InvalidState);
                 }
             }
-            let Some((parameters, declaration_kind, _, family, access, _, _, _, _)) =
+            let Some((parameters, declaration_kind, _, family, access, _, _, _, _, _, _)) =
                 canonical_nominals.get(&constructor.id.owner())
             else {
                 {
@@ -9440,6 +9692,9 @@ impl ExportSummary {
                 authenticate_constructor_scheme(
                     constructor,
                     parameters,
+                    environments
+                        .qualification_registry()
+                        .ok_or(ResolvedBuildFailure::InvalidState)?,
                     type_work,
                     constraint_work,
                 )?;
@@ -9454,7 +9709,7 @@ impl ExportSummary {
                     .map_err(map_summary_kind_failure)?;
             }
             canonical_constructors.insert(constructor.id, constructor);
-            let Some((_, _, _, _, _, _, _, _, physical_count)) =
+            let Some((_, _, _, _, _, _, _, _, physical_count, _, _)) =
                 canonical_nominals.get_mut(&constructor.id.owner())
             else {
                 {
@@ -9468,7 +9723,8 @@ impl ExportSummary {
         constraint_work
             .charge(canonical_nominals.len())
             .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
-        for (_, _, _, family, access, _, _, _, physical_count) in canonical_nominals.values() {
+        for (_, _, _, family, access, _, _, _, physical_count, _, _) in canonical_nominals.values()
+        {
             let expected = if *access == ImportedTypeAccess::Transparent {
                 family.len()
             } else {
@@ -9780,6 +10036,9 @@ impl ExportSummary {
                     &interface.parameters,
                     fact.arguments(),
                     method.scheme.value_type(),
+                    environments
+                        .qualification_registry()
+                        .ok_or(ResolvedBuildFailure::InvalidState)?,
                     constraint_work,
                 )? {
                     {
@@ -9856,6 +10115,7 @@ impl ExportSummary {
                 }
             }
         }
+        let mut constructor_queries = None;
         let mut summary = Self {
             module: resolved.module,
             terms: HashMap::new(),
@@ -10614,6 +10874,8 @@ impl ExportSummary {
                 constructors,
                 origin,
                 declaration_kind,
+                usage,
+                support,
                 representation,
                 representation_provenance,
             ) = match candidate.source {
@@ -10641,6 +10903,8 @@ impl ExportSummary {
                         },
                         &nominal.origin,
                         nominal.declaration_kind,
+                        nominal.usage,
+                        nominal.support.as_ref(),
                         nominal.representation.as_ref(),
                         nominal.representation_provenance.as_ref(),
                     )
@@ -10670,6 +10934,8 @@ impl ExportSummary {
                         imported.constructors.as_ref(),
                         &imported.origin,
                         imported.declaration_kind,
+                        imported.usage,
+                        imported.support.as_ref(),
                         if candidate.access == ExportedTypeAccess::Opaque {
                             resolved
                                 .imported
@@ -10701,7 +10967,11 @@ impl ExportSummary {
                 clone_resolved_type_variable_buffer_with_budget(parameters, type_work)
                     .map_err(|()| ResolvedBuildFailure::TypeResource)?;
             if candidate.access == ExportedTypeAccess::Opaque
-                && declaration_kind == ResolvedNominalDeclarationKind::Newtype
+                && matches!(
+                    declaration_kind,
+                    ResolvedNominalDeclarationKind::Newtype
+                        | ResolvedNominalDeclarationKind::ForeignAbstract
+                )
             {
                 type_work
                     .charge(1)
@@ -10722,8 +10992,11 @@ impl ExportSummary {
             };
             let (representation, representation_provenance) = if candidate.access
                 == ExportedTypeAccess::Opaque
-                && declaration_kind == ResolvedNominalDeclarationKind::Newtype
-            {
+                && matches!(
+                    declaration_kind,
+                    ResolvedNominalDeclarationKind::Newtype
+                        | ResolvedNominalDeclarationKind::ForeignAbstract
+                ) {
                 let representation =
                     canonical_representation.ok_or(ResolvedBuildFailure::InvalidState)?;
                 if let Some(displaced) = summary
@@ -10753,6 +11026,9 @@ impl ExportSummary {
                 representation_provenance,
                 id: candidate.id,
                 declaration_kind,
+                usage,
+                support: clone_optional_support_with_budget(support, type_work)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
                 parameter_count: parameters.len(),
                 constructor_count,
                 parameters: cloned_parameters.into_boxed_slice(),
@@ -10809,6 +11085,13 @@ impl ExportSummary {
                         } else {
                             constructor.payload.as_ref()
                         };
+                    if payload.is_some() && constructor_queries.is_none() {
+                        constructor_queries = Some(
+                            resolved
+                                .registry
+                                .qualification_view(&resolved.imported, type_work)?,
+                        );
+                    }
                     (
                         constructor.spelling.as_str(),
                         payload,
@@ -10816,9 +11099,9 @@ impl ExportSummary {
                             candidate.id.owner(),
                             parameters,
                             payload,
+                            constructor_queries.as_ref().unwrap_or(&resolved.registry),
                             type_work,
-                        )
-                        .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                        )?,
                         &constructor.origin,
                     )
                 }
@@ -11013,7 +11296,30 @@ impl ExportSummary {
             .try_reserve_exact(hidden_constructor_count)
             .map_err(|_| ResolvedBuildFailure::TypeResource)?;
         for constructor_id in constructor_family_order {
-            summary.retain_hidden_constructor_from_resolved(resolved, constructor_id, type_work)?;
+            if constructor_queries.is_none()
+                && resolved
+                    .registry
+                    .constructor(constructor_id)
+                    .is_some_and(|constructor| {
+                        constructor.payload.is_some()
+                            || resolved
+                                .registry
+                                .nominal(constructor.owner)
+                                .is_some_and(|owner| owner.representation.is_some())
+                    })
+            {
+                constructor_queries = Some(
+                    resolved
+                        .registry
+                        .qualification_view(&resolved.imported, type_work)?,
+                );
+            }
+            summary.retain_hidden_constructor_from_resolved(
+                resolved,
+                constructor_id,
+                constructor_queries.as_ref().unwrap_or(&resolved.registry),
+                type_work,
+            )?;
         }
 
         // Freeze the complete retained effect inventory before selecting hidden
@@ -11438,6 +11744,9 @@ impl ExportSummary {
                 representation_provenance: nominal.representation_provenance.clone(),
                 id: candidate.id,
                 declaration_kind: nominal.declaration_kind,
+                usage: nominal.usage,
+                support: clone_optional_support_with_budget(nominal.support.as_ref(), type_work)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
                 parameter_count: candidate.parameter_count,
                 constructor_count,
                 parameters: parameters.into_boxed_slice(),
@@ -11520,6 +11829,9 @@ impl ExportSummary {
                 representation_provenance,
                 id: imported.id,
                 declaration_kind: imported.declaration_kind,
+                usage: imported.usage,
+                support: clone_optional_support_with_budget(imported.support.as_ref(), type_work)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
                 parameter_count: imported.parameter_count,
                 constructor_count: imported.constructor_count,
                 parameters: parameters.into_boxed_slice(),
@@ -11588,6 +11900,7 @@ impl ExportSummary {
         &mut self,
         resolved: &ResolvedModule,
         constructor_id: ConstructorId,
+        constructor_queries: &ResolvedRegistry,
         type_work: &mut TypeWorkBudget,
     ) -> Result<(), ResolvedBuildFailure> {
         if self.constructor_names_by_id.contains_key(&constructor_id) {
@@ -11622,9 +11935,9 @@ impl ExportSummary {
                         constructor_id.owner(),
                         parameters,
                         payload,
+                        constructor_queries,
                         type_work,
-                    )
-                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                    )?,
                     &constructor.origin,
                 )
             } else {
@@ -12272,6 +12585,8 @@ impl ExportSummary {
             return Some(ImportedNominalFactRef {
                 id,
                 declaration_kind: exported.declaration_kind,
+                usage: exported.usage,
+                support: exported.support.as_ref(),
                 parameter_count: exported.parameter_count,
                 constructor_count: exported.constructor_count,
                 parameters: &exported.parameters,
@@ -12289,6 +12604,8 @@ impl ExportSummary {
             .map(|exported| ImportedNominalFactRef {
                 id,
                 declaration_kind: exported.declaration_kind,
+                usage: exported.usage,
+                support: exported.support.as_ref(),
                 parameter_count: exported.parameter_count,
                 constructor_count: exported.constructor_count,
                 parameters: &exported.parameters,
@@ -12322,6 +12639,8 @@ impl ExportSummary {
         Some(ImportedNominalFactRef {
             id,
             declaration_kind: exported.declaration_kind,
+            usage: exported.usage,
+            support: exported.support.as_ref(),
             parameter_count: exported.parameter_count,
             constructor_count: exported.constructor_count,
             parameters: &exported.parameters,
@@ -12439,6 +12758,8 @@ impl ExportSummary {
                 .map(|(spelling, id, _, origin)| ResolvedNominalType {
                     id: *id,
                     declaration_kind: ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     spelling: (*spelling).to_owned(),
                     constructors: constructor_families
                         .get(id)
@@ -12496,6 +12817,8 @@ impl ExportSummary {
                         ExportedType {
                             representation_provenance: None,
                             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                            usage: crate::types::ValueUsage::Unrestricted,
+                            support: None,
                             representation: None,
                             id,
                             parameter_count: 0,
@@ -12528,6 +12851,7 @@ impl ExportSummary {
                         id.owner(),
                         &[],
                         payload.as_ref(),
+                        &ResolvedRegistry::default(),
                         &mut type_work,
                     )
                     .expect("a test constructor scheme should fit the address space");
@@ -12616,6 +12940,8 @@ impl ExportSummary {
         let nominal = ResolvedNominalType {
             id: owner,
             declaration_kind: fact.declaration_kind,
+            usage: fact.usage,
+            support: fact.support.cloned(),
             spelling: fact.display_spelling.unwrap_or("hidden").to_owned(),
             constructors: fact.constructors.to_vec().into_boxed_slice(),
             representation: fact
@@ -13556,6 +13882,8 @@ impl ExportSummary {
                 ExportedHiddenType {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id,
                     parameter_count,
@@ -13710,6 +14038,17 @@ fn visit_type_identity_references(
     schedule(&mut work, Task::Type(root), budget)?;
     while let Some(task) = work.pop() {
         match task {
+            Task::Type(Type::Qualified(shape, _, support)) => {
+                budget.charge(support.atoms().len())?;
+                for atom in support.atoms() {
+                    if let crate::types::SupportAtom::Scope(crate::types::ScopeAtom::Nominal(id)) =
+                        atom
+                    {
+                        visit(TypeIdentityReference::Nominal(*id), budget)?;
+                    }
+                }
+                schedule(&mut work, Task::Type(shape), budget)?;
+            }
             Task::Type(Type::Nominal(identity)) => {
                 visit(TypeIdentityReference::Nominal(*identity), budget)?
             }
@@ -13834,6 +14173,9 @@ fn collect_scheme_nominal_identities(
 pub(crate) struct ImportedNominalFactRef<'a> {
     pub(crate) id: NominalTypeId,
     pub(crate) declaration_kind: ResolvedNominalDeclarationKind,
+    /// Structural permissions of the defining nominal declaration.
+    pub(crate) usage: crate::types::ValueUsage,
+    pub(crate) support: Option<&'a ScopeSupport>,
     pub(crate) parameter_count: usize,
     pub(crate) constructor_count: usize,
     pub(crate) parameters: &'a [ResolvedTypeVariable],
@@ -14159,6 +14501,10 @@ impl NonMaterializedNominalKind {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct NonMaterializedNominalKindFact {
+    usage: crate::types::ValueUsage,
+    support: Option<ScopeSupport>,
+    /// Exact defining parameter identities needed to instantiate support templates.
+    parameters: Box<[TypeVariableId]>,
     kind: NonMaterializedNominalKind,
     origin: Span,
 }
@@ -14575,6 +14921,45 @@ fn type_accumulate(total: &mut usize, work: usize) -> Result<(), ResolvedBuildFa
     Ok(())
 }
 
+fn clone_optional_support_with_budget(
+    support: Option<&ScopeSupport>,
+    work: &mut TypeWorkBudget,
+) -> Result<Option<ScopeSupport>, ()> {
+    support
+        .map(|support| {
+            work.charge(support.atoms().len())?;
+            support.clone_precharged()
+        })
+        .transpose()
+}
+
+fn clone_optional_support_precharged(
+    support: Option<&ScopeSupport>,
+) -> Result<Option<ScopeSupport>, ResolvedBuildFailure> {
+    support
+        .map(ScopeSupport::clone_precharged)
+        .transpose()
+        .map_err(|()| ResolvedBuildFailure::TypeResource)
+}
+
+fn retain_support_parameter_ids(
+    support: Option<&ScopeSupport>,
+    parameters: impl ExactSizeIterator<Item = TypeVariableId>,
+    work: &mut TypeWorkBudget,
+) -> Result<Box<[TypeVariableId]>, ResolvedBuildFailure> {
+    if support.is_none() {
+        return Ok(Box::new([]));
+    }
+    work.charge(parameters.len())
+        .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+    let mut retained = Vec::new();
+    retained
+        .try_reserve_exact(parameters.len())
+        .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+    retained.extend(parameters);
+    Ok(retained.into_boxed_slice())
+}
+
 fn retained_type_variable_work(
     parameter: &ResolvedTypeVariable,
 ) -> Result<usize, ResolvedBuildFailure> {
@@ -14636,6 +15021,9 @@ fn checked_registry_counts<M: Borrow<CheckedModule>>(
             .iter()
             .chain(registry.lexical_nominals())
         {
+            if let Some(support) = &nominal.support {
+                type_accumulate(&mut counts.retention_type_work, support.atoms().len())?;
+            }
             checked_accumulate(&mut counts.family_entries, nominal.constructors.len())?;
             if let Some(representation) = &nominal.representation {
                 let mut representation_work = TypeWorkBudget::unbounded();
@@ -14907,6 +15295,8 @@ fn retain_checked_registries<M: Borrow<CheckedModule>>(
                 representation_provenance: nominal.representation_provenance.clone(),
                 id: nominal.id,
                 declaration_kind: nominal.declaration_kind,
+                usage: nominal.usage,
+                support: clone_optional_support_precharged(nominal.support.as_ref())?,
                 spelling: try_clone_string(&nominal.spelling)?,
                 constructors: clone_constructor_ids_for_combined_registry(&nominal.constructors)?,
                 representation: nominal
@@ -14941,6 +15331,8 @@ fn retain_checked_registries<M: Borrow<CheckedModule>>(
                 representation_provenance: nominal.representation_provenance.clone(),
                 id: nominal.id,
                 declaration_kind: nominal.declaration_kind,
+                usage: nominal.usage,
+                support: clone_optional_support_precharged(nominal.support.as_ref())?,
                 spelling: try_clone_string(&nominal.spelling)?,
                 constructors: clone_constructor_ids_for_combined_registry(&nominal.constructors)?,
                 representation: nominal
@@ -15663,7 +16055,9 @@ impl ResolvedRegistry {
             work.charge(2).map_err(|()| resource())?;
             let kind_matches = matches!(
                 (&parameter.kind, &original.kind),
-                (Kind::Type, Kind::Type) | (Kind::EffectRow, Kind::EffectRow)
+                (Kind::Type, Kind::Type)
+                    | (Kind::Scope, Kind::Scope)
+                    | (Kind::EffectRow, Kind::EffectRow)
             );
             if parameter.id != original.id
                 || parameter.spelling != original.spelling
@@ -15700,6 +16094,10 @@ impl ResolvedRegistry {
             match self.abstract_nominal_kinds.entry(id) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     entry.insert(NonMaterializedNominalKindFact {
+                        usage: crate::types::ValueUsage::Unrestricted,
+
+                        support: None,
+                        parameters: Box::new([]),
                         kind: NonMaterializedNominalKind::Ordinary(kind),
                         origin,
                     });
@@ -15933,6 +16331,8 @@ impl ResolvedRegistry {
         &self,
         identities: &[TypeVariableId],
         original_variables: &[TypeVariableId],
+        source_scopes: &[NominalTypeId],
+        source_parameters: &[(TypeVariableId, &Kind)],
         work: &mut TypeWorkBudget,
     ) -> Result<bool, ResolvedBuildFailure> {
         let resource = || ResolvedBuildFailure::TypeResource;
@@ -15942,9 +16342,9 @@ impl ResolvedRegistry {
             .len()
             .checked_add(self.owner_signatures.interfaces.len())
             .ok_or_else(resource)?;
-        if !self.lexical_nominals.is_empty()
+        if self.lexical_nominals.len() != source_scopes.len()
+            || self.lexical_nominal_positions.len() != source_scopes.len()
             || !self.lexical_constructors.is_empty()
-            || !self.lexical_nominal_positions.is_empty()
             || !self.lexical_constructor_positions.is_empty()
             || self.global_parameter_rows.len() != self.global_parameter_positions.len()
             || !self.owner_signatures.resources.is_empty()
@@ -15953,6 +16353,33 @@ impl ResolvedRegistry {
             || self.owner_definition_positions.len() != definitions
         {
             return Ok(false);
+        }
+        work.charge(source_scopes.len().checked_mul(2).ok_or_else(resource)?)
+            .map_err(|()| resource())?;
+        let mut scopes = HashSet::new();
+        scopes
+            .try_reserve(source_scopes.len())
+            .map_err(|_| resource())?;
+        for scope in source_scopes {
+            if !scope.is_lexical() || !scopes.insert(*scope) {
+                return Ok(false);
+            }
+        }
+        for (position, nominal) in self.lexical_nominals.iter().enumerate() {
+            if !scopes.contains(&nominal.id)
+                || self.lexical_nominal_positions.get(&nominal.id) != Some(&position)
+                || nominal.declaration_kind != ResolvedNominalDeclarationKind::Scope
+                || nominal.usage != crate::types::ValueUsage::Unrestricted
+                || !nominal.support.as_ref().is_some_and(ScopeSupport::is_empty)
+                || !nominal.constructors.is_empty()
+                || nominal.representation.is_some()
+                || nominal.representation_provenance.is_some()
+                || self
+                    .nominal_parameters(nominal.id)
+                    .is_none_or(|parameters| !parameters.is_empty())
+            {
+                return Ok(false);
+            }
         }
         let count = self
             .nominal_parameters
@@ -15977,6 +16404,7 @@ impl ResolvedRegistry {
         let count = count
             .checked_add(identities.len())
             .and_then(|count| count.checked_add(original_variables.len()))
+            .and_then(|count| count.checked_add(source_parameters.len()))
             .ok_or_else(resource)?;
         work.charge(self.global_parameter_rows.len())
             .map_err(|()| resource())?;
@@ -16005,9 +16433,21 @@ impl ResolvedRegistry {
             }
         }
         for effect in &self.effects {
+            let sealed_native = if let Some(original) = &effect.native_contract {
+                work.charge(1).map_err(|()| resource())?;
+                effect.operations.len() == 1
+                    && original.effect() == effect.id
+                    && original.operation() == effect.operations[0].id
+                    && self
+                        .native_symbol(original.operation())
+                        .is_some_and(|registered| Arc::ptr_eq(original, registered))
+            } else {
+                false
+            };
             for parameter in effect.parameters.iter() {
                 if parameter.id.module() != Some(effect.id.module())
-                    || !matches!(parameter.kind, Kind::Type | Kind::EffectRow)
+                    || (!matches!(parameter.kind, Kind::Type | Kind::EffectRow)
+                        && !(sealed_native && parameter.kind == Kind::Scope))
                     || !expected.insert(parameter.id)
                 {
                     return Ok(false);
@@ -16073,6 +16513,19 @@ impl ResolvedRegistry {
             };
             if identity.module().is_none()
                 || (!expected.contains(identity) && variable.kind != Kind::Type)
+            {
+                return Ok(false);
+            }
+            expected.insert(*identity);
+        }
+        for (identity, kind) in source_parameters {
+            work.charge(1).map_err(|()| resource())?;
+            let Some(canonical) = self.type_variable(*identity) else {
+                return Ok(false);
+            };
+            if identity.module().is_none()
+                || !crate::types::same_kind_with_budget(&canonical.kind, kind, work)
+                    .map_err(|()| resource())?
             {
                 return Ok(false);
             }
@@ -16298,13 +16751,24 @@ impl ResolvedRegistry {
         imported: &ImportedFacts,
         budget: &mut TypeWorkBudget,
     ) -> Result<Self, ResolvedBuildFailure> {
-        self.checker_view_retaining_registered_originals(imported, budget)
+        self.checker_view_retaining_registered_originals(imported, budget, true)
+    }
+
+    /// Query-only projection for q/support/kinds. It carries all lexical bodies
+    /// for Names, but is not a constructor, representation or ABI authority.
+    pub(crate) fn qualification_view(
+        &self,
+        imported: &ImportedFacts,
+        budget: &mut TypeWorkBudget,
+    ) -> Result<Self, ResolvedBuildFailure> {
+        self.checker_view_retaining_registered_originals(imported, budget, false)
     }
 
     fn checker_view_retaining_registered_originals(
         &self,
         imported: &ImportedFacts,
         budget: &mut TypeWorkBudget,
+        retain_ordinary_payloads: bool,
     ) -> Result<Self, ResolvedBuildFailure> {
         for fact in imported.checking_nominals() {
             budget
@@ -16338,11 +16802,15 @@ impl ResolvedRegistry {
                 representation_provenance: nominal.representation_provenance.clone(),
                 id: nominal.id,
                 declaration_kind: nominal.declaration_kind,
+                usage: nominal.usage,
+                support: clone_optional_support_with_budget(nominal.support.as_ref(), budget)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
                 spelling: nominal.spelling.clone(),
                 constructors: nominal.constructors.clone(),
                 representation: nominal
                     .representation
                     .as_ref()
+                    .filter(|_| retain_ordinary_payloads)
                     .map(|representation| clone_type_with_budget(representation, budget))
                     .transpose()
                     .map_err(|()| ResolvedBuildFailure::TypeResource)?,
@@ -16375,6 +16843,7 @@ impl ResolvedRegistry {
                 payload: constructor
                     .payload
                     .as_ref()
+                    .filter(|_| retain_ordinary_payloads)
                     .map(|payload| clone_type_with_budget(payload, budget))
                     .transpose()
                     .map_err(|()| ResolvedBuildFailure::TypeResource)?,
@@ -16422,6 +16891,9 @@ impl ResolvedRegistry {
                 representation_provenance: nominal.representation_provenance.clone(),
                 id: nominal.id,
                 declaration_kind: nominal.declaration_kind,
+                usage: nominal.usage,
+                support: clone_optional_support_with_budget(nominal.support.as_ref(), budget)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
                 spelling: nominal.spelling.clone(),
                 constructors: nominal.constructors.clone(),
                 representation: nominal
@@ -16492,6 +16964,7 @@ impl ResolvedRegistry {
                     payload: constructor
                         .payload
                         .as_ref()
+                        .filter(|_| retain_ordinary_payloads)
                         .map(|payload| clone_type_with_budget(payload, budget))
                         .transpose()
                         .map_err(|()| ResolvedBuildFailure::TypeResource)?,
@@ -16502,6 +16975,9 @@ impl ResolvedRegistry {
                 representation_provenance: fact.representation_provenance.clone(),
                 id: fact.id,
                 declaration_kind: fact.declaration_kind,
+                usage: fact.usage,
+                support: clone_optional_support_with_budget(fact.support.as_ref(), budget)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?,
                 spelling: fact
                     .display_spelling
                     .clone()
@@ -16510,6 +16986,7 @@ impl ResolvedRegistry {
                 representation: fact
                     .representation
                     .as_ref()
+                    .filter(|_| retain_ordinary_payloads)
                     .map(|representation| clone_type_with_budget(representation, budget))
                     .transpose()
                     .map_err(|()| ResolvedBuildFailure::TypeResource)?,
@@ -16545,6 +17022,15 @@ impl ResolvedRegistry {
             abstract_nominal_kinds.insert(
                 *id,
                 NonMaterializedNominalKindFact {
+                    usage: fact.usage,
+
+                    support: clone_optional_support_with_budget(fact.support.as_ref(), budget)
+                        .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                    parameters: retain_support_parameter_ids(
+                        fact.support.as_ref(),
+                        fact.parameters.iter().copied(),
+                        budget,
+                    )?,
                     kind,
                     origin: fact.origin,
                 },
@@ -16572,6 +17058,15 @@ impl ResolvedRegistry {
                 .insert(
                     fact.id,
                     NonMaterializedNominalKindFact {
+                        usage: fact.usage,
+
+                        support: clone_optional_support_with_budget(fact.support.as_ref(), budget)
+                            .map_err(|()| ResolvedBuildFailure::TypeResource)?,
+                        parameters: retain_support_parameter_ids(
+                            fact.support.as_ref(),
+                            fact.parameters.iter().map(|parameter| parameter.id),
+                            budget,
+                        )?,
                         kind: NonMaterializedNominalKind::Ordinary(kind),
                         origin,
                     },
@@ -17208,6 +17703,10 @@ impl ResolvedRegistry {
             if let Some(displaced) = self.abstract_nominal_kinds.insert(
                 resource.family,
                 NonMaterializedNominalKindFact {
+                    usage: crate::types::ValueUsage::Unrestricted,
+
+                    support: None,
+                    parameters: Box::new([]),
                     kind,
                     origin: resource.origin.primary_span(),
                 },
@@ -17373,7 +17872,14 @@ impl ResolvedRegistry {
     }
 
     pub(crate) fn nominal_kind(&self, id: NominalTypeId) -> Option<CanonicalNominalKind<'_>> {
+        static SCOPE_KIND: Kind = Kind::Scope;
         if let Some(nominal) = self.nominal(id) {
+            if nominal.declaration_kind == ResolvedNominalDeclarationKind::Scope {
+                return Some(CanonicalNominalKind::Frozen {
+                    kind: &SCOPE_KIND,
+                    origin: nominal.origin.primary_span(),
+                });
+            }
             return Some(CanonicalNominalKind::Parameters {
                 parameters: self.nominal_parameters.get(&id).map_or(&[], Box::as_ref),
                 origin: nominal.origin.primary_span(),
@@ -17402,6 +17908,26 @@ impl ResolvedRegistry {
             .iter()
             .map(|(id, fact)| (*id, &fact.kind, fact.origin))
     }
+    pub(crate) fn nominal_usage(&self, id: NominalTypeId) -> Option<crate::types::ValueUsage> {
+        self.nominal(id)
+            .map(|nominal| nominal.usage)
+            .or_else(|| self.abstract_nominal_kinds.get(&id).map(|fact| fact.usage))
+    }
+
+    pub(crate) fn nominal_support_template(
+        &self,
+        id: NominalTypeId,
+    ) -> Option<(&ScopeSupport, &[TypeVariableId])> {
+        let fact = self.abstract_nominal_kinds.get(&id)?;
+        Some((fact.support.as_ref()?, &fact.parameters))
+    }
+
+    pub(crate) fn abstract_nominal_usages(
+        &self,
+    ) -> impl Iterator<Item = crate::types::ValueUsage> + '_ {
+        self.abstract_nominal_kinds.values().map(|fact| fact.usage)
+    }
+
     pub(crate) fn abstract_nominal_kind_count(&self) -> usize {
         self.abstract_nominal_kinds.len()
     }
@@ -17708,6 +18234,11 @@ impl ResolvedRegistry {
         }];
         while let Some(task) = work.pop() {
             match task {
+                Task::Type(Type::Qualified(_, _, _)) => {
+                    if let Task::Type(ty) = task {
+                        output.push_str(&ty.to_string());
+                    }
+                }
                 Task::Argument(crate::types::KindedArgument::TypeArg(ty)) => {
                     work.push(Task::Type(ty))
                 }
@@ -18311,6 +18842,10 @@ pub enum ResolvedNominalDeclarationKind {
     Data,
     /// A nominal declaration with a representation-preserving constructor.
     Newtype,
+    /// A constructorless foreign value with an authenticated ABI representation.
+    ForeignAbstract,
+    /// A constructorless generative lexical scope identity.
+    Scope,
 }
 
 /// Resolved metadata for one nominal declaration.
@@ -18320,6 +18855,10 @@ pub struct ResolvedNominalType {
     pub id: NominalTypeId,
     /// Whether this nominal is ordinary data or a representation-preserving newtype.
     pub declaration_kind: ResolvedNominalDeclarationKind,
+    /// Structural permissions of the defining nominal declaration.
+    pub usage: crate::types::ValueUsage,
+    /// Completed retained-support transformer; absence never proves empty support.
+    pub support: Option<ScopeSupport>,
     /// Exact declaration spelling.
     pub spelling: String,
     /// Constructor identities in declaration order.
@@ -18419,6 +18958,13 @@ impl PartialEq for ResolvedTypeProvenance {
 /// One node in a resolved type-provenance arena.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResolvedTypeProvenanceNode {
+    /// A written qualifier and optional complete retained-support bound.
+    Qualified {
+        span: Span,
+        ty: usize,
+        usage: Option<ValueUsage>,
+        support: Option<Box<[ResolvedSupportOccurrence]>>,
+    },
     /// A complete resource owner application and its ordered argument roots.
     Resource {
         span: Span,
@@ -18442,6 +18988,8 @@ pub enum ResolvedTypeProvenanceNode {
         codomain: usize,
         /// Provenance roots for canonical latent-row arguments.
         effect_arguments: Box<[usize]>,
+        /// Source-ordered authority clauses, independent of canonical order.
+        authority: Box<[ResolvedAuthorityOccurrence]>,
     },
     /// One canonical unary type application and its causal source argument.
     Application {
@@ -18450,6 +18998,22 @@ pub enum ResolvedTypeProvenanceNode {
         argument: usize,
         argument_span: Span,
     },
+}
+
+/// One source support occurrence, retaining its role and written order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedSupportOccurrence {
+    pub atom: crate::types::SupportAtom,
+    pub span: Span,
+}
+
+/// One source authority step with exact phase provenance.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedAuthorityOccurrence {
+    pub step: AuthorityStep,
+    pub span: Span,
+    pub before_span: Span,
+    pub after_span: Span,
 }
 
 impl ResolvedTypeProvenance {
@@ -18483,6 +19047,7 @@ impl ResolvedTypeProvenance {
             }
             match &self.nodes[index] {
                 ResolvedTypeProvenanceNode::Fact(_) => {}
+                ResolvedTypeProvenanceNode::Qualified { ty, .. } => pending.push(*ty),
                 ResolvedTypeProvenanceNode::Tuple { elements, .. } => {
                     pending.extend(elements.iter().copied());
                 }
@@ -18528,6 +19093,7 @@ impl ResolvedTypeProvenance {
     pub fn span(&self) -> Option<Span> {
         self.nodes.get(self.root).map(|node| match node {
             ResolvedTypeProvenanceNode::Fact(span)
+            | ResolvedTypeProvenanceNode::Qualified { span, .. }
             | ResolvedTypeProvenanceNode::Tuple { span, .. }
             | ResolvedTypeProvenanceNode::Function { span, .. }
             | ResolvedTypeProvenanceNode::Application { span, .. }
@@ -18539,13 +19105,19 @@ impl ResolvedTypeProvenance {
     /// Returns views of a function domain and codomain.
     #[must_use]
     pub fn function_parts(&self) -> Option<(Self, Self)> {
-        let ResolvedTypeProvenanceNode::Function {
-            domain, codomain, ..
-        } = self.nodes.get(self.root)?
-        else {
-            return None;
-        };
-        Some((self.view(*domain)?, self.view(*codomain)?))
+        let mut root = self.root;
+        for _ in 0..self.nodes.len() {
+            match self.nodes.get(root)? {
+                ResolvedTypeProvenanceNode::Qualified { ty, .. } => root = *ty,
+                ResolvedTypeProvenanceNode::Function {
+                    domain, codomain, ..
+                } => {
+                    return Some((self.view(*domain)?, self.view(*codomain)?));
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// Returns tuple element views in source order.
@@ -18932,8 +19504,21 @@ pub enum ResolvedDefinitionKind {
     /// One checked foreign scalar literal published as an ordinary Int value.
     /// It has an empty interface and exactly one zero-pattern literal body.
     ForeignConstant(ResolvedEquationalGlobal),
+    /// An authored ordinary callable tied to its original native symbol.
+    ForeignCallable(ResolvedForeignCallable),
     /// An inline operational function definition.
     InlineOperational(ResolvedInlineOperationalGlobal),
+}
+
+/// A source-backed ordinary entry for an authenticated foreign operation.
+/// Its signature is derived from that operation under the explicit parameter map.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedForeignCallable {
+    pub name: Binder,
+    pub type_parameters: Box<[ResolvedTypeVariable]>,
+    pub operation: OperationId,
+    pub operation_parameters: Box<[TypeVariableId]>,
+    pub span: Span,
 }
 
 /// A resolved equational global.
@@ -18993,6 +19578,10 @@ pub struct ResolvedInlineOperationalHeader {
     pub result_type: ResolvedType,
     /// Declared result row after the ordinary allocation-default expansion.
     pub result_effects: EffectRow,
+    /// Declared normal-return authority transition.
+    pub result_authority: AuthorityContract,
+    /// Source-ordered authority clauses.
+    pub result_authority_provenance: Box<[ResolvedAuthorityOccurrence]>,
     /// Source provenance for result-row arguments in resolver encounter order.
     pub result_effect_argument_provenance: Box<[ResolvedTypeProvenance]>,
     /// Canonical result-row argument order as indices into retained provenance.
@@ -19072,6 +19661,8 @@ pub enum ResolvedLocalDeclaration {
     Recursive(ResolvedRecursiveGroup),
     /// A sequential lexical nominal declaration.
     Newtype(NominalTypeId),
+    /// A fresh constructorless lexical scope identity.
+    Scope(NominalTypeId),
 }
 
 /// A resolved sequential source of exact evidence.
@@ -19184,7 +19775,7 @@ pub(crate) fn lexical_method_capture_occurrences<'a>(
                         }
                     }
                 }
-                ResolvedLocalDeclaration::Newtype(_) => {}
+                ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {}
             }
         }
         Ok(())
@@ -19980,6 +20571,10 @@ pub(crate) fn discard_resolved_definition_iteratively(definition: ResolvedDefini
     let mut expressions = Vec::new();
     let mut patterns = Vec::new();
     match definition.kind {
+        ResolvedDefinitionKind::ForeignCallable(callable) => {
+            discard_binder(callable.name);
+            discard_resolved_type_variables(callable.type_parameters);
+        }
         ResolvedDefinitionKind::Equational(global)
         | ResolvedDefinitionKind::ForeignConstant(global) => {
             discard_external_interface(global.interface);
@@ -20138,7 +20733,7 @@ fn discard_block_into_work(
                     expressions.push(member.initializer);
                 }
             }
-            ResolvedLocalDeclaration::Newtype(_) => {}
+            ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {}
         }
     }
 }
@@ -20272,14 +20867,19 @@ pub(crate) fn discard_resolved_pattern_iteratively(pattern: ResolvedPattern) {
 pub(crate) fn discard_resolved_local_declaration_iteratively(
     declaration: ResolvedLocalDeclaration,
 ) {
-    if matches!(declaration, ResolvedLocalDeclaration::Newtype(_)) {
+    if matches!(
+        declaration,
+        ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_)
+    ) {
         return;
     }
     let span = match &declaration {
         ResolvedLocalDeclaration::Binding(binding) => binding.span,
         ResolvedLocalDeclaration::Recursive(group) => group.span,
         ResolvedLocalDeclaration::Evidence(evidence) => evidence.span,
-        ResolvedLocalDeclaration::Newtype(_) => unreachable!("handled above"),
+        ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {
+            unreachable!("handled above")
+        }
     };
     discard_resolved_body_work(
         vec![ResolvedExpr {
@@ -20373,6 +20973,8 @@ mod tests {
                 let nominal = || ResolvedNominalType {
                     id,
                     declaration_kind: ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     spelling: "Cell".into(),
                     constructors: Box::new([]),
                     representation: None,
@@ -20386,6 +20988,10 @@ mod tests {
                         registry.abstract_nominal_kinds.insert(
                             id,
                             NonMaterializedNominalKindFact {
+                                usage: crate::types::ValueUsage::Unrestricted,
+
+                                support: None,
+                                parameters: Box::new([]),
                                 kind: NonMaterializedNominalKind::Ordinary(Kind::Type),
                                 origin: span,
                             },
@@ -20567,6 +21173,10 @@ mod tests {
             registry.abstract_nominal_kinds.insert(
                 family,
                 NonMaterializedNominalKindFact {
+                    usage: crate::types::ValueUsage::Unrestricted,
+
+                    support: None,
+                    parameters: Box::new([]),
                     kind: NonMaterializedNominalKind::for_resource(id, formals, &mut work).unwrap(),
                     origin: span,
                 },
@@ -21244,6 +21854,8 @@ mod tests {
                         vec![ResolvedNominalType {
                             id: owner,
                             declaration_kind: ResolvedNominalDeclarationKind::Newtype,
+                            usage: crate::types::ValueUsage::Unrestricted,
+                            support: None,
                             spelling: "Token".to_owned(),
                             constructors: Box::new([constructor]),
                             representation: Some(representation),
@@ -21306,6 +21918,8 @@ mod tests {
                 vec![ResolvedNominalType {
                     id: owner,
                     declaration_kind: ResolvedNominalDeclarationKind::Newtype,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     spelling: "Token".to_owned(),
                     constructors: Box::new([constructor]),
                     representation: Some(Type::Int),
@@ -21378,6 +21992,8 @@ mod tests {
                     vec![ResolvedNominalType {
                         id: owner,
                         declaration_kind: ResolvedNominalDeclarationKind::Newtype,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         spelling: "Token".to_owned(),
                         constructors: Box::new([constructor]),
                         representation: Some(Type::Int),
@@ -21535,6 +22151,8 @@ mod tests {
                     id: owner,
                     spelling: "User".into(),
                     declaration_kind: ResolvedNominalDeclarationKind::Newtype,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     constructors: Box::new([constructor]),
                     representation: Some(Type::Int),
                     representation_provenance: Some(representation_provenance),
@@ -21723,6 +22341,8 @@ mod tests {
             ExportedHiddenType {
                 representation_provenance: Some(provenance.clone()),
                 declaration_kind: ResolvedNominalDeclarationKind::Newtype,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: Some(Type::Variable(other_parameter.id)),
                 id: other_owner,
                 parameter_count: 1,
@@ -21842,6 +22462,53 @@ mod tests {
     }
 
     #[test]
+    fn value_usage_imported_opaque_merge_rejects_erased_permission() {
+        let source = SourceFile::new("opaque.ash", "linear type K = K(Int)").unwrap();
+        let origin = Origin::Source(source.span(ByteRange::new(0, 22).unwrap()).unwrap());
+        let owner = NominalTypeId::new(ModuleId::from(source.id()), 0);
+        let candidate = |usage| ImportedNominalFactRef {
+            support: None,
+            id: owner,
+            declaration_kind: ResolvedNominalDeclarationKind::Data,
+            usage,
+            parameter_count: 0,
+            constructor_count: 1,
+            parameters: &[],
+            representation: None,
+            representation_provenance: None,
+            constructors: &[],
+            access: ImportedTypeAccess::Opaque,
+            display_spelling: Some("K"),
+            display_is_private: false,
+            origin: &origin,
+        };
+        let mut facts = ImportedFacts::default();
+        let staged = facts
+            .prepare_nominal_merge(
+                candidate(crate::types::ValueUsage::Linear),
+                &mut TypeWorkBudget::default(),
+                &mut crate::interface::InterfaceConstraintBudget::default(),
+            )
+            .unwrap();
+        facts.commit_nominal_merge(staged).unwrap();
+        assert!(
+            facts
+                .validate_nominal_merge(
+                    candidate(crate::types::ValueUsage::Linear),
+                    &mut crate::interface::InterfaceConstraintBudget::default()
+                )
+                .is_ok()
+        );
+        assert!(matches!(
+            facts.validate_nominal_merge(
+                candidate(crate::types::ValueUsage::Unrestricted),
+                &mut crate::interface::InterfaceConstraintBudget::default()
+            ),
+            Err(ImportedNominalMergeFailure::Conflict)
+        ));
+    }
+
+    #[test]
     fn imported_newtype_routes_reject_parameter_and_canonical_fact_tampering() {
         let source = SourceFile::new("newtype-route-tampering.ash", "A B C")
             .expect("the fixture source should fit");
@@ -21881,6 +22548,8 @@ mod tests {
                 ImportedNominalFactRef {
                     id: owner,
                     declaration_kind: ResolvedNominalDeclarationKind::Newtype,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     parameter_count: $parameters.len(),
                     constructor_count: 1,
                     parameters: $parameters,
@@ -22454,6 +23123,8 @@ mod tests {
                 vec![ResolvedNominalType {
                     id: owner,
                     declaration_kind: ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     spelling: "Family".to_owned(),
                     constructors: family.clone(),
                     representation: None,
@@ -22493,6 +23164,8 @@ mod tests {
                         ExportedType {
                             representation_provenance: None,
                             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                            usage: crate::types::ValueUsage::Unrestricted,
+                            support: None,
                             representation: None,
                             id: owner,
                             parameter_count: 0,
@@ -22513,6 +23186,8 @@ mod tests {
                     ExportedHiddenType {
                         representation_provenance: None,
                         declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         id: owner,
                         parameter_count: 0,
@@ -22886,6 +23561,8 @@ mod tests {
                 ExportedType {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: opaque,
                     parameter_count: 0,
@@ -22902,6 +23579,8 @@ mod tests {
                 ExportedHiddenType {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: hidden,
                     parameter_count: 0,
@@ -23975,7 +24654,13 @@ mod tests {
         // local owner-kind and inherited-role checks remain independently
         // charged; the hidden imported interface keeps its defining proof.
         const EXACT: usize = 34 + 4 + 12; // completed original whole-fact comparison
-        const TYPE_WORK: usize = 44 + 1; // original presence/capture header
+        // The fixture retains First, Second and Hidden: each interface has
+        // two interface/method headers and one formal lookup/origin/Kind (3).
+        // The implementation adds two headers. Only the two local interface
+        // arrows and the implementation arrow undergo callable Kind checks.
+        const QUALIFICATION_INVENTORY_WORK: usize = 3 * (2 + 3) + 2;
+        const CALLABLE_AUTHORITY_WORK: usize = 2 + 1;
+        const TYPE_WORK: usize = 44 + 1 + QUALIFICATION_INVENTORY_WORK + CALLABLE_AUTHORITY_WORK;
         // The last ordinary value-kind comparison costs one Type cell;
         // the final nonoverlap index then admits two Constraint cells
         // atomically. Constraint refusal therefore follows all Type work,
@@ -24139,6 +24824,8 @@ mod tests {
                             id: nominal,
                             spelling: "Nominal0".into(),
                             declaration_kind: ResolvedNominalDeclarationKind::Data,
+                            usage: crate::types::ValueUsage::Unrestricted,
+                            support: None,
                             constructors: Box::new([constructor]),
                             representation: None,
                             representation_provenance: None,
@@ -24186,6 +24873,8 @@ mod tests {
                         ExportedType {
                             representation_provenance: None,
                             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                            usage: crate::types::ValueUsage::Unrestricted,
+                            support: None,
                             representation: None,
                             id: nominal,
                             parameter_count: 1,
@@ -24257,7 +24946,8 @@ mod tests {
     fn duplicate_public_summary_aliases_compare_only_on_constraint_work() {
         const DEPTH: usize = 32_768;
         // One original pays four fixed cells, both Make spellings and both A
-        // spellings. Duplicate comparisons retain no additional Type cells.
+        // spellings. Duplicate comparisons retain no additional Type cells;
+        // qualification-header discovery is paid separately during admission.
         const CONSTRUCTOR_ORIGINAL_TYPE: usize = 4 + 2 * "Make".len() + 2 * "A".len();
         std::thread::Builder::new()
             .name("duplicate-public-summary-aliases".to_owned())
@@ -24298,8 +24988,15 @@ mod tests {
                         let added_original_type = if matches!(carrier, SummaryAliasCarrierForTest::Constructor) {
                             CONSTRUCTOR_ORIGINAL_TYPE
                         } else { 0 };
-                        assert_eq!(double_type, single_type + added_original_type,
-                            "alias comparison adds no Type work beyond an additional physical original check");
+                        let added_header_type = match carrier {
+                            SummaryAliasCarrierForTest::Global => 1,
+                            // Three header/index slots plus one parameter-ID
+                            // comparison and its one-cell Kind comparison.
+                            SummaryAliasCarrierForTest::Nominal => 3 + 1 + 1,
+                            SummaryAliasCarrierForTest::Constructor => 0,
+                        };
+                        assert_eq!(double_type, single_type + added_original_type + added_header_type,
+                            "alias comparison retains no Type cells beyond its original and query header");
                         let mut short_type = TypeWorkBudget::with_limit(double_type);
                         let mut short_graph = crate::interface::InterfaceConstraintBudget::with_limit(double_expected - 1);
                         assert_eq!(double.authenticate(&mut short_type, &mut short_graph), Err(ResolvedBuildFailure::ConstraintResource));
@@ -24526,6 +25223,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: nominal,
                 spelling: "Deep".to_owned(),
@@ -24749,6 +25448,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: nominal,
                 spelling: "Wide".to_owned(),
@@ -25090,6 +25791,8 @@ mod tests {
                     vec![ResolvedNominalType {
                         representation_provenance: None,
                         declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         id: nominal,
                         spelling: "Wide".to_owned(),
@@ -25489,6 +26192,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: nominal,
                 spelling: "Empty".to_owned(),
@@ -25630,9 +26335,10 @@ mod tests {
 
     #[test]
     fn body_free_summary_admission_has_exact_independent_limits_and_is_reusable() {
-        // Original comparison adds two constraint and two Type cells.
+        // Original comparison adds two constraint and two Type cells. The
+        // qualification inventory additionally scans this one global header.
         const CONSTRAINT_WORK: usize = 7;
-        const TYPE_WORK: usize = 7;
+        const TYPE_WORK: usize = 7 + 1;
         let source = SourceFile::new("summary-admission.ash", "unit")
             .expect("the summary fixture should fit");
         let span = source
@@ -25691,7 +26397,9 @@ mod tests {
         // Original type comparison adds 4D+2 constraints; its source origin
         // and fixed record add two Type cells.
         const CONSTRAINT_WORK: usize = 8 * DEPTH + 7;
-        const TYPE_WORK: usize = 9 * DEPTH + 7;
+        // One qualification header and one authority query per arrow are
+        // independent of the original scheme's structural authentication.
+        const TYPE_WORK: usize = 9 * DEPTH + 7 + 1 + DEPTH;
 
         std::thread::Builder::new()
             .name("deep-summary-admission".into())
@@ -25848,6 +26556,7 @@ mod tests {
                         &parameters,
                         &[crate::types::KindedArgument::TypeArg(Type::Unit)],
                         &actual,
+                        &ResolvedRegistry::default(),
                         &mut substitution_short,
                     ),
                     Err(ResolvedBuildFailure::ConstraintResource),
@@ -25861,6 +26570,7 @@ mod tests {
                         &parameters,
                         &[crate::types::KindedArgument::TypeArg(Type::Unit)],
                         &actual,
+                        &ResolvedRegistry::default(),
                         &mut substitution_exact,
                     ),
                     Ok(true),
@@ -26790,11 +27500,18 @@ mod tests {
         // kind and inherited-role cells remain: 5 + 22 + 5 + 10 + 9 = 51.
         // Constraint admission owns the original twenty-two-cell semantic
         // prefix before prerequisite pair storage or comparison.
-        const TYPE_WORK: usize = 5 + 22 + 5 + 10 + 9 + 1;
+        // The qualification view retains Relation's two formals (3 + 5),
+        // Marker's one formal (3), four interface/method headers, and the
+        // implementation/method pair. Both interface arrows are checked;
+        // the malformed prerequisite rejects before the implementation arrow.
+        const QUALIFICATION_INVENTORY_WORK: usize = 3 + 5 + 3 + 4 + 2;
+        const TYPE_WORK: usize = 5 + 22 + 5 + 10 + 9 + 1 + QUALIFICATION_INVENTORY_WORK + 2;
         const CONSTRAINT_WORK: usize = 21 + 1 + 36; // original head/prerequisite/method comparison
         // Five environment cells, the fifteen-cell Relation method walk and
         // three independent original/inherited metadata cells precede refusal.
-        const CONSTRAINT_SHORT_TYPE_PREFIX: usize = 5 + 15 + 3 + 1;
+        // Constraint refusal follows only the first interface arrow.
+        const CONSTRAINT_SHORT_TYPE_PREFIX: usize =
+            5 + 15 + 3 + 1 + QUALIFICATION_INVENTORY_WORK + 1;
         for (label, dependents) in [
             ("complete duplicate", [Type::Bool, Type::Bool]),
             ("determined-key conflict", [Type::Bool, Type::Unit]),
@@ -27293,6 +28010,8 @@ mod tests {
                     id: nominal,
                     spelling: "Wrap".to_owned(),
                     declaration_kind: ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     representation_provenance: None,
                     constructors: Box::new([constructor_id]),
@@ -27753,6 +28472,8 @@ mod tests {
                             id: nominal,
                             spelling: "Deep".to_owned(),
                             declaration_kind: ResolvedNominalDeclarationKind::Data,
+                            usage: crate::types::ValueUsage::Unrestricted,
+                            support: None,
                             representation: None,
                             representation_provenance: None,
                             constructors: Box::new([constructor]),
@@ -28909,6 +29630,8 @@ mod tests {
         }];
         let candidate = || ImportedNominalFactRef {
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             representation_provenance: None,
             id: nominal,
@@ -29019,6 +29742,8 @@ mod tests {
         ];
         let hidden = ImportedNominalFactRef {
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             representation_provenance: None,
             id: nominal,
@@ -29033,6 +29758,8 @@ mod tests {
         };
         let transparent = ImportedNominalFactRef {
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             constructors: &family,
             access: ImportedTypeAccess::Transparent,
@@ -29112,6 +29839,8 @@ mod tests {
 
         let alias = ImportedNominalFactRef {
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             display_spelling: Some("Alias"),
             ..transparent
@@ -29148,6 +29877,8 @@ mod tests {
         let empty_parameters: [ResolvedTypeVariable; 0] = [];
         let hidden = ImportedNominalFactRef {
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             representation_provenance: None,
             id: nominal,
@@ -29181,6 +29912,8 @@ mod tests {
         commit(&mut imported, hidden, 2, 1);
         let opaque = ImportedNominalFactRef {
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             access: ImportedTypeAccess::Opaque,
             display_spelling: Some("Opaque"),
@@ -29196,6 +29929,8 @@ mod tests {
 
         let lower_alias = ImportedNominalFactRef {
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             display_spelling: Some("Alias"),
             ..hidden
@@ -29209,6 +29944,8 @@ mod tests {
 
         let transparent = ImportedNominalFactRef {
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             constructors: &family,
             access: ImportedTypeAccess::Transparent,
@@ -29234,6 +29971,8 @@ mod tests {
         let fill_nominal = NominalTypeId::new(module, 1);
         let fill_hidden = ImportedNominalFactRef {
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             id: fill_nominal,
             ..hidden
@@ -29244,6 +29983,8 @@ mod tests {
             &mut display_fill,
             ImportedNominalFactRef {
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 display_spelling: Some("Filled"),
                 ..fill_hidden
@@ -29261,6 +30002,8 @@ mod tests {
             &mut display_fill,
             ImportedNominalFactRef {
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 display_spelling: Some("PublicAlias"),
                 ..fill_hidden
@@ -29278,6 +30021,8 @@ mod tests {
         let private_nominal = NominalTypeId::new(module, 2);
         let private = ImportedNominalFactRef {
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             id: private_nominal,
             display_spelling: Some("Secret"),
@@ -29288,6 +30033,8 @@ mod tests {
         commit(&mut private_import, private, 2, 1);
         let private_alias = ImportedNominalFactRef {
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             display_spelling: Some("Forged"),
             ..private
@@ -29320,6 +30067,8 @@ mod tests {
         }];
         let parameterized = ImportedNominalFactRef {
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             representation_provenance: None,
             id: parameter_nominal,
@@ -29360,6 +30109,8 @@ mod tests {
         assert_parameter_conflict(
             ImportedNominalFactRef {
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 parameters: &wrong_id,
                 ..parameterized
@@ -29373,6 +30124,8 @@ mod tests {
         assert_parameter_conflict(
             ImportedNominalFactRef {
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 parameters: &wrong_spelling,
                 ..parameterized
@@ -29386,6 +30139,8 @@ mod tests {
         assert_parameter_conflict(
             ImportedNominalFactRef {
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 parameters: &wrong_parameter_origin,
                 ..parameterized
@@ -29399,6 +30154,8 @@ mod tests {
         assert_parameter_conflict(
             ImportedNominalFactRef {
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 parameters: &wrong_kind,
                 ..parameterized
@@ -29408,6 +30165,8 @@ mod tests {
         assert_parameter_conflict(
             ImportedNominalFactRef {
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 origin: &Origin::Source(other_span),
                 ..parameterized
@@ -29427,6 +30186,8 @@ mod tests {
         ] {
             let candidate = ImportedNominalFactRef {
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 constructors: &corrupt_family,
                 ..transparent
@@ -29474,6 +30235,8 @@ mod tests {
                 }];
                 let candidate = ImportedNominalFactRef {
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     representation_provenance: None,
                     id: nominal,
@@ -29540,6 +30303,8 @@ mod tests {
                 ImportedNominalFact {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: nominal,
                     parameter_count: 1,
@@ -29627,6 +30392,8 @@ mod tests {
                         ImportedNominalFact {
                             representation_provenance: None,
                             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                            usage: crate::types::ValueUsage::Unrestricted,
+                            support: None,
                             representation: None,
                             id: nominal,
                             parameter_count: 1,
@@ -29886,6 +30653,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: nominal,
                 spelling: "Local".into(),
@@ -29935,6 +30704,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: nominal,
                 spelling: "Local".into(),
@@ -29997,6 +30768,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: nominal,
                 spelling: "Local".into(),
@@ -30156,6 +30929,8 @@ mod tests {
                     vec![ResolvedNominalType {
                         representation_provenance: None,
                         declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         id: owner,
                         spelling: "Deep".to_owned(),
@@ -30220,6 +30995,8 @@ mod tests {
                     vec![ResolvedNominalType {
                         representation_provenance: None,
                         declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         id: local_owner,
                         spelling: "Local".to_owned(),
@@ -30268,6 +31045,8 @@ mod tests {
                         ImportedNominalFact {
                             representation_provenance: None,
                             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                            usage: crate::types::ValueUsage::Unrestricted,
+                            support: None,
                             representation: None,
                             id: imported_owner,
                             parameter_count: 1,
@@ -30407,6 +31186,10 @@ mod tests {
                 registry.abstract_nominal_kinds.insert(
                     old,
                     NonMaterializedNominalKindFact {
+                        usage: crate::types::ValueUsage::Unrestricted,
+
+                        support: None,
+                        parameters: Box::new([]),
                         kind: NonMaterializedNominalKind::Ordinary(deep_kind),
                         origin: old_span,
                     },
@@ -30415,6 +31198,10 @@ mod tests {
                 replacement.insert(
                     new,
                     NonMaterializedNominalKindFact {
+                        usage: crate::types::ValueUsage::Unrestricted,
+
+                        support: None,
+                        parameters: Box::new([]),
                         kind: NonMaterializedNominalKind::Ordinary(Kind::Type),
                         origin: new_span,
                     },
@@ -31588,6 +32375,8 @@ mod tests {
                 vec![ResolvedNominalType {
                     id: nominal,
                     declaration_kind: ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     spelling: "Family".to_owned(),
                     constructors: constructors.clone().into_boxed_slice(),
                     representation: None,
@@ -31622,6 +32411,8 @@ mod tests {
                 ImportedNominalFact {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: nominal,
                     parameter_count: 0,
@@ -31710,7 +32501,11 @@ mod tests {
         const STAGING_WORK: usize = 2 * ALIAS_COUNT + 8 * FAMILY_WIDTH + 4 + PHYSICAL_RECORDS;
         // One referenced owner occupies three hash-table slots; its kind is
         // registered once. Its defining constructor proof is reused.
-        const FULL_EXACT: usize = STAGING_WORK + 3 + 2;
+        // Summary qualification retains one hidden owner header: three
+        // inventory/index slots, its defining spelling, and one Source span.
+        // Nullary constructors need no separate payload-query registry.
+        const QUALIFICATION_HEADER_WORK: usize = 3 + "Family".len() + 1;
+        const FULL_EXACT: usize = STAGING_WORK + 3 + 2 + QUALIFICATION_HEADER_WORK;
 
         let (measured, measured_used) = freeze_transparent_constructor_aliases_with_limit(
             FAMILY_WIDTH,
@@ -31875,7 +32670,10 @@ mod tests {
         const DEEP_STAGING: usize = 2 + 3 * TYPE_CELLS + PUBLICATION_FIXED;
         // Variable authentication/scheduling (2N), kind synthesis (N+3D+2)
         // and the distinct completed-original authentication header.
-        const DEEP_EXACT: usize = DEEP_STAGING + 3 * TYPE_CELLS + 3 * DEPTH + 2 + PUBLICATION_AUTH;
+        // The query view scans one global header; callable authentication
+        // performs one additional shape/authority dispatch per Function.
+        const DEEP_EXACT: usize =
+            DEEP_STAGING + 3 * TYPE_CELLS + 3 * DEPTH + 2 + PUBLICATION_AUTH + 1 + DEPTH;
         std::thread::Builder::new()
             .name("whole-freeze-nominal-collection".to_owned())
             .stack_size(256 * 1024)
@@ -31992,6 +32790,8 @@ mod tests {
                     vec![ResolvedNominalType {
                         representation_provenance: None,
                         declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         id: nominal,
                         spelling: "Hidden".to_owned(),
@@ -32068,8 +32868,11 @@ mod tests {
                 const NOMINAL_PUBLICATION: usize = 1 + PUBLICATION_FIXED;
                 // Twelve staging cells, two nominal-kind retention cells,
                 // two variable-authentication cells and three kind checks.
+                // Query inventory: one global header, plus the hidden
+                // nominal's three slots, six spelling bytes and Source span.
+                const NOMINAL_QUERY_WORK: usize = 1 + 3 + "Hidden".len() + 1;
                 const NOMINAL_EXACT: usize =
-                    12 + 2 + 2 + 3 + NOMINAL_PUBLICATION + PUBLICATION_AUTH + 3;
+                    12 + 2 + 2 + 3 + NOMINAL_PUBLICATION + PUBLICATION_AUTH + 3 + NOMINAL_QUERY_WORK;
                 let mut measured_type = TypeWorkBudget::unbounded();
                 let mut measured_constraint = crate::interface::InterfaceConstraintBudget::with_limit(usize::MAX);
                 let measured = ExportSummary::freeze(
@@ -33622,6 +34425,17 @@ impl ExportSummary {
 
 #[cfg(test)]
 impl ResolvedRegistry {
+    pub(crate) fn set_nominal_usage_for_core_test(
+        &mut self,
+        id: NominalTypeId,
+        usage: crate::types::ValueUsage,
+    ) -> bool {
+        let Some(nominal) = self.nominals.iter_mut().find(|nominal| nominal.id == id) else {
+            return false;
+        };
+        nominal.usage = usage;
+        true
+    }
     pub(crate) fn erase_nominal_for_closure_core_test(&mut self, id: NominalTypeId) -> bool {
         let before = self.nominals.len();
         self.nominals = std::mem::take(&mut self.nominals)

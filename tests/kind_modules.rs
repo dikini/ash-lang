@@ -425,7 +425,8 @@ fn detached_summaries_preserve_defining_kinds_across_every_import_route() {
                         }
                         ResolvedDefinitionKind::Equational(_)
                         | ResolvedDefinitionKind::ForeignConstant(_)
-                        | ResolvedDefinitionKind::InlineOperational(_) => None,
+                        | ResolvedDefinitionKind::InlineOperational(_)
+                        | ResolvedDefinitionKind::ForeignCallable(_) => None,
                     })
                     .expect("lift should retain its defining binder identity"),
                 wrap_implementation: resolved.implementations()[0].id,

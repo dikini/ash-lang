@@ -175,7 +175,8 @@ fn main_body(module: &ResolvedModule) -> &ResolvedExpr {
             }
             ResolvedDefinitionKind::Equational(_)
             | ResolvedDefinitionKind::ForeignConstant(_)
-            | ResolvedDefinitionKind::InlineOperational(_) => None,
+            | ResolvedDefinitionKind::InlineOperational(_)
+            | ResolvedDefinitionKind::ForeignCallable(_) => None,
         })
         .expect("fixture should declare equational main")
 }

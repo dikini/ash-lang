@@ -60,6 +60,86 @@ closure preserve the original facts. Independent validation authenticates their
 canonical source correspondence and table membership; display aliases or a
 same-operation donor allocation cannot replace the original symbol.
 
+A declared foreign callable lowers through ordinary type abstraction,
+function and operation request forms. Its Scope formal map, original native
+requirement and complete phase contract remain attached to the ordinary types
+and existing sealed operation association. An authenticated scope or program
+entry boundary separately installs native interpretation for the exact local
+requirement instances. Generic helpers retain their latent native requirements;
+importing an unused callable does not activate a native boundary. There is no
+second callable representation or resource-name classification.
+
+Qualified closures retain inferred permissions and support on their ordinary
+function type. The compiler checks capture transfer and latent body demand
+separately, including actual selected evidence and code metadata over every
+global and implementation member root before publication. During source module
+checking, a closure checked against an available declared or contextual callable
+contract may postpone validation of captures supplied by exact registered method
+placeholders until their selected implementations are materialized. Its declared
+contract and known capture bounds remain intact. Inference requires available
+capture contracts; unresolved captures are not given unrestricted or empty
+support defaults. Source and independent Core checks apply the same formation,
+phase, support and usage obligations.
+
+When a function's expected type is genuinely unsolved, Source checking exposes
+its argument and result shape without committing that type to a bare arrow.
+It infers the callable's capture qualification and unifies the complete callable
+with the expected type at completion. Any intervening solution must agree.
+Written callable contracts and expected types already solved to callable
+contracts remain checked bounds. Capture inference here does not change effect
+row inference.
+
+Available actual capture types contribute retained support even when their use
+permission is unrestricted. Generic capture preserves symbolic `support(A)`
+and a full free type occurrence carrying the actual type's lexical Names;
+projection-only metadata and locally bound occurrences cannot supply that
+carrier. The latent body checks validity from its actual captures and argument,
+including stable live premises needed by an identity contract, while preserving
+the stored contract and checking normal-return phases. Opaque publication and
+imports retain this metadata; they do not reopen a provider body to infer it.
+
+Instantiating a support projection uses the authenticated actual type's retained
+support, including nominal and aggregate support templates. A still-generic
+Type actual retains its symbolic projection. Ordinary inference may temporarily
+defer this calculation while solving an actual's type; unknown support is never
+an empty bound. All deferred projections and dependent compatibility checks must
+resolve before successful body/module publication or canonical Core publication.
+Independent Core reconstructs the same canonical substitution from authenticated
+facts and bound kinds rather than trusting the Source result type. Unsupported
+or unresolved projection information remains a refusal.
+
+For an inferred unrestricted, unscoped callable, Source may retain a private
+support dependency on an exact registered, unsolved Type inference variable
+until ordinary generalization and normalization determine its support. A
+temporary kind classification authenticates that dependency only in its support
+role; it creates no bound type formal, capture permission or live authority.
+Ordinary type roles cannot use that private identity. Occurs checking follows
+the dependency and authenticated type and effect-row solutions, so a private
+support dependency cannot conceal a recursive type. Independent Core and
+publication still require fully normalized contracts without private inference
+dependencies.
+
+A constructor pattern whose projected payload needs an actual type before
+latent checking requires that actual from its expected pattern or parameter
+type. If it remains unsolved at that point, Source checking requests the
+expected type. Later application of an unannotated local function does not
+retroactively establish this earlier premise. No unresolved support is passed
+to latent authority checking.
+
+In a checking graph that uses the bounded qualified authority judgment, this
+requirement precedes local function generalization. An unannotated ordinary
+constructor-pattern function may therefore need an expected type in that graph
+even when its standalone unrestricted counterpart generalizes. Unresolved
+indices are not admitted into authority inference.
+
+A constructorless lexical Scope uses the existing local nominal scope Core
+form with an authenticated Scope declaration role and exact source binder.
+Unlike a local newtype scope, execution creates a fresh activation and retains
+its frozen substitution. Qualified types, phase contracts, Scope identities,
+foreign representations and implementation evidence survive supported
+transforms and private image construction; packaging follows independent Core
+validation and reconstructs that verified representation at startup.
+
 The canonical Address functions lower to pure intrinsic nodes in either dialect.
 Validation checks their original builtin function identity, canonical nominal
 Address type, exact signatures, empty rows and source provenance. No live pointer
@@ -229,6 +309,11 @@ agreement across direct, aliased, opaque, re-exported, and diamond routes;
 linking preserves the defining facts. Hidden facts authorize later Core
 validation but create no source name, constructor access, coercion, or
 interface evidence.
+
+Ordinary nominal and newtype facts also retain their declared value usage.
+Opaque checking projections retain that permission alongside kind and identity
+without exposing constructors or representations. Import composition requires
+agreement on permissions across every authorization route.
 
 Local canonical facts never enter dependency summaries, imports, or exports.
 Each checked module retains its lexical nominals and constructors separately
@@ -810,6 +895,14 @@ schemes, and check registry closure and identities, module and source
 provenance, binder scope, node and branch types, constructor ownership and
 payloads, pattern bindings, coverage, recursive groups, type-variable scope,
 type-operation substitution, origins, child handles, and reachability.
+
+Both dialects independently check the
+[value-use rules](static-semantics.md#value-usage-permissions) from actual bodies
+and authenticated declaration permissions. Source declaration correspondence
+prevents deleting or changing a usage modifier in retained registry facts.
+Validation includes delayed bodies and repeated child edges; source success
+flags and cached use summaries do not establish this judgment. Existing typed
+Core forms represent the admitted subset without a token-specific operation.
 
 Pure Core validation additionally requires an empty row at every node and
 rejects every effect operation. Effect Core validation independently checks:

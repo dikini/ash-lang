@@ -1,26 +1,28 @@
 # TASK-0068: Top-Level Declaration and Derive Macros
 
 - ID: `TASK-0068`
-- Status: planned; delivery base and role assignments pending
+- Status: active; partial delivery retained on a separate branch
 - Related: [GitHub parent issue #206](https://github.com/dikini/ash-lang/issues/206),
+  [local progress checkpoints](TASK-0068-checkpoints.md),
   [CP-0034](../proposals/CP-0034-top-level-declaration-macros.md),
   [DN-0062](../design/DN-0062-hygienic-surface-macros.md),
   [slice 2 delivery plan](../design/macros/slice2-delivery-plan.md),
   [local work structure](../design/macros/slice2-work-structure.md),
   [integration corpus](../design/macros/fixtures/README.md).
 
-> This task organizes the accepted transition. It does not define current Ash
-> semantics or start implementation. CP-0034 is accepted but unimplemented.
+> This task organizes the accepted transition and does not define current Ash
+> semantics. CP-0034 is partially implemented on its retaining branch; it has
+> not been accepted as a complete delivery or integrated into Main.
 
 ## Dependencies
 
 The retained [expression-syntax specification](../../spec/syntax-expansion.md)
 is the slice 1 baseline. CP-0034 is accepted, and the C1–C4 contract and
-corpus checks are recorded in the delivery plan. Before dispatch, verify the
-actual implementation base, agree the retaining branch and delivery
-permissions, and assign the developer, independent QA and reviewer, integration
-owner and acceptance owner. Agree the producer/consumer boundaries in the plan
-before parallel work touches shared representations or files.
+corpus checks are recorded in the delivery plan. The authorized retaining
+branch is codex/task-0068-integration. Recheck its actual tip, delivery
+permissions and role assignments before dispatch. Agree the producer/consumer
+boundaries in the plan before parallel work touches shared representations or
+files.
 
 The reviewed work structure is filed under [issue #206](https://github.com/dikini/ash-lang/issues/206)
 as seven workstreams and 45 child issues, with native blocking dependencies.
@@ -59,11 +61,14 @@ cases, prerequisites and hard boundaries.
 
 ## Progress
 
-CP-0034 is accepted. The 45 remaining work units have been independently
-reviewed and have a **142-point** difficulty prediction. C1–C4's recorded
-planning scope is **8 predicted points**, giving **150 points** for the full
-scope. These are fixed predictions, not measured effort. No slice 2 product
-implementation or connected acceptance gate has been completed.
+CP-0034 is accepted. The original 45 delivery units have a **142-point**
+difficulty prediction. C1–C4's recorded planning scope is **8 predicted
+points**, giving **150 points** for the original full scope. These are fixed
+predictions, not measured effort. At the 2026-11-09 checkpoint snapshot,
+D1 and S1 were closed and 13 reviewed deliveries, many partial, were retained
+at 476b5ca9. The other 43 units remained open; none of the D8, E4, V3 or final
+connected acceptance gates was complete. The [local progress checkpoints](TASK-0068-checkpoints.md)
+separate the retained handoffs from their outstanding connected cases.
 
 The GitHub hierarchy is filed under [issue #206](https://github.com/dikini/ash-lang/issues/206).
 The seven workstreams and 45 child issues have 112 native blocking links;

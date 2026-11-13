@@ -26,8 +26,12 @@ remain ordinary identifiers.
 
 `publish` remains an ordinary operation identifier. `cell` is contextual in a
 resource acquisition and remains an ordinary identifier elsewhere.
-`foreign`, `library`, `profile`, `symbol` and `name` are contextual in foreign
-declarations and remain ordinary identifiers elsewhere.
+`foreign`, `library`, `profile`, `symbol`, `name` and `callable` are contextual in
+foreign declarations and remain ordinary identifiers elsewhere. `linear` and
+`affine` are contextual declaration/type modifiers. `state` is contextual after
+a computation type, and `scope` before a lexical Scope opening. `support` is
+contextual in a finite type-support bound such as `@ {support(A)}`. These words
+remain ordinary identifiers elsewhere.
 `syntax` is contextual in a syntax declaration or targeted syntax import and
 remains an ordinary identifier elsewhere. A locally imported syntax name is
 reserved for that syntax in the importing module as described by

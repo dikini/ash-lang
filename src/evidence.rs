@@ -44,6 +44,12 @@ pub(crate) enum SelectionFailure {
     TypeResource,
     ConstraintResource,
     InvalidState,
+    UnsupportedQualifiedHead {
+        span: Span,
+    },
+    ValueUsage {
+        span: Option<Span>,
+    },
     Kind {
         context: crate::kind::KindFailureContext,
         span: Option<Span>,
@@ -1737,21 +1743,37 @@ impl EvidenceSelector {
         argument: Type,
         constraint_work: &mut InterfaceConstraintBudget,
     ) -> Result<(), SelectionFailure> {
-        let argument = IterativeTypeOwner::new(argument);
+        self.push_abstract_application(
+            id,
+            InterfaceApplication::new(interface, Box::new([argument])),
+            constraint_work,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_abstract_application(
+        &mut self,
+        id: RequirementId,
+        application: InterfaceApplication,
+        constraint_work: &mut InterfaceConstraintBudget,
+    ) -> Result<(), SelectionFailure> {
         constraint_work
             .charge(1)
-            .and_then(|()| constraint_work.charge_type(&argument))
             .map_err(|()| SelectionFailure::ConstraintResource)?;
-        let span = self.interface_entry(interface)?.span;
+        for argument in application.arguments() {
+            match argument {
+                KindedArgument::TypeArg(ty) => constraint_work.charge_type(ty),
+                KindedArgument::RowArg(_) => constraint_work.charge_argument(argument),
+            }
+            .map_err(|()| SelectionFailure::ConstraintResource)?;
+        }
+        let span = self.interface_entry(application.interface())?.span;
         self.abstracts
             .try_reserve(1)
             .map_err(|_| SelectionFailure::ConstraintResource)?;
         self.abstracts.push(RequirementEntry {
             id,
-            application: InterfaceApplication::new_kinded(
-                interface,
-                Box::new([KindedArgument::TypeArg(argument.into_inner())]),
-            ),
+            application,
             span,
         });
         Ok(())
@@ -2964,12 +2986,13 @@ impl EvidenceSelector {
         slot_ids
             .try_reserve(self.selected.len())
             .map_err(|_| SelectionFailure::ConstraintResource)?;
-        for mut selected in self.selected.drain(..) {
-            let interface = selected.checked_application.interface();
-            let application = std::mem::replace(
-                &mut selected.checked_application,
-                InterfaceApplication::new_kinded(interface, Box::new([])),
-            );
+        // Callbacks own their roots. Stage charged copies so a failed
+        // normalization leaves every selected occurrence available for retry.
+        for selected in &self.selected {
+            let application = selected
+                .checked_application
+                .clone_with_budget(type_work)
+                .map_err(|()| SelectionFailure::TypeResource)?;
             let checked_application = zonk_application(application, &mut zonk, type_work)?;
             let selection = selected
                 .selection
@@ -2998,7 +3021,16 @@ impl EvidenceSelector {
             method_arguments
                 .try_reserve(selected.method_arguments.len())
                 .map_err(|_| SelectionFailure::TypeResource)?;
-            for argument in std::mem::take(&mut selected.method_arguments).into_vec() {
+            for argument in &selected.method_arguments {
+                let argument = match clone_type_with_budget(argument, type_work) {
+                    Ok(argument) => argument,
+                    Err(()) => {
+                        for argument in method_arguments {
+                            discard_type_iteratively(argument);
+                        }
+                        return Err(SelectionFailure::TypeResource);
+                    }
+                };
                 match zonk_type(argument, &mut zonk, type_work) {
                     Ok(argument) => method_arguments.push(argument),
                     Err(failure) => {
@@ -3009,8 +3041,18 @@ impl EvidenceSelector {
                     }
                 }
             }
-            let checked_value_type = match selected.checked_value_type.take() {
+            let checked_value_type = match &selected.checked_value_type {
                 Some(checked_value_type) => {
+                    let checked_value_type =
+                        match clone_type_with_budget(checked_value_type, type_work) {
+                            Ok(ty) => ty,
+                            Err(()) => {
+                                for argument in method_arguments {
+                                    discard_type_iteratively(argument);
+                                }
+                                return Err(SelectionFailure::TypeResource);
+                            }
+                        };
                     match zonk_type(checked_value_type, &mut zonk, type_work) {
                         Ok(checked_value_type) => Some(checked_value_type),
                         Err(failure) => {
@@ -3023,7 +3065,7 @@ impl EvidenceSelector {
                 }
                 None => None,
             };
-            let Some(slot) = selected.slot.take() else {
+            let Some(slot) = selected.slot.as_ref() else {
                 for argument in method_arguments {
                     discard_type_iteratively(argument);
                 }
@@ -3047,9 +3089,14 @@ impl EvidenceSelector {
                 checked_application,
                 method_arguments: method_arguments.into_boxed_slice(),
                 checked_value_type,
-                selection: selected.selection.take(),
-                slot: Some(slot),
+                selection: None,
+                slot: None,
             });
+        }
+        // No fallible operation follows the ownership transfer.
+        for (occurrence, mut selected) in occurrences.iter_mut().zip(self.selected.drain(..)) {
+            occurrence.selection = selected.selection.take();
+            occurrence.slot = selected.slot.take();
         }
         Ok(PendingEvidencePublication {
             occurrences,
@@ -3619,7 +3666,7 @@ impl EvidenceSelector {
                 return Err(SelectionFailure::InvalidState);
             }
         }
-        validate_candidate_scope(&parameter_set, arguments, constraint_work)?;
+        validate_candidate_scope(&parameter_set, arguments, span, constraint_work)?;
         Ok(parameters)
     }
 
@@ -3629,7 +3676,7 @@ impl EvidenceSelector {
     }
 
     #[cfg(test)]
-    fn add_interface_raw(
+    pub(crate) fn add_interface_raw(
         &mut self,
         id: InterfaceId,
         parameter: TypeVariableId,
@@ -3649,7 +3696,7 @@ impl EvidenceSelector {
     }
 
     #[cfg(test)]
-    fn add_interface_parameters_with_determination_raw(
+    pub(crate) fn add_interface_parameters_with_determination_raw(
         &mut self,
         id: InterfaceId,
         parameters: Vec<TypeVariableId>,
@@ -3696,7 +3743,7 @@ impl EvidenceSelector {
     }
 
     #[cfg(test)]
-    fn canonical_registry_for_test(&self) -> ResolvedRegistry {
+    pub(crate) fn canonical_registry_for_test(&self) -> ResolvedRegistry {
         let mut binders = HashMap::new();
         let mut nominal_arities = HashMap::new();
         let mut roots = Vec::new();
@@ -3760,6 +3807,7 @@ impl EvidenceSelector {
                     .or_insert(arity);
             }
             match ty {
+                Type::Qualified(shape, _, _) => pending.push(shape),
                 Type::Application(function, argument) | Type::Function(function, argument) => {
                     pending.push(argument);
                     pending.push(function);
@@ -3847,6 +3895,8 @@ impl EvidenceSelector {
             nominals.push(crate::resolved::ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id,
                 spelling: "Nominal".to_owned(),
@@ -3924,6 +3974,7 @@ fn map_ingress_kind_failure(failure: KindFailure) -> SelectionFailure {
 fn validate_candidate_scope(
     allowed: &HashSet<TypeVariableId>,
     roots: &[&KindedArgument],
+    span: Span,
     constraint_work: &mut InterfaceConstraintBudget,
 ) -> Result<(), SelectionFailure> {
     constraint_work
@@ -3957,6 +4008,9 @@ fn validate_candidate_scope(
             .charge(1)
             .map_err(|()| SelectionFailure::ConstraintResource)?;
         match ty {
+            Type::Qualified(_, _, _) => {
+                return Err(SelectionFailure::UnsupportedQualifiedHead { span });
+            }
             Type::Variable(variable) => {
                 constraint_work
                     .charge(1)
@@ -4356,6 +4410,7 @@ fn type_is_inference_free(
             .charge(1)
             .map_err(|()| SelectionFailure::ConstraintResource)?;
         match ty {
+            Type::Qualified(shape, _, _) => pending.push(shape),
             Type::Inference(_) => return Ok(false),
             Type::ResourceApply(_, arguments) => {
                 visit_owner_components_with_charge(
@@ -4607,6 +4662,11 @@ struct GoalKey {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum GoalCell {
+    Qualified(crate::types::ValueUsage, usize),
+    Support(crate::types::SupportAtom),
+    ContractFunction(bool, usize, usize),
+    AuthorityStep(crate::types::AuthorityStep),
+    Apart(crate::types::ScopeAtom, crate::types::ScopeAtom),
     Argument(usize),
     Bytes,
     String,
@@ -4735,6 +4795,20 @@ fn goal_key(
                 pending.extend(instance.arguments().iter().rev().map(Task::Argument));
             }
             Task::Type(ty) => match ty {
+                Type::Qualified(shape, usage, support) => {
+                    constraint_work
+                        .charge(support.atoms().len() + 1)
+                        .map_err(|()| SelectionFailure::ConstraintResource)?;
+                    cells
+                        .try_reserve(support.atoms().len() + 1)
+                        .map_err(|_| SelectionFailure::ConstraintResource)?;
+                    cells.push(GoalCell::Qualified(*usage, support.atoms().len()));
+                    cells.extend(support.atoms().iter().copied().map(GoalCell::Support));
+                    pending
+                        .try_reserve(1)
+                        .map_err(|_| SelectionFailure::ConstraintResource)?;
+                    pending.push(Task::Type(shape));
+                }
                 Type::Bytes => cells.push(GoalCell::Bytes),
                 Type::String => cells.push(GoalCell::String),
                 Type::Int => cells.push(GoalCell::Int),
@@ -4784,13 +4858,48 @@ fn goal_key(
                     pending.push(Task::Type(left));
                 }
                 Type::EffectfulFunction(domain, codomain) => {
+                    let authority = codomain.authority();
+                    if !authority.is_identity() {
+                        let count = authority
+                            .steps()
+                            .len()
+                            .checked_add(authority.apartness().len())
+                            .and_then(|n| n.checked_add(1))
+                            .ok_or(SelectionFailure::ConstraintResource)?;
+                        constraint_work
+                            .charge(count)
+                            .map_err(|()| SelectionFailure::ConstraintResource)?;
+                        cells
+                            .try_reserve(count)
+                            .map_err(|_| SelectionFailure::ConstraintResource)?;
+                        cells.push(GoalCell::ContractFunction(
+                            !codomain.effects().is_empty(),
+                            authority.steps().len(),
+                            authority.apartness().len(),
+                        ));
+                        cells.extend(
+                            authority
+                                .steps()
+                                .iter()
+                                .copied()
+                                .map(GoalCell::AuthorityStep),
+                        );
+                        cells.extend(
+                            authority
+                                .apartness()
+                                .iter()
+                                .map(|(left, right)| GoalCell::Apart(*left, *right)),
+                        );
+                    }
                     constraint_work
                         .charge(if codomain.effects().is_empty() { 2 } else { 3 })
                         .map_err(|()| SelectionFailure::ConstraintResource)?;
-                    if codomain.effects().is_empty() {
+                    if codomain.effects().is_empty() && authority.is_identity() {
                         cells.push(GoalCell::Function);
                     } else {
-                        cells.push(GoalCell::EffectfulFunction);
+                        if authority.is_identity() {
+                            cells.push(GoalCell::EffectfulFunction);
+                        }
                         pending.push(Task::Row(codomain.effects()));
                     }
                     pending.push(Task::Type(codomain.value()));
@@ -5954,8 +6063,10 @@ mod tests {
         const EXACT_CONSTRAINT_WORK: usize = 2 + 1 + 1 + 2 + 2;
         // The checked application owns one aligned zonk-vector cell, and the
         // ordered method-argument vector owns two retained Type carriers. The
-        // identity zonk fixture performs no additional Type cloning.
-        const EXACT_TYPE_WORK: usize = 1 + 2;
+        // identity zonk fixture adds no work. Failure-safe staging copies the
+        // application's one vector cell plus Int root, both method roots,
+        // and the checked-value Bool root before transferring originals.
+        const EXACT_TYPE_WORK: usize = 1 + 2 + (1 + 1) + 2 + 1;
 
         let run = |constraint_limit, type_limit| {
             let (interface, method, requirement) = ids();
@@ -8295,6 +8406,9 @@ mod tests {
         // Closing and publication each move one complete application through
         // an aligned zonk buffer before either result is visible.
         const APPLICATION_ZONK_VECTOR_WORK: usize = 2;
+        // Failure-safe publication copies one vector slot and the three-cell
+        // Option<Int> shape before transferring the original selection.
+        const PENDING_PUBLICATION_CLONE_WORK: usize = 1 + 3;
         const EXACT_TYPE_WORK: usize = 1
             + INITIAL_GOAL_CLONE_WORK
             + GOAL_ENVIRONMENT_TYPE_WORK
@@ -8302,7 +8416,8 @@ mod tests {
             + REPLACEMENT_INDEX_AND_VALUE_WORK
             + PREREQUISITE_SUBSTITUTION_WORK
             + SELECTION_ARGUMENT_WORK
-            + APPLICATION_ZONK_VECTOR_WORK;
+            + APPLICATION_ZONK_VECTOR_WORK
+            + PENDING_PUBLICATION_CLONE_WORK;
 
         let source = SourceFile::new("higher-kinded-selection-budget.ash", "selection")
             .expect("the higher-kinded selection source should fit");
@@ -8327,6 +8442,8 @@ mod tests {
                 vec![ResolvedNominalType {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: option,
                     spelling: "Option".into(),
@@ -9424,6 +9541,64 @@ mod tests {
     }
 
     #[test]
+    fn qualified_contract_selection_keys_preserve_qualifiers_and_empty_row_authority() {
+        use crate::types::{
+            AuthorityContract, AuthorityStep, ScopeAtom, ScopePhase, ScopeSupport, SupportAtom,
+            ValueUsage,
+        };
+        let interface = InterfaceId::new(ModuleId::new(10), 0);
+        let scope = ScopeAtom::Variable(TypeVariableId::generated(700));
+        let bare = Type::function(Type::Unit, Type::Int);
+        let key = |ty| {
+            goal_key(
+                &unary_application(interface, ty),
+                &mut InterfaceConstraintBudget::default(),
+            )
+            .unwrap()
+        };
+        let bare_key = key(bare.clone());
+        let support = ScopeSupport::new_with_budget(
+            [SupportAtom::Scope(scope)],
+            &mut TypeWorkBudget::default(),
+        )
+        .unwrap();
+        assert_ne!(
+            bare_key,
+            key(Type::Qualified(
+                Box::new(bare.clone()),
+                ValueUsage::Linear,
+                ScopeSupport::empty()
+            ))
+        );
+        assert_ne!(
+            bare_key,
+            key(Type::Qualified(
+                Box::new(bare),
+                ValueUsage::Unrestricted,
+                support
+            ))
+        );
+        let authority = AuthorityContract::new_with_budget(
+            [AuthorityStep::new(
+                scope,
+                ScopePhase::Live,
+                ScopePhase::Live,
+            )],
+            &mut TypeWorkBudget::default(),
+        )
+        .unwrap();
+        let live = Type::function_computation(
+            Type::Unit,
+            crate::types::ComputationType::with_authority(
+                Type::Int,
+                crate::types::EffectRow::empty(),
+                authority,
+            ),
+        );
+        assert_ne!(bare_key, key(live));
+    }
+
+    #[test]
     fn selection_goal_keys_preserve_closed_and_rigid_open_effect_rows() {
         let interface = InterfaceId::new(ModuleId::new(10), 0);
         let effect = crate::types::EffectId::new(ModuleId::new(11), 0);
@@ -10408,20 +10583,24 @@ mod tests {
     fn closure_zonks_then_fills_the_exact_structural_slot() {
         let (interface, method, _) = ids();
         let concrete = ImplId::new(ModuleId::new(1), 0);
-        let mut selector = EvidenceSelector::new();
-        selector.add_interface_raw(
-            interface,
-            TypeVariableId::new(0),
-            vec![(method, Type::Unit)],
-        );
-        selector.add_implementation_raw(implementation(
-            concrete,
-            interface,
-            Vec::new(),
-            Type::Int,
-            Vec::new(),
-            vec![ImplMethodId::new(concrete, method)],
-        ));
+        let fresh_selector = || {
+            let mut selector = EvidenceSelector::new();
+            selector.add_interface_raw(
+                interface,
+                TypeVariableId::new(0),
+                vec![(method, Type::Unit)],
+            );
+            selector.add_implementation_raw(implementation(
+                concrete,
+                interface,
+                Vec::new(),
+                Type::Int,
+                Vec::new(),
+                vec![ImplMethodId::new(concrete, method)],
+            ));
+            selector
+        };
+        let mut selector = fresh_selector();
         let slot = EvidenceSlot::empty();
         let file = SourceFile::new("selection.ash", "x").expect("source");
         let span = file
@@ -10490,6 +10669,12 @@ mod tests {
         );
         assert!(short_slot.selection().is_none());
 
+        assert_eq!(
+            selector.selected.len(),
+            1,
+            "failed publication retains its selection"
+        );
+        let mut selector = fresh_selector();
         let constraint_short_slot = EvidenceSlot::empty();
         selector
             .push_obligation(
@@ -10517,6 +10702,7 @@ mod tests {
         );
         assert!(constraint_short_slot.selection().is_none());
 
+        let mut selector = fresh_selector();
         let exact_slot = EvidenceSlot::empty();
         selector
             .push_obligation(
@@ -10754,6 +10940,8 @@ mod tests {
             .map(|index| ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: NominalTypeId::new(
                     module,

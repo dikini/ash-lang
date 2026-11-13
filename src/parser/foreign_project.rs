@@ -74,6 +74,9 @@ pub(super) fn validate_shape(node: &ConcreteNode, tokens: &[Token]) -> Result<()
             "symbol" => {
                 word(&mut shape, "symbol")?;
                 upper(&mut shape)?;
+                if shape.peek_node_is(NodeKind::TypeParameters) {
+                    shape.node(NodeKind::TypeParameters)?;
+                }
                 shape.token(&TokenKind::Colon)?;
                 shape.node(NodeKind::Type)?;
                 shape.token(&TokenKind::LeftBrace)?;
@@ -81,6 +84,14 @@ pub(super) fn validate_shape(node: &ConcreteNode, tokens: &[Token]) -> Result<()
                 word(&mut shape, "name")?;
                 shape.token_matching(|kind| matches!(kind, TokenKind::StringLiteral(_)))?;
                 shape.optional_token(&TokenKind::LineEnd)?;
+                if matches!(node.children.get(shape.position), Some(ConcreteElement::Token(index))
+                    if tokens.get(*index).is_some_and(|token|
+                        matches!(&token.kind, TokenKind::Identifier(word) if word == "callable")))
+                {
+                    word(&mut shape, "callable")?;
+                    shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(_)))?;
+                    shape.optional_token(&TokenKind::LineEnd)?;
+                }
                 shape.token(&TokenKind::RightBrace)?;
             }
             _ => return malformed(InternalReason::UnexpectedShape),
@@ -118,8 +129,22 @@ fn member(
         }),
         "symbol" => SurfaceForeignMember::Symbol(Box::new(SurfaceForeignSymbol {
             name: first_name(node, tokens)?,
+            type_parameters: project_optional_type_parameters(source, node, tokens)?,
             ty: project_type(source, only_child_of_kind(node, NodeKind::Type)?, tokens)?,
             native_name: literal_string(node, tokens)?,
+            callable: {
+                let mut direct = direct_tokens(node, tokens);
+                let mut callable = None;
+                while let Some(token) = direct.next() {
+                    if matches!(&token.kind, TokenKind::Identifier(word) if word == "callable") {
+                        callable = Some(surface_name(direct.next().ok_or(
+                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                        )?)?);
+                        break;
+                    }
+                }
+                callable
+            },
             span,
         })),
         _ => return malformed(InternalReason::UnexpectedShape),

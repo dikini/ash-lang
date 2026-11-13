@@ -1303,3 +1303,5 @@ foreign-privilege-unavailable = Controlled foreign calls require provider-phase 
 lex-invalid-string-escape = This escape is not supported in a string literal.
 lex-unterminated-string = This string literal has no closing double quote.
 lex-invalid-string-character = This string literal contains a physical newline or unescaped ASCII control character.
+
+value-usage = The value violates a declared copy, drop, or capture permission.

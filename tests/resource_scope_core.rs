@@ -16,7 +16,10 @@ fn resource_programs_execute_after_independent_ownership_validation() {
     for (body, expected) in [
         ("42", "42"),
         ("Cell.read c", "41"),
-        ("let delayed = fn(ignored) {\nCell.read c\n}\n42", "42"),
+        (
+            "let delayed : Unit -> Int ! {Cell.Ops<R>} = fn(ignored) {\nCell.read c\n}\n42",
+            "42",
+        ),
     ] {
         std::fs::write(&path, format!(
             "import @builtin.cell as Cell\nmain : Unit -> Int\nmain () = resource cell<R> c = 41 {{\n{body}\n}}\n"
@@ -28,6 +31,20 @@ fn resource_programs_execute_after_independent_ownership_validation() {
         .unwrap();
         assert_eq!(observation.value().to_string(), expected, "{body}");
     }
+    std::fs::write(
+        &path,
+        "import @builtin.cell as Cell\nmain : Unit -> Int\nmain () = resource cell<R> c = 41 {\nlet delayed = fn(ignored) {\nCell.read c\n}\n42\n}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        run_path(RunConfiguration {
+            entry: path.clone(),
+            roots: ModuleRoots::empty(),
+        })
+        .unwrap_err()
+        .reason_code(),
+        "type.value-usage",
+    );
     std::fs::remove_file(path).unwrap();
 }
 

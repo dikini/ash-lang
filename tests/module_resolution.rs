@@ -227,6 +227,7 @@ fn definition_binder(definition: &ResolvedDefinition) -> &Binder {
         ResolvedDefinitionKind::Equational(global)
         | ResolvedDefinitionKind::ForeignConstant(global) => &global.interface.name,
         ResolvedDefinitionKind::InlineOperational(global) => &global.header.name,
+        ResolvedDefinitionKind::ForeignCallable(callable) => &callable.name,
     }
 }
 

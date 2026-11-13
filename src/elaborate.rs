@@ -1,7 +1,14 @@
 //! Bidirectional typed elaboration from resolved surface syntax to pure Core.
 
 mod cleanup_rows;
+#[cfg(test)]
+mod deferred_restriction_tests;
+mod foreign_callable;
 mod region;
+#[cfg(test)]
+mod scope_inference_tests;
+mod scoped_native;
+mod support_projection;
 use region::{RegionProgress, SelectionProgress};
 
 use std::{
@@ -76,6 +83,8 @@ use crate::{
 /// The source-language typing rule that rejected an expression.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TypeReason {
+    /// A declared value-copy/drop or capture contract was violated.
+    ValueUsage,
     /// A primitive operation received a non-`Int` operand.
     OperatorOperand,
     /// An anonymous function was used without an expected function type.
@@ -179,6 +188,8 @@ fn pure_core_type_from_precharged(ty: &Type) -> Result<Type, ()> {
         Tuple(usize),
         Application,
         Function,
+        Qualified(crate::types::ValueUsage, crate::types::ScopeSupport),
+        Computation(crate::types::AuthorityContract),
         Forall(Box<[(TypeVariableId, Kind)]>),
     }
 
@@ -186,6 +197,22 @@ fn pure_core_type_from_precharged(ty: &Type) -> Result<Type, ()> {
     let mut rebuilt = OwnedTypeBuffer(Vec::new());
     while let Some(task) = work.pop() {
         match task {
+            Task::Visit(Type::Qualified(shape, usage, support)) => {
+                work.push(Task::Qualified(*usage, support.clone_precharged()?));
+                work.push(Task::Visit(shape));
+            }
+            Task::Qualified(usage, support) => {
+                let shape = rebuilt.pop().ok_or(())?;
+                rebuilt.push(Type::Qualified(Box::new(shape), usage, support));
+            }
+            Task::Computation(authority) => {
+                let result = rebuilt.pop().ok_or(())?;
+                let domain = rebuilt.pop().ok_or(())?;
+                rebuilt.push(Type::function_computation(
+                    domain,
+                    ComputationType::with_authority(result, EffectRow::empty(), authority),
+                ));
+            }
             Task::Visit(Type::Bytes) => rebuilt.push(Type::Bytes),
             Task::Visit(Type::String) => rebuilt.push(Type::String),
             Task::Visit(Type::Int) => rebuilt.push(Type::Int),
@@ -212,7 +239,7 @@ fn pure_core_type_from_precharged(ty: &Type) -> Result<Type, ()> {
                 work.push(Task::Visit(domain));
             }
             Task::Visit(Type::EffectfulFunction(domain, codomain)) => {
-                work.push(Task::Function);
+                work.push(Task::Computation(codomain.authority().clone_precharged()?));
                 work.push(Task::Visit(codomain.value()));
                 work.push(Task::Visit(domain));
             }
@@ -311,6 +338,7 @@ fn requires_pure_core_projection(
     schedule(&mut work, ty, &mut budget)?;
     while let Some(current) = work.pop() {
         match current {
+            Type::Qualified(shape, _, _) => schedule(&mut work, shape, &mut budget)?,
             Type::EffectfulFunction(_, _) | Type::ResourceApply(_, _) => return Ok(true),
             Type::Tuple(elements) => {
                 for element in elements {
@@ -360,6 +388,7 @@ impl TypeReason {
         use crate::message::Message;
         let uncovered = witness.map(|value| ("uncovered_value", value));
         let (message, relationship, fact) = match self {
+            Self::ValueUsage => (Message::value_usage(), "value_usage", None),
             Self::EffectRowExclusion => (
                 Message::effect_row_exclusion(),
                 "excluded_effect_requirement",
@@ -577,6 +606,7 @@ impl fmt::Display for TypeReason {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OperatorOperand => formatter.write_str("type.operator-operand"),
+            Self::ValueUsage => formatter.write_str("type.value-usage"),
             Self::FunctionNeedsContext => formatter.write_str("type.function-needs-context"),
             Self::NotApplicable => formatter.write_str("type.not-applicable"),
             Self::StoreDescriptor => formatter.write_str("type.store-descriptor"),
@@ -1330,7 +1360,7 @@ impl TypeError {
         }
         self
     }
-    fn source(diagnostic: Diagnostic<TypeReason>) -> Self {
+    pub(crate) fn source(diagnostic: Diagnostic<TypeReason>) -> Self {
         Self::Source(Box::new(diagnostic.into()))
     }
 
@@ -1376,7 +1406,11 @@ impl From<BuildError> for TypeError {
 
 impl From<UsefulnessError> for TypeError {
     fn from(cause: UsefulnessError) -> Self {
-        Self::Internal(ElaborationFailure::CoverageResourceExhausted(cause))
+        if cause == UsefulnessError::InvalidType {
+            invalid_state()
+        } else {
+            Self::Internal(ElaborationFailure::CoverageResourceExhausted(cause))
+        }
     }
 }
 
@@ -1815,6 +1849,7 @@ impl TypeProvenance {
         let mut roots = Vec::new();
         while let Some((current, visited)) = tasks.pop() {
             match current {
+                Type::Qualified(shape, _, _) => tasks.push((shape, visited)),
                 Type::Function(domain, codomain) if !visited => {
                     tasks.push((current, true));
                     tasks.push((codomain, false));
@@ -2041,6 +2076,13 @@ impl TypeProvenance {
                 cursor => cursor,
             };
             match cursor {
+                Cursor::Built(nodes, node) if matches!(current, Type::Qualified(_, _, _)) => {
+                    let Type::Qualified(shape, _, _) = current else {
+                        unreachable!()
+                    };
+                    reserve(&mut work, 1, &mut budget)?;
+                    work.push((Value::Type(shape), Cursor::Built(nodes, node)));
+                }
                 Cursor::Built(nodes, node) => match (current, nodes.get(node)) {
                     (
                         Type::Bytes
@@ -2091,6 +2133,13 @@ impl TypeProvenance {
                 },
                 Cursor::Resolved(resolved, node) => {
                     match (current, resolved.nodes().get(node)) {
+                        (
+                            Type::Qualified(shape, _, _),
+                            Some(ResolvedTypeProvenanceNode::Qualified { ty, .. }),
+                        ) => {
+                            reserve(&mut work, 1, &mut budget)?;
+                            work.push((Value::Type(shape), Cursor::Resolved(resolved, *ty)));
+                        }
                         (
                             Type::Function(domain, codomain),
                             Some(ResolvedTypeProvenanceNode::Function {
@@ -2314,7 +2363,7 @@ impl ProvenancedType {
         let (domain, codomain) = match value.ty {
             Type::Function(domain, codomain) => (domain, codomain),
             Type::EffectfulFunction(domain, computation) => {
-                let crate::types::ComputationType { value, effects } = *computation;
+                let crate::types::ComputationType { value, effects, .. } = *computation;
                 drop(effects);
                 (domain, Box::new(value))
             }
@@ -2882,15 +2931,21 @@ impl OwnerReplacementBuffer {
         Ok(())
     }
 
-    fn substitute(&self, ty: &Type, budget: &mut TypeWorkBudget) -> Result<Type, TypeError> {
-        substitute_type_and_row_variables_with(
-            ty,
-            self.types.as_map(),
-            &self.rows,
-            |cells| budget.charge(cells).map_err(|()| type_resource()),
-            type_resource,
-        )?
-        .map_err(|_| invalid_state())
+    fn substitute(
+        &self,
+        ty: &Type,
+        registry: &ResolvedRegistry,
+        budget: &mut TypeWorkBudget,
+    ) -> Result<Type, TypeError> {
+        registry
+            .substitute_type_and_row_variables_with(
+                ty,
+                self.types.as_map(),
+                &self.rows,
+                |cells| budget.charge(cells).map_err(|()| type_resource()),
+                type_resource,
+            )?
+            .map_err(|_| invalid_state())
     }
 }
 
@@ -3216,6 +3271,21 @@ impl DefinitionView for CheckedDefinition {
     }
 }
 
+struct DeferredValueRestriction {
+    actual: IterativeTypeOwner,
+    expected: IterativeTypeOwner,
+    span: Span,
+}
+
+impl std::fmt::Debug for DeferredValueRestriction {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DeferredValueRestriction")
+            .field("span", &self.span)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The one bidirectional typed elaborator for resolved Ash syntax.
 #[derive(Debug)]
 #[must_use]
@@ -3238,6 +3308,8 @@ pub struct CoreElaborator<F: CoreLoweringFamily> {
     pending_region_closures: Vec<(NodeId, NodeId)>,
     pending_cleanup_regions: Vec<(NodeId, Span, Option<BinderId>)>,
     authenticated_inference_solutions: HashSet<InferenceVariableId>,
+    support_projections: support_projection::SupportProjections,
+    deferred_value_restrictions: Vec<DeferredValueRestriction>,
     deferred_local_nominal_escapes: Vec<(NominalTypeId, InferenceVariableId, Span)>,
     deferred_resource_escapes: Vec<(TypeVariableId, InferenceVariableId, Span, Span)>,
     active_acquisitions: Vec<crate::resolved::ResourceAcquisition>,
@@ -3860,6 +3932,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             pending_region_closures: Vec::new(),
             pending_cleanup_regions: Vec::new(),
             authenticated_inference_solutions: HashSet::new(),
+            support_projections: support_projection::SupportProjections::default(),
+            deferred_value_restrictions: Vec::new(),
             deferred_local_nominal_escapes: Vec::new(),
             deferred_resource_escapes: Vec::new(),
             active_acquisitions: Vec::new(),
@@ -4012,6 +4086,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             pending_region_closures: Vec::new(),
             pending_cleanup_regions: Vec::new(),
             authenticated_inference_solutions: HashSet::new(),
+            support_projections: support_projection::SupportProjections::default(),
+            deferred_value_restrictions: Vec::new(),
             deferred_local_nominal_escapes: Vec::new(),
             deferred_resource_escapes: Vec::new(),
             active_acquisitions: Vec::new(),
@@ -4377,6 +4453,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             pending_region_closures: Vec::new(),
             pending_cleanup_regions: Vec::new(),
             authenticated_inference_solutions: HashSet::new(),
+            support_projections: support_projection::SupportProjections::default(),
+            deferred_value_restrictions: Vec::new(),
             deferred_local_nominal_escapes: Vec::new(),
             deferred_resource_escapes: Vec::new(),
             active_acquisitions: Vec::new(),
@@ -5213,9 +5291,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 {
                     replacement.insert_cloned(*parameter, argument, &mut self.type_work)?;
                 }
-                let ty = IterativeTypeOwner::new(
-                    replacement.substitute(&method_fact.value_type, &mut self.type_work)?,
-                );
+                let ty = IterativeTypeOwner::new(replacement.substitute(
+                    &method_fact.value_type,
+                    &self.registry,
+                    &mut self.type_work,
+                )?);
                 let ty = if method_fact.type_parameters.is_empty() {
                     ty
                 } else {
@@ -5285,6 +5365,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             pending_region_closures: Vec::new(),
             pending_cleanup_regions: Vec::new(),
             authenticated_inference_solutions: HashSet::new(),
+            support_projections: support_projection::SupportProjections::default(),
+            deferred_value_restrictions: Vec::new(),
             deferred_local_nominal_escapes: Vec::new(),
             deferred_resource_escapes: Vec::new(),
             active_acquisitions: Vec::new(),
@@ -5352,7 +5434,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 },
                 &mut context,
             )
-            .and_then(|result| self.finish_standalone_cleanup_rows(result));
+            .and_then(|result| self.finish_standalone_cleanup_rows(result))
+            .and_then(|result| {
+                self.check_deferred_value_restrictions()?;
+                Ok(result)
+            });
         if result.is_err() {
             self.state = ElaboratorState::Poisoned;
         }
@@ -5425,7 +5511,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 },
                 &mut context,
             )
-            .and_then(|result| self.finish_standalone_cleanup_rows(result));
+            .and_then(|result| self.finish_standalone_cleanup_rows(result))
+            .and_then(|result| {
+                self.check_deferred_value_restrictions()?;
+                Ok(result)
+            });
         self.expected_scheme_rows.truncate(row_depth);
         if result.is_err() {
             self.state = ElaboratorState::Poisoned;
@@ -5668,6 +5758,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     ResolvedDefinitionKind::Equational(global)
                     | ResolvedDefinitionKind::ForeignConstant(global) => global.interface.name.id,
                     ResolvedDefinitionKind::InlineOperational(global) => global.header.name.id,
+                    ResolvedDefinitionKind::ForeignCallable(global) => global.name.id,
                 };
                 let owner = (MethodEvidenceOwner::Global(binder), binder);
                 if self.checked_body_owner.replace(owner).is_some() {
@@ -6157,19 +6248,20 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 return Err(invalid_state());
             }
             let method_type = IterativeTypeOwner::new(
-                substitute_type_and_row_variables_with(
-                    method.value_type(),
-                    replacements.types.as_map(),
-                    &replacements.rows,
-                    |cells| {
-                        self.constraint_work
-                            .charge(cells)
-                            .map_err(|()| constraint_resource())?;
-                        self.type_work.charge(cells).map_err(|()| type_resource())
-                    },
-                    type_resource,
-                )?
-                .map_err(|_| invalid_state())?,
+                self.registry
+                    .substitute_type_and_row_variables_with(
+                        method.value_type(),
+                        replacements.types.as_map(),
+                        &replacements.rows,
+                        |cells| {
+                            self.constraint_work
+                                .charge(cells)
+                                .map_err(|()| constraint_resource())?;
+                            self.type_work.charge(cells).map_err(|()| type_resource())
+                        },
+                        type_resource,
+                    )?
+                    .map_err(|_| invalid_state())?,
             );
             let provenance = self.at_span_provenance(&method_type, method.annotation_span())?;
             let presentation = implementation_method_origin(
@@ -6437,6 +6529,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             .map_err(|_| type_resource())?;
         for definition in definitions {
             let (name, parameters, requirements) = match &definition.kind {
+                ResolvedDefinitionKind::ForeignCallable(callable) => {
+                    (&callable.name, callable.type_parameters.as_ref(), &[][..])
+                }
                 ResolvedDefinitionKind::Equational(equational)
                 | ResolvedDefinitionKind::ForeignConstant(equational) => (
                     &equational.interface.name,
@@ -6478,6 +6573,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 });
             }
             let body = match &definition.kind {
+                ResolvedDefinitionKind::ForeignCallable(callable) => {
+                    self.foreign_callable_provenanced_type(callable)?.ty
+                }
                 ResolvedDefinitionKind::Equational(equational)
                 | ResolvedDefinitionKind::ForeignConstant(equational) => {
                     self.clone_type(&equational.interface.annotation.ty)?
@@ -6555,6 +6653,13 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         if self.state == ElaboratorState::Poisoned || !root_is_authorized {
             return Err((ElaborationFailure::InvalidState, self.type_work.used()));
         }
+        if let Err(failure) = self.check_deferred_value_restrictions() {
+            let failure = match failure {
+                TypeError::Internal(failure) => failure,
+                _ => ElaborationFailure::InvalidState,
+            };
+            return Err((failure, self.type_work.used()));
+        }
         if let Some(checkpoint) = self.completed_module_prefix {
             self.zonk_builder_types_after_closed_prefix(checkpoint, true)
         } else {
@@ -6598,14 +6703,22 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         strict: bool,
         closed_prefix: bool,
     ) -> Result<(), ElaborationFailure> {
-        if self.builder.requires_type_rewrite() {
+        if self.builder.requires_type_rewrite() || self.support_projections.marker() != 0 {
             let solutions = &self.inference_solutions;
             let inference_variables = &self.inference_variables;
             let authenticated_solutions = &self.authenticated_inference_solutions;
             let row_solutions = &self.row_inference_solutions;
+            let projections = &self.support_projections;
+            let projection_context = support_projection::Context {
+                registry: &self.registry,
+                solutions,
+                rows: row_solutions,
+                variables: inference_variables,
+                authenticated: authenticated_solutions,
+            };
             let type_work = RefCell::new(&mut self.type_work);
             let rewrite = |ty: &Type| {
-                zonk_core_type(
+                let rebuilt = zonk_core_type(
                     ty,
                     solutions,
                     row_solutions,
@@ -6613,10 +6726,23 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     authenticated_solutions,
                     &mut type_work.borrow_mut(),
                     strict,
-                )
+                )?;
+                let (rebuilt, pending) = projections
+                    .normalize_owned(rebuilt, &projection_context, &mut type_work.borrow_mut())
+                    .map_err(|error| {
+                        if error == type_resource() {
+                            BuildError::TypeWorkExceeded
+                        } else {
+                            BuildError::InvalidPayload
+                        }
+                    })?;
+                if strict && pending {
+                    return Err(BuildError::InvalidPayload);
+                }
+                Ok(rebuilt)
             };
             let rewrite_row = |row: &EffectRow| {
-                zonk_core_effect_row(
+                let row = zonk_core_effect_row(
                     row,
                     solutions,
                     row_solutions,
@@ -6624,15 +6750,36 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     authenticated_solutions,
                     &mut type_work.borrow_mut(),
                     strict,
-                )
+                )?;
+                if projections.marker() == 0 || row.is_empty() {
+                    return Ok(row);
+                }
+                let wrapper =
+                    Type::function_computation(Type::Unit, ComputationType::new(Type::Unit, row));
+                let (rebuilt, pending) = projections
+                    .normalize_owned(wrapper, &projection_context, &mut type_work.borrow_mut())
+                    .map_err(|error| {
+                        if error == type_resource() {
+                            BuildError::TypeWorkExceeded
+                        } else {
+                            BuildError::InvalidPayload
+                        }
+                    })?;
+                if strict && pending {
+                    return Err(BuildError::InvalidPayload);
+                }
+                let Type::EffectfulFunction(_, result) = rebuilt else {
+                    return Err(BuildError::InvalidPayload);
+                };
+                Ok(result.effects)
             };
             if closed_prefix {
                 self.builder.rewrite_types_and_rows_after_closed_prefix(
-                    checkpoint.ok_or(ElaborationFailure::InvalidState)?,
+                    checkpoint.ok_or(BuildError::InvalidPayload)?,
                     rewrite,
                     rewrite_row,
                 )?;
-            } else if !strict && checkpoint.is_none() {
+            } else if !strict && checkpoint.is_none() && projections.marker() == 0 {
                 self.builder
                     .zonk_types_and_rows(&type_work, rewrite, rewrite_row)?;
             } else {
@@ -6689,7 +6836,21 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         if matches!(kind, Kind::Arrow(_, _)) && kind_mentions_effect_row(kind) {
             return Err(invalid_state());
         }
+        if !self
+            .support_projections
+            .permits_real(self.next_generated_type_variable)
+        {
+            return Err(type_resource());
+        }
         let identity = TypeVariableId::generated(self.next_generated_type_variable);
+        if self.support_projections.marker() != 0 {
+            self.type_work.charge(2).map_err(|()| type_resource())?;
+            if self.registry.type_variable(identity).is_some()
+                || self.imported_type_origins.contains_key(&identity)
+            {
+                return Err(type_resource());
+            }
+        }
         let next = self
             .next_generated_type_variable
             .checked_sub(1)
@@ -6754,11 +6915,19 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 )
                 .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?,
             );
-            let (domain, codomain, effects) = match body.into_inner() {
-                Type::Function(domain, codomain) => (*domain, *codomain, EffectRow::empty()),
-                Type::EffectfulFunction(domain, computation) => {
-                    (*domain, computation.value, computation.effects)
-                }
+            let (domain, codomain, effects, authority) = match body.into_inner() {
+                Type::Function(domain, codomain) => (
+                    *domain,
+                    *codomain,
+                    EffectRow::empty(),
+                    crate::types::AuthorityContract::identity(),
+                ),
+                Type::EffectfulFunction(domain, computation) => (
+                    *domain,
+                    computation.value,
+                    computation.effects,
+                    computation.authority,
+                ),
                 other => {
                     discard_type_iteratively(other);
                     return Err(invalid_state());
@@ -6792,7 +6961,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             };
             let function_type = IterativeTypeOwner::new(Type::function_computation(
                 domain.into_inner(),
-                ComputationType::new(codomain.into_inner(), effects),
+                ComputationType::with_authority(codomain.into_inner(), effects, authority),
             ));
             if generated_parameters.is_empty() {
                 return self.construct_function(
@@ -7041,6 +7210,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             .map_err(|_| type_resource())?;
         let inference_marker = self.inference_variables.len();
         let next_inference = self.next_inference;
+        let projection_marker = self.support_projections.marker();
         let result = (|| {
             for (binder, kind) in &fact.quantified {
                 if matches!(kind, Kind::EffectRow) {
@@ -7088,17 +7258,76 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     .map_err(|()| type_resource())?;
                 }
             }
-            let instantiated = substitute_type_and_row_variables_with(
-                &fact.ty,
-                &replacements,
-                &row_replacements,
-                |cells| self.type_work.charge(cells),
-                || (),
-            )
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?
-            .map_err(|_| invalid_state())?;
+            let ledger = RefCell::new(&mut self.type_work);
+            let mut cache: Vec<(TypeVariableId, crate::types::ScopeSupport)> = Vec::new();
+            let mut cause = None;
+            let result = {
+                let mut hook = |id, actual: &Type| {
+                    let mut work = ledger.borrow_mut();
+                    let result = (|| {
+                        work.charge(cache.len()).map_err(|()| type_resource())?;
+                        if let Some((_, support)) = cache.iter().find(|(binder, _)| *binder == id) {
+                            work.charge(support.atoms().len())
+                                .map_err(|()| type_resource())?;
+                            return support.clone_precharged().map_err(|_| type_resource());
+                        }
+                        let support = match self
+                            .registry
+                            .retained_support_of_type_with_budget(actual, &mut **work)
+                        {
+                            Ok(support) => support,
+                            Err(crate::resolved::ResolvedQualificationFailure::Resource) => {
+                                return Err(type_resource());
+                            }
+                            Err(_) => self.support_projections.defer(
+                                actual,
+                                origin,
+                                self.next_generated_type_variable,
+                                &self.registry,
+                                &self.imported_type_origins,
+                                &mut work,
+                            )?,
+                        };
+                        work.charge(1 + support.atoms().len())
+                            .map_err(|()| type_resource())?;
+                        cache.try_reserve(1).map_err(|_| type_resource())?;
+                        cache.push((id, support.clone_precharged().map_err(|_| type_resource())?));
+                        Ok(support)
+                    })();
+                    result.map_err(|error| {
+                        let resource = error == type_resource();
+                        cause = Some(error);
+                        if resource {
+                            crate::types::QualificationFailure::Resource
+                        } else {
+                            crate::types::QualificationFailure::Invalid
+                        }
+                    })
+                };
+                crate::types::substitute_type_and_row_variables_with_support(
+                    &fact.ty,
+                    &replacements,
+                    &row_replacements,
+                    &mut hook,
+                    |cells| ledger.borrow_mut().charge(cells),
+                    || (),
+                )
+            };
+            if let Some(error) = cause {
+                return Err(error);
+            }
+            let instantiated = result.map_err(|()| type_resource())?.map_err(|_| {
+                inference_failure(
+                    TypeReason::ValueUsage,
+                    origin,
+                    "this source instantiation has unsupported support metadata",
+                )
+            })?;
             Ok((instantiated, arguments, row_arguments))
         })();
+        if result.is_err() {
+            self.support_projections.rollback(projection_marker);
+        }
         if result.is_err() && !rigid {
             self.inference_variables.truncate(inference_marker);
             self.next_inference = next_inference;
@@ -7168,28 +7397,37 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             return Err(invalid_state());
         }
         let mut selector = self.selection.take().ok_or_else(invalid_state)?;
-        let mut snapshot = {
+        let snapshot = {
             let solutions = &self.inference_solutions;
             let inference_variables = &self.inference_variables;
             let authenticated_solutions = &self.authenticated_inference_solutions;
-            selector
-                .prepare_determination_snapshot(
-                    &self.registry,
-                    marker,
-                    |argument, type_work| {
-                        zonk_selection_argument(
-                            argument,
+            selector.prepare_determination_snapshot(
+                &self.registry,
+                marker,
+                |argument, type_work| {
+                    zonk_source_selection_argument(
+                        argument,
+                        &support_projection::Context {
+                            registry: &self.registry,
                             solutions,
-                            &self.row_inference_solutions,
-                            inference_variables,
-                            authenticated_solutions,
-                            type_work,
-                        )
-                    },
-                    &mut self.constraint_work,
-                    &mut self.type_work,
-                )
-                .map_err(|failure| selection_failure(failure, None))?
+                            rows: &self.row_inference_solutions,
+                            variables: inference_variables,
+                            authenticated: authenticated_solutions,
+                        },
+                        &self.support_projections,
+                        type_work,
+                    )
+                },
+                &mut self.constraint_work,
+                &mut self.type_work,
+            )
+        };
+        let mut snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(failure) => {
+                self.selection = Some(selector);
+                return Err(selection_failure(failure, None));
+            }
         };
         if let Err(error) = self.apply_improvement_tasks(snapshot.take_tasks()) {
             self.selection = Some(selector);
@@ -7203,12 +7441,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             marker,
             &snapshot,
             |argument, type_work| {
-                zonk_selection_argument(
+                zonk_source_selection_argument(
                     argument,
-                    solutions,
-                    &self.row_inference_solutions,
-                    inference_variables,
-                    authenticated_solutions,
+                    &support_projection::Context {
+                        registry: &self.registry,
+                        solutions,
+                        rows: &self.row_inference_solutions,
+                        variables: inference_variables,
+                        authenticated: authenticated_solutions,
+                    },
+                    &self.support_projections,
                     type_work,
                 )
             },
@@ -7314,28 +7556,37 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             return Err(invalid_state());
         }
         let mut selector = self.selection.take().ok_or_else(invalid_state)?;
-        let mut snapshot = {
+        let snapshot = {
             let solutions = &self.inference_solutions;
             let inference_variables = &self.inference_variables;
             let authenticated_solutions = &self.authenticated_inference_solutions;
-            selector
-                .prepare_method_rigidity_determination(
-                    &self.registry,
-                    MethodRigidityTarget::new(marker, failure_span),
-                    |argument, type_work| {
-                        zonk_selection_argument(
-                            argument,
+            selector.prepare_method_rigidity_determination(
+                &self.registry,
+                MethodRigidityTarget::new(marker, failure_span),
+                |argument, type_work| {
+                    zonk_source_selection_argument(
+                        argument,
+                        &support_projection::Context {
+                            registry: &self.registry,
                             solutions,
-                            &self.row_inference_solutions,
-                            inference_variables,
-                            authenticated_solutions,
-                            type_work,
-                        )
-                    },
-                    &mut self.constraint_work,
-                    &mut self.type_work,
-                )
-                .map_err(|failure| selection_failure(failure, None))?
+                            rows: &self.row_inference_solutions,
+                            variables: inference_variables,
+                            authenticated: authenticated_solutions,
+                        },
+                        &self.support_projections,
+                        type_work,
+                    )
+                },
+                &mut self.constraint_work,
+                &mut self.type_work,
+            )
+        };
+        let mut snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(failure) => {
+                self.selection = Some(selector);
+                return Err(selection_failure(failure, None));
+            }
         };
         if let Some(task) = snapshot.take_task()
             && let Err(error) = self.apply_improvement_tasks(std::iter::once(task))
@@ -7351,12 +7602,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             MethodRigidityTarget::new(marker, failure_span),
             &snapshot,
             |argument, type_work| {
-                zonk_selection_argument(
+                zonk_source_selection_argument(
                     argument,
-                    solutions,
-                    &self.row_inference_solutions,
-                    inference_variables,
-                    authenticated_solutions,
+                    &support_projection::Context {
+                        registry: &self.registry,
+                        solutions,
+                        rows: &self.row_inference_solutions,
+                        variables: inference_variables,
+                        authenticated: authenticated_solutions,
+                    },
+                    &self.support_projections,
                     type_work,
                 )
             },
@@ -7689,6 +7944,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     }
 
     fn prepare_evidence_publication(&mut self) -> Result<PendingEvidencePublication, TypeError> {
+        self.require_solved_projections()?;
         if self.purpose != ElaborationPurpose::ModuleCheck {
             return Err(invalid_state());
         }
@@ -7698,12 +7954,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let authenticated_solutions = &self.authenticated_inference_solutions;
         let result = selector.prepare_publication(
             |argument, type_work| {
-                zonk_selection_argument(
+                zonk_source_selection_argument(
                     argument,
-                    solutions,
-                    &self.row_inference_solutions,
-                    inference_variables,
-                    authenticated_solutions,
+                    &support_projection::Context {
+                        registry: &self.registry,
+                        solutions,
+                        rows: &self.row_inference_solutions,
+                        variables: inference_variables,
+                        authenticated: authenticated_solutions,
+                    },
+                    &self.support_projections,
                     type_work,
                 )
             },
@@ -7776,6 +8036,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         requirement.arguments(),
                         replacements.as_map(),
                         &row_replacements,
+                        span,
                     )?
                 };
                 selector
@@ -8528,15 +8789,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     ) -> Result<Type, TypeError> {
         let (replacements, row_replacements) =
             self.instantiation_replacements(parameters, arguments, row_arguments)?;
-        substitute_type_and_row_variables_with(
-            ty,
-            replacements.as_map(),
-            &row_replacements,
-            |cells| self.type_work.charge(cells),
-            || (),
-        )
-        .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?
-        .map_err(|_| invalid_state())
+        self.registry
+            .substitute_type_and_row_variables_with(
+                ty,
+                replacements.as_map(),
+                &row_replacements,
+                |cells| self.type_work.charge(cells),
+                || (),
+            )
+            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?
+            .map_err(|_| invalid_state())
     }
 
     fn instantiate_lowered_source_application(
@@ -8545,6 +8807,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         application: &InterfaceApplication,
         arguments: &[Type],
         row_arguments: &[EffectRow],
+        origin: Span,
     ) -> Result<InterfaceApplication, TypeError> {
         let (replacements, rows) =
             self.instantiation_replacements(parameters, arguments, row_arguments)?;
@@ -8553,6 +8816,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             application.arguments(),
             replacements.as_map(),
             &rows,
+            origin,
         )
     }
 
@@ -8562,41 +8826,51 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         arguments: &[crate::types::KindedArgument],
         replacements: &HashMap<TypeVariableId, Type>,
         rows: &HashMap<TypeVariableId, EffectRow>,
+        origin: Span,
     ) -> Result<InterfaceApplication, TypeError> {
-        self.type_work
-            .charge(arguments.len())
-            .map_err(|()| type_resource())?;
-        let mut staged = Vec::new();
-        staged
-            .try_reserve_exact(arguments.len())
-            .map_err(|_| type_resource())?;
-        for argument in arguments {
-            let argument = crate::types::substitute_kinded_argument_with(
-                argument,
-                replacements,
-                rows,
-                |units| self.type_work.charge(units),
-            )
-            .map_err(|()| type_resource())?
-            .map_err(|_| invalid_state())?;
-            staged.push(crate::types::IterativeArgumentOwner::new(argument));
-        }
-        self.type_work
-            .charge(arguments.len())
-            .map_err(|()| type_resource())?;
-        let mut retained = Vec::new();
-        retained
-            .try_reserve_exact(arguments.len())
-            .map_err(|_| type_resource())?;
-        retained.extend(
+        let marker = self.support_projections.marker();
+        let result = (|| {
+            self.type_work
+                .charge(arguments.len())
+                .map_err(|()| type_resource())?;
+            let mut staged = Vec::new();
             staged
-                .into_iter()
-                .map(crate::types::IterativeArgumentOwner::into_inner),
-        );
-        Ok(InterfaceApplication::new_kinded(
-            interface,
-            retained.into_boxed_slice(),
-        ))
+                .try_reserve_exact(arguments.len())
+                .map_err(|_| type_resource())?;
+            for argument in arguments {
+                let argument = self.support_projections.substitute_argument(
+                    argument,
+                    replacements,
+                    rows,
+                    origin,
+                    self.next_generated_type_variable,
+                    &self.registry,
+                    &self.imported_type_origins,
+                    &mut self.type_work,
+                )?;
+                staged.push(crate::types::IterativeArgumentOwner::new(argument));
+            }
+            self.type_work
+                .charge(arguments.len())
+                .map_err(|()| type_resource())?;
+            let mut retained = Vec::new();
+            retained
+                .try_reserve_exact(arguments.len())
+                .map_err(|_| type_resource())?;
+            retained.extend(
+                staged
+                    .into_iter()
+                    .map(crate::types::IterativeArgumentOwner::into_inner),
+            );
+            Ok(InterfaceApplication::new_kinded(
+                interface,
+                retained.into_boxed_slice(),
+            ))
+        })();
+        if result.is_err() {
+            self.support_projections.rollback(marker);
+        }
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8758,6 +9032,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     &target_method.application,
                     &current_arguments,
                     &current_row_arguments,
+                    origin.primary_span(),
                 )?;
                 let canonical_method = lowering
                     .interface_methods
@@ -8825,6 +9100,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 source_application,
                 arguments,
                 row_arguments,
+                occurrence.origin.primary_span(),
             )?;
             if checked_application.interface() != instantiated.interface()
                 || checked_application.arguments().len() != instantiated.arguments().len()
@@ -9617,6 +9893,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                                                 &target_method.application,
                                                 &current_arguments,
                                                 &current_row_arguments,
+                                                origin.primary_span(),
                                             )?;
                                         let canonical_method = lowering
                                             .interface_methods
@@ -9652,6 +9929,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                                                 &lowered.application,
                                                 &current_arguments,
                                                 &current_row_arguments,
+                                                origin.primary_span(),
                                             )
                                         })
                                         .transpose()?;
@@ -9754,22 +10032,37 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 .charge(cells)
                 .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted)),
             ZonkWork::RowInference => Ok(()),
-            ZonkWork::Inference(identity) => authenticate_zonk_inference_occurrence(
-                identity,
-                inference_variables,
-                solutions,
-                authenticated_solutions,
-                type_work,
-            )
-            .map_err(|failure| match failure {
-                UnificationFailure::Kind { context, span } => {
-                    TypeError::Internal(ElaborationFailure::Kind { context, span })
-                }
-                UnificationFailure::Resource => {
-                    TypeError::Internal(ElaborationFailure::TypeResourceExhausted)
-                }
-                _ => invalid_state(),
-            }),
+            ZonkWork::Inference(identity) | ZonkWork::ScopeInference(identity) => {
+                (if matches!(work, ZonkWork::ScopeInference(_)) {
+                    authenticate_zonk_scope_inference_occurrence
+                } else {
+                    authenticate_zonk_inference_occurrence
+                })(
+                    identity,
+                    inference_variables,
+                    solutions,
+                    authenticated_solutions,
+                    type_work,
+                )
+                .map_err(|failure| match failure {
+                    UnificationFailure::Kind { context, span } => {
+                        TypeError::Internal(ElaborationFailure::Kind { context, span })
+                    }
+                    UnificationFailure::Resource => {
+                        TypeError::Internal(ElaborationFailure::TypeResourceExhausted)
+                    }
+                    UnificationFailure::Mismatch if matches!(work, ZonkWork::ScopeInference(_)) => {
+                        zonk_metadata_type_error(Some(identity), inference_variables, type_work)
+                    }
+                    _ => invalid_state(),
+                })
+            }
+        })
+        .map_err(|error| match error {
+            ZonkFailure::Work(error) => error,
+            ZonkFailure::Invalid(identity) => {
+                zonk_metadata_type_error(identity, inference_variables, type_work)
+            }
         })
     }
 
@@ -9799,7 +10092,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     &self.row_inference_solutions,
                     &mut self.type_work,
                 )
-                .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?,
+                .map_err(|error| match error {
+                    ZonkFailure::Work(()) => type_resource(),
+                    ZonkFailure::Invalid(identity) => zonk_metadata_type_error(
+                        identity,
+                        &self.inference_variables,
+                        &mut self.type_work,
+                    ),
+                })?,
             );
             // Row solutions may introduce Type inference occurrences. They
             // receive the same independent occurrence authentication before
@@ -9816,7 +10116,19 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 }
             };
         }
-        Ok(current.into_inner())
+        let (current, pending) = self.support_projections.normalize_argument_owned(
+            current.into_inner(),
+            &support_projection::Context {
+                registry: &self.registry,
+                solutions: &self.inference_solutions,
+                rows: &self.row_inference_solutions,
+                variables: &self.inference_variables,
+                authenticated: &self.authenticated_inference_solutions,
+            },
+            &mut self.type_work,
+        )?;
+        let _ = pending;
+        Ok(current)
     }
 
     fn zonk(&mut self, ty: &Type) -> Result<Type, TypeError> {
@@ -9824,7 +10136,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     }
 
     fn zonk_owned(&mut self, ty: Type) -> Result<Type, TypeError> {
-        if self.next_inference == 0 {
+        if self.next_inference == 0 && self.support_projections.marker() == 0 {
             Ok(ty)
         } else {
             let zonked = self.zonk(&ty);
@@ -9843,9 +10155,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 return Err(invalid_state());
             }
         };
-        if self.row_inference_solutions.is_empty() && !has_effect_row {
-            return Ok((ordinary.into_inner(), unresolved));
-        }
+        let needs_row_check = !self.row_inference_solutions.is_empty() || has_effect_row;
         let mut zonked = if self.row_inference_solutions.is_empty() {
             ordinary
         } else {
@@ -9856,7 +10166,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     &self.row_inference_solutions,
                     &mut self.type_work,
                 )
-                .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?,
+                .map_err(|error| match error {
+                    ZonkFailure::Work(()) => type_resource(),
+                    ZonkFailure::Invalid(identity) => zonk_metadata_type_error(
+                        identity,
+                        &self.inference_variables,
+                        &mut self.type_work,
+                    ),
+                })?,
             )
         };
         let mut unresolved = unresolved;
@@ -9871,6 +10188,24 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     return Err(invalid_state());
                 }
             };
+        }
+        // Row solutions may introduce private support metadata. Normalize only
+        // after both row and ordinary Type expansion so status covers it too.
+        let (normalized, projection_pending) = self.support_projections.normalize_owned(
+            zonked.into_inner(),
+            &support_projection::Context {
+                registry: &self.registry,
+                solutions: &self.inference_solutions,
+                rows: &self.row_inference_solutions,
+                variables: &self.inference_variables,
+                authenticated: &self.authenticated_inference_solutions,
+            },
+            &mut self.type_work,
+        )?;
+        let zonked = IterativeTypeOwner::new(normalized);
+        unresolved |= projection_pending;
+        if !needs_row_check {
+            return Ok((zonked.into_inner(), unresolved));
         }
         let row_unresolved = type_contains_unsolved_row_inference(
             &zonked,
@@ -10162,7 +10497,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         if self.inference_solutions.contains_key(&variable) {
             return Err(UnificationFailure::Invariant);
         }
-        if inference_occurs_in_owner_graph(
+        if inference_occurs_in_owner_graph_with_projections(
             InferenceOccurrenceRoot::Row(candidate),
             variable,
             &self.inference_solutions,
@@ -10170,6 +10505,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             &self.registry,
             &self.generated_type_variables,
             &self.inference_variables,
+            Some((
+                &self.support_projections,
+                &support_projection::Context {
+                    registry: &self.registry,
+                    solutions: &self.inference_solutions,
+                    rows: &self.row_inference_solutions,
+                    variables: &self.inference_variables,
+                    authenticated: &self.authenticated_inference_solutions,
+                },
+            )),
             &mut self.type_work,
         )? {
             return Err(UnificationFailure::Infinite);
@@ -10525,18 +10870,28 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         ty: IterativeTypeOwner,
         inserted: &mut Vec<InferenceVariableId>,
     ) -> Result<(), UnificationFailure> {
-        authenticate_inference_solution_kind(
+        authenticate_inference_solution_kind_with_projections(
             variable,
             &ty,
             &self.registry,
             &self.generated_type_variables,
             &self.inference_variables,
+            Some((
+                &self.support_projections,
+                &support_projection::Context {
+                    registry: &self.registry,
+                    solutions: &self.inference_solutions,
+                    rows: &self.row_inference_solutions,
+                    variables: &self.inference_variables,
+                    authenticated: &self.authenticated_inference_solutions,
+                },
+            )),
             &mut self.type_work,
         )?;
         if self.charge_type(&ty).is_err() {
             return Err(UnificationFailure::Resource);
         }
-        if inference_occurs_in_owner_graph(
+        if inference_occurs_in_owner_graph_with_projections(
             InferenceOccurrenceRoot::Type(&ty),
             variable,
             &self.inference_solutions,
@@ -10544,6 +10899,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             &self.registry,
             &self.generated_type_variables,
             &self.inference_variables,
+            Some((
+                &self.support_projections,
+                &support_projection::Context {
+                    registry: &self.registry,
+                    solutions: &self.inference_solutions,
+                    rows: &self.row_inference_solutions,
+                    variables: &self.inference_variables,
+                    authenticated: &self.authenticated_inference_solutions,
+                },
+            )),
             &mut self.type_work,
         )? {
             return Err(UnificationFailure::Infinite);
@@ -10623,6 +10988,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             Unchecked,
             Compared,
             Zonked,
+            Metadata,
         }
         enum Task {
             Argument(ArgumentOwner, ArgumentOwner),
@@ -10818,6 +11184,15 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                             );
                             (left, right)
                         };
+                        if matches!(stage, TypeStage::Metadata) {
+                            return if same_type_with_budget(&left, &right, &mut self.type_work)
+                                .map_err(|()| UnificationFailure::Resource)?
+                            {
+                                Ok(())
+                            } else {
+                                Err(UnificationFailure::Mismatch)
+                            };
+                        }
                         let count = match (&*left, &*right) {
                             (
                                 Type::ResourceApply(left_id, left),
@@ -10829,11 +11204,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                             {
                                 left.len()
                             }
+                            (Type::Qualified(_, _, _), Type::Qualified(_, _, _)) => 2,
                             (Type::Application(_, _), Type::Application(_, _))
                             | (Type::Function(_, _), Type::Function(_, _)) => 2,
                             (Type::Function(_, _), Type::EffectfulFunction(_, _))
-                            | (Type::EffectfulFunction(_, _), Type::Function(_, _))
-                            | (Type::EffectfulFunction(_, _), Type::EffectfulFunction(_, _)) => 3,
+                            | (Type::EffectfulFunction(_, _), Type::Function(_, _)) => 3,
+                            (Type::EffectfulFunction(_, _), Type::EffectfulFunction(_, _)) => 4,
                             _ => 0,
                         };
                         reserve(&mut work, count, &mut self.type_work)?;
@@ -10855,6 +11231,27 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                             | (Type::Int, Type::Int)
                             | (Type::Bool, Type::Bool)
                             | (Type::Unit, Type::Unit) => {}
+                            (Type::Qualified(left, lq, ls), Type::Qualified(right, rq, rs)) => {
+                                let left = IterativeTypeOwner::new(*left);
+                                let right = IterativeTypeOwner::new(*right);
+                                if lq != rq {
+                                    return Err(UnificationFailure::Mismatch);
+                                }
+                                work.push(Rc::new(Task::Type(
+                                    IterativeTypeOwner::new(Type::Qualified(
+                                        Box::new(Type::Unit),
+                                        lq,
+                                        ls,
+                                    )),
+                                    IterativeTypeOwner::new(Type::Qualified(
+                                        Box::new(Type::Unit),
+                                        rq,
+                                        rs,
+                                    )),
+                                    TypeStage::Metadata,
+                                )));
+                                work.push(Rc::new(Task::Type(left, right, TypeStage::Unchecked)));
+                            }
                             (Type::Nominal(left), Type::Nominal(right)) if left == right => {}
                             (Type::Variable(left), Type::Variable(right)) if left == right => {}
                             (Type::Application(lf, la), Type::Application(rf, ra)) => {
@@ -10910,33 +11307,53 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                                 )));
                             }
                             (Type::EffectfulFunction(ld, lc), Type::EffectfulFunction(rd, rc)) => {
-                                let crate::types::ComputationType {
+                                let ComputationType {
                                     value: lv,
                                     effects: le,
+                                    authority: la,
                                 } = *lc;
-                                let crate::types::ComputationType {
+                                let ComputationType {
                                     value: rv,
                                     effects: re,
+                                    authority: ra,
                                 } = *rc;
+                                let lv = IterativeTypeOwner::new(lv);
+                                let rv = IterativeTypeOwner::new(rv);
+                                let ld = IterativeTypeOwner::new(*ld);
+                                let rd = IterativeTypeOwner::new(*rd);
                                 work.push(Rc::new(Task::Type(
-                                    IterativeTypeOwner::new(lv),
-                                    IterativeTypeOwner::new(rv),
-                                    TypeStage::Unchecked,
+                                    IterativeTypeOwner::new(Type::function_computation(
+                                        Type::Unit,
+                                        ComputationType::with_authority(
+                                            Type::Unit,
+                                            EffectRow::empty(),
+                                            la,
+                                        ),
+                                    )),
+                                    IterativeTypeOwner::new(Type::function_computation(
+                                        Type::Unit,
+                                        ComputationType::with_authority(
+                                            Type::Unit,
+                                            EffectRow::empty(),
+                                            ra,
+                                        ),
+                                    )),
+                                    TypeStage::Metadata,
                                 )));
-                                work.push(Rc::new(Task::Type(
-                                    IterativeTypeOwner::new(*ld),
-                                    IterativeTypeOwner::new(*rd),
-                                    TypeStage::Unchecked,
-                                )));
+                                work.push(Rc::new(Task::Type(lv, rv, TypeStage::Unchecked)));
+                                work.push(Rc::new(Task::Type(ld, rd, TypeStage::Unchecked)));
                                 work.push(Rc::new(Task::Rows(Rc::new(Rows {
                                     left: le,
                                     right: re,
                                 }))));
                             }
-                            (Type::Function(ld, lv), Type::EffectfulFunction(rd, rc)) => {
+                            (Type::Function(ld, lv), Type::EffectfulFunction(rd, rc))
+                                if rc.authority().is_identity() =>
+                            {
                                 let crate::types::ComputationType {
                                     value: rv,
                                     effects: re,
+                                    authority: _,
                                 } = *rc;
                                 work.push(Rc::new(Task::Type(
                                     IterativeTypeOwner::new(*lv),
@@ -10953,10 +11370,13 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                                     right: re,
                                 }))));
                             }
-                            (Type::EffectfulFunction(ld, lc), Type::Function(rd, rv)) => {
+                            (Type::EffectfulFunction(ld, lc), Type::Function(rd, rv))
+                                if lc.authority().is_identity() =>
+                            {
                                 let crate::types::ComputationType {
                                     value: lv,
                                     effects: le,
+                                    authority: _,
                                 } = *lc;
                                 work.push(Rc::new(Task::Type(
                                     IterativeTypeOwner::new(lv),
@@ -11410,9 +11830,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         &mut self,
         expected: ProvenancedTypeOwner,
         span: Span,
-    ) -> Result<ProvenancedTypeOwner, TypeError> {
+    ) -> Result<(ProvenancedTypeOwner, Option<InferenceVariableId>), TypeError> {
         match &expected.ty {
-            ty if ty.function_view().is_some() => Ok(expected),
+            ty if ty.function_view().is_some() => Ok((expected, None)),
             Type::Inference(_) => {
                 let expected_ty = IterativeTypeOwner::new(self.zonk(&expected.ty)?);
                 if expected_ty.function_view().is_some() {
@@ -11421,47 +11841,78 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     } else {
                         self.unknown_provenance(&expected_ty)?
                     };
-                    return Ok(ProvenancedTypeOwner::new(ProvenancedType {
-                        ty: expected_ty.into_inner(),
-                        provenance,
-                    }));
+                    return Ok((
+                        ProvenancedTypeOwner::new(ProvenancedType {
+                            ty: expected_ty.into_inner(),
+                            provenance,
+                        }),
+                        None,
+                    ));
                 }
-                if !matches!(&*expected_ty, Type::Inference(_)) {
+                let Type::Inference(root) = &*expected_ty else {
+                    return Err(function_needs_context(span, None));
+                };
+                let root = *root;
+                let fact = self
+                    .inference_variables
+                    .fact(root, &mut self.type_work)
+                    .map_err(inference_registry_error)?;
+                if fact.kind != Kind::Type {
                     return Err(function_needs_context(span, None));
                 }
-                self.type_work
-                    .charge(3)
-                    .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-                let domain = self.fresh_inference(&Kind::Type, span)?;
-                let codomain = self.fresh_inference(&Kind::Type, span)?;
-                let exposed = Type::Function(Box::new(domain), Box::new(codomain));
-                self.unify(&expected_ty, &exposed)
-                    .map_err(|failure| match failure {
-                        UnificationFailure::RowExclusion => {
-                            row_exclusion_error(span, expected.provenance.span())
-                        }
-                        UnificationFailure::Infinite => inference_failure(
-                            TypeReason::InfiniteType,
-                            span,
-                            "this function context would require an infinite type",
-                        ),
-                        UnificationFailure::Mismatch => function_needs_context(span, None),
-                        UnificationFailure::Kind { context, span } => {
-                            TypeError::Internal(ElaborationFailure::Kind { context, span })
-                        }
-                        UnificationFailure::Resource => {
-                            TypeError::Internal(ElaborationFailure::TypeResourceExhausted)
-                        }
-                        UnificationFailure::Invariant => invalid_state(),
-                    })?;
-                let provenance = self.unknown_provenance(&exposed)?;
-                Ok(ProvenancedTypeOwner::new(ProvenancedType {
-                    ty: exposed,
-                    provenance,
-                }))
+                let marker = self.inference_variables.len();
+                let next = self.next_inference;
+                let result = (|| {
+                    self.type_work.charge(3).map_err(|()| type_resource())?;
+                    let domain = self.fresh_inference(&Kind::Type, span)?;
+                    let codomain = self.fresh_inference(&Kind::Type, span)?;
+                    let exposed = IterativeTypeOwner::new(Type::Function(
+                        Box::new(domain),
+                        Box::new(codomain),
+                    ));
+                    let provenance = self.unknown_provenance(&exposed)?;
+                    Ok((
+                        ProvenancedTypeOwner::new(ProvenancedType {
+                            ty: exposed.into_inner(),
+                            provenance,
+                        }),
+                        Some(root),
+                    ))
+                })();
+                if result.is_err() {
+                    self.inference_variables.truncate(marker);
+                    self.next_inference = next;
+                }
+                result
             }
             _ => Err(function_needs_context(span, None)),
         }
+    }
+
+    fn complete_expected_function(
+        &mut self,
+        pending: Option<InferenceVariableId>,
+        completed: &Type,
+        span: Span,
+    ) -> Result<(), TypeError> {
+        let Some(root) = pending else {
+            return Ok(());
+        };
+        self.unify(&Type::Inference(root), completed)
+            .map_err(|failure| match failure {
+                UnificationFailure::RowExclusion => row_exclusion_error(span, None),
+                UnificationFailure::Infinite => inference_failure(
+                    TypeReason::InfiniteType,
+                    span,
+                    "this function context would require an infinite type",
+                ),
+                UnificationFailure::Mismatch => function_needs_context(span, None),
+                UnificationFailure::Kind { context, span } => {
+                    TypeError::Internal(ElaborationFailure::Kind { context, span })
+                }
+                UnificationFailure::Resource => type_resource(),
+                UnificationFailure::Invariant => invalid_state(),
+            })
     }
 
     fn require_integer(
@@ -13214,6 +13665,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
 
         for definition in definitions.clone() {
             let (name, function_type, type_parameters, requirements) = match definition.kind() {
+                ResolvedDefinitionKind::ForeignCallable(callable) => (
+                    &callable.name,
+                    self.foreign_callable_provenanced_type(callable)?,
+                    callable.type_parameters.as_ref(),
+                    &[][..],
+                ),
                 ResolvedDefinitionKind::Equational(equational)
                 | ResolvedDefinitionKind::ForeignConstant(equational) => {
                     let function_type =
@@ -13534,6 +13991,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             ResolvedDefinitionKind::Equational(equational)
             | ResolvedDefinitionKind::ForeignConstant(equational) => equational.interface.name.id,
             ResolvedDefinitionKind::InlineOperational(operational) => operational.header.name.id,
+            ResolvedDefinitionKind::ForeignCallable(global) => global.name.id,
         };
         if !self.monomorphic_recursive.insert(recursive_binder) {
             return Err(invalid_state());
@@ -13546,6 +14004,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             };
         let mut lowered_evidence = if self.purpose == ElaborationPurpose::FinalSynthesis {
             let cause = match definition.kind() {
+                ResolvedDefinitionKind::ForeignCallable(callable) => &callable.name.origin,
                 ResolvedDefinitionKind::Equational(equational)
                 | ResolvedDefinitionKind::ForeignConstant(equational) => {
                     &equational.interface.name.origin
@@ -13560,6 +14019,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         };
         let definition_result: Result<_, TypeError> = (|| {
             Ok(match definition.kind() {
+                ResolvedDefinitionKind::ForeignCallable(callable) => {
+                    (&callable.name, self.elaborate_foreign_callable(callable)?)
+                }
                 ResolvedDefinitionKind::ForeignConstant(equational) => (
                     &equational.interface.name,
                     self.elaborate_foreign_constant(equational, &mut prepared.context)?,
@@ -14047,6 +14509,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             ));
         }
         result.replace_type(zonked_result.into_inner());
+        self.check_deferred_value_restrictions()?;
         if !result.provenance.aligns(&result.ty) {
             let provenance = self.unknown_provenance(&result.ty)?;
             result.set_provenance(provenance);
@@ -14185,8 +14648,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         for (parameter, argument) in declaration.parameters.iter().zip(instance.arguments()) {
             replacements.insert_cloned(parameter.id, argument, &mut self.type_work)?;
         }
-        let instantiated =
-            IterativeTypeOwner::new(replacements.substitute(&annotation, &mut self.type_work)?);
+        let instantiated = IterativeTypeOwner::new(replacements.substitute(
+            &annotation,
+            &self.registry,
+            &mut self.type_work,
+        )?);
         let function = instantiated.function_view().ok_or_else(invalid_state)?;
         let domain = IterativeTypeOwner::new(self.clone_type(function.domain())?);
         let value = self.clone_type(function.value())?;
@@ -15804,7 +16270,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     *parameter = contextual.id;
                 }
             }
-            let ty = replacements.substitute(&value_type, &mut self.type_work)?;
+            let ty = replacements.substitute(&value_type, &self.registry, &mut self.type_work)?;
             methods.push(LoweredInterfaceMethod {
                 interface,
                 parameters: parameters.into_boxed_slice(),
@@ -16948,12 +17414,40 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         values: &mut TypedNodeBuffer,
         tasks: &mut ElaborationTaskBuffer<'_>,
     ) -> Result<(), TypeError> {
+        let marker = self.support_projections.marker();
+        let pending = matches!(
+            &task,
+            ElaborationTask::FinishFunction {
+                pending_expected: Some(_),
+                ..
+            }
+        );
+        let builder = self.builder.checkpoint();
+        let closures = self.pending_region_closures.len();
+        let result = self.step_function_completion_inner(task, context, values, tasks);
+        if result.is_err() {
+            if pending || self.support_projections.marker() != marker {
+                self.builder.rollback(builder);
+                self.pending_region_closures.truncate(closures);
+            }
+            self.support_projections.rollback(marker);
+        }
+        result
+    }
+
+    fn step_function_completion_inner(
+        &mut self,
+        task: ElaborationTask<'_>,
+        context: &mut TypeContext,
+        values: &mut TypedNodeBuffer,
+        tasks: &mut ElaborationTaskBuffer<'_>,
+    ) -> Result<(), TypeError> {
         match task {
             ElaborationTask::FinishFunction {
                 has_ambient_rows,
                 direct_binder,
                 pattern_binders,
-                binder,
+                mut binder,
                 pattern,
                 domain,
                 ty,
@@ -16962,6 +17456,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 contains_newtype,
                 pattern_count,
                 infer_effects,
+                pending_expected,
                 cleanup_completion,
             } => {
                 if has_ambient_rows && self.expected_scheme_rows.pop().is_none() {
@@ -17101,16 +17596,69 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     )?;
                     body.set_node(match_node);
                 }
+                let scoped = self.function_has_scoped_contract()?;
+                if infer_effects && scoped {
+                    // Only solved actual metadata enters the candidate extractor.
+                    // Unfinished Scope constraints remain an explicit refusal.
+                    self.zonk_builder_types_since(None, false)
+                        .map_err(TypeError::Internal)?;
+                    let parameter_type = self.zonk(binder.ty())?;
+                    binder.replace_type(parameter_type);
+                    let zonked = self.zonk(&ty)?;
+                    ty.replace(zonked);
+                    self.require_solved_projections()?;
+                    self.require_no_private_projection(binder.ty(), effect_span)?;
+                    self.require_no_private_projection(&ty, effect_span)?;
+                    let authority = self
+                        .builder
+                        .infer_function_authority(body.node, &binder, &mut self.type_work)
+                        .map_err(|failure| {
+                            if failure.resource {
+                                type_resource()
+                            } else {
+                                inference_failure(
+                                    TypeReason::ValueUsage,
+                                    effect_span,
+                                    failure.message,
+                                )
+                            }
+                        })?;
+                    self.replace_function_authority(&mut ty, authority, effect_span)?;
+                }
+                if let Some(inferred) = self.function_value_qualification(
+                    binder.id(),
+                    body.node,
+                    &ty,
+                    context,
+                    infer_effects || pending_expected.is_some(),
+                    scoped,
+                    effect_span,
+                )? {
+                    ty.replace(inferred);
+                }
+                if infer_effects && scoped {
+                    self.require_no_private_projection(&ty, effect_span)?;
+                    let authority = self.registry
+                        .formed_callable_authority_with_budget(&ty, &mut self.type_work)
+                        .map_err(|failure| match failure {
+                            crate::resolved::ResolvedQualificationFailure::Resource => type_resource(),
+                            _ => inference_failure(TypeReason::ValueUsage, effect_span,
+                                "this inferred callable has an unsupported complete authority contract"),
+                        })?;
+                    self.replace_function_authority(&mut ty, authority, effect_span)?;
+                }
                 let core_ty = self.pure_core_type(&ty)?;
                 let node =
                     self.construct_function(binder, body.node, core_ty, origin.into_inner())?;
+                let effects = self
+                    .builder
+                    .clone_node_effects_with_budget(node, &mut self.type_work)?;
+                self.complete_expected_function(pending_expected, &ty, effect_span)?;
                 values.push(TypedNode {
                     diagnostic: None,
                     node,
                     ty: ty.into_inner(),
-                    effects: self
-                        .builder
-                        .clone_node_effects_with_budget(node, &mut self.type_work)?,
+                    effects,
                     provenance,
                 });
             }
@@ -17120,6 +17668,301 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             }
         }
         Ok(())
+    }
+
+    fn function_has_scoped_contract(&mut self) -> Result<bool, TypeError> {
+        let mut scoped = false;
+        for parameter in self.registry.type_variables() {
+            self.type_work.charge(1).map_err(|()| type_resource())?;
+            scoped |= parameter.kind == Kind::Scope;
+        }
+        self.type_work
+            .charge(self.registry.lexical_nominals().len())
+            .map_err(|()| type_resource())?;
+        scoped |= self.registry.lexical_nominals().iter().any(|nominal| {
+            nominal.declaration_kind == crate::resolved::ResolvedNominalDeclarationKind::Scope
+        });
+        Ok(scoped)
+    }
+
+    fn replace_function_authority(
+        &mut self,
+        ty: &mut IterativeTypeOwner,
+        authority: crate::types::AuthorityContract,
+        span: Span,
+    ) -> Result<(), TypeError> {
+        let mut qualifiers = Vec::new();
+        while matches!(&**ty, Type::Qualified(_, _, _)) {
+            self.type_work.charge(1).map_err(|()| type_resource())?;
+            qualifiers.try_reserve(1).map_err(|_| type_resource())?;
+            let Type::Qualified(shape, usage, support) =
+                std::mem::replace(ty, IterativeTypeOwner::new(Type::Unit)).into_inner()
+            else {
+                unreachable!()
+            };
+            ty.replace(*shape);
+            qualifiers.push((usage, support));
+        }
+        let shape = std::mem::replace(ty, IterativeTypeOwner::new(Type::Unit)).into_inner();
+        let (domain, value, effects) = match shape {
+            Type::Function(domain, value) => (domain, *value, EffectRow::empty()),
+            Type::EffectfulFunction(domain, computation) => {
+                let ComputationType { value, effects, .. } = *computation;
+                (domain, value, effects)
+            }
+            other => {
+                discard_type_iteratively(other);
+                return Err(inference_failure(
+                    TypeReason::ValueUsage,
+                    span,
+                    "authority inference requires a callable shape",
+                ));
+            }
+        };
+        ty.replace(Type::function_computation(
+            *domain,
+            ComputationType::with_authority(value, effects, authority),
+        ));
+        for (usage, support) in qualifiers.into_iter().rev() {
+            let shape = std::mem::replace(ty, IterativeTypeOwner::new(Type::Unit)).into_inner();
+            ty.replace(Type::Qualified(Box::new(shape), usage, support));
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "capture completion combines the checked binder, body, declaration, context and inference policy"
+    )]
+    fn function_value_qualification(
+        &mut self,
+        parameter: BinderId,
+        body: NodeId,
+        declared: &Type,
+        context: &TypeContext,
+        infer: bool,
+        scoped: bool,
+        span: Span,
+    ) -> Result<Option<Type>, TypeError> {
+        let marker = self.support_projections.marker();
+        let result = self.function_value_qualification_inner(
+            parameter, body, declared, context, infer, scoped, span,
+        );
+        if result.is_err() {
+            self.support_projections.rollback(marker);
+        }
+        result
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the atomic capture worker shares its wrapper's checked binder, body, context and inference policy"
+    )]
+    fn function_value_qualification_inner(
+        &mut self,
+        parameter: BinderId,
+        body: NodeId,
+        declared: &Type,
+        context: &TypeContext,
+        infer: bool,
+        scoped: bool,
+        span: Span,
+    ) -> Result<Option<Type>, TypeError> {
+        let captures =
+            self.builder
+                .function_body_capture_binders(body, parameter, &mut self.type_work)?;
+        let new_contract = scoped
+            || matches!(declared, Type::Qualified(_, _, _))
+            || declared
+                .function_view()
+                .and_then(|view| view.authority())
+                .is_some_and(|authority| !authority.is_identity());
+        let mut usage = crate::types::ValueUsage::Unrestricted;
+        let mut missing = false;
+        let mut possible_support = false;
+        for binder in &captures {
+            self.type_work.charge(1).map_err(|()| type_resource())?;
+            let Some(fact) = context.fact(*binder) else {
+                self.type_work
+                    .charge(self.method_binders.capacity())
+                    .map_err(|()| type_resource())?;
+                if !infer
+                    && self.purpose == ElaborationPurpose::ModuleCheck
+                    && self
+                        .method_binders
+                        .values()
+                        .any(|selected| *selected == *binder)
+                {
+                    // This exact selected-method placeholder is rematerialized
+                    // before the mandatory check of every completed module root.
+                    // Keep the written bound; unknown fields establish no q/rho.
+                    continue;
+                }
+                missing = true;
+                continue;
+            };
+            // An unqualified callable's value permissions are independent of
+            // its domain, result and latent contract. Borrow that exact shape
+            // rather than zonking an unrelated compound type for this query.
+            let ty = if matches!(
+                fact.ty,
+                Type::Function(_, _) | Type::EffectfulFunction(_, _)
+            ) {
+                None
+            } else {
+                Some(IterativeTypeOwner::new(self.zonk(&fact.ty)?))
+            };
+            // Bare scalar values and unqualified code retain no support. Other
+            // actual fields need the support query even when their usage is U.
+            possible_support |= !matches!(
+                ty.as_deref().unwrap_or(&fact.ty),
+                Type::Bytes
+                    | Type::String
+                    | Type::Int
+                    | Type::Bool
+                    | Type::Unit
+                    | Type::Function(_, _)
+                    | Type::EffectfulFunction(_, _)
+            );
+            usage = usage.intersect(
+                crate::core::usage::permissions(
+                    &self.registry,
+                    ty.as_deref().unwrap_or(&fact.ty),
+                    &mut self.type_work,
+                )
+                .map_err(|failure| {
+                    if failure.resource {
+                        type_resource()
+                    } else {
+                        inference_failure(TypeReason::ValueUsage, span, failure.message)
+                    }
+                })?,
+            );
+        }
+        let needs_support =
+            usage != crate::types::ValueUsage::Unrestricted || new_contract || possible_support;
+        if !needs_support {
+            return Ok(None);
+        }
+        if missing {
+            return Err(inference_failure(
+                TypeReason::ValueUsage,
+                span,
+                "this closure's selected capture contract is not yet available",
+            ));
+        }
+        let mut atoms = Vec::new();
+        for binder in captures {
+            self.type_work.charge(1).map_err(|()| type_resource())?;
+            let Some(fact) = context.fact(binder) else {
+                // The first pass admitted only contextual selected-method debt.
+                continue;
+            };
+            let ty = IterativeTypeOwner::new(self.zonk(&fact.ty)?);
+            let support = match self
+                .registry
+                .retained_support_of_type_with_budget(&ty, &mut self.type_work)
+            {
+                Ok(support) => support,
+                Err(crate::resolved::ResolvedQualificationFailure::Resource) => {
+                    return Err(type_resource());
+                }
+                Err(_)
+                    if infer
+                        && !new_contract
+                        && usage == crate::types::ValueUsage::Unrestricted
+                        && matches!(&*ty, Type::Inference(_)) =>
+                {
+                    let Type::Inference(id) = &*ty else {
+                        unreachable!()
+                    };
+                    self.type_work.charge(1).map_err(|()| type_resource())?;
+                    let fact = self
+                        .inference_variables
+                        .fact(*id, &mut self.type_work)
+                        .map_err(inference_registry_error)?;
+                    if fact.kind != Kind::Type || self.inference_solutions.contains_key(id) {
+                        return Err(invalid_state());
+                    }
+                    self.support_projections.defer(
+                        &ty,
+                        span,
+                        self.next_generated_type_variable,
+                        &self.registry,
+                        &self.imported_type_origins,
+                        &mut self.type_work,
+                    )?
+                }
+                Err(_) => {
+                    return Err(inference_failure(
+                        TypeReason::ValueUsage,
+                        span,
+                        "this closure requires an authenticated retained-support contract",
+                    ));
+                }
+            };
+            self.type_work
+                .charge(support.atoms().len())
+                .map_err(|()| type_resource())?;
+            atoms
+                .try_reserve(support.atoms().len())
+                .map_err(|_| type_resource())?;
+            atoms.extend_from_slice(support.atoms());
+        }
+        let support = crate::types::ScopeSupport::new_with_budget(atoms, &mut self.type_work)
+            .map_err(|failure| match failure {
+                crate::types::QualificationFailure::Resource => type_resource(),
+                crate::types::QualificationFailure::Invalid => inference_failure(
+                    TypeReason::ValueUsage,
+                    span,
+                    "this closure's retained support is invalid",
+                ),
+            })?;
+        if usage == crate::types::ValueUsage::Unrestricted && support.is_empty() && !new_contract {
+            return Ok(None);
+        }
+        let normalized_declared = IterativeTypeOwner::new(self.zonk(declared)?);
+        let declared = &*normalized_declared;
+        let shape = self.clone_type(declared.unqualified_shape())?;
+        let actual = IterativeTypeOwner::new(
+            if usage == crate::types::ValueUsage::Unrestricted && support.is_empty() {
+                shape
+            } else {
+                Type::Qualified(Box::new(shape), usage, support)
+            },
+        );
+        if infer {
+            return Ok(Some(actual.into_inner()));
+        }
+        if self
+            .support_projections
+            .contains_in(&actual, &mut self.type_work)?
+            || self
+                .support_projections
+                .contains_in(declared, &mut self.type_work)?
+        {
+            self.defer_value_restriction(&actual, declared, span)?;
+            return Ok(None);
+        }
+        if !self
+            .registry
+            .safe_value_restriction_with_budget(&actual, declared, &mut self.type_work)
+            .map_err(|failure| match failure {
+                crate::resolved::ResolvedQualificationFailure::Resource => type_resource(),
+                _ => inference_failure(
+                    TypeReason::ValueUsage,
+                    span,
+                    "this closure has an invalid value qualification",
+                ),
+            })?
+        {
+            return Err(inference_failure(
+                TypeReason::ValueUsage,
+                span,
+                "this callable annotation grants captured permissions or forgets retained support",
+            ));
+        }
+        Ok(None)
     }
 
     fn step_cleanup_completion(
@@ -17433,6 +18276,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 ElaborationTask::FinishBlock {
                     declarations: source_declarations,
                     declaration_start,
+                    block_span,
                     result_span,
                 } => {
                     let body = values.pop().ok_or_else(invalid_state)?;
@@ -17442,6 +18286,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         &mut declarations,
                         body,
                         context,
+                        block_span,
                         result_span,
                     )?);
                 }
@@ -17499,6 +18344,41 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         function.into_inner(),
                         &mut tasks,
                     )?;
+                }
+                // Function checking may traverse retained type/row metadata.
+                // Keep the generic task dispatcher off that call chain.
+                ElaborationTask::CheckFunction {
+                    ambient_rows,
+                    parameter,
+                    domain,
+                    codomain,
+                    body,
+                    presentation,
+                    function_type,
+                    body_check,
+                    infer_effects,
+                    pending_expected,
+                } => self.schedule_function_check(
+                    context,
+                    &mut tasks,
+                    declarations.len(),
+                    FunctionCheck {
+                        ambient_rows,
+                        parameter,
+                        domain,
+                        codomain,
+                        body,
+                        presentation,
+                        function_type,
+                        body_check,
+                        infer_effects,
+                        pending_expected,
+                    },
+                )?,
+                // Closure construction traverses retained type/row metadata.
+                // Keep the large generic dispatcher off that fixed-stack path.
+                task @ ElaborationTask::FinishFunction { .. } => {
+                    self.step_function_completion(task, context, &mut values, &mut tasks)?;
                 }
                 // Cleanup inference may traverse the complete solution graph.
                 // Keep the ordinary expression dispatcher off that call chain.
@@ -17666,6 +18546,164 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         }
     }
 
+    fn has_unsolved_scope_index(&mut self, ty: &Type) -> Result<bool, TypeError> {
+        let variables = &self.inference_variables;
+        let meter = RefCell::new(&mut self.type_work);
+        crate::types::visit_type_structure_with_budget(
+            ty,
+            &mut |units| {
+                meter
+                    .borrow_mut()
+                    .charge(units)
+                    .map_err(|()| type_resource())
+            },
+            |node: crate::types::TypeStructureNode<'_>, _| {
+                let identity = match node {
+                    crate::types::TypeStructureNode::Scope(crate::types::ScopeAtom::Inference(
+                        identity,
+                    )) => Some(identity),
+                    crate::types::TypeStructureNode::Type(Type::Inference(identity)) => {
+                        Some(*identity)
+                    }
+                    _ => None,
+                };
+                if let Some(identity) = identity {
+                    let fact = variables
+                        .fact(identity, &mut meter.borrow_mut())
+                        .map_err(inference_registry_error)?;
+                    Ok(fact.kind == Kind::Scope)
+                } else {
+                    Ok(false)
+                }
+            },
+        )
+    }
+
+    fn can_defer_value_restriction(
+        &mut self,
+        actual: &Type,
+        expected: &Type,
+        span: Span,
+    ) -> Result<bool, TypeError> {
+        if self
+            .support_projections
+            .contains_in(actual, &mut self.type_work)?
+            || self
+                .support_projections
+                .contains_in(expected, &mut self.type_work)?
+        {
+            return Ok(true);
+        }
+        if !self.has_unsolved_scope_index(actual)? && !self.has_unsolved_scope_index(expected)? {
+            return Ok(false);
+        }
+        let variables = &self.inference_variables;
+        let solutions = &self.inference_solutions;
+        // The query pays each index inspection. This lookup supplies only its
+        // fixed compiler kind, never a phase or a rigid Scope replacement.
+        let scope_meta = |identity: InferenceVariableId| {
+            !solutions.contains_key(&identity)
+                && usize::try_from(identity.value())
+                    .ok()
+                    .and_then(|index| variables.0.get(index))
+                    .is_some_and(|fact| fact.kind == Kind::Scope)
+        };
+        for ty in [actual, expected] {
+            self.registry.retained_support_for_inference_with_budget(ty, &scope_meta, &mut self.type_work)
+                .map_err(|failure| match failure {
+                    crate::resolved::ResolvedQualificationFailure::Resource => type_resource(),
+                    _ => inference_failure(TypeReason::ValueUsage, span,
+                        "this value restriction has unsupported retained support beyond its unsolved Scope index"),
+                })?;
+        }
+        Ok(true)
+    }
+
+    fn defer_value_restriction(
+        &mut self,
+        actual: &Type,
+        expected: &Type,
+        span: Span,
+    ) -> Result<(), TypeError> {
+        self.type_work.charge(1).map_err(|()| type_resource())?;
+        self.deferred_value_restrictions
+            .try_reserve(1)
+            .map_err(|_| type_resource())?;
+        let actual = IterativeTypeOwner::new(self.clone_type(actual)?);
+        let expected = IterativeTypeOwner::new(self.clone_type(expected)?);
+        self.deferred_value_restrictions
+            .push(DeferredValueRestriction {
+                actual,
+                expected,
+                span,
+            });
+        Ok(())
+    }
+
+    fn require_no_private_projection(&mut self, ty: &Type, span: Span) -> Result<(), TypeError> {
+        if self
+            .support_projections
+            .contains_in(ty, &mut self.type_work)?
+        {
+            return Err(inference_failure(
+                TypeReason::ValueUsage,
+                span,
+                "support projection must be solved before a semantic contract is checked",
+            ));
+        }
+        Ok(())
+    }
+
+    fn require_solved_projections(&mut self) -> Result<(), TypeError> {
+        self.support_projections.require_solved(
+            &support_projection::Context {
+                registry: &self.registry,
+                solutions: &self.inference_solutions,
+                rows: &self.row_inference_solutions,
+                variables: &self.inference_variables,
+                authenticated: &self.authenticated_inference_solutions,
+            },
+            &mut self.type_work,
+        )
+    }
+
+    fn check_deferred_value_restrictions(&mut self) -> Result<(), TypeError> {
+        self.require_solved_projections()?;
+        while let Some(pending) = self.deferred_value_restrictions.pop() {
+            let checked = (|| {
+                self.type_work.charge(1).map_err(|()| type_resource())?;
+                let actual = IterativeTypeOwner::new(self.zonk(&pending.actual)?);
+                let expected = IterativeTypeOwner::new(self.zonk(&pending.expected)?);
+                let accepted = self
+                    .registry
+                    .safe_value_restriction_with_budget(&actual, &expected, &mut self.type_work)
+                    .map_err(|failure| match failure {
+                        crate::resolved::ResolvedQualificationFailure::Resource => type_resource(),
+                        _ => inference_failure(
+                            TypeReason::ValueUsage,
+                            pending.span,
+                            "this value restriction has unresolved or unsupported retained support",
+                        ),
+                    })?;
+                if !accepted {
+                    return Err(inference_failure(
+                        TypeReason::ValueUsage,
+                        pending.span,
+                        "this value restriction grants permissions or forgets retained support",
+                    ));
+                }
+                Ok(())
+            })();
+            if let Err(failure) = checked {
+                // Pop left this slot admitted: restoring proof debt needs no
+                // reservation and preserves refusal/retry semantics.
+                self.deferred_value_restrictions.push(pending);
+                return Err(failure);
+            }
+        }
+        Ok(())
+    }
+
     #[inline(never)]
     fn finish_expression_check(
         &mut self,
@@ -17699,7 +18737,20 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         {
             return Err(invalid_state());
         }
-        match self.unify(&synthesized.ty, &expected.ty) {
+        let restrict_value = matches!(synthesized.ty, Type::Qualified(_, _, _))
+            || matches!(expected.ty, Type::Qualified(_, _, _));
+        let unified = if restrict_value
+            && !matches!(synthesized.ty, Type::Inference(_))
+            && !matches!(expected.ty, Type::Inference(_))
+        {
+            self.unify(
+                synthesized.ty.unqualified_shape(),
+                expected.ty.unqualified_shape(),
+            )
+        } else {
+            self.unify(&synthesized.ty, &expected.ty)
+        };
+        match unified {
             Ok(()) => {}
             Err(UnificationFailure::RowExclusion) => {
                 return Err(row_exclusion_error(span, expected.provenance.span())
@@ -17757,7 +18808,43 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             provenance,
             diagnostic,
         } = synthesized.into_inner();
-        let ty = IterativeTypeOwner::new(self.zonk_owned(synthesized_ty)?);
+        let mut ty = IterativeTypeOwner::new(self.zonk_owned(synthesized_ty)?);
+        let mut provenance = provenance;
+        if restrict_value {
+            let expected_ty = IterativeTypeOwner::new(self.zonk(&expected.ty)?);
+            let accepted = match self.registry.safe_value_restriction_with_budget(
+                &ty,
+                &expected_ty,
+                &mut self.type_work,
+            ) {
+                Ok(accepted) => accepted,
+                Err(crate::resolved::ResolvedQualificationFailure::Unsupported)
+                    if self.can_defer_value_restriction(&ty, &expected_ty, span)? =>
+                {
+                    self.defer_value_restriction(&ty, &expected_ty, span)?;
+                    true
+                }
+                Err(crate::resolved::ResolvedQualificationFailure::Resource) => {
+                    return Err(type_resource());
+                }
+                Err(_) => {
+                    return Err(inference_failure(
+                        TypeReason::ValueUsage,
+                        span,
+                        "this value restriction has unsupported or invalid retained permissions or support",
+                    ));
+                }
+            };
+            if !accepted {
+                return Err(inference_failure(
+                    TypeReason::ValueUsage,
+                    span,
+                    "this value restriction grants permissions or forgets retained support",
+                ));
+            }
+            ty.replace(expected_ty.into_inner());
+            provenance = expected.provenance.clone();
+        }
         // Checking can solve an inferred constructor payload to a structured
         // type. Retain aligned provenance; otherwise rebuild its shape while
         // preserving the prior source cause, before publishing the result.
@@ -18206,6 +19293,27 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     );
                     Type::apply_arguments(Type::Nominal(constructor_owner), arguments)
                 };
+                let authority = payload
+                    .as_ref()
+                    .map(|payload| {
+                        self.registry
+                            .constructor_scheme_authority_with_budget(
+                                payload,
+                                parameters,
+                                &mut self.type_work,
+                            )
+                            .map_err(|failure| match failure {
+                                crate::resolved::ResolvedQualificationFailure::Resource => {
+                                    type_resource()
+                                }
+                                _ => inference_failure(
+                                    TypeReason::ValueUsage,
+                                    current.span,
+                                    "this constructor payload has unsupported retained support",
+                                ),
+                            })
+                    })
+                    .transpose()?;
                 let has_payload = payload.is_some();
                 let region_api = (!is_newtype)
                     .then(|| {
@@ -18220,7 +19328,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 let scheme = IterativeTypeOwner::new(if let Some(payload) = payload {
                     Type::function_computation(
                         payload.into_inner(),
-                        crate::types::ComputationType::new(result, allocation.clone()),
+                        crate::types::ComputationType::with_authority(
+                            result,
+                            allocation.clone(),
+                            authority.ok_or_else(invalid_state)?,
+                        ),
                     )
                 } else {
                     result
@@ -18445,7 +19557,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             ResolvedExprKind::Function(function) => {
                 let expected = ProvenancedTypeOwner::new(expected);
                 let expected_provenance = expected.provenance.clone();
-                let mut expected = self
+                let (mut expected, pending_expected) = self
                     .expose_expected_function(expected, expression.span)
                     .map_err(|error| {
                         error
@@ -18482,6 +19594,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     function_type: expected.into_inner(),
                     body_check: kind,
                     infer_effects: false,
+                    pending_expected,
                 });
             }
             ResolvedExprKind::Block(block) => {
@@ -18582,36 +19695,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             ElaborationTask::Check { .. } => return Err(invalid_state()),
             ElaborationTask::CheckBlock { .. } => return Err(invalid_state()),
             ElaborationTask::FinishCheck { .. } => return Err(invalid_state()),
-            ElaborationTask::CheckFunction {
-                ambient_rows,
-                parameter,
-                domain,
-                codomain,
-                body,
-                presentation,
-                function_type,
-                body_check,
-                infer_effects,
-            } => {
-                self.schedule_function_check(
-                    context,
-                    tasks,
-                    declarations.len(),
-                    FunctionCheck {
-                        ambient_rows,
-                        parameter,
-                        domain,
-                        codomain,
-                        body,
-                        presentation,
-                        function_type,
-                        body_check,
-                        infer_effects,
-                    },
-                )?;
+            ElaborationTask::CheckFunction { .. } => {
+                unreachable!("function checking uses its direct dispatch path")
             }
-            task @ ElaborationTask::FinishFunction { .. } => {
-                self.step_function_completion(task, context, values, tasks)?;
+            ElaborationTask::FinishFunction { .. } => {
+                unreachable!("function completion uses its direct dispatch path")
             }
             ElaborationTask::AfterApplicationFunction { .. } => {
                 unreachable!("application argument work uses its direct dispatch path")
@@ -18951,6 +20039,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_expression_block(
         &mut self,
         source_declarations: &[ResolvedLocalDeclaration],
@@ -18958,6 +20047,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         declarations: &mut ElaboratedDeclarationBuffer,
         mut body: TypedNodeOwner,
         context: &mut TypeContext,
+        block_span: Span,
         result_span: Span,
     ) -> Result<TypedNode, TypeError> {
         if declaration_start > declarations.len()
@@ -19027,6 +20117,15 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             }
             let core_body_type = self.clone_type(&body.ty)?;
             let declaration = retained_declarations.pop().ok_or_else(invalid_state)?;
+            if let Some(ElaboratedDeclaration::Newtype(owner)) = declaration.0.as_ref()
+                && self.registry.nominal(*owner).is_some_and(|nominal| {
+                    nominal.declaration_kind == ResolvedNominalDeclarationKind::Scope
+                })
+            {
+                let (node, effects) = self.scope_native_body(*owner, &body)?;
+                body.set_node(node);
+                body.replace_effects(effects);
+            }
             // Source row formation owns ambiguous unions, before the Core
             // builder independently derives the same strict computation row.
             let checked_effects = if F::EFFECTS {
@@ -19079,7 +20178,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         }
                     }
                 }
-                ResolvedLocalDeclaration::Newtype(_) => {}
+                ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {}
             }
             let (node, initializer_effects, effect_span) = match declaration.into_inner() {
                 ElaboratedDeclaration::Evidence {
@@ -19196,6 +20295,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     &body,
                     core_body_type,
                     context,
+                    block_span,
                     result_span,
                 )?,
             };
@@ -19216,14 +20316,15 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         body: &TypedNode,
         core_body_type: Type,
         context: &TypeContext,
+        block_span: Span,
         result_span: Span,
     ) -> Result<(NodeId, EffectRow, Span), TypeError> {
-        let origin = self
-            .registry
-            .nominal(owner)
-            .ok_or_else(invalid_state)?
-            .origin
-            .clone();
+        let nominal = self.registry.nominal(owner).ok_or_else(invalid_state)?;
+        let origin = if nominal.declaration_kind == ResolvedNominalDeclarationKind::Scope {
+            Origin::Source(block_span)
+        } else {
+            nominal.origin.clone()
+        };
         let effect_span = origin.primary_span();
         // The reverse fold has removed the remainder's bindings.
         // Earlier and enclosing bindings must not acquire this identity
@@ -21441,13 +22542,51 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let payload_type = declared_payload
             .as_ref()
             .map(|payload| {
-                substitute_type_variables_with(
-                    payload,
-                    replacements.as_map(),
-                    |cells| self.type_work.charge(cells),
-                    || (),
-                )
-                .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))
+                let result = self
+                    .registry
+                    .substitute_type_and_row_variables_with(
+                        payload,
+                        replacements.as_map(),
+                        &HashMap::new(),
+                        |cells| self.type_work.charge(cells),
+                        || (),
+                    )
+                    .map_err(|()| type_resource())?;
+                if let Ok(ty) = result {
+                    return Ok(ty);
+                }
+                // A projected payload needs its actual type before latent
+                // checks; a later application cannot supply pattern context.
+                let mut pending = false;
+                for argument in &arguments {
+                    crate::types::visit_type_structure_with_budget(
+                        argument,
+                        &mut self.type_work,
+                        |node, _| {
+                            if matches!(
+                                node,
+                                crate::types::TypeStructureNode::Type(Type::Inference(_))
+                            ) {
+                                pending = true;
+                                return Ok(true);
+                            }
+                            Ok(false)
+                        },
+                    )
+                    .map_err(|()| type_resource())?;
+                    if pending {
+                        break;
+                    }
+                }
+                Err(if pending {
+                    inference_failure(
+                        TypeReason::ValueUsage,
+                        whole_pattern.span,
+                        "this projected constructor pattern needs an explicit expected type",
+                    )
+                } else {
+                    invalid_state()
+                })
             })
             .transpose()?
             .map(IterativeTypeOwner::new);
@@ -21671,6 +22810,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             function_type: expected.into_inner(),
             body_check: CheckKind::General,
             infer_effects: true,
+            pending_expected: None,
         });
         Ok(())
     }
@@ -21692,6 +22832,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             function_type,
             body_check,
             infer_effects,
+            pending_expected,
         } = check;
         let presentation = OriginOwner::new(presentation);
         let mut domain = ProvenancedTypeOwner::new(domain);
@@ -21825,6 +22966,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             contains_newtype,
             pattern_count,
             infer_effects,
+            pending_expected,
             cleanup_completion,
         });
         match body {
@@ -21920,6 +23062,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             .map_err(|_| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
         let mut expected_body_effects = EffectRow::empty();
         let mut outer_arrow_effects = Vec::new();
+        let mut arrow_authorities = Vec::new();
+        self.type_work.charge(arity).map_err(|()| type_resource())?;
+        arrow_authorities
+            .try_reserve_exact(arity)
+            .map_err(|_| type_resource())?;
         if F::ALLOWS_EFFECTFUL_TYPES {
             self.type_work
                 .charge(arity - 1)
@@ -21947,6 +23094,25 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?,
                 None => EffectRow::empty(),
             };
+            let authority = match remainder
+                .ty
+                .function_view()
+                .and_then(|view| view.authority())
+            {
+                Some(authority) => {
+                    self.type_work
+                        .charge(
+                            authority
+                                .steps()
+                                .len()
+                                .saturating_add(authority.apartness().len().saturating_mul(2)),
+                        )
+                        .map_err(|()| type_resource())?;
+                    authority.clone_precharged().map_err(|()| type_resource())?
+                }
+                None => crate::types::AuthorityContract::identity(),
+            };
+            arrow_authorities.push(authority);
             let (domain, codomain) = remainder.into_inner().into_function_parts()?;
             domains.push(domain);
             remainder = ProvenancedTypeOwner::new(codomain);
@@ -22001,6 +23167,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             domain_types,
             expected_body_effects,
             outer_arrow_effects,
+            arrow_authorities,
             coverage_matrix,
             clause_bodies,
             contains_newtype: false,
@@ -22189,6 +23356,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             domain_types,
             mut expected_body_effects,
             mut outer_arrow_effects,
+            mut arrow_authorities,
             mut coverage_matrix,
             mut clause_bodies,
             contains_newtype,
@@ -22342,7 +23510,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             };
             let ty = IterativeTypeOwner::new(Type::function_computation(
                 domain_type,
-                ComputationType::new(body_type.into_inner(), effects),
+                ComputationType::with_authority(
+                    body_type.into_inner(),
+                    effects,
+                    arrow_authorities.pop().ok_or_else(invalid_state)?,
+                ),
             ));
             let core_ty = self.clone_type(&ty)?;
             body_node = self.construct_function(
@@ -22740,6 +23912,7 @@ fn preflight_application_arities(
             ResolvedDeclarationIndex::Global(index) => {
                 let definition = module.definitions().get(index).ok_or_else(invalid_state)?;
                 let requirements = match &definition.kind {
+                    ResolvedDefinitionKind::ForeignCallable(_) => continue,
                     ResolvedDefinitionKind::Equational(global)
                     | ResolvedDefinitionKind::ForeignConstant(global) => {
                         &global.interface.requirements
@@ -22993,6 +24166,7 @@ fn check_global_requirements(
 ) -> Result<(), TypeError> {
     for definition in module.definitions() {
         let (name, requirements, value_type_count) = match &definition.kind {
+            ResolvedDefinitionKind::ForeignCallable(_) => continue,
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => {
                 (&global.interface.name, &global.interface.requirements, 1)
@@ -23029,6 +24203,7 @@ fn check_global_requirements(
             .try_reserve(value_type_count)
             .map_err(|_| constraint_resource())?;
         match &definition.kind {
+            ResolvedDefinitionKind::ForeignCallable(_) => continue,
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => {
                 value_types.push(&global.interface.annotation.ty);
@@ -24511,6 +25686,19 @@ fn selection_failure(error: SelectionFailure, span: Option<Span>) -> TypeError {
         }
         SelectionFailure::ConstraintResource => constraint_resource(),
         SelectionFailure::InvalidState => invalid_state(),
+        SelectionFailure::UnsupportedQualifiedHead { span } => inference_failure(
+            TypeReason::ValueUsage,
+            span,
+            "qualified implementation heads and prerequisites are outside the supported matching fragment",
+        ),
+        SelectionFailure::ValueUsage { span: cause } => match cause.or(span) {
+            Some(span) => inference_failure(
+                TypeReason::ValueUsage,
+                span,
+                "these inferred scope indices violate the declared support or authority contract",
+            ),
+            None => invalid_state(),
+        },
         SelectionFailure::Kind {
             context,
             span: retained_span,
@@ -24665,6 +25853,16 @@ where
             crate::types::TypeStructureNode::Type(Type::Variable(variable)) => {
                 visit(*variable, &mut meter.borrow_mut())
             }
+            crate::types::TypeStructureNode::Scope(crate::types::ScopeAtom::Variable(variable))
+            | crate::types::TypeStructureNode::SupportParameter(variable) => {
+                visit(variable, &mut meter.borrow_mut())
+            }
+            crate::types::TypeStructureNode::Evidence(requirement) => {
+                // Witness support must be instantiated before this type-variable
+                // closure can be complete; its declaring head is insufficient.
+                let _owner = requirement.owner();
+                Err(())
+            }
             crate::types::TypeStructureNode::Tail(tail) => match tail.variable() {
                 EffectRowVariable::Rigid(variable) => visit(variable, &mut meter.borrow_mut()),
                 EffectRowVariable::Inference(_) => Ok(false),
@@ -24766,6 +25964,7 @@ pub(crate) fn check_newtype_representation_cycles(
                 .ok_or_else(|| TypeError::Internal(ElaborationFailure::InvalidState))?;
             let provenance_span = match provenance {
                 ResolvedTypeProvenanceNode::Fact(span)
+                | ResolvedTypeProvenanceNode::Qualified { span, .. }
                 | ResolvedTypeProvenanceNode::Tuple { span, .. }
                 | ResolvedTypeProvenanceNode::Function { span, .. }
                 | ResolvedTypeProvenanceNode::Application { span, .. }
@@ -24802,6 +26001,14 @@ pub(crate) fn check_newtype_representation_cycles(
                 }
             };
             match ty {
+                Type::Qualified(shape, _, _) => {
+                    let ResolvedTypeProvenanceNode::Qualified { ty, .. } = provenance else {
+                        return Err(invalid_state());
+                    };
+                    type_work.charge(1).map_err(|()| type_resource())?;
+                    pending.try_reserve(1).map_err(|_| type_resource())?;
+                    pending.push((Value::Type(shape), *ty));
+                }
                 Type::Nominal(identity) => {
                     let Some(target) = vertex_positions.get(identity).copied() else {
                         continue;
@@ -25164,6 +26371,46 @@ fn check_module_with_budget_family<
     resolved
         .authenticate_owner_definitions(type_work)
         .map_err(resolved_build_error)?;
+    for nominal in resolved.registry().nominals() {
+        type_work.charge(1).map_err(|()| type_resource())?;
+        if nominal.declaration_kind
+            != crate::resolved::ResolvedNominalDeclarationKind::ForeignAbstract
+        {
+            continue;
+        }
+        let span = nominal.origin.primary_span();
+        type_work
+            .charge(resolved.retained_defining_sources().len().saturating_mul(2))
+            .map_err(|()| type_resource())?;
+        let source = resolved
+            .retained_defining_sources()
+            .iter()
+            .find(|(module, _)| *module == resolved.module())
+            .map(|(_, source)| &**source)
+            .ok_or_else(|| {
+                inference_failure(
+                    TypeReason::ValueUsage,
+                    span,
+                    "a foreign abstract declaration needs its authenticated source",
+                )
+            })?;
+        let foreign = resolved
+            .retained_defining_sources()
+            .iter()
+            .find(|(module, _)| module.is_builtin_foreign())
+            .map(|(module, source)| (*module, &**source));
+        crate::core::validate::authenticate_foreign_abstract_source(
+            resolved.registry(), resolved.module(), source, foreign, type_work,
+        ).map_err(|error| {
+            if error.reason() == crate::core::validate::ValidationReason::Resource {
+                type_resource()
+            } else {
+                inference_failure(TypeReason::ValueUsage, span,
+                    "the foreign abstract representation is outside the authenticated source subset")
+            }
+        })?;
+        break;
+    }
     let checked_interfaces = check_interface_declarations(&resolved, constraint_work)?;
     check_global_requirements(&resolved, &checked_interfaces, constraint_work)?;
     let registry = Arc::new(
@@ -25214,6 +26461,7 @@ fn check_module_with_budget_family<
             &mut started_bodies,
             constraint_work,
         )?;
+        elaborator.check_deferred_value_restrictions()?;
         let selector = elaborator.selection.as_ref().ok_or_else(invalid_state)?;
         audit_checked_body_evidence(
             resolved.definitions(),
@@ -25312,6 +26560,93 @@ fn check_module_with_budget_family<
             {
                 return Err(invalid_state());
             }
+            if crate::core::usage::requires_check(&elaborator.registry, &mut elaborator.type_work)
+                .map_err(|_| type_resource())?
+            {
+                for fact in &implementation_facts {
+                    let checked = crate::core::usage::check_generic_arguments(
+                        &elaborator.registry,
+                        fact.arguments(),
+                        &mut elaborator.type_work,
+                    )
+                    .and_then(|()| {
+                        for requirement in &fact.prerequisites {
+                            crate::core::usage::check_generic_arguments(
+                                &elaborator.registry,
+                                requirement.arguments(),
+                                &mut elaborator.type_work,
+                            )?;
+                        }
+                        Ok(())
+                    });
+                    checked.map_err(|error| {
+                        if error.resource {
+                            type_resource()
+                        } else {
+                            TypeError::source(Diagnostic::new(
+                                TypeReason::ValueUsage,
+                                SourceLabel::new(fact.span, error.message),
+                            ))
+                        }
+                    })?;
+                }
+                for scheme in &schemes {
+                    for requirement in &scheme.scheme.requirements {
+                        crate::core::usage::check_generic_arguments(
+                            &elaborator.registry,
+                            requirement.arguments(),
+                            &mut elaborator.type_work,
+                        )
+                        .map_err(|error| {
+                            if error.resource {
+                                type_resource()
+                            } else {
+                                TypeError::source(Diagnostic::new(
+                                    TypeReason::ValueUsage,
+                                    SourceLabel::new(scheme.origin.primary_span(), error.message),
+                                ))
+                            }
+                        })?;
+                    }
+                }
+            }
+            for scheme in &schemes {
+                let usage = crate::core::usage::permissions(
+                    &elaborator.registry,
+                    &scheme.scheme.value_type,
+                    &mut elaborator.type_work,
+                )
+                .map_err(|_| type_resource())?;
+                if usage != crate::types::ValueUsage::Unrestricted {
+                    return Err(TypeError::source(Diagnostic::new(
+                        TypeReason::ValueUsage,
+                        SourceLabel::new(
+                            scheme.origin.primary_span(),
+                            "restricted global values are not supported; use an explicit function parameter and successor",
+                        ),
+                    )));
+                }
+            }
+            elaborator
+                .builder
+                .check_value_usage(&roots, &mut elaborator.type_work)
+                .map_err(|error| {
+                    if error.resource {
+                        return type_resource();
+                    }
+                    let Some(span) = error
+                        .span
+                        .or_else(|| schemes.first().map(|scheme| scheme.origin.primary_span()))
+                        .or_else(|| implementation_facts.first().map(|fact| fact.span))
+                        .or(Some(resolved.span()))
+                    else {
+                        return invalid_state();
+                    };
+                    TypeError::source(Diagnostic::new(
+                        TypeReason::ValueUsage,
+                        SourceLabel::new(span, error.message),
+                    ))
+                })?;
             elaborator.builder.finish_module_metadata()?;
             Ok((ElaboratedBindingBuffer(Vec::new()), Some(physical)))
         })();
@@ -25865,6 +27200,7 @@ struct EquationsProgress<'a> {
     domain_types: OwnedTypeBuffer,
     expected_body_effects: EffectRow,
     outer_arrow_effects: Vec<EffectRow>,
+    arrow_authorities: Vec<crate::types::AuthorityContract>,
     coverage_matrix: CorePatternMatrixBuffer,
     clause_bodies: Vec<(NodeId, Span)>,
     contains_newtype: bool,
@@ -25945,6 +27281,7 @@ enum ElaborationTask<'a> {
         contains_newtype: bool,
         pattern_count: usize,
         infer_effects: bool,
+        pending_expected: Option<InferenceVariableId>,
         cleanup_completion: Option<usize>,
     },
 
@@ -26014,6 +27351,7 @@ enum ElaborationTask<'a> {
         function_type: ProvenancedType,
         body_check: CheckKind,
         infer_effects: bool,
+        pending_expected: Option<InferenceVariableId>,
     },
 
     AfterApplicationFunction {
@@ -26081,6 +27419,7 @@ enum ElaborationTask<'a> {
     FinishBlock {
         declarations: &'a [ResolvedLocalDeclaration],
         declaration_start: usize,
+        block_span: Span,
         result_span: Span,
     },
 }
@@ -26288,6 +27627,7 @@ struct FunctionCheck<'a> {
     function_type: ProvenancedType,
     body_check: CheckKind,
     infer_effects: bool,
+    pending_expected: Option<InferenceVariableId>,
 }
 
 struct CheckedPattern {
@@ -27802,6 +29142,7 @@ fn schedule_block<'a>(
     tasks.push(ElaborationTask::FinishBlock {
         declarations: &block.declarations,
         declaration_start,
+        block_span: block.span,
         result_span: block.result.span,
     });
     if let Some((expected, kind)) = expected {
@@ -27874,6 +29215,9 @@ fn schedule_block<'a>(
             }
             ResolvedLocalDeclaration::Recursive(group) => {
                 tasks.push(ElaborationTask::BeginRecursiveGroup(group));
+            }
+            ResolvedLocalDeclaration::Scope(owner) => {
+                tasks.push(ElaborationTask::RetainLocalNewtype(*owner));
             }
             ResolvedLocalDeclaration::Newtype(owner) => {
                 tasks.push(ElaborationTask::RetainLocalNewtype(*owner));
@@ -28198,7 +29542,7 @@ fn kind_mentions_effect_row(root: &Kind) -> bool {
     let mut work = vec![root];
     while let Some(kind) = work.pop() {
         match kind {
-            Kind::Type => {}
+            Kind::Type | Kind::Scope => {}
             Kind::EffectRow => return true,
             Kind::Arrow(domain, codomain) => {
                 work.push(codomain);
@@ -28266,8 +29610,17 @@ fn candidate_kind_environment<'a>(
     generated_type_variables: &'a GeneratedTypeVariableRegistry,
     inference_variables: &'a InferenceVariableRegistry,
     span: Span,
+    source_projections: Option<(
+        &support_projection::SupportProjections,
+        &support_projection::Context<'_>,
+    )>,
     budget: &mut TypeWorkBudget,
 ) -> Result<KindEnvironments<'a>, UnificationFailure> {
+    if let Some((projections, _)) = source_projections {
+        projections
+            .contains_in(candidate, budget)
+            .map_err(unification_type_error)?;
+    }
     let mut environments = KindEnvironments::new_with_registry(registry);
     let meter = RefCell::new(budget);
     crate::types::visit_type_structure_with_budget(
@@ -28281,6 +29634,22 @@ fn candidate_kind_environment<'a>(
         |node, _| {
             let mut borrowed = meter.borrow_mut();
             let budget = &mut **borrowed;
+            if let crate::types::TypeStructureNode::SupportParameter(identity) = node
+                && let Some((projections, context)) = source_projections
+                && let Some((actual, origin)) = projections
+                    .projection_inference(identity, context, budget)
+                    .map_err(unification_type_error)?
+            {
+                if !environments.contains_declared(identity) {
+                    let fact = inference_variables
+                        .fact(actual, budget)
+                        .map_err(inference_registry_failure_for_unification)?;
+                    environments
+                        .insert_declared(identity, &fact.kind, origin, budget)
+                        .map_err(kind_failure_for_unification)?;
+                }
+                return Ok(false);
+            }
             let variable = match node {
                 crate::types::TypeStructureNode::Type(Type::Variable(variable)) => {
                     Some(EffectRowVariable::Rigid(*variable))
@@ -28288,6 +29657,15 @@ fn candidate_kind_environment<'a>(
                 crate::types::TypeStructureNode::Type(Type::Inference(variable)) => {
                     Some(EffectRowVariable::Inference(*variable))
                 }
+                crate::types::TypeStructureNode::Scope(crate::types::ScopeAtom::Variable(
+                    variable,
+                ))
+                | crate::types::TypeStructureNode::SupportParameter(variable) => {
+                    Some(EffectRowVariable::Rigid(variable))
+                }
+                crate::types::TypeStructureNode::Scope(crate::types::ScopeAtom::Inference(
+                    variable,
+                )) => Some(EffectRowVariable::Inference(variable)),
                 crate::types::TypeStructureNode::Tail(tail) => Some(tail.variable()),
                 _ => None,
             };
@@ -28372,6 +29750,22 @@ fn candidate_kind_environment<'a>(
                     }
                 }
 
+                crate::types::TypeStructureNode::Scope(crate::types::ScopeAtom::Nominal(
+                    identity,
+                )) if !environments.contains_nominal(identity) => {
+                    let CanonicalNominalKind::Frozen {
+                        kind: Kind::Scope,
+                        origin,
+                    } = registry
+                        .nominal_kind(identity)
+                        .ok_or(UnificationFailure::Invariant)?
+                    else {
+                        return Err(UnificationFailure::Mismatch);
+                    };
+                    environments
+                        .insert_frozen_nominal(identity, &Kind::Scope, origin, budget)
+                        .map_err(kind_failure_for_unification)?;
+                }
                 crate::types::TypeStructureNode::Type(Type::Nominal(identity))
                     if !environments.contains_nominal(*identity) =>
                 {
@@ -28423,12 +29817,36 @@ fn candidate_kind_environment<'a>(
     Ok(environments)
 }
 
+#[cfg(test)]
 fn authenticate_inference_solution_kind(
     variable: InferenceVariableId,
     candidate: &Type,
     registry: &ResolvedRegistry,
     generated_type_variables: &GeneratedTypeVariableRegistry,
     inference_variables: &InferenceVariableRegistry,
+    budget: &mut TypeWorkBudget,
+) -> Result<(), UnificationFailure> {
+    authenticate_inference_solution_kind_with_projections(
+        variable,
+        candidate,
+        registry,
+        generated_type_variables,
+        inference_variables,
+        None,
+        budget,
+    )
+}
+
+fn authenticate_inference_solution_kind_with_projections(
+    variable: InferenceVariableId,
+    candidate: &Type,
+    registry: &ResolvedRegistry,
+    generated_type_variables: &GeneratedTypeVariableRegistry,
+    inference_variables: &InferenceVariableRegistry,
+    source_projections: Option<(
+        &support_projection::SupportProjections,
+        &support_projection::Context<'_>,
+    )>,
     budget: &mut TypeWorkBudget,
 ) -> Result<(), UnificationFailure> {
     #[cfg(test)]
@@ -28442,6 +29860,7 @@ fn authenticate_inference_solution_kind(
         generated_type_variables,
         inference_variables,
         variable_fact.origin,
+        source_projections,
         budget,
     )?;
     let candidate_kind = environments
@@ -28477,6 +29896,31 @@ fn authenticate_zonk_inference_occurrence(
     Ok(())
 }
 
+fn authenticate_zonk_scope_inference_occurrence(
+    identity: InferenceVariableId,
+    inference_variables: &InferenceVariableRegistry,
+    solutions: &HashMap<InferenceVariableId, Type>,
+    authenticated_solutions: &HashSet<InferenceVariableId>,
+    budget: &mut TypeWorkBudget,
+) -> Result<(), UnificationFailure> {
+    let fact = inference_variables
+        .fact(identity, budget)
+        .map_err(inference_registry_failure_for_unification)?;
+    budget
+        .charge(1)
+        .map_err(|()| UnificationFailure::Resource)?;
+    if !matches!(fact.kind, Kind::Scope) {
+        return Err(UnificationFailure::Mismatch);
+    }
+    authenticate_zonk_inference_occurrence(
+        identity,
+        inference_variables,
+        solutions,
+        authenticated_solutions,
+        budget,
+    )
+}
+
 fn zonk_core_type(
     ty: &Type,
     solutions: &HashMap<InferenceVariableId, Type>,
@@ -28496,41 +29940,12 @@ fn zonk_core_type(
                 has_row_inference = true;
                 Ok(())
             }
-            ZonkWork::Inference(identity) => authenticate_zonk_inference_occurrence(
-                identity,
-                inference_variables,
-                solutions,
-                authenticated_solutions,
-                type_work,
-            )
-            .map_err(|failure| match failure {
-                UnificationFailure::Resource => BuildError::TypeWorkExceeded,
-                _ => BuildError::InvalidPayload,
-            }),
-        })?;
-    // The complete borrowed rebuild observes every row tail, including nested
-    // argument and lacks payloads. Only row inference tails need a further
-    // solution scan; nonempty substitution recomputes that observation.
-    let zonked = if row_solutions.is_empty() {
-        IterativeTypeOwner::new(zonked)
-    } else {
-        let after_rows = IterativeTypeOwner::new(
-            zonk_owned_type_with_rows(zonked, &HashMap::new(), row_solutions, type_work)
-                .map_err(|()| BuildError::TypeWorkExceeded)?,
-        );
-        has_row_inference = false;
-        let (after_types, newly_unresolved, _) = zonk_type_with_status_and_inference_and_rows(
-            &after_rows,
-            solutions,
-            |work| match work {
-                ZonkWork::TypeCells(cells) => type_work
-                    .charge(cells)
-                    .map_err(|()| BuildError::TypeWorkExceeded),
-                ZonkWork::RowInference => {
-                    has_row_inference = true;
-                    Ok(())
-                }
-                ZonkWork::Inference(identity) => authenticate_zonk_inference_occurrence(
+            ZonkWork::Inference(identity) | ZonkWork::ScopeInference(identity) => {
+                (if matches!(work, ZonkWork::ScopeInference(_)) {
+                    authenticate_zonk_scope_inference_occurrence
+                } else {
+                    authenticate_zonk_inference_occurrence
+                })(
                     identity,
                     inference_variables,
                     solutions,
@@ -28540,12 +29955,58 @@ fn zonk_core_type(
                 .map_err(|failure| match failure {
                     UnificationFailure::Resource => BuildError::TypeWorkExceeded,
                     _ => BuildError::InvalidPayload,
-                }),
-            },
-        )?;
-        unresolved |= newly_unresolved;
-        IterativeTypeOwner::new(after_types)
-    };
+                })
+            }
+        })
+        .map_err(zonk_build_failure)?;
+    // The complete borrowed rebuild observes every row tail, including nested
+    // argument and lacks payloads. Only row inference tails need a further
+    // solution scan; nonempty substitution recomputes that observation.
+    let zonked =
+        if row_solutions.is_empty() {
+            IterativeTypeOwner::new(zonked)
+        } else {
+            let after_rows = IterativeTypeOwner::new(
+                zonk_owned_type_with_rows(zonked, &HashMap::new(), row_solutions, type_work)
+                    .map_err(|error| match error {
+                        ZonkFailure::Work(()) => BuildError::TypeWorkExceeded,
+                        ZonkFailure::Invalid(_) => BuildError::InvalidPayload,
+                    })?,
+            );
+            has_row_inference = false;
+            let (after_types, newly_unresolved, _) =
+                zonk_type_with_status_and_inference_and_rows(&after_rows, solutions, |work| {
+                    match work {
+                        ZonkWork::TypeCells(cells) => type_work
+                            .charge(cells)
+                            .map_err(|()| BuildError::TypeWorkExceeded),
+                        ZonkWork::RowInference => {
+                            has_row_inference = true;
+                            Ok(())
+                        }
+                        ZonkWork::Inference(identity) | ZonkWork::ScopeInference(identity) => {
+                            (if matches!(work, ZonkWork::ScopeInference(_)) {
+                                authenticate_zonk_scope_inference_occurrence
+                            } else {
+                                authenticate_zonk_inference_occurrence
+                            })(
+                                identity,
+                                inference_variables,
+                                solutions,
+                                authenticated_solutions,
+                                type_work,
+                            )
+                            .map_err(|failure| match failure {
+                                UnificationFailure::Resource => BuildError::TypeWorkExceeded,
+                                _ => BuildError::InvalidPayload,
+                            })
+                        }
+                    }
+                })
+                .map_err(zonk_build_failure)?;
+            unresolved |= newly_unresolved;
+            IterativeTypeOwner::new(after_types)
+        };
     if strict
         && (unresolved
             || (has_row_inference
@@ -28715,6 +30176,7 @@ fn validate_recursive_member(
     registry: &ResolvedRegistry,
 ) -> Result<(), TypeError> {
     match &member.annotation.ty {
+        Type::Qualified(_, _, _) => Err(unsafe_recursive_initializer(group, member)),
         Type::Function(_, _) | Type::EffectfulFunction(_, _)
             if matches!(member.initializer.kind, ResolvedExprKind::Function(_)) =>
         {
@@ -28850,7 +30312,8 @@ fn contains_recursive_occurrence(expression: &ResolvedExpr, recursive: &HashSet<
                         ResolvedLocalDeclaration::Recursive(group) => {
                             work.extend(group.members.iter().map(|member| &member.initializer));
                         }
-                        ResolvedLocalDeclaration::Newtype(_) => {}
+                        ResolvedLocalDeclaration::Newtype(_)
+                        | ResolvedLocalDeclaration::Scope(_) => {}
                     }
                 }
             }
@@ -28869,7 +30332,8 @@ fn contains_recursive_occurrence(expression: &ResolvedExpr, recursive: &HashSet<
                         ResolvedLocalDeclaration::Recursive(group) => {
                             work.extend(group.members.iter().map(|member| &member.initializer));
                         }
-                        ResolvedLocalDeclaration::Newtype(_) => {}
+                        ResolvedLocalDeclaration::Newtype(_)
+                        | ResolvedLocalDeclaration::Scope(_) => {}
                     }
                 }
             }
@@ -29140,6 +30604,22 @@ fn validate_and_charge_public_monotype(
             .checked_add(1)
             .ok_or(PublicTypeAdmissionError::Invalid)?;
         match ty {
+            Type::Qualified(shape, _, _) => {
+                crate::core::qualification::check_closed_qualification_metadata(
+                    registry, ty, budget,
+                )
+                .map_err(|failure| match failure {
+                    crate::resolved::ResolvedQualificationFailure::Resource => {
+                        PublicTypeAdmissionError::Resource
+                    }
+                    _ => PublicTypeAdmissionError::Invalid,
+                })?;
+                push(
+                    &mut work,
+                    Task::Visit(shape, child_depth, applied_arguments),
+                    budget,
+                )?;
+            }
             Type::Tuple(elements) if applied_arguments == 0 => {
                 if child_depth > CORE_PAYLOAD_DEPTH_LIMIT {
                     return Err(PublicTypeAdmissionError::Invalid);
@@ -29417,8 +30897,18 @@ fn compare_concrete_types(
         match (left, right) {
             (Type::Inference(_) | Type::Forall(_, _), _)
             | (_, Type::Inference(_) | Type::Forall(_, _))
-            | (Type::EffectfulFunction(_, _) | Type::ResourceApply(_, _), _)
-            | (_, Type::EffectfulFunction(_, _) | Type::ResourceApply(_, _)) => Some(None),
+            | (
+                Type::EffectfulFunction(_, _)
+                | Type::Qualified(_, _, _)
+                | Type::ResourceApply(_, _),
+                _,
+            )
+            | (
+                _,
+                Type::EffectfulFunction(_, _)
+                | Type::Qualified(_, _, _)
+                | Type::ResourceApply(_, _),
+            ) => Some(None),
             (Type::Bytes, Type::Bytes)
             | (Type::String, Type::String)
             | (Type::Int, Type::Int)
@@ -29529,6 +31019,9 @@ fn unification_type_error(error: TypeError) -> UnificationFailure {
         TypeError::Internal(ElaborationFailure::Kind { context, span }) => {
             UnificationFailure::Kind { context, span }
         }
+        TypeError::Source(diagnostic) if diagnostic.reason == TypeReason::ValueUsage => {
+            UnificationFailure::Mismatch
+        }
         _ => UnificationFailure::Invariant,
     }
 }
@@ -29582,10 +31075,200 @@ fn record_occurs_pending(pending: usize) {
     OCCURS_PENDING_PEAK.with(|peak| peak.set(peak.get().max(pending)));
 }
 
+#[derive(Clone, Copy)]
 enum ZonkWork {
     TypeCells(usize),
     Inference(InferenceVariableId),
+    ScopeInference(InferenceVariableId),
     RowInference,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum ZonkFailure<E> {
+    Invalid(Option<InferenceVariableId>),
+    Work(E),
+}
+
+impl<E> From<E> for ZonkFailure<E> {
+    fn from(error: E) -> Self {
+        Self::Work(error)
+    }
+}
+
+fn zonk_metadata_type_error(
+    identity: Option<InferenceVariableId>,
+    variables: &InferenceVariableRegistry,
+    work: &mut TypeWorkBudget,
+) -> TypeError {
+    let Some(identity) = identity else {
+        return invalid_state();
+    };
+    match variables.fact(identity, work) {
+        Ok(fact) => inference_failure(
+            TypeReason::ValueUsage,
+            fact.origin,
+            "these inferred scope indices violate the declared support or authority contract",
+        ),
+        Err(InferenceRegistryFailure::Resource) => type_resource(),
+        Err(_) => invalid_state(),
+    }
+}
+
+fn zonk_build_failure(error: ZonkFailure<BuildError>) -> BuildError {
+    match error {
+        ZonkFailure::Invalid(_) => BuildError::InvalidPayload,
+        ZonkFailure::Work(error) => error,
+    }
+}
+
+fn zonk_selection_failure(
+    error: ZonkFailure<SelectionFailure>,
+    variables: &InferenceVariableRegistry,
+    work: &mut TypeWorkBudget,
+) -> SelectionFailure {
+    match error {
+        ZonkFailure::Work(error) => error,
+        ZonkFailure::Invalid(identity) => match identity {
+            Some(identity) => match variables.fact(identity, work) {
+                Ok(fact) => SelectionFailure::ValueUsage {
+                    span: Some(fact.origin),
+                },
+                Err(InferenceRegistryFailure::Resource) => SelectionFailure::TypeResource,
+                Err(_) => SelectionFailure::InvalidState,
+            },
+            None => SelectionFailure::ValueUsage { span: None },
+        },
+    }
+}
+
+fn zonk_scope_metadata<E>(
+    mut scope: crate::types::ScopeAtom,
+    solutions: &HashMap<InferenceVariableId, Type>,
+    unresolved: &mut bool,
+    charge: &mut impl FnMut(ZonkWork) -> Result<(), E>,
+) -> Result<crate::types::ScopeAtom, ZonkFailure<E>> {
+    use crate::types::ScopeAtom;
+    let mut visited = Vec::new();
+    while let ScopeAtom::Inference(identity) = scope {
+        charge(ZonkWork::ScopeInference(identity))?;
+        charge(ZonkWork::TypeCells(1 + visited.len()))?;
+        if visited.contains(&identity) {
+            return Err(ZonkFailure::Invalid(Some(identity)));
+        }
+        visited.try_reserve(1).map_err(|_| {
+            crate::types::allocation_error(&mut |cells| charge(ZonkWork::TypeCells(cells)))
+        })?;
+        visited.push(identity);
+        scope = match solutions.get(&identity) {
+            None => {
+                *unresolved = true;
+                break;
+            }
+            Some(Type::Inference(next)) => ScopeAtom::Inference(*next),
+            Some(Type::Variable(variable)) => ScopeAtom::Variable(*variable),
+            Some(Type::Nominal(owner)) => ScopeAtom::Nominal(*owner),
+            Some(_) => return Err(ZonkFailure::Invalid(Some(identity))),
+        };
+    }
+    Ok(scope)
+}
+
+fn zonk_support_metadata<E>(
+    support: &crate::types::ScopeSupport,
+    solutions: &HashMap<InferenceVariableId, Type>,
+    unresolved: &mut bool,
+    charge: &mut impl FnMut(ZonkWork) -> Result<(), E>,
+) -> Result<crate::types::ScopeSupport, ZonkFailure<E>> {
+    use crate::types::SupportAtom;
+    charge(ZonkWork::TypeCells(support.atoms().len()))?;
+    let mut atoms = Vec::new();
+    atoms
+        .try_reserve_exact(support.atoms().len())
+        .map_err(|_| {
+            crate::types::allocation_error(&mut |cells| charge(ZonkWork::TypeCells(cells)))
+        })?;
+    for atom in support.atoms() {
+        atoms.push(match atom {
+            SupportAtom::Scope(scope) => {
+                SupportAtom::Scope(zonk_scope_metadata(*scope, solutions, unresolved, charge)?)
+            }
+            atom => *atom,
+        });
+    }
+    let mut work_error = None;
+    crate::types::ScopeSupport::new_with_charge(atoms, &mut |cells| {
+        charge(ZonkWork::TypeCells(cells)).map_err(|error| {
+            work_error = Some(error);
+        })
+    })
+    .map_err(|()| {
+        ZonkFailure::Work(work_error.unwrap_or_else(|| {
+            crate::types::allocation_error(&mut |cells| charge(ZonkWork::TypeCells(cells)))
+        }))
+    })
+}
+
+fn zonk_authority_metadata<E>(
+    authority: &crate::types::AuthorityContract,
+    solutions: &HashMap<InferenceVariableId, Type>,
+    unresolved: &mut bool,
+    charge: &mut impl FnMut(ZonkWork) -> Result<(), E>,
+) -> Result<crate::types::AuthorityContract, ZonkFailure<E>> {
+    use crate::types::{AuthorityContract, AuthorityStep, QualificationFailure, ScopeAtom};
+    let first_meta = authority
+        .steps()
+        .iter()
+        .map(|step| step.scope())
+        .chain(
+            authority
+                .apartness()
+                .iter()
+                .flat_map(|(left, right)| [*left, *right]),
+        )
+        .find_map(|scope| match scope {
+            ScopeAtom::Inference(identity) => Some(identity),
+            _ => None,
+        });
+    charge(ZonkWork::TypeCells(
+        authority.steps().len() + 2 * authority.apartness().len(),
+    ))?;
+    let mut steps = Vec::new();
+    let mut apart = Vec::new();
+    steps
+        .try_reserve_exact(authority.steps().len())
+        .map_err(|_| {
+            crate::types::allocation_error(&mut |cells| charge(ZonkWork::TypeCells(cells)))
+        })?;
+    apart
+        .try_reserve_exact(authority.apartness().len())
+        .map_err(|_| {
+            crate::types::allocation_error(&mut |cells| charge(ZonkWork::TypeCells(cells)))
+        })?;
+    for step in authority.steps() {
+        steps.push(AuthorityStep::new(
+            zonk_scope_metadata(step.scope(), solutions, unresolved, charge)?,
+            step.before(),
+            step.after(),
+        ));
+    }
+    for (left, right) in authority.apartness() {
+        apart.push((
+            zonk_scope_metadata(*left, solutions, unresolved, charge)?,
+            zonk_scope_metadata(*right, solutions, unresolved, charge)?,
+        ));
+    }
+    let mut work_error = None;
+    AuthorityContract::with_apartness_with_charge(steps, apart, &mut |cells| {
+        charge(ZonkWork::TypeCells(cells)).map_err(|error| {
+            work_error = Some(error);
+        })
+    })
+    .map_err(|failure| match failure {
+        QualificationFailure::Invalid => ZonkFailure::Invalid(first_meta),
+        QualificationFailure::Resource => ZonkFailure::Work(work_error.unwrap_or_else(|| {
+            crate::types::allocation_error(&mut |cells| charge(ZonkWork::TypeCells(cells)))
+        })),
+    })
 }
 
 #[cfg(test)]
@@ -29593,11 +31276,51 @@ fn zonk_type_with_status<E>(
     ty: &Type,
     solutions: &HashMap<InferenceVariableId, Type>,
     mut charge: impl FnMut(usize) -> Result<(), E>,
-) -> Result<(Type, bool), E> {
+) -> Result<(Type, bool), ZonkFailure<E>> {
     zonk_type_with_status_and_inference(ty, solutions, |work| match work {
         ZonkWork::TypeCells(cells) => charge(cells),
-        ZonkWork::Inference(_) | ZonkWork::RowInference => Ok(()),
+        ZonkWork::Inference(_) | ZonkWork::ScopeInference(_) | ZonkWork::RowInference => Ok(()),
     })
+}
+
+fn zonk_source_selection_argument(
+    argument: crate::types::KindedArgument,
+    context: &support_projection::Context<'_>,
+    projections: &support_projection::SupportProjections,
+    work: &mut TypeWorkBudget,
+) -> Result<crate::types::KindedArgument, SelectionFailure> {
+    let argument = zonk_selection_argument(
+        argument,
+        context.solutions,
+        context.rows,
+        context.variables,
+        context.authenticated,
+        work,
+    )?;
+    let (argument, pending) = projections
+        .normalize_argument_owned(argument, context, work)
+        .map_err(|failure| match failure {
+            TypeError::Source(d) => SelectionFailure::ValueUsage {
+                span: Some(d.primary.span()),
+            },
+            failure if failure == type_resource() => SelectionFailure::TypeResource,
+            _ => SelectionFailure::InvalidState,
+        })?;
+    if pending {
+        let origin = projections.origin_in_argument(&argument, work);
+        crate::types::discard_kinded_argument_iteratively(argument);
+        let span = origin
+            .map_err(|error| {
+                if error == type_resource() {
+                    SelectionFailure::TypeResource
+                } else {
+                    SelectionFailure::InvalidState
+                }
+            })?
+            .ok_or(SelectionFailure::InvalidState)?;
+        return Err(SelectionFailure::ValueUsage { span: Some(span) });
+    }
+    Ok(argument)
 }
 
 fn zonk_selection_argument(
@@ -29609,29 +31332,50 @@ fn zonk_selection_argument(
     budget: &mut TypeWorkBudget,
 ) -> Result<crate::types::KindedArgument, SelectionFailure> {
     let argument = crate::types::IterativeArgumentOwner::new(argument);
-    let mut charge = |work| match work {
-        ZonkWork::TypeCells(cells) => budget
-            .charge(cells)
-            .map_err(|()| SelectionFailure::TypeResource),
-        ZonkWork::RowInference => Ok(()),
-        ZonkWork::Inference(identity) => authenticate_zonk_inference_occurrence(
-            identity,
-            inference_variables,
-            solutions,
-            authenticated_solutions,
-            budget,
-        )
-        .map_err(|failure| match failure {
-            UnificationFailure::Kind { context, span } => SelectionFailure::Kind { context, span },
-            UnificationFailure::Resource => SelectionFailure::TypeResource,
-            _ => SelectionFailure::InvalidState,
-        }),
+    let meter = RefCell::new(budget);
+    let mut charge = |work| {
+        let mut borrowed = meter.borrow_mut();
+        let budget = &mut **borrowed;
+        match work {
+            ZonkWork::TypeCells(cells) => budget
+                .charge(cells)
+                .map_err(|()| SelectionFailure::TypeResource),
+            ZonkWork::RowInference => Ok(()),
+            ZonkWork::Inference(identity) | ZonkWork::ScopeInference(identity) => {
+                (if matches!(work, ZonkWork::ScopeInference(_)) {
+                    authenticate_zonk_scope_inference_occurrence
+                } else {
+                    authenticate_zonk_inference_occurrence
+                })(
+                    identity,
+                    inference_variables,
+                    solutions,
+                    authenticated_solutions,
+                    budget,
+                )
+                .map_err(|failure| match failure {
+                    UnificationFailure::Kind { context, span } => {
+                        SelectionFailure::Kind { context, span }
+                    }
+                    UnificationFailure::Resource => SelectionFailure::TypeResource,
+                    UnificationFailure::Mismatch if matches!(work, ZonkWork::ScopeInference(_)) => {
+                        zonk_selection_failure(
+                            ZonkFailure::Invalid(Some(identity)),
+                            inference_variables,
+                            budget,
+                        )
+                    }
+                    _ => SelectionFailure::InvalidState,
+                })
+            }
+        }
     };
     let (root, _, _) = zonk_root_with_status_and_inference_and_rows(
         BorrowedZonkRoot::Argument(&argument),
         solutions,
         &mut charge,
-    )?;
+    )
+    .map_err(|error| zonk_selection_failure(error, inference_variables, &mut meter.borrow_mut()))?;
     // The shared borrowed rebuild already normalizes every row's known and
     // lacks members and authenticates each Type inference occurrence. Without
     // row solutions, substitution cannot expose another Type occurrence.
@@ -29646,7 +31390,8 @@ fn zonk_selection_argument(
     }
     let root = zonk_owned_root_with_rows(root, &HashMap::new(), rows, &mut |cells| {
         charge(ZonkWork::TypeCells(cells))
-    })?;
+    })
+    .map_err(|error| zonk_selection_failure(error, inference_variables, &mut meter.borrow_mut()))?;
     let argument = match root {
         OwnedZonkRoot::Argument(argument) => crate::types::IterativeArgumentOwner::new(argument),
         OwnedZonkRoot::Type(ty) => {
@@ -29658,7 +31403,8 @@ fn zonk_selection_argument(
         BorrowedZonkRoot::Argument(&argument),
         solutions,
         charge,
-    )?;
+    )
+    .map_err(|error| zonk_selection_failure(error, inference_variables, &mut meter.borrow_mut()))?;
     match root {
         OwnedZonkRoot::Argument(argument) => Ok(argument),
         OwnedZonkRoot::Type(ty) => {
@@ -29673,7 +31419,7 @@ fn zonk_type_with_status_and_inference<E>(
     ty: &Type,
     solutions: &HashMap<InferenceVariableId, Type>,
     work_charge: impl FnMut(ZonkWork) -> Result<(), E>,
-) -> Result<(Type, bool), E> {
+) -> Result<(Type, bool), ZonkFailure<E>> {
     let (ty, unresolved, _) =
         zonk_type_with_status_and_inference_and_rows(ty, solutions, work_charge)?;
     Ok((ty, unresolved))
@@ -29689,7 +31435,7 @@ fn zonk_type_with_status_and_inference_and_rows<E>(
     ty: &Type,
     solutions: &HashMap<InferenceVariableId, Type>,
     work_charge: impl FnMut(ZonkWork) -> Result<(), E>,
-) -> Result<(Type, bool, bool), E> {
+) -> Result<(Type, bool, bool), ZonkFailure<E>> {
     let (root, unresolved, has_rows) = zonk_root_with_status_and_inference_and_rows(
         BorrowedZonkRoot::Type(ty),
         solutions,
@@ -29708,7 +31454,7 @@ fn zonk_root_with_status_and_inference_and_rows<E>(
     root: BorrowedZonkRoot<'_>,
     solutions: &HashMap<InferenceVariableId, Type>,
     mut work_charge: impl FnMut(ZonkWork) -> Result<(), E>,
-) -> Result<(OwnedZonkRoot, bool, bool), E> {
+) -> Result<(OwnedZonkRoot, bool, bool), ZonkFailure<E>> {
     // Transparent inference aliases and scalar leaves need no reconstruction
     // storage. Authenticate every alias in the same order as the worklist,
     // keeping its larger compound frame off bounded pattern/body call stacks.
@@ -29757,7 +31503,7 @@ fn zonk_compound_root_with_status_and_inference_and_rows<E>(
     root: BorrowedZonkRoot<'_>,
     solutions: &HashMap<InferenceVariableId, Type>,
     mut work_charge: impl FnMut(ZonkWork) -> Result<(), E>,
-) -> Result<(OwnedZonkRoot, bool, bool), E> {
+) -> Result<(OwnedZonkRoot, bool, bool), ZonkFailure<E>> {
     use crate::types::{IterativeArgumentOwner, KindedArgument};
     enum Value {
         Type(IterativeTypeOwner),
@@ -29818,7 +31564,8 @@ fn zonk_compound_root_with_status_and_inference_and_rows<E>(
         InstanceResult(crate::types::EffectId, usize),
         Application,
         Function,
-        EffectfulFunction,
+        EffectfulFunction(crate::types::AuthorityContract),
+        Qualified(crate::types::ValueUsage, crate::types::ScopeSupport),
         TypeArgument,
         RowArgument,
         RowResult(usize, Option<(EffectRowVariable, usize)>),
@@ -29884,6 +31631,7 @@ fn zonk_compound_root_with_status_and_inference_and_rows<E>(
                     values.try_reserve(1).map_err(|_| allocation(charge))?;
                     values.push(match kind {
                         Kind::Type => Kind::Type,
+                        Kind::Scope => Kind::Scope,
                         Kind::EffectRow => Kind::EffectRow,
                         _ => unreachable!(),
                     });
@@ -29899,7 +31647,7 @@ fn zonk_compound_root_with_status_and_inference_and_rows<E>(
         Ok(values.pop().expect("Kind root"))
     }
     let mut work = Vec::new();
-    let mut values = Vec::new();
+    let mut values: Vec<Value> = Vec::new();
     schedule(
         &mut work,
         match root {
@@ -29926,6 +31674,24 @@ fn zonk_compound_root_with_status_and_inference_and_rows<E>(
         #[cfg(test)]
         record_zonk_rebuild_pending(work.len().saturating_add(1));
         match task {
+            Task::Type(Type::Qualified(shape, usage, support)) => {
+                let support =
+                    zonk_support_metadata(support, solutions, &mut unresolved, &mut work_charge)?;
+                schedule(
+                    &mut work,
+                    Task::Qualified(*usage, support),
+                    &mut work_charge,
+                )?;
+                schedule(&mut work, Task::Type(shape), &mut work_charge)?;
+            }
+            Task::Qualified(usage, support) => {
+                let shape = values.pop().expect("qualified zonk shape").into_type();
+                retain(
+                    &mut values,
+                    Value::ty(Type::Qualified(Box::new(shape), usage, support)),
+                    &mut work_charge,
+                )?;
+            }
             Task::Type(Type::Inference(identity)) => {
                 work_charge(ZonkWork::Inference(*identity))?;
                 if let Some(solution) = solutions.get(identity) {
@@ -29984,7 +31750,21 @@ fn zonk_compound_root_with_status_and_inference_and_rows<E>(
                 schedule(&mut work, Task::Type(domain), &mut work_charge)?;
             }
             Task::Type(Type::EffectfulFunction(domain, computation)) => {
-                schedule(&mut work, Task::EffectfulFunction, &mut work_charge)?;
+                let authority = if computation.authority().is_identity() {
+                    crate::types::AuthorityContract::identity()
+                } else {
+                    zonk_authority_metadata(
+                        computation.authority(),
+                        solutions,
+                        &mut unresolved,
+                        &mut work_charge,
+                    )?
+                };
+                schedule(
+                    &mut work,
+                    Task::EffectfulFunction(authority),
+                    &mut work_charge,
+                )?;
                 schedule(
                     &mut work,
                     Task::Row(computation.effects()),
@@ -30086,7 +31866,7 @@ fn zonk_compound_root_with_status_and_inference_and_rows<E>(
                 };
                 retain(&mut values, Value::ty(ty), &mut work_charge)?;
             }
-            Task::EffectfulFunction => {
+            Task::EffectfulFunction(authority) => {
                 let row = values.pop().expect("zonk effects").into_row();
                 let value = values.pop().expect("zonk value");
                 let domain = values.pop().expect("zonk domain");
@@ -30094,7 +31874,7 @@ fn zonk_compound_root_with_status_and_inference_and_rows<E>(
                     &mut values,
                     Value::ty(Type::function_computation(
                         domain.into_type(),
-                        ComputationType::new(value.into_type(), row),
+                        ComputationType::with_authority(value.into_type(), row, authority),
                     )),
                     &mut work_charge,
                 )?;
@@ -30219,12 +31999,12 @@ fn zonk_owned_type_with_rows(
     solutions: &HashMap<InferenceVariableId, Type>,
     row_solutions: &HashMap<InferenceVariableId, EffectRow>,
     budget: &mut TypeWorkBudget,
-) -> Result<Type, ()> {
+) -> Result<Type, ZonkFailure<()>> {
     match zonk_owned_root_with_rows(OwnedZonkRoot::Type(ty), solutions, row_solutions, budget)? {
         OwnedZonkRoot::Type(ty) => Ok(ty),
         OwnedZonkRoot::Argument(argument) => {
             drop(crate::types::IterativeArgumentOwner::new(argument));
-            Err(())
+            Err(ZonkFailure::Work(()))
         }
     }
 }
@@ -30234,7 +32014,7 @@ fn zonk_owned_argument_with_rows(
     solutions: &HashMap<InferenceVariableId, Type>,
     row_solutions: &HashMap<InferenceVariableId, EffectRow>,
     budget: &mut TypeWorkBudget,
-) -> Result<crate::types::KindedArgument, ()> {
+) -> Result<crate::types::KindedArgument, ZonkFailure<()>> {
     match zonk_owned_root_with_rows(
         OwnedZonkRoot::Argument(argument),
         solutions,
@@ -30244,7 +32024,7 @@ fn zonk_owned_argument_with_rows(
         OwnedZonkRoot::Argument(argument) => Ok(argument),
         OwnedZonkRoot::Type(ty) => {
             drop(IterativeTypeOwner::new(ty));
-            Err(())
+            Err(ZonkFailure::Work(()))
         }
     }
 }
@@ -30258,7 +32038,7 @@ fn zonk_owned_root_with_rows<B: crate::types::TypeWorkMeter>(
     solutions: &HashMap<InferenceVariableId, Type>,
     row_solutions: &HashMap<InferenceVariableId, EffectRow>,
     budget: &mut B,
-) -> Result<OwnedZonkRoot, B::Error> {
+) -> Result<OwnedZonkRoot, ZonkFailure<B::Error>> {
     enum Value {
         Type(IterativeTypeOwner),
         Argument(crate::types::IterativeArgumentOwner),
@@ -30301,7 +32081,8 @@ fn zonk_owned_root_with_rows<B: crate::types::TypeWorkMeter>(
         Tuple(usize),
         Application,
         Function,
-        EffectfulFunction,
+        EffectfulFunction(crate::types::AuthorityContract),
+        Qualified(crate::types::ValueUsage, crate::types::ScopeSupport),
         Resource(crate::types::ResourceDefinitionId, usize),
 
         TypeArgument,
@@ -30455,6 +32236,17 @@ fn zonk_owned_root_with_rows<B: crate::types::TypeWorkMeter>(
                     schedule(&mut work, Task::Sequence(arguments.into_iter()), budget)?;
                 }
 
+                Type::Qualified(shape, usage, support) => {
+                    let support =
+                        zonk_support_metadata(&support, solutions, &mut false, &mut |item| {
+                            match item {
+                                ZonkWork::TypeCells(cells) => budget.charge(cells),
+                                _ => Ok(()),
+                            }
+                        })?;
+                    schedule(&mut work, Task::Qualified(usage, support), budget)?;
+                    schedule(&mut work, Task::Visit(Value::ty(*shape)), budget)?;
+                }
                 Type::Application(function, argument) => {
                     let function = Value::ty(*function);
                     let argument = Value::ty(*argument);
@@ -30470,11 +32262,25 @@ fn zonk_owned_root_with_rows<B: crate::types::TypeWorkMeter>(
                     schedule(&mut work, Task::Visit(domain), budget)?;
                 }
                 Type::EffectfulFunction(domain, codomain) => {
-                    let ComputationType { value, effects } = *codomain;
+                    let ComputationType {
+                        value,
+                        effects,
+                        authority,
+                    } = *codomain;
+                    let authority = if authority.is_identity() {
+                        authority
+                    } else {
+                        zonk_authority_metadata(&authority, solutions, &mut false, &mut |item| {
+                            match item {
+                                ZonkWork::TypeCells(cells) => budget.charge(cells),
+                                _ => Ok(()),
+                            }
+                        })?
+                    };
                     let domain = Value::ty(*domain);
                     let value = Value::ty(value);
                     let effects = Value::Row(effects);
-                    schedule(&mut work, Task::EffectfulFunction, budget)?;
+                    schedule(&mut work, Task::EffectfulFunction(authority), budget)?;
                     schedule(&mut work, Task::Visit(effects), budget)?;
                     schedule(&mut work, Task::Visit(value), budget)?;
                     schedule(&mut work, Task::Visit(domain), budget)?;
@@ -30632,7 +32438,15 @@ fn zonk_owned_root_with_rows<B: crate::types::TypeWorkMeter>(
                 };
                 retain(&mut values, Value::ty(ty), budget)?;
             }
-            Task::EffectfulFunction => {
+            Task::Qualified(usage, support) => {
+                let shape = values.pop().expect("qualified zonk shape").into_type();
+                retain(
+                    &mut values,
+                    Value::ty(Type::Qualified(Box::new(shape), usage, support)),
+                    budget,
+                )?;
+            }
+            Task::EffectfulFunction(authority) => {
                 let row = values.pop().expect("zonked effects").into_row();
                 let value = values.pop().expect("zonked value");
                 let domain = values.pop().expect("zonked domain");
@@ -30640,7 +32454,7 @@ fn zonk_owned_root_with_rows<B: crate::types::TypeWorkMeter>(
                     &mut values,
                     Value::ty(Type::function_computation(
                         domain.into_type(),
-                        ComputationType::new(value.into_type(), row),
+                        ComputationType::with_authority(value.into_type(), row, authority),
                     )),
                     budget,
                 )?;
@@ -30655,7 +32469,7 @@ fn zonk_owned_root_with_rows<B: crate::types::TypeWorkMeter>(
                 };
                 let known = rebuild_instances(shape.known, &mut arguments, budget)?;
                 if !arguments.is_empty() {
-                    return Err(crate::types::allocation_error(budget));
+                    return Err(ZonkFailure::Work(crate::types::allocation_error(budget)));
                 }
                 let row = effect_row_from_owned_parts_with_budget(known, tail, budget)?;
                 retain(&mut values, Value::Row(row), budget)?;
@@ -30671,12 +32485,12 @@ fn zonk_owned_root_with_rows<B: crate::types::TypeWorkMeter>(
         }
     }
     if values.len() != 1 {
-        return Err(crate::types::allocation_error(budget));
+        return Err(ZonkFailure::Work(crate::types::allocation_error(budget)));
     }
     match values.pop().expect("one zonked root") {
         Value::Type(ty) => Ok(OwnedZonkRoot::Type(ty.into_inner())),
         Value::Argument(argument) => Ok(OwnedZonkRoot::Argument(argument.into_inner())),
-        Value::Row(_) => Err(crate::types::allocation_error(budget)),
+        Value::Row(_) => Err(ZonkFailure::Work(crate::types::allocation_error(budget))),
     }
 }
 enum InferenceOccurrenceRoot<'a> {
@@ -30710,6 +32524,7 @@ fn type_contains_inference(
     clippy::too_many_arguments,
     reason = "one kind-preserving occurs traversal shares the actual Type and row solution graph"
 )]
+#[cfg(test)]
 fn inference_occurs_in_owner_graph(
     root: InferenceOccurrenceRoot<'_>,
     needle: InferenceVariableId,
@@ -30720,13 +32535,45 @@ fn inference_occurs_in_owner_graph(
     inference_variables: &InferenceVariableRegistry,
     budget: &mut TypeWorkBudget,
 ) -> Result<bool, UnificationFailure> {
+    inference_occurs_in_owner_graph_with_projections(
+        root,
+        needle,
+        solutions,
+        row_solutions,
+        registry,
+        generated_type_variables,
+        inference_variables,
+        None,
+        budget,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inference_occurs_in_owner_graph_with_projections(
+    root: InferenceOccurrenceRoot<'_>,
+    needle: InferenceVariableId,
+    solutions: &HashMap<InferenceVariableId, Type>,
+    row_solutions: &HashMap<InferenceVariableId, EffectRow>,
+    registry: &ResolvedRegistry,
+    generated_type_variables: &GeneratedTypeVariableRegistry,
+    inference_variables: &InferenceVariableRegistry,
+    source_projections: Option<(
+        &support_projection::SupportProjections,
+        &support_projection::Context<'_>,
+    )>,
+    budget: &mut TypeWorkBudget,
+) -> Result<bool, UnificationFailure> {
     enum Task<'a> {
         Visit(&'a Type),
         Sequence(std::slice::Iter<'a, Type>),
         Argument(&'a crate::types::KindedArgument),
         Row(&'a EffectRow),
+        Scope(crate::types::ScopeAtom),
+        Projection(TypeVariableId),
     }
 
+    let source_projections =
+        source_projections.filter(|(projections, _)| projections.marker() != 0);
     let mut work = Vec::new();
     let mut visited = HashSet::new();
     let mut visited_rows = HashSet::new();
@@ -30751,12 +32598,104 @@ fn inference_occurs_in_owner_graph(
         record_occurs_pending(work.len().saturating_add(1));
         let ty = match task {
             Task::Visit(ty) => ty,
+            Task::Projection(identity) => {
+                let Some((projections, context)) = source_projections else {
+                    unreachable!()
+                };
+                let Some((actual, _)) = projections
+                    .projection_inference(identity, context, budget)
+                    .map_err(unification_type_error)?
+                else {
+                    continue;
+                };
+                if actual == needle {
+                    return Ok(true);
+                }
+                budget
+                    .charge(1)
+                    .map_err(|()| UnificationFailure::Resource)?;
+                visited
+                    .try_reserve(1)
+                    .map_err(|_| UnificationFailure::Resource)?;
+                if visited.insert(actual)
+                    && let Some(solution) = solutions.get(&actual)
+                {
+                    authenticate_inference_solution_kind_with_projections(
+                        actual,
+                        solution,
+                        registry,
+                        generated_type_variables,
+                        inference_variables,
+                        source_projections,
+                        budget,
+                    )?;
+                    schedule!(Task::Visit(solution));
+                }
+                continue;
+            }
+            Task::Scope(scope) => {
+                if let Some((projections, _)) = source_projections
+                    && let crate::types::ScopeAtom::Variable(identity) = scope
+                {
+                    budget
+                        .charge(1)
+                        .map_err(|()| UnificationFailure::Resource)?;
+                    if projections.contains(identity) {
+                        return Err(UnificationFailure::Invariant);
+                    }
+                }
+                if let crate::types::ScopeAtom::Inference(identity) = scope {
+                    let fact = inference_variables
+                        .fact(identity, budget)
+                        .map_err(inference_registry_failure_for_unification)?;
+                    if !same_kind_with_budget(&fact.kind, &Kind::Scope, budget)
+                        .map_err(|()| UnificationFailure::Resource)?
+                    {
+                        return Err(UnificationFailure::Mismatch);
+                    }
+                    if identity == needle {
+                        return Ok(true);
+                    }
+                    budget
+                        .charge(1)
+                        .map_err(|()| UnificationFailure::Resource)?;
+                    visited
+                        .try_reserve(1)
+                        .map_err(|_| UnificationFailure::Resource)?;
+                    if visited.insert(identity)
+                        && let Some(solution) = solutions.get(&identity)
+                    {
+                        authenticate_inference_solution_kind_with_projections(
+                            identity,
+                            solution,
+                            registry,
+                            generated_type_variables,
+                            inference_variables,
+                            source_projections,
+                            budget,
+                        )?;
+                        schedule!(Task::Visit(solution));
+                    }
+                }
+                continue;
+            }
             Task::Argument(crate::types::KindedArgument::TypeArg(ty)) => ty,
             Task::Argument(crate::types::KindedArgument::RowArg(row)) => {
                 schedule!(Task::Row(row));
                 continue;
             }
             Task::Row(row) => {
+                if let Some((projections, _)) = source_projections
+                    && let Some(tail) = row.tail()
+                    && let EffectRowVariable::Rigid(identity) = tail.variable()
+                {
+                    budget
+                        .charge(1)
+                        .map_err(|()| UnificationFailure::Resource)?;
+                    if projections.contains(identity) {
+                        return Err(UnificationFailure::Invariant);
+                    }
+                }
                 if let Some(tail) = row.tail()
                     && let EffectRowVariable::Inference(identity) = tail.variable()
                 {
@@ -30780,6 +32719,14 @@ fn inference_occurs_in_owner_graph(
                             .map_err(|_| UnificationFailure::Resource)?;
                         visited_rows.insert(identity);
                         if let Some(solution) = row_solutions.get(&identity) {
+                            if let Some((_, context)) = source_projections {
+                                budget
+                                    .charge(1)
+                                    .map_err(|()| UnificationFailure::Resource)?;
+                                if !context.authenticated.contains(&identity) {
+                                    return Err(UnificationFailure::Invariant);
+                                }
+                            }
                             schedule!(Task::Row(solution));
                         }
                     }
@@ -30807,6 +32754,25 @@ fn inference_occurs_in_owner_graph(
             }
         };
         match ty {
+            Type::Qualified(shape, _, support) => {
+                if source_projections.is_some() {
+                    budget
+                        .charge(support.atoms().len())
+                        .map_err(|()| UnificationFailure::Resource)?;
+                }
+                for atom in support.atoms() {
+                    match atom {
+                        crate::types::SupportAtom::Scope(scope) => schedule!(Task::Scope(*scope)),
+                        crate::types::SupportAtom::TypeParameter(identity)
+                            if source_projections.is_some() =>
+                        {
+                            schedule!(Task::Projection(*identity))
+                        }
+                        _ => {}
+                    }
+                }
+                schedule!(Task::Visit(shape));
+            }
             Type::Inference(identity) => {
                 inference_variables
                     .fact(*identity, budget)
@@ -30824,12 +32790,13 @@ fn inference_occurs_in_owner_graph(
                     continue;
                 }
                 if let Some(solution) = solutions.get(identity) {
-                    authenticate_inference_solution_kind(
+                    authenticate_inference_solution_kind_with_projections(
                         *identity,
                         solution,
                         registry,
                         generated_type_variables,
                         inference_variables,
+                        source_projections,
                         budget,
                     )?;
                     schedule!(Task::Visit(solution));
@@ -30852,20 +32819,44 @@ fn inference_occurs_in_owner_graph(
                 }
             }
             Type::EffectfulFunction(domain, codomain) => {
-                for argument in codomain.effect_arguments() {
-                    schedule!(Task::Argument(argument));
+                for scope in codomain
+                    .authority()
+                    .steps()
+                    .iter()
+                    .map(|step| step.scope())
+                    .chain(
+                        codomain
+                            .authority()
+                            .apartness()
+                            .iter()
+                            .flat_map(|(left, right)| [*left, *right]),
+                    )
+                {
+                    schedule!(Task::Scope(scope));
+                }
+                if source_projections.is_some() {
+                    schedule!(Task::Row(codomain.effects()));
+                } else {
+                    for argument in codomain.effect_arguments() {
+                        schedule!(Task::Argument(argument));
+                    }
                 }
                 schedule!(Task::Visit(codomain.value()));
                 schedule!(Task::Visit(domain));
             }
+            Type::Variable(identity) => {
+                if let Some((projections, _)) = source_projections {
+                    budget
+                        .charge(1)
+                        .map_err(|()| UnificationFailure::Resource)?;
+                    if projections.contains(*identity) {
+                        return Err(UnificationFailure::Invariant);
+                    }
+                }
+            }
             Type::Forall(_, _) => return Err(UnificationFailure::Invariant),
-            Type::Bytes
-            | Type::String
-            | Type::Int
-            | Type::Bool
-            | Type::Unit
-            | Type::Nominal(_)
-            | Type::Variable(_) => {}
+            Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit | Type::Nominal(_) => {
+            }
         }
     }
     Ok(false)
@@ -30880,6 +32871,7 @@ fn collect_unsolved_inference(
         Sequence(std::slice::Iter<'a, Type>),
         Argument(&'a crate::types::KindedArgument),
         Row(&'a EffectRow),
+        Scope(crate::types::ScopeAtom),
     }
     fn schedule<'a>(
         work: &mut Vec<Task<'a>>,
@@ -30921,6 +32913,18 @@ fn collect_unsolved_inference(
     let mut found = Vec::new();
     while let Some(task) = work.pop() {
         match task {
+            Task::Type(Type::Qualified(shape, _, support)) => {
+                for atom in support.atoms() {
+                    if let crate::types::SupportAtom::Scope(scope) = atom {
+                        schedule(&mut work, Task::Scope(*scope), budget)?;
+                    }
+                }
+                schedule(&mut work, Task::Type(shape), budget)?;
+            }
+            Task::Scope(crate::types::ScopeAtom::Inference(identity)) => {
+                retain(identity, &mut seen, &mut found, budget)?;
+            }
+            Task::Scope(_) => {}
             Task::Type(Type::Inference(identity)) => {
                 retain(*identity, &mut seen, &mut found, budget)?
             }
@@ -30945,6 +32949,21 @@ fn collect_unsolved_inference(
                 }
             }
             Task::Type(Type::EffectfulFunction(domain, codomain)) => {
+                for scope in codomain
+                    .authority()
+                    .steps()
+                    .iter()
+                    .map(|step| step.scope())
+                    .chain(
+                        codomain
+                            .authority()
+                            .apartness()
+                            .iter()
+                            .flat_map(|(left, right)| [*left, *right]),
+                    )
+                {
+                    schedule(&mut work, Task::Scope(scope), budget)?;
+                }
                 schedule(&mut work, Task::Row(codomain.effects()), budget)?;
                 schedule(&mut work, Task::Type(codomain.value()), budget)?;
                 schedule(&mut work, Task::Type(domain), budget)?;
@@ -31014,6 +33033,9 @@ fn type_contains_unsolved_row_inference(
     let mut visited = HashSet::new();
     while let Some(task) = work.pop() {
         match task {
+            Task::Type(Type::Qualified(shape, _, _)) => {
+                schedule(&mut work, Task::Type(shape), budget)?
+            }
             Task::Type(Type::Tuple(elements)) => {
                 for element in elements {
                     schedule(&mut work, Task::Type(element), budget)?;
@@ -31376,7 +33398,8 @@ fn resume_usage_with_budget(
                             ResolvedLocalDeclaration::Recursive(group) => {
                                 push(&mut tasks, Task::CheckRecursive(group), budget)?;
                             }
-                            ResolvedLocalDeclaration::Newtype(_) => {}
+                            ResolvedLocalDeclaration::Newtype(_)
+                            | ResolvedLocalDeclaration::Scope(_) => {}
                         }
                     }
                 }
@@ -31584,7 +33607,7 @@ fn block_contains_resume_owner_with_budget(
                     }
                 }
             }
-            ResolvedLocalDeclaration::Newtype(_) => {}
+            ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {}
         }
     }
     Ok(false)
@@ -31693,7 +33716,8 @@ fn contains_resume_owner_with_budget(
                                 schedule(&mut pending, &member.initializer, budget)?;
                             }
                         }
-                        ResolvedLocalDeclaration::Newtype(_) => {}
+                        ResolvedLocalDeclaration::Newtype(_)
+                        | ResolvedLocalDeclaration::Scope(_) => {}
                     }
                 }
             }
@@ -31718,7 +33742,8 @@ fn contains_resume_owner_with_budget(
                                 schedule(&mut pending, &member.initializer, budget)?;
                             }
                         }
-                        ResolvedLocalDeclaration::Newtype(_) => {}
+                        ResolvedLocalDeclaration::Newtype(_)
+                        | ResolvedLocalDeclaration::Scope(_) => {}
                     }
                 }
             }
@@ -31792,7 +33817,7 @@ fn schedule_effect_declaration<'a>(
             }
             Ok(())
         }
-        ResolvedLocalDeclaration::Newtype(_) => Ok(()),
+        ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => Ok(()),
     }
 }
 
@@ -31912,6 +33937,7 @@ pub(crate) fn checked_program_contains_effect_syntax(
         }
         for definition in group.definitions() {
             match definition.kind() {
+                ResolvedDefinitionKind::ForeignCallable(_) => return Ok(true),
                 ResolvedDefinitionKind::Equational(global)
                 | ResolvedDefinitionKind::ForeignConstant(global) => {
                     for equation in &global.equations {
@@ -32142,6 +34168,7 @@ fn collect_definition_kind_binders<'a>(
     expressions: &mut Vec<&'a ResolvedExpr>,
 ) {
     match kind {
+        ResolvedDefinitionKind::ForeignCallable(global) => binders.push(global.name.id),
         ResolvedDefinitionKind::Equational(equational)
         | ResolvedDefinitionKind::ForeignConstant(equational) => {
             binders.push(equational.interface.name.id);
@@ -32280,7 +34307,7 @@ fn collect_resolved_declaration<'a>(
                 expressions.push(&member.initializer);
             }
         }
-        ResolvedLocalDeclaration::Newtype(_) => {}
+        ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {}
     }
 }
 
@@ -33979,6 +36006,7 @@ mod tests {
                     domain: 0,
                     codomain: 1,
                     effect_arguments: Box::new([]),
+                    authority: Box::new([]),
                 },
             ],
             2,
@@ -34787,6 +36815,33 @@ mod tests {
     }
 
     #[test]
+    fn qualified_newtype_representation_walk_is_transparent_exact_and_retryable() {
+        let resolved = resolved_module_fixture(
+            "qualified-newtype-work.ash",
+            "newtype UserId = UserId(Int @ {})",
+            "Unit",
+            "()",
+        );
+        let mut measured = TypeWorkBudget::unbounded();
+        check_newtype_representation_cycles(resolved.registry(), &mut measured).unwrap();
+        // The unqualified scalar graph costs12; qualification adds one visited
+        // node and one paid pending child, with no erased metadata graph edge.
+        assert_eq!(measured.used(), 14);
+        for limit in 0..14 {
+            let mut short = TypeWorkBudget::with_limit(limit);
+            assert_eq!(
+                check_newtype_representation_cycles(resolved.registry(), &mut short),
+                Err(type_resource())
+            );
+        }
+        for _ in 0..2 {
+            let mut exact = TypeWorkBudget::with_limit(14);
+            check_newtype_representation_cycles(resolved.registry(), &mut exact).unwrap();
+            assert_eq!(exact.used(), 14);
+        }
+    }
+
+    #[test]
     fn newtype_representation_graph_is_stack_safe_for_wide_accepted_and_rejected_modules() {
         const WIDTH: usize = 2_048;
 
@@ -35563,6 +37618,7 @@ mod tests {
                     }),
                     &mut TypeContext::new(),
                     span,
+                    span,
                 );
                 if one_short {
                     assert_eq!(result.map(|_| ()), Err(constraint_resource()));
@@ -35993,7 +38049,7 @@ mod tests {
                 "fn(ignored) {\n42\n}"
             };
             let source = format!(
-                "import @builtin.cell as Cell\npub interface Read<A> {{\nread : A -> Int\n}}\npub type Box<A> = Box(A)\npub interface Two<A> {{\nfirst : A -> (Unit -> Int)\nsecond : A -> (Unit -> Int)\n}}\npub impl<A> Two<Box<A>> where Read<A> {{\nfirst (Box value) = fn(ignored) {{\nread value\n}}\nsecond (Box value) = {second}\n}}\n"
+                "import @builtin.cell as Cell\npub interface Read<A> {{\nread : A -> Int\n}}\npub type Box<A> = Box(A)\npub interface Two<A> {{\nfirst : A -> (Unit -> Int)\nsecond : A -> (Unit -> Int)\n}}\npub impl Two<Box<Int>> where Read<Int> {{\nfirst (Box value) = fn(ignored) {{\nread value\n}}\nsecond (Box value) = {second}\n}}\n"
             );
             let resolved = cell_module_fixture_sources(&source).0;
             assert!(resolved.definitions().is_empty());
@@ -36083,7 +38139,7 @@ mod tests {
 
     #[test]
     fn resource_module_publication_has_exact_fresh_budgets_and_private_pending_slots() {
-        let source = "import @builtin.cell as Cell\npub interface Read<A> {\nread : A -> Int\n}\npub type Box<A> = Box(A)\npub interface Two<A> {\nfirst : A -> (Unit -> Int)\nsecond : A -> (Unit -> Int)\n}\npub impl<A> Two<Box<A>> where Read<A> {\nfirst (Box value) = fn(ignored) {\nread value\n}\nsecond (Box value) = resource cell<R> c = 41 {\nlet copied = Cell.read c\nlet later : Unit -> Int = fn(ignored) {\ncopied + 1\n}\nlater\n}\n}\n";
+        let source = "import @builtin.cell as Cell\npub interface Read<A> {\nread : A -> Int\n}\npub type Box<A> = Box(A)\npub interface Two<A> {\nfirst : A -> (Unit -> Int)\nsecond : A -> (Unit -> Int)\n}\npub impl Two<Box<Int>> where Read<Int> {\nfirst (Box value) = fn(ignored) {\nread value\n}\nsecond (Box value) = resource cell<R> c = 41 {\nlet copied = Cell.read c\nlet later : Unit -> Int = fn(ignored) {\ncopied + 1\n}\nlater\n}\n}\n";
         let run = |type_limit, constraint_limit| {
             let resolved = cell_module_fixture_sources(source).0;
             assert!(resolved.definitions().is_empty());
@@ -36425,7 +38481,7 @@ mod tests {
             Ok(())
         });
 
-        assert_eq!(result, Err(()));
+        assert_eq!(result, Err(ZonkFailure::Work(())));
         assert_eq!(remaining, 0);
     }
 
@@ -36449,7 +38505,7 @@ mod tests {
             short_remaining = short_remaining.checked_sub(cells).ok_or(())?;
             Ok::<(), ()>(())
         });
-        assert!(matches!(short, Err(())));
+        assert!(matches!(short, Err(ZonkFailure::Work(()))));
         assert_eq!(short_remaining, 0);
 
         let mut exact_remaining = EXACT_WORK;
@@ -37940,6 +39996,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: option,
                 spelling: "Option".into(),
@@ -38408,7 +40466,10 @@ mod tests {
         // admission is paid separately and remains in this same owner.
         // FinishFunction also retrieves the actual constructed node row:
         // one authenticated node lookup and one closed empty-row clone.
-        const LOCAL_WORK: usize = 28 + 4 + 14 + (1 + 1) + (1 + 1);
+        // Physical capture discovery adds eight units: root seed (2), bound
+        // parameter (2), visit (2), variable (1), and bound filtering (1).
+        // Scope activation also inspects the one canonical type parameter.
+        const LOCAL_WORK: usize = 28 + 4 + 14 + (1 + 1) + (1 + 1) + 8 + 1;
         let resolved = resolved_module_fixture(
             "inferred-anonymous-function-budget.ash",
             "",
@@ -39273,6 +41334,8 @@ mod tests {
                 ImportedNominalFact {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: nominal,
                     parameter_count: parameters.len(),
@@ -39399,6 +41462,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: option,
                 spelling: "Option".to_owned(),
@@ -39417,6 +41482,8 @@ mod tests {
                 ImportedNominalFact {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: abstract_nominal,
                     parameter_count: 1,
@@ -40437,6 +42504,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: owner,
                 spelling: "Choice".to_owned(),
@@ -40572,6 +42641,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: owner,
                 spelling: "Wide".to_owned(),
@@ -41405,7 +43476,7 @@ mod tests {
             zonk_type_with_status_and_inference(&ty, &solutions, |work| match work {
                 ZonkWork::TypeCells(cells) => one_short.charge(cells),
                 ZonkWork::RowInference => Ok(()),
-                ZonkWork::Inference(identity) => {
+                ZonkWork::Inference(identity) | ZonkWork::ScopeInference(identity) => {
                     authenticate_zonk_inference_occurrence(
                         identity,
                         &inference_variables,
@@ -41416,7 +43487,7 @@ mod tests {
                     .map_err(|_| ())
                 }
             },),
-            Err(())
+            Err(ZonkFailure::Work(()))
         );
         assert_eq!(solutions.get(&identity), Some(&Type::Int));
         assert!(authenticated_solutions.contains(&identity));
@@ -41426,14 +43497,16 @@ mod tests {
             zonk_type_with_status_and_inference(&ty, &solutions, |work| match work {
                 ZonkWork::TypeCells(cells) => exact.charge(cells),
                 ZonkWork::RowInference => Ok(()),
-                ZonkWork::Inference(identity) => authenticate_zonk_inference_occurrence(
-                    identity,
-                    &inference_variables,
-                    &solutions,
-                    &authenticated_solutions,
-                    &mut exact,
-                )
-                .map_err(|_| ()),
+                ZonkWork::Inference(identity) | ZonkWork::ScopeInference(identity) => {
+                    authenticate_zonk_inference_occurrence(
+                        identity,
+                        &inference_variables,
+                        &solutions,
+                        &authenticated_solutions,
+                        &mut exact,
+                    )
+                    .map_err(|_| ())
+                }
             })
             .expect("the exact fused zonk work should fit");
 
@@ -41826,9 +43899,9 @@ mod tests {
         const CELLS: usize = 2 * DEPTH + 1;
         // Comparison, fused borrowed zonking, local environment+synthesis,
         // occurs work, and transactional solution/cache retention total
-        // 8C - 3D + 8: each visited graph cell admits its fixed rebuild
-        // bookkeeping, while charged child slots bound fallible storage.
-        const EXACT: usize = 8 * CELLS - 3 * DEPTH + 8;
+        // 8C - 3D + 8 for rebuilding, plus one callable-authority shape
+        // authentication per arrow (D). Charged child slots bound storage.
+        const EXACT: usize = 8 * CELLS - 2 * DEPTH + 8;
 
         std::thread::Builder::new()
             .name("deep-unification-budget".to_owned())
@@ -41874,10 +43947,11 @@ mod tests {
     fn late_occurs_resource_failure_owns_the_deep_candidate_iteratively() {
         const DEPTH: usize = 32_768;
         const CELLS: usize = 2 * DEPTH + 1;
-        // Full solution publication costs 8C - 3D + 8. Three final units retain
+        // Full solution publication costs 8C - 2D + 8, including one
+        // callable-authority shape authentication per arrow. Three final units retain
         // the solution, rollback entry, and authenticated-solution entry, so
         // `EXACT - 4` exhausts one unit before the occurs traversal completes.
-        const EXACT: usize = 8 * CELLS - 3 * DEPTH + 8;
+        const EXACT: usize = 8 * CELLS - 2 * DEPTH + 8;
         const LATE_OCCURS_FAILURE: usize = EXACT - 4;
 
         std::thread::Builder::new()
@@ -41958,6 +44032,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: owner,
                 spelling: "Wide".to_owned(),
@@ -42158,7 +44234,7 @@ mod tests {
             Ok::<(), ()>(())
         });
 
-        assert_eq!(short, Err(()));
+        assert_eq!(short, Err(ZonkFailure::Work(())));
         assert_eq!(short_remaining, 0);
     }
 
@@ -42833,6 +44909,7 @@ mod tests {
                             contains_newtype: false,
                             pattern_count: 0,
                             infer_effects: false,
+                            pending_expected: None,
                             cleanup_completion: None,
                         },
                         &mut TypeContext::new(),
@@ -43015,6 +45092,7 @@ mod tests {
                             },
                             body_check: CheckKind::General,
                             infer_effects: false,
+                            pending_expected: None,
                         },
                     ),
                     Err(TypeError::Internal(
@@ -43060,6 +45138,7 @@ mod tests {
                             contains_newtype: false,
                             pattern_count: 0,
                             infer_effects: false,
+                            pending_expected: None,
                             cleanup_completion: None,
                         },
                         &mut TypeContext::new(),
@@ -43123,6 +45202,7 @@ mod tests {
                             contains_newtype: false,
                             pattern_count: 1,
                             infer_effects: false,
+                            pending_expected: None,
                             cleanup_completion: None,
                         },
                         &mut TypeContext::new(),
@@ -43189,6 +45269,7 @@ mod tests {
                             contains_newtype: false,
                             pattern_count: 1,
                             infer_effects: false,
+                            pending_expected: None,
                             cleanup_completion: None,
                         },
                         &mut TypeContext::new(),
@@ -43820,6 +45901,7 @@ mod tests {
                             },
                             body_check: CheckKind::General,
                             infer_effects: false,
+                            pending_expected: None,
                         },
                     ),
                     Err(TypeError::Internal(
@@ -43871,6 +45953,8 @@ mod tests {
                         vec![crate::resolved::ResolvedNominalType {
                             representation_provenance: None,
                             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                            usage: crate::types::ValueUsage::Unrestricted,
+                            support: None,
                             representation: None,
                             id: nominal,
                             spelling: "Deep".to_owned(),
@@ -44663,6 +46747,10 @@ mod tests {
     fn contextual_callback_inference_retains_known_rows_and_solves_only_the_residual() {
         use crate::core::effect::{EffectExprKind, EffectOperation};
         let relay = "relay<R : EffectRow, T> : (Unit -> T ! {| R}) -> T ! {| R}\nrelay f = f ()\n";
+        let projected_relay = relay.replace(
+            "(Unit -> T ! {| R})",
+            "((Unit -> T ! {| R}) @ {support(T)})",
+        );
         for (name, source, public_residual) in [
             (
                 "pure",
@@ -44677,6 +46765,20 @@ mod tests {
                 false,
             ),
             (
+                "projected-pure",
+                format!(
+                    "{projected_relay}main : Unit -> Bool\nmain () = relay (fn(ignored) {{\ntrue\n}})\n"
+                ),
+                false,
+            ),
+            (
+                "projected-allocating",
+                format!(
+                    "{projected_relay}main : Unit -> Bool\nmain () = relay (fn(ignored) {{\nlet pair = (true, false)\nmatch pair {{\n(left, _) => left\n}}\n}})\n"
+                ),
+                false,
+            ),
+            (
                 "public",
                 format!(
                     "effect Ask<A> {{\nask : Unit -> Bool\n}}\n{relay}main : Unit -> Bool\nmain () = handle (relay (fn(ignored) {{\nperform Ask<Int>.ask ()\n}})) with Ask<Int> {{\nask ignored => resume true\n}}\n"
@@ -44686,7 +46788,11 @@ mod tests {
             (
                 "captured-method",
                 format!(
-                    "{relay}interface Read<A> {{\nread<T> : (A, T) -> T\n}}\nimpl Read<Int> {{\nread (ignored, extra) = relay (fn(ignored) {{\nextra\n}})\n}}\nmain : Unit -> Bool\nmain () = read (0, true)\n"
+                    "{}interface Read<A> {{\nread<T> : (A, T) -> T\n}}\nimpl Read<Int> {{\nread (ignored, extra) = relay (fn(ignored) {{\nextra\n}})\n}}\nmain : Unit -> Bool\nmain () = read (0, true)\n",
+                    relay.replace(
+                        "(Unit -> T ! {| R})",
+                        "((Unit -> T ! {| R}) @ {support(T)})"
+                    )
                 ),
                 false,
             ),
@@ -45439,7 +47545,9 @@ mod tests {
                         &types,
                         |work| match work {
                             ZonkWork::TypeCells(cells) => status_work.charge(cells),
-                            ZonkWork::Inference(_) | ZonkWork::RowInference => Ok(()),
+                            ZonkWork::Inference(_)
+                            | ZonkWork::ScopeInference(_)
+                            | ZonkWork::RowInference => Ok(()),
                         },
                     )
                     .expect("tagged status scan");
@@ -45579,7 +47687,9 @@ mod tests {
                     zonk_type_with_status_and_inference(&source(), &HashMap::new(), |work| {
                         match work {
                             ZonkWork::TypeCells(cells) => component_work.charge(cells),
-                            ZonkWork::Inference(_) | ZonkWork::RowInference => Ok(()),
+                            ZonkWork::Inference(_)
+                            | ZonkWork::ScopeInference(_)
+                            | ZonkWork::RowInference => Ok(()),
                         }
                     })
                     .expect("the ordinary zonk component should fit");
@@ -46128,19 +48238,319 @@ mod tests {
             ),
         );
         let mut elaborator = Elaborator::new();
-        let exposed = elaborator
+        let (exposed, pending) = elaborator
             .expose_expected_function(
                 ProvenancedTypeOwner::new(ProvenancedType::unknown(expected.clone())),
                 span,
             )
             .expect("a closed latent row remains a function context");
 
+        assert_eq!(pending, None);
         assert_eq!(exposed.ty, expected);
         assert_eq!(
             clone_function_parts_with_budget(&exposed.ty, &mut TypeWorkBudget::unbounded()),
             Ok((Type::Int, Type::Bool)),
         );
         assert!(exposed.provenance.function_parts(&exposed.ty).is_ok());
+    }
+
+    mod pending_expected_function_tests {
+        use super::*;
+
+        #[test]
+        fn inferred_k_has_bound_support_and_no_private_node_types_before_core_validation() {
+            let text = "main : Unit -> Int\nmain () = {\nlet first = fn(left) {\nfn(right) {\nleft\n}\n}\nfirst(42)(false)\n}\n";
+            let (resolved, _, _, mut checked) =
+                cell_module_fixture_sources_at("inferred-k-producer.ash", text);
+            let entry = resolved.module();
+            let source = resolved.span().source();
+            checked.push(check_module(resolved).unwrap());
+            let linked = link_modules(checked, entry).unwrap();
+            let linked = crate::evidence_validation::validate_interface_evidence(linked).unwrap();
+            let mut e = EffectElaborator::for_module_program(&linked).unwrap();
+            let typed = e.synthesize_effect_module_program(&linked).unwrap();
+            let mut work = vec![typed.node];
+            let mut visited = HashSet::new();
+            let mut found = 0;
+            while let Some(id) = work.pop() {
+                if !visited.insert(id) {
+                    continue;
+                }
+                let node = e
+                    .builder
+                    .checked_fragment_node(id, &mut e.type_work)
+                    .unwrap();
+                assert!(
+                    !e.support_projections
+                        .contains_in(node.ty, &mut e.type_work)
+                        .unwrap()
+                );
+                if node.origin.primary_span().source() == source
+                    && let Some(crate::core::PureExprKind::Computation(
+                        crate::core::PureComputation::TypeAbstraction(abstraction),
+                    )) = EffectOperationFamily::pure(node.kind)
+                    && let Type::Forall(parameters, body) = node.ty
+                    && parameters.len() == 2
+                    && let Some(outer) = body.function_view()
+                    && let Type::Qualified(shape, usage, support) = outer.value()
+                {
+                    found += 1;
+                    assert_eq!(parameters.as_ref(), abstraction.parameters());
+                    assert!(parameters.iter().all(|(_, kind)| *kind == Kind::Type));
+                    let Type::Variable(a) = outer.domain() else {
+                        panic!("bound captured actual")
+                    };
+                    let inner = shape.function_view().unwrap();
+                    let Type::Variable(b) = inner.domain() else {
+                        panic!("bound ignored reply")
+                    };
+                    assert_ne!(a, b);
+                    assert!(parameters.iter().any(|(id, _)| id == a));
+                    assert!(parameters.iter().any(|(id, _)| id == b));
+                    assert_eq!(*usage, crate::types::ValueUsage::Unrestricted);
+                    assert_eq!(
+                        support.atoms(),
+                        &[crate::types::SupportAtom::TypeParameter(*a)]
+                    );
+                    assert_eq!(inner.value(), &Type::Variable(*a));
+                }
+                for index in 0..node.kind.child_count() {
+                    work.push(node.kind.child_at(index).unwrap());
+                }
+            }
+            assert_eq!(found, 1);
+            // This observes the Source candidate before finish/independent Core
+            // validation; the integration pair validates and transforms it.
+        }
+
+        fn setup() -> (Elaborator, InferenceVariableId, Span) {
+            let span = row_test_span("pending-expected-function.ash");
+            let mut e = Elaborator::new();
+            let Type::Inference(root) = e.fresh_inference(&Kind::Type, span).unwrap() else {
+                unreachable!()
+            };
+            (e, root, span)
+        }
+        fn expose(
+            e: &mut Elaborator,
+            root: InferenceVariableId,
+            span: Span,
+        ) -> Result<(ProvenancedTypeOwner, Option<InferenceVariableId>), TypeError> {
+            e.expose_expected_function(
+                ProvenancedTypeOwner::new(ProvenancedType::unknown(Type::Inference(root))),
+                span,
+            )
+        }
+        fn completed() -> Type {
+            Type::Function(Box::new(Type::Int), Box::new(Type::Bool))
+        }
+
+        #[test]
+        fn fresh_root_remains_uncommitted_until_complete_type_is_available() {
+            let (mut e, root, span) = setup();
+            let (shape, pending) = expose(&mut e, root, span).unwrap();
+            assert_eq!(pending, Some(root));
+            assert!(shape.ty.function_view().is_some());
+            assert!(!e.inference_solutions.contains_key(&root));
+            assert!(!e.authenticated_inference_solutions.contains(&root));
+            e.complete_expected_function(pending, &completed(), span)
+                .unwrap();
+            assert_eq!(e.zonk(&Type::Inference(root)).unwrap(), completed());
+        }
+
+        #[test]
+        fn known_written_bounds_and_solved_aliases_remain_checking_contexts() {
+            for ty in [
+                completed(),
+                Type::Qualified(
+                    Box::new(completed()),
+                    crate::types::ValueUsage::Unrestricted,
+                    crate::types::ScopeSupport::empty(),
+                ),
+            ] {
+                let (mut e, root, span) = setup();
+                let (shape, pending) = e
+                    .expose_expected_function(
+                        ProvenancedTypeOwner::new(ProvenancedType::unknown(ty.clone())),
+                        span,
+                    )
+                    .unwrap();
+                assert_eq!(pending, None);
+                assert_eq!(shape.ty, ty);
+                e.unify(&Type::Inference(root), &ty).unwrap();
+                let (shape, pending) = expose(&mut e, root, span).unwrap();
+                assert_eq!(pending, None);
+                assert_eq!(shape.ty, ty);
+                discard_type_iteratively(ty);
+            }
+        }
+
+        #[test]
+        fn an_intervening_solution_is_checked_instead_of_replaced() {
+            let (mut e, root, span) = setup();
+            let (_, pending) = expose(&mut e, root, span).unwrap();
+            let earlier = Type::Function(Box::new(Type::Unit), Box::new(Type::Int));
+            e.unify(&Type::Inference(root), &earlier).unwrap();
+            let failed = e.complete_expected_function(pending, &completed(), span);
+            assert!(matches!(failed, Err(TypeError::Source(_))));
+            assert_eq!(e.zonk(&Type::Inference(root)).unwrap(), earlier);
+            e.complete_expected_function(pending, &earlier, span)
+                .unwrap();
+            assert_eq!(e.zonk(&Type::Inference(root)).unwrap(), earlier);
+        }
+
+        #[test]
+        fn exposure_is_atomic_at_every_short_prefix_and_same_elaborator_retry() {
+            let (mut measured, root, span) = setup();
+            measured.type_work = TypeWorkBudget::unbounded();
+            drop(expose(&mut measured, root, span).unwrap());
+            let exact = measured.type_work.used();
+            for prefix in [0, 7] {
+                for limit in 0..exact {
+                    let (mut e, root, span) = setup();
+                    let next = e.next_inference;
+                    let count = e.inference_variables.len();
+                    e.type_work = TypeWorkBudget::with_limit(prefix + limit);
+                    e.type_work.charge(prefix).unwrap();
+                    assert!(
+                        matches!(expose(&mut e, root, span), Err(error) if error == type_resource())
+                    );
+                    assert_eq!(e.next_inference, next);
+                    assert_eq!(e.inference_variables.len(), count);
+                    assert!(!e.inference_solutions.contains_key(&root));
+                    e.type_work = TypeWorkBudget::with_limit(prefix + exact);
+                    e.type_work.charge(prefix).unwrap();
+                    let (_, pending) = expose(&mut e, root, span).unwrap();
+                    assert_eq!(pending, Some(root));
+                    assert_eq!(e.type_work.used(), prefix + exact);
+                }
+            }
+        }
+
+        #[test]
+        fn completion_is_atomic_at_every_short_prefix_and_same_elaborator_retry() {
+            let (mut measured, root, span) = setup();
+            let (_, pending) = expose(&mut measured, root, span).unwrap();
+            measured.type_work = TypeWorkBudget::unbounded();
+            measured
+                .complete_expected_function(pending, &completed(), span)
+                .unwrap();
+            let exact = measured.type_work.used();
+            for prefix in [0, 7] {
+                for limit in 0..exact {
+                    let (mut e, root, span) = setup();
+                    let (_, pending) = expose(&mut e, root, span).unwrap();
+                    e.type_work = TypeWorkBudget::with_limit(prefix + limit);
+                    e.type_work.charge(prefix).unwrap();
+                    assert_eq!(
+                        e.complete_expected_function(pending, &completed(), span),
+                        Err(type_resource())
+                    );
+                    assert!(!e.inference_solutions.contains_key(&root));
+                    assert!(!e.authenticated_inference_solutions.contains(&root));
+                    e.type_work = TypeWorkBudget::with_limit(prefix + exact);
+                    e.type_work.charge(prefix).unwrap();
+                    e.complete_expected_function(pending, &completed(), span)
+                        .unwrap();
+                    assert_eq!(e.type_work.used(), prefix + exact);
+                    assert_eq!(e.inference_solutions.get(&root), Some(&completed()));
+                }
+            }
+        }
+        #[test]
+        fn finish_function_keeps_root_uncommitted_on_every_fallible_prefix() {
+            fn task(
+                e: &mut Elaborator,
+                root: InferenceVariableId,
+                span: Span,
+            ) -> ElaborationTask<'static> {
+                let origin = Origin::Source(span);
+                let binder = e.builder.binder(Type::Unit, origin.clone()).unwrap();
+                let ty = Type::Function(Box::new(Type::Unit), Box::new(Type::Unit));
+                ElaborationTask::FinishFunction {
+                    has_ambient_rows: false,
+                    direct_binder: None,
+                    pattern_binders: Vec::new(),
+                    binder,
+                    pattern: None,
+                    domain: None,
+                    provenance: TypeProvenance::unknown(&ty),
+                    ty,
+                    origin,
+                    contains_newtype: false,
+                    pattern_count: 0,
+                    infer_effects: false,
+                    pending_expected: Some(root),
+                    cleanup_completion: None,
+                }
+            }
+            fn body(e: &mut Elaborator, span: Span) -> TypedNode {
+                let node = e.builder.unit(Type::Unit, Origin::Source(span)).unwrap();
+                TypedNode {
+                    diagnostic: None,
+                    node,
+                    ty: Type::Unit,
+                    effects: EffectRow::empty(),
+                    provenance: TypeProvenance::atom(Some(span)),
+                }
+            }
+            let (mut measured, root, span) = setup();
+            let initial = body(&mut measured, span);
+            let finish = task(&mut measured, root, span);
+            let mut values = TypedNodeBuffer(vec![initial]);
+            measured.type_work = TypeWorkBudget::unbounded();
+            measured
+                .step_function_completion(
+                    finish,
+                    &mut TypeContext::new(),
+                    &mut values,
+                    &mut ElaborationTaskBuffer(Vec::new()),
+                )
+                .unwrap();
+            let exact = measured.type_work.used();
+            assert_eq!(values.0.len(), 1);
+            for prefix in [0, 7] {
+                for limit in 0..exact {
+                    let (mut e, root, span) = setup();
+                    let initial = body(&mut e, span);
+                    let finish = task(&mut e, root, span);
+                    let before = e.builder.type_rewrite_checkpoint().index();
+                    let mut values = TypedNodeBuffer(vec![initial]);
+                    e.type_work = TypeWorkBudget::with_limit(prefix + limit);
+                    e.type_work.charge(prefix).unwrap();
+                    let failed = e.step_function_completion(
+                        finish,
+                        &mut TypeContext::new(),
+                        &mut values,
+                        &mut ElaborationTaskBuffer(Vec::new()),
+                    );
+                    assert_eq!(
+                        failed,
+                        Err(type_resource()),
+                        "prefix={prefix} limit={limit}"
+                    );
+                    assert!(!e.inference_solutions.contains_key(&root));
+                    assert!(!e.authenticated_inference_solutions.contains(&root));
+                    assert_eq!(e.builder.type_rewrite_checkpoint().index(), before);
+                    assert!(values.is_empty());
+                    let initial = body(&mut e, span);
+                    let finish = task(&mut e, root, span);
+                    values.push(initial);
+                    e.type_work = TypeWorkBudget::with_limit(prefix + exact);
+                    e.type_work.charge(prefix).unwrap();
+                    e.step_function_completion(
+                        finish,
+                        &mut TypeContext::new(),
+                        &mut values,
+                        &mut ElaborationTaskBuffer(Vec::new()),
+                    )
+                    .unwrap();
+                    assert_eq!(e.type_work.used(), prefix + exact);
+                    assert_eq!(values.0.len(), 1);
+                    assert!(e.inference_solutions.contains_key(&root));
+                }
+            }
+        }
     }
 
     #[test]
@@ -46322,6 +48732,348 @@ mod tests {
                 assert_eq!(actual.ty, expected.ty);
                 assert!(actual.provenance.aligns(&actual.ty));
                 assert_eq!(retry.expected_scheme_rows, measured.expected_scheme_rows);
+            }
+        }
+    }
+    mod row_projection_zonk_order {
+        use super::*;
+        use crate::types::{EffectId, KindedArgument, ScopeSupport, SupportAtom, ValueUsage};
+
+        fn qualified_unit(marker: Option<TypeVariableId>) -> Type {
+            Type::Qualified(
+                Box::new(Type::Unit),
+                ValueUsage::Unrestricted,
+                ScopeSupport::new_with_budget(
+                    marker.into_iter().map(SupportAtom::TypeParameter),
+                    &mut TypeWorkBudget::unbounded(),
+                )
+                .unwrap(),
+            )
+        }
+
+        fn effect_row(effect: EffectId, payload: Type) -> EffectRow {
+            EffectRow::singleton(EffectInstance::new(effect, Box::new([payload])))
+        }
+
+        fn wrapper(row: EffectRow) -> Type {
+            Type::function_computation(Type::Unit, ComputationType::new(Type::Unit, row))
+        }
+
+        struct Fixture {
+            e: EffectElaborator,
+            open: EffectRow,
+            marker: TypeVariableId,
+            effect: EffectId,
+            origin: Span,
+        }
+
+        fn fixture(solve_actual: bool) -> Fixture {
+            let resolved = resolved_module_fixture(
+                "private-projection-row-zonk.ash",
+                "effect Hold<A> {\nhold : A -> Unit\n}\n",
+                "Unit",
+                "()",
+            );
+            let registry = Arc::clone(resolved.registry());
+            let hold = registry
+                .effects()
+                .iter()
+                .find(|e| e.spelling == "Hold")
+                .unwrap();
+            assert_eq!(hold.parameters.len(), 1);
+            let parameter = &hold.parameters[0];
+            assert_eq!(parameter.kind, Kind::Type);
+            assert_eq!(
+                registry.type_variable(parameter.id).unwrap().kind,
+                Kind::Type
+            );
+            let effect = hold.id;
+            let origin = hold.span;
+            let mut e = EffectElaborator::new();
+            e.builder = CoreBuilder::with_registry_for_family(Arc::clone(&registry));
+            e.registry = registry;
+            let actual = e.fresh_inference(&Kind::Type, origin).unwrap();
+            let Type::Inference(actual_id) = actual else {
+                panic!("Type inference")
+            };
+            let support = e
+                .support_projections
+                .defer(
+                    &actual,
+                    origin,
+                    e.next_generated_type_variable,
+                    &e.registry,
+                    &e.imported_type_origins,
+                    &mut e.type_work,
+                )
+                .unwrap();
+            let [SupportAtom::TypeParameter(marker)] = support.atoms() else {
+                panic!("one issued private projection")
+            };
+            let marker = *marker;
+            assert!(e.support_projections.contains(marker));
+            assert!(e.registry.type_variable(marker).is_none());
+            assert!(
+                e.generated_type_variables
+                    .fact(marker, &mut e.type_work)
+                    .is_err()
+            );
+            let open = e.fresh_effect_row(origin).unwrap();
+            let EffectRowVariable::Inference(row_id) = open.tail().unwrap().variable() else {
+                panic!("registered row inference")
+            };
+            let row_fact = e
+                .inference_variables
+                .fact(row_id, &mut e.type_work)
+                .unwrap();
+            assert_eq!(row_fact.kind, Kind::EffectRow);
+            assert_eq!(row_fact.origin, origin);
+            // Solve the row while its payload's actual is still unresolved, so the
+            // ordinary unifier legitimately retains the issued projection.
+            let introduced = effect_row(effect, qualified_unit(Some(marker)));
+            e.unify_effect_rows(&open, &introduced).unwrap();
+            assert_eq!(e.row_inference_solutions.get(&row_id), Some(&introduced));
+            assert!(e.authenticated_inference_solutions.contains(&row_id));
+            if solve_actual {
+                e.unify(&actual, &Type::Unit).unwrap();
+                assert_eq!(e.inference_solutions.get(&actual_id), Some(&Type::Unit));
+                assert!(e.authenticated_inference_solutions.contains(&actual_id));
+            }
+            Fixture {
+                e,
+                open,
+                marker,
+                effect,
+                origin,
+            }
+        }
+
+        #[test]
+        fn private_support_occurs_edge_follows_authenticated_row_solutions() {
+            let mut f = fixture(false);
+            let context = support_projection::Context {
+                registry: &f.e.registry,
+                solutions: &f.e.inference_solutions,
+                rows: &f.e.row_inference_solutions,
+                variables: &f.e.inference_variables,
+                authenticated: &f.e.authenticated_inference_solutions,
+            };
+            let (actual, _) =
+                f.e.support_projections
+                    .projection_inference(f.marker, &context, &mut TypeWorkBudget::unbounded())
+                    .unwrap()
+                    .unwrap();
+            let ty = wrapper(f.open.clone());
+            assert!(
+                inference_occurs_in_owner_graph_with_projections(
+                    InferenceOccurrenceRoot::Type(&ty),
+                    actual,
+                    &f.e.inference_solutions,
+                    &f.e.row_inference_solutions,
+                    &f.e.registry,
+                    &f.e.generated_type_variables,
+                    &f.e.inference_variables,
+                    Some((&f.e.support_projections, &context)),
+                    &mut TypeWorkBudget::unbounded(),
+                )
+                .unwrap()
+            );
+            let rows = f.e.row_inference_solutions.len();
+            assert_eq!(
+                f.e.unify(&Type::Inference(actual), &ty),
+                Err(UnificationFailure::Infinite)
+            );
+            assert!(!f.e.inference_solutions.contains_key(&actual));
+            assert!(!f.e.authenticated_inference_solutions.contains(&actual));
+            assert_eq!(f.e.row_inference_solutions.len(), rows);
+            assert_eq!(f.e.support_projections.marker(), 1);
+            let EffectRowVariable::Inference(row) = f.open.tail().unwrap().variable() else {
+                unreachable!()
+            };
+            assert!(f.e.authenticated_inference_solutions.remove(&row));
+            let context = support_projection::Context {
+                registry: &f.e.registry,
+                solutions: &f.e.inference_solutions,
+                rows: &f.e.row_inference_solutions,
+                variables: &f.e.inference_variables,
+                authenticated: &f.e.authenticated_inference_solutions,
+            };
+            assert_eq!(
+                inference_occurs_in_owner_graph_with_projections(
+                    InferenceOccurrenceRoot::Type(&ty),
+                    actual,
+                    &f.e.inference_solutions,
+                    &f.e.row_inference_solutions,
+                    &f.e.registry,
+                    &f.e.generated_type_variables,
+                    &f.e.inference_variables,
+                    Some((&f.e.support_projections, &context)),
+                    &mut TypeWorkBudget::unbounded(),
+                ),
+                Err(UnificationFailure::Invariant)
+            );
+            assert!(!f.e.inference_solutions.contains_key(&actual));
+        }
+
+        #[test]
+        fn solved_private_projection_introduced_by_row_solution_normalizes_in_type_zonk() {
+            let Fixture {
+                mut e,
+                open,
+                marker,
+                effect,
+                ..
+            } = fixture(true);
+            let expected_row = effect_row(effect, qualified_unit(None));
+            // RowArg independently normalizes support after row expansion.
+            assert_eq!(
+                e.zonk_owner_argument(&KindedArgument::RowArg(open.clone()))
+                    .unwrap(),
+                KindedArgument::RowArg(expected_row.clone()),
+            );
+            let expected = (wrapper(expected_row), false);
+            let observed = e.zonk_with_status(&wrapper(open.clone())).unwrap();
+            // A solved private marker introduced by the row must disappear.
+            assert_eq!(observed, expected, "issued private marker: {marker:?}");
+            // TypeArg delegates to Type zonk; it is not a second independent fix.
+            assert_eq!(
+                e.zonk_owner_argument(&KindedArgument::TypeArg(wrapper(open)))
+                    .unwrap(),
+                KindedArgument::TypeArg(expected.0),
+            );
+        }
+
+        #[test]
+        fn unresolved_private_projection_introduced_by_row_solution_remains_pending() {
+            let Fixture {
+                mut e,
+                open,
+                marker,
+                effect,
+                ..
+            } = fixture(false);
+            let introduced = effect_row(effect, qualified_unit(Some(marker)));
+            assert_eq!(
+                e.zonk_owner_argument(&KindedArgument::RowArg(open.clone()))
+                    .unwrap(),
+                KindedArgument::RowArg(introduced.clone()),
+            );
+            let explicit = wrapper(introduced);
+            // The same normalizer sees the pending debt if its occurrence is
+            // already explicit in the Type root, rather than introduced by a row.
+            assert_eq!(
+                e.zonk_with_status(&explicit).unwrap(),
+                (explicit.clone(), true)
+            );
+            assert!(e.require_solved_projections().is_err());
+            // A retained private marker still contributes pending status.
+            assert_eq!(
+                e.zonk_with_status(&wrapper(open)).unwrap(),
+                (explicit, true)
+            );
+        }
+
+        #[test]
+        fn strict_builder_rewrite_handles_private_projection_introduced_by_row_solution() {
+            for solve_actual in [false, true] {
+                let Fixture {
+                    mut e,
+                    open,
+                    effect,
+                    origin,
+                    ..
+                } = fixture(solve_actual);
+                // Metadata-only rewrite fixture, matching existing support tests.
+                // A Unit node with function metadata is not a valid Core program;
+                // this asserts only the mandatory rewrite callback's ordering.
+                let root = e
+                    .builder
+                    .unit(wrapper(open), Origin::Source(origin))
+                    .unwrap();
+                if solve_actual {
+                    e.zonk_builder_types().unwrap();
+                    assert_eq!(
+                        e.builder
+                            .checked_fragment_node(root, &mut TypeWorkBudget::unbounded())
+                            .unwrap()
+                            .ty,
+                        &wrapper(effect_row(effect, qualified_unit(None))),
+                    );
+                } else {
+                    assert_eq!(
+                        e.zonk_builder_types(),
+                        Err(ElaborationFailure::Core(BuildError::InvalidPayload)),
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn genuine_generated_type_formal_is_not_private_projection_debt() {
+            let mut e = Elaborator::new();
+            let origin = row_test_span("genuine-generated-support-control.ash");
+            e.support_projections
+                .defer(
+                    &Type::Int,
+                    origin,
+                    e.next_generated_type_variable,
+                    &e.registry,
+                    &e.imported_type_origins,
+                    &mut e.type_work,
+                )
+                .unwrap();
+            assert_eq!(e.support_projections.marker(), 1);
+            let formal = e.fresh_type_variable(&Kind::Type, origin).unwrap();
+            assert_eq!(
+                e.generated_type_variables
+                    .fact(formal, &mut e.type_work)
+                    .unwrap()
+                    .kind,
+                Kind::Type
+            );
+            assert!(!e.support_projections.contains(formal));
+            let expected = qualified_unit(Some(formal));
+            assert_eq!(e.zonk_with_status(&expected).unwrap(), (expected, false));
+        }
+        #[test]
+        fn post_row_projection_normalization_is_exact_cumulative_and_retryable() {
+            for solved in [false, true] {
+                let mut measured = fixture(solved);
+                measured.e.type_work = TypeWorkBudget::unbounded();
+                let expected = measured
+                    .e
+                    .zonk_with_status(&wrapper(measured.open.clone()))
+                    .unwrap();
+                let cost = measured.e.type_work.used();
+                assert_eq!(expected.1, !solved);
+                for prefix in [0, 7] {
+                    for limit in 0..cost {
+                        let mut f = fixture(solved);
+                        f.e.type_work = TypeWorkBudget::with_limit(prefix + limit);
+                        f.e.type_work.charge(prefix).unwrap();
+                        assert_eq!(
+                            f.e.zonk_with_status(&wrapper(f.open.clone())),
+                            Err(type_resource()),
+                            "solved {solved}, prefix {prefix}, limit {limit}"
+                        );
+                        assert_eq!(f.e.support_projections.marker(), 1);
+                        assert_eq!(f.e.row_inference_solutions.len(), 1);
+                        f.e.type_work = TypeWorkBudget::with_limit(prefix + cost);
+                        f.e.type_work.charge(prefix).unwrap();
+                        let retry = f.e.zonk_with_status(&wrapper(f.open.clone())).unwrap();
+                        let expected_row =
+                            effect_row(f.effect, qualified_unit((!solved).then_some(f.marker)));
+                        assert_eq!(retry, (wrapper(expected_row), !solved));
+                        assert_eq!(f.e.type_work.used(), prefix + cost);
+                    }
+                    for _ in 0..2 {
+                        let mut f = fixture(solved);
+                        f.e.type_work = TypeWorkBudget::with_limit(prefix + cost);
+                        f.e.type_work.charge(prefix).unwrap();
+                        f.e.zonk_with_status(&wrapper(f.open)).unwrap();
+                        assert_eq!(f.e.type_work.used(), prefix + cost);
+                    }
+                }
             }
         }
     }

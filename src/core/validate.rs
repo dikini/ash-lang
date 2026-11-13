@@ -1,16 +1,28 @@
 //! Independent validation for unchecked pure Core arenas.
 
 #[cfg(test)]
+mod capture_metadata_tests;
+#[cfg(test)]
 mod declaration_closure_tests;
 #[cfg(test)]
 mod effect_signature_borrow_tests;
+mod native_operation;
+#[cfg(test)]
+mod native_operation_tests;
 mod network;
+#[cfg(test)]
+mod qualified_contract_tests;
+#[cfg(test)]
+mod qualified_registry_tests;
+#[cfg(test)]
+mod scope_kind_context_tests;
 
 mod source_declarations;
 
 static REGION_OWNER_KIND: crate::types::Kind = crate::types::Kind::Type;
 
 pub(crate) use source_declarations::DeclarationCoordinates;
+pub(crate) use source_declarations::authenticate_foreign_abstract_source;
 
 use std::{
     cell::Cell,
@@ -46,8 +58,7 @@ use crate::{
         ConstructorId, EffectInstance, EffectRow, IterativeTypeOwner, Kind, OperationId,
         TYPE_WORK_LIMIT, Type, TypeWorkBudget, clone_effect_row_with_budget,
         clone_type_with_budget, discard_type_iteratively, rebuild_effect_row_with_budget,
-        same_effect_rows_with_budget, same_type_with_budget,
-        substitute_type_and_row_variables_with, substitute_type_variables_with,
+        same_effect_rows_with_budget, same_type_with_budget, substitute_type_variables_with,
     },
 };
 
@@ -2973,6 +2984,7 @@ fn span_contains(outer: Span, inner: Span) -> bool {
 fn representation_provenance_span(node: &ResolvedTypeProvenanceNode) -> Span {
     match node {
         ResolvedTypeProvenanceNode::Fact(span)
+        | ResolvedTypeProvenanceNode::Qualified { span, .. }
         | ResolvedTypeProvenanceNode::Tuple { span, .. }
         | ResolvedTypeProvenanceNode::Function { span, .. }
         | ResolvedTypeProvenanceNode::Resource { span, .. }
@@ -3001,11 +3013,17 @@ pub(super) fn validate_family<F: CoreOperationFamily + ScopeFamily>(
     program: UnvalidatedCoreProgram<F>,
     sources: &[&SourceFile],
 ) -> Result<ValidatedCoreProgram<F>, ValidationError> {
-    if let Err(error) = Validator::new(&program, sources).run() {
+    let mut validator = Validator::new(&program, sources);
+    if let Err(error) = validator.run() {
         program.discard_iteratively();
         return Err(error);
     }
 
+    let execution_metadata = validator
+        .execution_metadata
+        .take()
+        .ok_or_else(|| ValidationError::new(ValidationReason::NodeBounds, None))?;
+    drop(validator);
     let (
         registry,
         method_evidence,
@@ -3040,6 +3058,7 @@ pub(super) fn validate_family<F: CoreOperationFamily + ScopeFamily>(
         arena,
         nodes,
         root,
+        execution_metadata,
     )))
 }
 
@@ -3052,6 +3071,11 @@ pub(super) fn validate_effect_family(
         program.discard_iteratively();
         return Err(error);
     }
+    let execution_metadata = validator
+        .execution_metadata
+        .take()
+        .ok_or_else(|| ValidationError::new(ValidationReason::NodeBounds, None))?;
+    drop(validator);
     let (registry, method_evidence, anchors, parameter_anchors, arena, stored, root) =
         program.into_parts();
     let mut nodes = Vec::with_capacity(stored.len());
@@ -3078,6 +3102,7 @@ pub(super) fn validate_effect_family(
         arena,
         nodes,
         root,
+        execution_metadata,
     )))
 }
 
@@ -3222,6 +3247,10 @@ fn validate_effect_modules_internal(
         }
     };
     let admissions = std::mem::take(validator.network_admissions.get_mut());
+    let execution_metadata = validator
+        .execution_metadata
+        .take()
+        .ok_or_else(|| ValidationError::new(ValidationReason::NodeBounds, None))?;
     drop(validator);
     let (registry, method_evidence, anchors, parameter_anchors, arena, stored, root) =
         program.into_parts();
@@ -3252,6 +3281,7 @@ fn validate_effect_modules_internal(
         arena,
         nodes,
         root,
+        execution_metadata,
     );
     core.set_network_admissions(admissions);
     Ok((ValidatedCoreProgram::new(core), macro_admission))
@@ -3305,6 +3335,11 @@ pub(crate) fn validate_modules_with_work(
         return Err(error);
     }
 
+    let execution_metadata = validator
+        .execution_metadata
+        .take()
+        .ok_or_else(|| ValidationError::new(ValidationReason::NodeBounds, None))?;
+    drop(validator);
     let (
         registry,
         method_evidence,
@@ -3339,6 +3374,7 @@ pub(crate) fn validate_modules_with_work(
         arena,
         nodes,
         root,
+        execution_metadata,
     )))
 }
 
@@ -3529,11 +3565,13 @@ struct Validator<'program, 'source, F: CoreOperationFamily = PureOperationFamily
     linked: Option<&'program crate::evidence_validation::ValidatedInterfaceProgram>,
     network_api: Option<crate::resolved::NetworkApi>,
     authenticated_network_requests: Cell<[Option<NodeId>; 9]>,
+    execution_metadata: Option<super::capture::ExecutionMetadata>,
     network_admissions: std::cell::RefCell<Vec<super::dialect::NetworkAdmission>>,
 
     binders: HashMap<BinderId, &'program TypedBinder>,
 
     authenticated_abstract_nominals: std::cell::RefCell<HashSet<crate::types::NominalTypeId>>,
+    provisional_scope_parameters: std::cell::RefCell<Option<HashSet<crate::types::TypeVariableId>>>,
     type_work: Cell<usize>,
     region_enabled: Cell<bool>,
 
@@ -3771,9 +3809,11 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             linked: None,
             network_api: None,
             authenticated_network_requests: Cell::new([None; 9]),
+            execution_metadata: None,
             network_admissions: std::cell::RefCell::new(Vec::new()),
             binders: HashMap::new(),
             authenticated_abstract_nominals: std::cell::RefCell::new(HashSet::new()),
+            provisional_scope_parameters: std::cell::RefCell::new(None),
             type_work: Cell::new(0),
             region_enabled: Cell::new(false),
             type_work_limit: core_validation_type_work_limit(),
@@ -3836,6 +3876,18 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
 
     fn run(&mut self) -> Result<(), ValidationError> {
         let nominal_parameter_owners = self.validate_registry()?;
+        let mut usage_source_work =
+            TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
+        let usage_source = source_declarations::authenticate_usage(
+            &self.program.registry,
+            &self.sources,
+            self.module_sources.as_ref(),
+            &mut usage_source_work,
+        );
+        self.charge_type_work(usage_source_work.used())?;
+        let usage_source = usage_source?;
+        self.validate_scope_source_envelopes(usage_source.as_ref())?;
+        self.validate_foreign_callable_sources()?;
         let authenticated_method_evidence = self.validate_method_evidence_authority()?;
         self.validate_envelopes(&authenticated_method_evidence)?;
         self.validate_graph()?;
@@ -3879,6 +3931,29 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         )?;
         self.validate_scopes()?;
         self.validate_type_scopes()?;
+        self.check_native_host_backing()?;
+        let mut usage_work =
+            TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
+        let usage = super::usage::check(
+            &self.program.nodes,
+            &[self.program.root],
+            &self.program.registry,
+            &self.program.method_evidence,
+            &self.program.method_evidence_anchors,
+            &mut usage_work,
+        );
+        self.charge_type_work(usage_work.used())?;
+        usage.map_err(|error| {
+            ValidationError::new(
+                if error.resource {
+                    ValidationReason::Resource
+                } else {
+                    ValidationReason::NodeType
+                },
+                error.node,
+            )
+        })?;
+        self.derive_execution_metadata()?;
         // All ordinary structural checks above independently authenticate the
         // closed Pure registry. With no external/abstract authority, an absent
         // generic identity cannot occur in any admitted type. Contextual and
@@ -3897,6 +3972,124 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             }
         }
         self.cell_computations().map(|_| ())
+    }
+
+    fn validate_scope_source_envelopes(
+        &self,
+        original: Option<&source_declarations::OriginalDeclarationProvenance>,
+    ) -> Result<(), ValidationError> {
+        let Some(original) = original else {
+            return Ok(());
+        };
+        self.charge_type_work(self.program.nodes.len())?;
+        for (index, node) in self.program.nodes.iter().enumerate() {
+            let Some(PureExprKind::Computation(PureComputation::LocalNominalScope(scope))) =
+                F::pure(&node.kind)
+            else {
+                continue;
+            };
+            let Some(nominal) = self.program.registry.nominal(scope.owner()) else {
+                continue;
+            };
+            if nominal.declaration_kind != ResolvedNominalDeclarationKind::Scope {
+                continue;
+            }
+            let id = node_id(self.program.arena, index)?;
+            let Some((binder, expression)) = original.lexical_scope_positions.get(&scope.owner())
+            else {
+                return Err(ValidationError::new(ValidationReason::Scope, Some(id)));
+            };
+            if !matches!(&nominal.origin, Origin::Source(span) if span == binder)
+                || !matches!(&node.origin, Some(Origin::Source(span)) if span == expression)
+            {
+                return Err(ValidationError::new(ValidationReason::Scope, Some(id)));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_foreign_callable_sources(&self) -> Result<(), ValidationError> {
+        let Some(linked) = self.linked else {
+            return Ok(());
+        };
+        let invalid = || ValidationError::new(ValidationReason::Registry, None);
+        let modules = self.module_sources.as_ref().ok_or_else(invalid)?;
+        let mut work =
+            TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
+        let result = (|| {
+            work.charge(linked.groups().len())
+                .map_err(|()| ValidationError::new(ValidationReason::Resource, None))?;
+            for group in linked.groups() {
+                work.charge(group.definitions().len())
+                    .map_err(|()| ValidationError::new(ValidationReason::Resource, None))?;
+                if group.definitions().len() != group.schemes().len() {
+                    return Err(invalid());
+                }
+                for (definition, scheme) in group.definitions().iter().zip(group.schemes()) {
+                    if let crate::resolved::ResolvedDefinitionKind::ForeignCallable(callable) =
+                        definition.kind()
+                    {
+                        source_declarations::authenticate_foreign_callable(
+                            callable,
+                            scheme,
+                            &self.program.registry,
+                            &self.sources,
+                            modules,
+                            &mut work,
+                        )?;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        self.charge_type_work(work.used())?;
+        result
+    }
+
+    fn check_native_host_backing(&self) -> Result<(), ValidationError> {
+        let mut work =
+            TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
+        let result = F::check_native_host_backing(
+            self.program.root,
+            self.program.nodes.len(),
+            &|index| self.program.nodes.get(index).map(|node| &node.kind),
+            &mut |units| work.charge(units),
+        );
+        self.charge_type_work(work.used())?;
+        result.map_err(|(resource, index)| {
+            ValidationError::new(
+                if resource {
+                    ValidationReason::Resource
+                } else {
+                    ValidationReason::NodeType
+                },
+                index
+                    .and_then(|index| u32::try_from(index).ok())
+                    .map(|index| NodeId::new(self.program.arena, index)),
+            )
+        })
+    }
+
+    fn derive_execution_metadata(&mut self) -> Result<(), ValidationError> {
+        let mut work =
+            TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
+        let result = super::capture::execution_metadata(
+            &self.program.nodes,
+            &self.program.registry,
+            &mut work,
+        );
+        self.charge_type_work(work.used())?;
+        self.execution_metadata = Some(result.map_err(|failure| {
+            ValidationError::new(
+                if matches!(failure, super::capture::Failure::Resource) {
+                    ValidationReason::Resource
+                } else {
+                    ValidationReason::NodeBounds
+                },
+                None,
+            )
+        })?);
+        Ok(())
     }
 
     fn cell_computations(&self) -> Result<bool, ValidationError> {
@@ -4841,9 +5034,16 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         while let Some(ty) = pending.pop() {
             self.charge_type_work(1)?;
             match ty {
+                Type::Qualified(shape, _, support) => {
+                    self.charge_type_work(1 + support.atoms().len())?;
+                    pending
+                        .try_reserve(1)
+                        .map_err(|_| ValidationError::new(ValidationReason::Resource, None))?;
+                    pending.push(shape);
+                }
                 Type::Forall(_, _) => return Ok(true),
                 Type::EffectfulFunction(domain, computation) => {
-                    if !F::ALLOWS_EFFECTFUL_TYPES {
+                    if !F::ALLOWS_EFFECTFUL_TYPES && !computation.effects().is_empty() {
                         return Ok(true);
                     }
                     self.schedule_effectful_type_children(&mut pending, domain, computation, None)?;
@@ -5700,14 +5900,17 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         }
         let (replacements, rows) =
             self.owner_substitutions(&method.interface_parameters, application.arguments(), node)?;
-        let body = substitute_type_and_row_variables_with(
-            &method.value_type,
-            replacements.as_map(),
-            &rows,
-            |cells| self.charge_type_work(cells),
-            || ValidationError::new(ValidationReason::Resource, None),
-        )?
-        .map_err(|_| ValidationError::new(ValidationReason::NodeType, Some(node)))?;
+        let body = self
+            .program
+            .registry
+            .substitute_type_and_row_variables_with(
+                &method.value_type,
+                replacements.as_map(),
+                &rows,
+                |cells| self.charge_type_work(cells),
+                || ValidationError::new(ValidationReason::Resource, None),
+            )?
+            .map_err(|_| ValidationError::new(ValidationReason::NodeType, Some(node)))?;
         let mut parameters = Vec::new();
         self.charge_type_work(method.parameters.len())?;
         parameters
@@ -6266,6 +6469,19 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         while let Some(ty) = pending.pop() {
             self.charge_type_work(1)?;
             match ty {
+                Type::Qualified(shape, _, support) => {
+                    self.charge_type_work(1 + support.atoms().len())?;
+                    for atom in support.atoms() {
+                        if matches!(atom, crate::types::SupportAtom::Scope(crate::types::ScopeAtom::Variable(id)) | crate::types::SupportAtom::TypeParameter(id) if *id == needle)
+                        {
+                            return Ok(true);
+                        }
+                    }
+                    pending
+                        .try_reserve(1)
+                        .map_err(|_| ValidationError::new(ValidationReason::Resource, None))?;
+                    pending.push(shape);
+                }
                 Type::Variable(variable) if *variable == needle => return Ok(true),
                 Type::Application(function, argument) | Type::Function(function, argument) => {
                     self.charge_type_work(2)?;
@@ -6290,7 +6506,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     pending.push(body);
                 }
                 Type::EffectfulFunction(domain, computation) => {
-                    if !F::ALLOWS_EFFECTFUL_TYPES {
+                    if !F::ALLOWS_EFFECTFUL_TYPES && !computation.effects().is_empty() {
                         return Ok(false);
                     }
                     let row = computation.effects();
@@ -7042,14 +7258,17 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             expected_application.arguments(),
             anchor.node,
         )?;
-        let expected_body = substitute_type_and_row_variables_with(
-            &edge.value_type,
-            interface_replacement.as_map(),
-            &rows,
-            |cells| self.charge_type_work(cells),
-            || ValidationError::new(ValidationReason::Resource, None),
-        )?
-        .map_err(|_| ValidationError::new(ValidationReason::NodeType, Some(anchor.node)))?;
+        let expected_body = self
+            .program
+            .registry
+            .substitute_type_and_row_variables_with(
+                &edge.value_type,
+                interface_replacement.as_map(),
+                &rows,
+                |cells| self.charge_type_work(cells),
+                || ValidationError::new(ValidationReason::Resource, None),
+            )?
+            .map_err(|_| ValidationError::new(ValidationReason::NodeType, Some(anchor.node)))?;
         let expected_domain = if edge.method_parameters.is_empty() {
             IterativeTypeOwner::new(expected_body)
         } else {
@@ -7325,6 +7544,23 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         }
     }
 
+    fn permits_native_effectful_signature(
+        &self,
+        declaration: &crate::resolved::ResolvedEffectDeclaration,
+        operation: &crate::resolved::ResolvedEffectOperation,
+    ) -> Result<bool, ValidationError> {
+        let mut work =
+            TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
+        let result = native_operation::permits_effectful_signature(
+            &self.program.registry,
+            declaration,
+            operation,
+            &mut work,
+        );
+        self.charge_type_work(work.used())?;
+        result.map_err(|()| ValidationError::new(ValidationReason::Resource, None))
+    }
+
     fn validate_registry(&self) -> Result<RegistryParameterOwners, ValidationError> {
         self.validate_registry_with_original_provenance(None)
     }
@@ -7433,7 +7669,8 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             if nominal.id != crate::types::NominalTypeId::new(module, index)
                 || nominal.origin.primary_span().source() != source
                 || !origin_depth_within_limit(&nominal.origin)
-                || nominal.constructors.is_empty()
+                || (nominal.constructors.is_empty()
+                    && nominal.declaration_kind != ResolvedNominalDeclarationKind::ForeignAbstract)
                 || !valid_upper_spelling(&nominal.spelling)
                 || !nominal_ids.insert(nominal.id)
                 || !nominal_names.insert(nominal.spelling.as_str())
@@ -7624,13 +7861,18 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
     fn validate_reserved_builtin_sources(&self) -> Result<(), ValidationError> {
         let authenticate = |module: ModuleId, source: SourceId| {
             self.charge_type_work(1)?;
-            if module.is_builtin_foreign() {
+            if module.is_builtin_foreign() || module.is_builtin_region() {
                 let source = self
                     .sources
                     .get(&source)
                     .ok_or_else(|| ValidationError::new(ValidationReason::Registry, None))?;
                 self.charge_type_work(source.text().len())?;
-                if source.text() != crate::module::foreign_builtin_source_text() {
+                let expected = if module.is_builtin_foreign() {
+                    crate::module::foreign_builtin_source_text()
+                } else {
+                    crate::module::region_builtin_source_text()
+                };
+                if source.text() != expected {
                     return Err(ValidationError::new(ValidationReason::Registry, None));
                 }
             }
@@ -7847,7 +8089,8 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             if nominal.id.declaration() != *expected
                 || nominal_span.source() != source
                 || !origin_depth_within_limit(&nominal.origin)
-                || nominal.constructors.is_empty()
+                || (nominal.constructors.is_empty()
+                    && nominal.declaration_kind != ResolvedNominalDeclarationKind::ForeignAbstract)
                 || !valid_upper_spelling(&nominal.spelling)
                 || !nominal_ids.insert(nominal.id)
                 || !names.insert(nominal.spelling.as_str())
@@ -7876,6 +8119,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         {
             let mut next_type_variable = HashMap::<ModuleId, u32>::new();
             let mut previous_type_variable_start = HashMap::new();
+            let mut foreign_callable_ordering = None;
             for parameter in &type_variables {
                 let Some(module) = parameter.id.module() else {
                     return Err(ValidationError::new(ValidationReason::Registry, None));
@@ -7904,6 +8148,25 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 {
                     contextual = self.is_structural_store_identity(parameter.id)?
                         || self.is_structural_region_identity(parameter.id)?;
+                    if !contextual {
+                        if foreign_callable_ordering.is_none() {
+                            let mut work = TypeWorkBudget::with_limit(
+                                self.type_work_limit.saturating_sub(self.type_work.get()),
+                            );
+                            let ordering =
+                                source_declarations::authenticate_foreign_callable_ordering(
+                                    registry,
+                                    &self.sources,
+                                    relation,
+                                    &mut work,
+                                );
+                            self.charge_type_work(work.used())?;
+                            foreign_callable_ordering = Some(ordering?);
+                        }
+                        contextual = foreign_callable_ordering
+                            .as_ref()
+                            .is_some_and(|ordering| ordering.contains(&parameter.id));
+                    }
                     if !contextual {
                         return Err(ValidationError::new(ValidationReason::Registry, None));
                     }
@@ -8120,8 +8383,10 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 .and_then(|relation| relation.get(&nominal.id.module()).copied())
                 .or(fallback_source)
                 .ok_or_else(|| ValidationError::new(ValidationReason::Registry, None))?;
-            if nominal.declaration_kind != ResolvedNominalDeclarationKind::Newtype
-                || !nominal.id.is_lexical()
+            if !matches!(
+                nominal.declaration_kind,
+                ResolvedNominalDeclarationKind::Newtype | ResolvedNominalDeclarationKind::Scope
+            ) || !nominal.id.is_lexical()
                 || !identities.insert(nominal.id)
                 || nominal.origin.primary_span().source() != source
                 || !origin_depth_within_limit(&nominal.origin)
@@ -8218,6 +8483,9 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             return Err(ValidationError::new(ValidationReason::Registry, None));
         }
         for nominal in registry.lexical_nominals() {
+            if nominal.declaration_kind == ResolvedNominalDeclarationKind::Scope {
+                continue;
+            }
             let [constructor] = nominal.constructors.as_ref() else {
                 return Err(ValidationError::new(ValidationReason::Registry, None));
             };
@@ -8304,6 +8572,55 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         parameter_owners: &RegistryParameterOwners,
     ) -> Result<(), ValidationError> {
         match nominal.declaration_kind {
+            ResolvedNominalDeclarationKind::Scope => {
+                if !nominal.id.is_lexical()
+                    || nominal.usage != crate::types::ValueUsage::Unrestricted
+                    || !nominal
+                        .support
+                        .as_ref()
+                        .is_some_and(|bound| bound.is_empty())
+                    || !nominal.constructors.is_empty()
+                    || nominal.representation.is_some()
+                    || nominal.representation_provenance.is_some()
+                    || !self
+                        .program
+                        .registry
+                        .nominal_parameters(nominal.id)
+                        .is_some_and(|parameters| parameters.is_empty())
+                {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                }
+            }
+            ResolvedNominalDeclarationKind::ForeignAbstract => {
+                let (Some(representation), Some(provenance)) = (
+                    nominal.representation.as_ref(),
+                    nominal.representation_provenance.as_ref(),
+                ) else {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                };
+                if nominal.id.is_lexical()
+                    || !nominal.constructors.is_empty()
+                    || nominal.support.is_none()
+                    || !self.valid_registry_payload(
+                        Some(representation),
+                        nominal.id,
+                        parameter_owners,
+                    )?
+                    || !self.valid_registry_payload_kind(
+                        Some(representation),
+                        nominal.id,
+                        parameter_owners,
+                    )?
+                    || !self.valid_representation_provenance(
+                        representation,
+                        provenance,
+                        source,
+                        nominal.origin.primary_span(),
+                    )?
+                {
+                    return Err(ValidationError::new(ValidationReason::Registry, None));
+                }
+            }
             ResolvedNominalDeclarationKind::Data => {
                 if nominal.representation.is_some() || nominal.representation_provenance.is_some() {
                     return Err(ValidationError::new(ValidationReason::Registry, None));
@@ -8495,7 +8812,8 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     || !origin_depth_within_limit(&operation.origin)
                     || operation.origin.primary_span().source()
                         != effect.origin.primary_span().source()
-                    || !matches!(operation.annotation.ty, Type::Function(_, _))
+                    || (!matches!(operation.annotation.ty, Type::Function(_, _))
+                        && !self.permits_native_effectful_signature(effect, operation)?)
                 {
                     return Err(ValidationError::new(ValidationReason::Registry, None));
                 }
@@ -8604,6 +8922,35 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             };
             match (ty, node) {
                 (
+                    Type::Qualified(shape, actual_usage, bound),
+                    ResolvedTypeProvenanceNode::Qualified {
+                        ty: inner,
+                        usage,
+                        support,
+                        ..
+                    },
+                ) => {
+                    self.charge_type_work(support.as_ref().map_or(0, |written| {
+                        written
+                            .len()
+                            .saturating_mul(bound.atoms().len().saturating_add(1))
+                    }))?;
+                    if usage.is_some_and(|written| written != *actual_usage)
+                        || support.as_ref().is_some_and(|written| {
+                            written.iter().any(|occurrence| {
+                                occurrence.span.source() != source
+                                    || !span_contains(span, occurrence.span)
+                                    || !bound.atoms().contains(&occurrence.atom)
+                            })
+                        })
+                    {
+                        return Ok(false);
+                    }
+                    work.try_reserve(1)
+                        .map_err(|_| ValidationError::new(ValidationReason::Resource, None))?;
+                    work.push((Payload::Type(shape), *inner, span));
+                }
+                (
                     Type::ResourceApply(id, arguments),
                     ResolvedTypeProvenanceNode::Resource {
                         resource,
@@ -8695,7 +9042,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         effect_arguments,
                         ..
                     },
-                ) if F::ALLOWS_EFFECTFUL_TYPES
+                ) if (F::ALLOWS_EFFECTFUL_TYPES || codomain.effects().is_empty())
                     && effect_arguments.len() == codomain.effect_argument_count() =>
                 {
                     let child_count = effect_arguments
@@ -8754,6 +9101,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             Sequence(std::slice::Iter<'a, Type>, usize),
             Owner(&'a [crate::types::KindedArgument], usize),
         }
+        let mut scheme_parameters = None;
         let mut work = vec![Task::Visit(root, allow_scheme, 0, 0)];
         while let Some(task) = work.pop() {
             #[cfg(test)]
@@ -8766,6 +9114,23 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     }
                     self.charge_type_work(1)?;
                     match ty {
+                        Type::Qualified(shape, _, _) => {
+                            if !self.valid_qualification_in_kind_scope(
+                                ty,
+                                scheme_parameters.map(MonotypeVariableKinds::CatalogOwner),
+                            )? {
+                                return Ok(false);
+                            }
+                            work.try_reserve(1).map_err(|_| {
+                                ValidationError::new(ValidationReason::Resource, None)
+                            })?;
+                            work.push(Task::Visit(
+                                shape,
+                                allow_scheme,
+                                depth.saturating_add(1),
+                                applied_arguments,
+                            ));
+                        }
                         Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {}
                         Type::Nominal(id) => {
                             if self.program.registry.nominal_parameters(*id).is_none()
@@ -8800,6 +9165,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                             {
                                 return Ok(false);
                             }
+                            scheme_parameters = Some(parameters.as_ref());
                             work.push(Task::Visit(body, false, depth.saturating_add(1), 0));
                         }
                         Type::Forall(_, _) => return Ok(false),
@@ -8818,7 +9184,15 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                             })?;
                             work.push(Task::Owner(arguments, depth.saturating_add(1)));
                         }
-                        Type::EffectfulFunction(domain, codomain) if F::ALLOWS_EFFECTFUL_TYPES => {
+                        Type::EffectfulFunction(domain, codomain)
+                            if F::ALLOWS_EFFECTFUL_TYPES || codomain.effects().is_empty() =>
+                        {
+                            if !self.valid_qualification_in_kind_scope(
+                                ty,
+                                scheme_parameters.map(MonotypeVariableKinds::CatalogOwner),
+                            )? {
+                                return Ok(false);
+                            }
                             let child_depth = depth.saturating_add(1);
                             let count = codomain
                                 .effects()
@@ -8909,6 +9283,14 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             }
             self.charge_type_work(1)?;
             match ty {
+                Type::Qualified(shape, _, _) => {
+                    if !self.valid_closed_qualification(ty)? {
+                        return Ok(false);
+                    }
+                    work.try_reserve(1)
+                        .map_err(|_| ValidationError::new(ValidationReason::Resource, None))?;
+                    work.push(Task::Visit(shape, depth.saturating_add(1)));
+                }
                 Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {}
                 Type::Nominal(id) => {
                     if self.program.registry.nominal_parameters(*id).is_none()
@@ -8951,7 +9333,9 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     work.push(Task::Visit(codomain, child_depth));
                     work.push(Task::Visit(domain, child_depth));
                 }
-                Type::EffectfulFunction(domain, codomain) if F::ALLOWS_EFFECTFUL_TYPES => {
+                Type::EffectfulFunction(domain, codomain)
+                    if F::ALLOWS_EFFECTFUL_TYPES || codomain.effects().is_empty() =>
+                {
                     let child_depth = depth.saturating_add(1);
                     work.push(Task::Visit(codomain.value(), child_depth));
                     work.push(Task::Visit(domain, child_depth));
@@ -9060,7 +9444,9 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         while let Some((left, right)) = work.pop() {
             self.charge_type_work(1)?;
             match (left, right) {
-                (Kind::Type, Kind::Type) | (Kind::EffectRow, Kind::EffectRow) => {}
+                (Kind::Type, Kind::Type)
+                | (Kind::Scope, Kind::Scope)
+                | (Kind::EffectRow, Kind::EffectRow) => {}
                 (
                     Kind::Arrow(left_domain, left_codomain),
                     Kind::Arrow(right_domain, right_codomain),
@@ -9081,6 +9467,151 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         let result = same_type_with_budget(left, right, &mut budget);
         self.charge_type_work(budget.used())?;
         result.map_err(|()| ValidationError::new(ValidationReason::Resource, None))
+    }
+
+    fn retain_provisional_scope_parameters(
+        &self,
+        work: &mut TypeWorkBudget,
+    ) -> Result<(), crate::resolved::ResolvedQualificationFailure> {
+        use crate::resolved::ResolvedQualificationFailure::Resource;
+        if self.provisional_scope_parameters.borrow().is_some() {
+            return Ok(());
+        }
+        let mut seen = HashSet::new();
+        let mut scopes = HashSet::new();
+        for node in &self.program.nodes {
+            work.charge(1).map_err(|()| Resource)?;
+            let Some(PureExprKind::Computation(PureComputation::TypeAbstraction(abstraction))) =
+                F::pure(&node.kind)
+            else {
+                continue;
+            };
+            let parameters = abstraction.parameters();
+            work.charge(parameters.len().checked_mul(2).ok_or(Resource)?)
+                .map_err(|()| Resource)?;
+            seen.try_reserve(parameters.len()).map_err(|_| Resource)?;
+            scopes.try_reserve(parameters.len()).map_err(|_| Resource)?;
+            for (id, kind) in parameters {
+                // A conflicting or repeated definition supplies no provisional
+                // kind. The ordinary binder judgment still authenticates every
+                // definition and its exact lexical scope before admission.
+                if !seen.insert(*id) {
+                    scopes.remove(id);
+                } else if *kind == Kind::Scope {
+                    scopes.insert(*id);
+                }
+            }
+        }
+        self.provisional_scope_parameters.replace(Some(scopes));
+        Ok(())
+    }
+
+    fn valid_closed_qualification(&self, ty: &Type) -> Result<bool, ValidationError> {
+        self.valid_qualification_in_kind_scope(ty, None)
+    }
+
+    fn valid_qualification_in_kind_scope(
+        &self,
+        ty: &Type,
+        variable_kinds: Option<MonotypeVariableKinds<'_, '_>>,
+    ) -> Result<bool, ValidationError> {
+        use crate::resolved::ResolvedQualificationFailure;
+        let mut work =
+            TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
+        let mut result = super::qualification::check_qualification_metadata(
+            &self.program.registry,
+            ty,
+            &mut work,
+        );
+        if result == Err(ResolvedQualificationFailure::Unsupported) {
+            result = (|| match variable_kinds {
+                Some(MonotypeVariableKinds::Core(kinds)) => {
+                    super::qualification::check_qualification_metadata_with_scope_lookup(
+                        &self.program.registry,
+                        ty,
+                        &|id| {
+                            kinds
+                                .get(&id)
+                                .is_some_and(|(kind, _)| **kind == Kind::Scope)
+                        },
+                        &mut work,
+                    )
+                }
+                Some(MonotypeVariableKinds::CatalogOwner(parameters)) => {
+                    work.charge(
+                        parameters
+                            .len()
+                            .checked_mul(2)
+                            .ok_or(ResolvedQualificationFailure::Resource)?,
+                    )
+                    .map_err(|()| ResolvedQualificationFailure::Resource)?;
+                    let mut scopes = HashSet::new();
+                    let mut seen = HashSet::new();
+                    scopes
+                        .try_reserve(parameters.len())
+                        .map_err(|_| ResolvedQualificationFailure::Resource)?;
+                    seen.try_reserve(parameters.len())
+                        .map_err(|_| ResolvedQualificationFailure::Resource)?;
+                    for (id, kind) in parameters {
+                        if !seen.insert(*id) {
+                            scopes.remove(id);
+                        } else if *kind == Kind::Scope {
+                            scopes.insert(*id);
+                        }
+                    }
+                    super::qualification::check_qualification_metadata_with_scope_lookup(
+                        &self.program.registry,
+                        ty,
+                        &|id| scopes.contains(&id),
+                        &mut work,
+                    )
+                }
+                Some(MonotypeVariableKinds::Registry { .. }) => {
+                    Err(ResolvedQualificationFailure::Unsupported)
+                }
+                None => {
+                    self.retain_provisional_scope_parameters(&mut work)?;
+                    let inventory = self.provisional_scope_parameters.borrow();
+                    let scopes = inventory.as_ref().expect("completed kind inventory");
+                    super::qualification::check_qualification_metadata_with_scope_lookup(
+                        &self.program.registry,
+                        ty,
+                        &|id| scopes.contains(&id),
+                        &mut work,
+                    )
+                }
+            })();
+        }
+        self.charge_type_work(work.used())?;
+        match result {
+            Ok(()) => Ok(true),
+            Err(ResolvedQualificationFailure::Resource) => {
+                Err(ValidationError::new(ValidationReason::Resource, None))
+            }
+            Err(_) => Ok(false),
+        }
+    }
+
+    fn value_fits_charged(&self, actual: &Type, expected: &Type) -> Result<bool, ValidationError> {
+        if !matches!(actual, Type::Qualified(_, _, _))
+            && !matches!(expected, Type::Qualified(_, _, _))
+        {
+            return self.same_type_charged(actual, expected);
+        }
+        let mut work =
+            TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
+        let result = self
+            .program
+            .registry
+            .safe_value_restriction_with_budget(actual, expected, &mut work);
+        self.charge_type_work(work.used())?;
+        match result {
+            Ok(result) => Ok(result),
+            Err(crate::resolved::ResolvedQualificationFailure::Resource) => {
+                Err(ValidationError::new(ValidationReason::Resource, None))
+            }
+            Err(_) => Ok(false),
+        }
     }
 
     fn same_interface_application(
@@ -9145,15 +9676,22 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             let mut budget = TypeWorkBudget::with_limit(
                 self.type_work_limit.saturating_sub(self.type_work.get()),
             );
+            let mut invalid_projection = false;
             let result = crate::types::map_kinded_argument_types_with_budget(
                 argument,
                 &mut |ty, budget: &mut TypeWorkBudget| {
-                    substitute_type_variables_with(
-                        ty,
-                        replacements,
-                        |cells| budget.charge(cells),
-                        || (),
-                    )
+                    self.program
+                        .registry
+                        .substitute_type_and_row_variables_with(
+                            ty,
+                            replacements,
+                            &HashMap::new(),
+                            |cells| budget.charge(cells),
+                            || (),
+                        )?
+                        .map_err(|_| {
+                            invalid_projection = true;
+                        })
                 },
                 &mut budget,
                 &mut |_| (),
@@ -9161,8 +9699,16 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             // Keep successful mapping protected across cumulative ledger admission.
             let result = result.map(crate::types::IterativeArgumentOwner::new);
             self.charge_type_work(budget.used())?;
-            let argument =
-                result.map_err(|()| ValidationError::new(ValidationReason::Resource, None))?;
+            let argument = result.map_err(|()| {
+                ValidationError::new(
+                    if invalid_projection {
+                        ValidationReason::NodeType
+                    } else {
+                        ValidationReason::Resource
+                    },
+                    None,
+                )
+            })?;
             arguments.0.push(argument.into_inner());
         }
         Ok(InterfaceApplication::new_kinded(
@@ -9294,13 +9840,55 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             body
         };
         let result = if let Some(payload) = constructor.payload.as_ref() {
-            let Type::Function(actual_payload, result) = monotype else {
-                return Ok(false);
-            };
-            if !self.same_type_charged(actual_payload, payload)? {
+            if !matches!(
+                monotype,
+                Type::Function(_, _) | Type::EffectfulFunction(_, _)
+            ) {
                 return Ok(false);
             }
-            result.as_ref()
+            let Some(view) = monotype.function_view() else {
+                return Ok(false);
+            };
+            if view.effects().is_some_and(|row| !row.is_empty())
+                || !self.same_type_charged(view.domain(), payload)?
+            {
+                return Ok(false);
+            }
+            let mut work = TypeWorkBudget::with_limit(
+                self.type_work_limit.saturating_sub(self.type_work.get()),
+            );
+            let expected = self
+                .program
+                .registry
+                .constructor_scheme_authority_with_budget(payload, parameters, &mut work);
+            self.charge_type_work(work.used())?;
+            let expected = match expected {
+                Ok(expected) => expected,
+                Err(crate::resolved::ResolvedQualificationFailure::Resource) => {
+                    return Err(ValidationError::new(ValidationReason::Resource, None));
+                }
+                Err(_) => return Ok(false),
+            };
+            self.charge_type_work(
+                expected
+                    .steps()
+                    .len()
+                    .saturating_add(expected.apartness().len())
+                    .saturating_add(view.authority().map_or(0, |actual| {
+                        actual
+                            .steps()
+                            .len()
+                            .saturating_add(actual.apartness().len())
+                    })),
+            )?;
+            if view
+                .authority()
+                .map_or(!expected.is_identity(), |actual| *actual != expected)
+                || expected.is_identity() != matches!(monotype, Type::Function(_, _))
+            {
+                return Ok(false);
+            }
+            view.value()
         } else {
             monotype
         };
@@ -9575,7 +10163,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         pending.push((kind, true));
         while let Some((kind, complete)) = pending.pop() {
             match kind {
-                Kind::Type => {}
+                Kind::Type | Kind::Scope => {}
                 Kind::EffectRow if complete => {}
                 Kind::EffectRow => return Ok(false),
                 Kind::Arrow(domain, codomain) => {
@@ -9603,6 +10191,14 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         use OwnerKindTask as Task;
         let resource = || ValidationError::new(ValidationReason::Resource, None);
         match ty {
+            Type::Qualified(shape, _, _) => {
+                if !self.valid_qualification_in_kind_scope(ty, Some(variable_kinds))? {
+                    return Ok(false);
+                }
+                self.charge_type_work(1)?;
+                work.try_reserve(1).map_err(|_| resource())?;
+                work.push(Task::Visit(shape));
+            }
             Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {
                 self.charge_type_work(1)?;
                 completed.try_reserve(1).map_err(|_| resource())?;
@@ -9623,7 +10219,14 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         result
                     }
                     Some(crate::resolved::CanonicalNominalKind::Frozen { kind, .. })
-                        if self.authenticated_abstract_nominal(*identity)? =>
+                        if self.authenticated_abstract_nominal(*identity)?
+                            || (*kind == Kind::Scope
+                                && self.program.registry.nominal(*identity).is_some_and(
+                                    |nominal| {
+                                        nominal.declaration_kind
+                                            == ResolvedNominalDeclarationKind::Scope
+                                    },
+                                )) =>
                     {
                         self.clone_kind_charged(kind)?
                     }
@@ -9737,7 +10340,9 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 work.push(Task::Visit(domain));
             }
             Type::EffectfulFunction(domain, codomain) => {
-                if !F::ALLOWS_EFFECTFUL_TYPES {
+                if (!F::ALLOWS_EFFECTFUL_TYPES && !codomain.effects().is_empty())
+                    || !self.valid_qualification_in_kind_scope(ty, Some(variable_kinds))?
+                {
                     return Ok(false);
                 }
                 self.charge_type_work(1)?;
@@ -9981,6 +10586,11 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     }
                 }
                 Task::TypeRows(ty) => match ty {
+                    Type::Qualified(shape, _, _) => {
+                        self.charge_type_work(1)?;
+                        work.try_reserve(1).map_err(|_| resource())?;
+                        work.push(Task::TypeRows(shape));
+                    }
                     Type::ResourceApply(_, arguments) => {
                         let count = arguments.len();
                         self.charge_type_work(count)?;
@@ -9997,7 +10607,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         }
                     }
                     Type::EffectfulFunction(domain, computation) => {
-                        if !F::ALLOWS_EFFECTFUL_TYPES {
+                        if !F::ALLOWS_EFFECTFUL_TYPES && !computation.effects().is_empty() {
                             return Ok(OwnerValidationOutput::Kind(None));
                         }
                         self.charge_type_work(3)?;
@@ -10195,6 +10805,10 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             };
             self.charge_type_work(1)?;
             match ty {
+                Type::Qualified(shape, _, support) => {
+                    self.charge_type_work(support.atoms().len())?;
+                    work.push(Task::Visit(shape));
+                }
                 Type::Tuple(elements) => {
                     work.push(Task::Sequence(elements.iter()));
                 }
@@ -11007,9 +11621,10 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     }
                     None => F::effect_row(&body.effects).is_empty(),
                 };
-                if (!F::ALLOWS_EFFECTFUL_TYPES && function_type.effects().is_some())
+                if (!F::ALLOWS_EFFECTFUL_TYPES
+                    && function_type.effects().is_some_and(|row| !row.is_empty()))
                     || !self.same_type_charged(function_type.domain(), function.parameter().ty())?
-                    || !self.same_type_charged(function_type.value(), &body.ty)?
+                    || !self.value_fits_charged(&body.ty, function_type.value())?
                     || !effects_match
                 {
                     return Err(ValidationError::new(ValidationReason::NodeType, Some(id)));
@@ -11080,7 +11695,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             PureComputation::Bind(binding) => {
                 let initializer = self.node(binding.initializer())?;
                 let body = self.node(binding.body())?;
-                if !self.same_type_charged(&initializer.ty, binding.binder().ty())?
+                if !self.value_fits_charged(&initializer.ty, binding.binder().ty())?
                     || !self.same_type_charged(&node.ty, &body.ty)?
                 {
                     return Err(ValidationError::new(ValidationReason::NodeType, Some(id)));
@@ -11193,7 +11808,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     ));
                 };
                 if (!authenticated_method_evidence
-                    && !self.same_type_charged(function_type.domain(), &argument.ty)?)
+                    && !self.value_fits_charged(&argument.ty, function_type.domain())?)
                     || !self.same_type_charged(function_type.value(), &node.ty)?
                 {
                     return Err(ValidationError::new(
@@ -11227,7 +11842,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     return Err(ValidationError::new(ValidationReason::NodeType, Some(id)));
                 }
                 for (element, expected) in tuple.elements().iter().zip(element_types) {
-                    if !self.same_type_charged(&self.node(*element)?.ty, expected)? {
+                    if !self.value_fits_charged(&self.node(*element)?.ty, expected)? {
                         return Err(ValidationError::new(ValidationReason::NodeType, Some(id)));
                     }
                 }
@@ -11251,7 +11866,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 for (index, arm) in match_node.arms().iter().enumerate() {
                     self.validate_origin(arm.origin(), id)?;
                     self.validate_pattern(arm.pattern(), &scrutinee.ty, id)?;
-                    if !self.same_type_charged(&self.node(arm.body())?.ty, &node.ty)? {
+                    if !self.value_fits_charged(&self.node(arm.body())?.ty, &node.ty)? {
                         return Err(ValidationError::new(ValidationReason::NodeType, Some(id)));
                     }
                     let row = CorePatternRow(vec![arm.pattern().clone()]);
@@ -11433,26 +12048,29 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         replacements.insert(*parameter, argument);
                     }
                 }
-                let instantiated = crate::types::substitute_type_and_row_variables_borrowed_with(
-                    body,
-                    &replacements,
-                    &row_replacements,
-                    |cells| self.charge_type_work(cells),
-                    || ValidationError::new(ValidationReason::Resource, None),
-                )?
-                .map_err(|cause| {
-                    invalid(match cause {
-                        crate::types::EffectRowError::Ambiguous => {
-                            ValidationCause::TypeSubstitutionAmbiguous
-                        }
-                        crate::types::EffectRowError::Missing => {
-                            ValidationCause::TypeSubstitutionMissing
-                        }
-                        crate::types::EffectRowError::Infinite => {
-                            ValidationCause::TypeSubstitutionInfinite
-                        }
-                    })
-                })?;
+                let instantiated = self
+                    .program
+                    .registry
+                    .substitute_type_and_row_variables_with(
+                        body,
+                        &replacements,
+                        &row_replacements,
+                        |cells| self.charge_type_work(cells),
+                        || ValidationError::new(ValidationReason::Resource, None),
+                    )?
+                    .map_err(|cause| {
+                        invalid(match cause {
+                            crate::types::EffectRowError::Ambiguous => {
+                                ValidationCause::TypeSubstitutionAmbiguous
+                            }
+                            crate::types::EffectRowError::Missing => {
+                                ValidationCause::TypeSubstitutionMissing
+                            }
+                            crate::types::EffectRowError::Infinite => {
+                                ValidationCause::TypeSubstitutionInfinite
+                            }
+                        })
+                    })?;
                 let instantiated = IterativeTypeOwner::new(instantiated);
                 if !self.same_type_charged(&node.ty, &instantiated)? {
                     return Err(invalid(ValidationCause::TypeApplicationResult));
@@ -11646,13 +12264,18 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             .then(|| self.scoped_lexical_representation(owner.id, conversion.child()))
             .transpose()?;
         let representation = lexical_representation.as_deref().unwrap_or(representation);
-        let expected =
-            IterativeTypeOwner::new(crate::types::substitute_type_variables_borrowed_with(
-                representation,
-                &replacements,
-                |cells| self.charge_type_work(cells),
-                || ValidationError::new(ValidationReason::Resource, None),
-            )?);
+        let expected = IterativeTypeOwner::new(
+            self.program
+                .registry
+                .substitute_type_and_row_variables_with(
+                    representation,
+                    &replacements,
+                    &HashMap::new(),
+                    |cells| self.charge_type_work(cells),
+                    || ValidationError::new(ValidationReason::Resource, None),
+                )?
+                .map_err(|_| ValidationError::new(ValidationReason::NodeType, None))?,
+        );
         Ok((!self.same_type_charged(&expected, actual_representation)?)
             .then_some(ValidationCause::ConversionRepresentationMismatch))
     }
@@ -12177,12 +12800,20 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                             replacements.insert_replacing(parameter.id, argument.as_ref().clone());
                             current = function;
                         }
-                        Some(IterativeTypeOwner::new(substitute_type_variables_with(
-                            payload,
-                            replacements.as_map(),
-                            |cells| self.charge_type_work(cells),
-                            || ValidationError::new(ValidationReason::Resource, None),
-                        )?))
+                        Some(IterativeTypeOwner::new(
+                            self.program
+                                .registry
+                                .substitute_type_and_row_variables_with(
+                                    payload,
+                                    replacements.as_map(),
+                                    &HashMap::new(),
+                                    |cells| self.charge_type_work(cells),
+                                    || ValidationError::new(ValidationReason::Resource, None),
+                                )?
+                                .map_err(|_| {
+                                    ValidationError::new(ValidationReason::NodeType, Some(node))
+                                })?,
+                        ))
                     } else {
                         None
                     };
@@ -12464,23 +13095,30 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         Some(PureExprKind::Computation(PureComputation::LocalNominalScope(
                             scope,
                         ))) => {
-                            let representation =
-                                self.scoped_lexical_representation(scope.owner(), id)?;
-                            let mut captured = HashSet::new();
-                            self.charge_type_structure(&representation)?;
-                            self.collect_free_type_variables(&representation, &mut captured)?;
-                            for parameter in self
-                                .program
-                                .registry
-                                .nominal_parameters(scope.owner())
-                                .ok_or_else(|| {
-                                    ValidationError::new(ValidationReason::Registry, Some(id))
-                                })?
-                            {
-                                self.charge_type_work(1)?;
-                                captured.remove(&parameter.id);
+                            if !self.program.registry.nominal(scope.owner()).is_some_and(
+                                |nominal| {
+                                    nominal.declaration_kind
+                                        == ResolvedNominalDeclarationKind::Scope
+                                },
+                            ) {
+                                let representation =
+                                    self.scoped_lexical_representation(scope.owner(), id)?;
+                                let mut captured = HashSet::new();
+                                self.charge_type_structure(&representation)?;
+                                self.collect_free_type_variables(&representation, &mut captured)?;
+                                for parameter in self
+                                    .program
+                                    .registry
+                                    .nominal_parameters(scope.owner())
+                                    .ok_or_else(|| {
+                                        ValidationError::new(ValidationReason::Registry, Some(id))
+                                    })?
+                                {
+                                    self.charge_type_work(1)?;
+                                    captured.remove(&parameter.id);
+                                }
+                                self.merge_type_scope_requirements(&mut free, captured)?;
                             }
-                            self.merge_type_scope_requirements(&mut free, captured)?;
                         }
                         Some(PureExprKind::Value(PureValue::Intrinsic(leaf))) => {
                             if let super::packed::Intrinsic::RegionHostAllocate { owner, .. }
@@ -12706,6 +13344,19 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         }
         while let Some(task) = work.pop() {
             match task {
+                Task::Visit(Type::Qualified(shape, _, support)) => {
+                    self.charge_type_work(support.atoms().len())?;
+                    for atom in support.atoms() {
+                        if let crate::types::SupportAtom::Scope(
+                            crate::types::ScopeAtom::Variable(id),
+                        )
+                        | crate::types::SupportAtom::TypeParameter(id) = atom
+                        {
+                            self.retain_type_scope_requirement(&mut discovered, *id)?;
+                        }
+                    }
+                    work.push(Task::Visit(shape));
+                }
                 Task::Visit(Type::Variable(variable)) => {
                     self.retain_type_scope_requirement(&mut discovered, *variable)?;
                 }
@@ -12724,6 +13375,24 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     schedule_owner_arguments!(arguments.iter());
                 }
                 Task::Visit(Type::EffectfulFunction(domain, codomain)) => {
+                    for scope in codomain
+                        .authority()
+                        .steps()
+                        .iter()
+                        .map(|step| step.scope())
+                        .chain(
+                            codomain
+                                .authority()
+                                .apartness()
+                                .iter()
+                                .flat_map(|(left, right)| [*left, *right]),
+                        )
+                    {
+                        self.charge_type_work(1)?;
+                        if let crate::types::ScopeAtom::Variable(identity) = scope {
+                            self.retain_type_scope_requirement(&mut discovered, identity)?;
+                        }
+                    }
                     let row = codomain.effects();
                     self.charge_type_work(
                         row.known()
@@ -13373,10 +14042,14 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     .ok_or_else(|| {
                         ValidationError::new(ValidationReason::Registry, Some(occurrence))
                     })?;
-                let representation = nominal.representation.as_ref().ok_or_else(|| {
-                    ValidationError::new(ValidationReason::Registry, Some(occurrence))
-                })?;
-                self.collect_type_local_nominals(representation, occurrence, requirements)?;
+                if let Some(representation) = nominal.representation.as_ref() {
+                    self.collect_type_local_nominals(representation, occurrence, requirements)?;
+                } else if nominal.declaration_kind != ResolvedNominalDeclarationKind::Scope {
+                    return Err(ValidationError::new(
+                        ValidationReason::Registry,
+                        Some(occurrence),
+                    ));
+                }
             }
             Some(PureExprKind::Value(PureValue::Function(function))) => {
                 self.collect_type_local_nominals(
@@ -14139,6 +14812,18 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
             }
             self.authenticated_network_requests.set(calls.map(Some));
         }
+        let mut usage_source_work =
+            TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
+        let usage_source = source_declarations::authenticate_usage(
+            &self.program.registry,
+            &self.sources,
+            self.module_sources.as_ref(),
+            &mut usage_source_work,
+        );
+        self.charge_type_work(usage_source_work.used())?;
+        let usage_source = usage_source?;
+        self.validate_scope_source_envelopes(usage_source.as_ref())?;
+        self.validate_foreign_callable_sources()?;
         let authenticated_method_evidence = self.validate_method_evidence_authority()?;
         self.validate_envelopes(&authenticated_method_evidence)?;
         self.validate_graph()?;
@@ -14157,6 +14842,29 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
         self.validate_effect_abstraction_shapes(&authenticated_method_evidence)?;
         self.validate_scopes()?;
         self.validate_type_scopes()?;
+        self.check_native_host_backing()?;
+        let mut usage_work =
+            TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
+        let usage = super::usage::check(
+            &self.program.nodes,
+            &[self.program.root],
+            &self.program.registry,
+            &self.program.method_evidence,
+            &self.program.method_evidence_anchors,
+            &mut usage_work,
+        );
+        self.charge_type_work(usage_work.used())?;
+        usage.map_err(|error| {
+            ValidationError::new(
+                if error.resource {
+                    ValidationReason::Resource
+                } else {
+                    ValidationReason::NodeType
+                },
+                error.node,
+            )
+        })?;
+        self.derive_execution_metadata()?;
         // Ordinary authentication precedes dependency reconstruction. Generic
         // computations force that proof even in private provider preparations.
         let has_generic = self.cell_computations()?;
@@ -14295,6 +15003,8 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
                 Some(node),
             ));
         };
+        let native_signature = !matches!(operation.annotation.ty, Type::Function(_, _))
+            && self.permits_native_effectful_signature(declaration, operation)?;
         // The validated instance outlives this local substitution. Borrow its
         // Type arguments rather than cloning a map that is immediately dropped;
         // substitution still constructs the complete owned output signature.
@@ -14329,40 +15039,52 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
                 }
             }
         }
-        let signature = crate::types::substitute_type_and_row_variables_borrowed_with(
-            &operation.annotation.ty,
-            &replacements,
-            &rows,
-            |cells| self.charge_type_work(cells),
-            || ValidationError::new(ValidationReason::Resource, Some(node)),
-        )?
-        .map_err(|error| {
-            ValidationError::with_cause(
-                match error {
-                    crate::types::EffectRowError::Ambiguous => {
-                        ValidationCause::TypeSubstitutionAmbiguous
-                    }
-                    crate::types::EffectRowError::Missing => {
-                        ValidationCause::TypeSubstitutionMissing
-                    }
-                    crate::types::EffectRowError::Infinite => {
-                        ValidationCause::TypeSubstitutionInfinite
-                    }
-                },
-                Some(node),
-            )
-        })?;
-        let Type::Function(domain, result) = signature else {
-            discard_type_iteratively(signature);
-            return Err(ValidationError::with_cause(
-                ValidationCause::CoreOperationSignature,
-                Some(node),
-            ));
-        };
-        Ok((
-            IterativeTypeOwner::new(*domain),
-            IterativeTypeOwner::new(*result),
-        ))
+        let signature = self
+            .program
+            .registry
+            .substitute_type_and_row_variables_with(
+                &operation.annotation.ty,
+                &replacements,
+                &rows,
+                |cells| self.charge_type_work(cells),
+                || ValidationError::new(ValidationReason::Resource, Some(node)),
+            )?
+            .map_err(|error| {
+                ValidationError::with_cause(
+                    match error {
+                        crate::types::EffectRowError::Ambiguous => {
+                            ValidationCause::TypeSubstitutionAmbiguous
+                        }
+                        crate::types::EffectRowError::Missing => {
+                            ValidationCause::TypeSubstitutionMissing
+                        }
+                        crate::types::EffectRowError::Infinite => {
+                            ValidationCause::TypeSubstitutionInfinite
+                        }
+                    },
+                    Some(node),
+                )
+            })?;
+        match signature {
+            Type::Function(domain, result) => Ok((
+                IterativeTypeOwner::new(*domain),
+                IterativeTypeOwner::new(*result),
+            )),
+            // The sealed original retains chi in its registry annotation. The
+            // framed primitive judgment checks that same instantiated contract;
+            // this ordinary operation judgment only compares argument/result.
+            Type::EffectfulFunction(domain, computation) if native_signature => Ok((
+                IterativeTypeOwner::new(*domain),
+                IterativeTypeOwner::new(computation.value),
+            )),
+            other => {
+                discard_type_iteratively(other);
+                Err(ValidationError::with_cause(
+                    ValidationCause::CoreOperationSignature,
+                    Some(node),
+                ))
+            }
+        }
     }
 
     fn validate_effect_instance(
@@ -16615,7 +17337,7 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
                         },
                     )?;
                 }
-                Type::Forall(_, body) => work.push(body),
+                Type::Forall(_, body) | Type::Qualified(body, _, _) => work.push(body),
                 _ => {}
             }
         }
@@ -16739,13 +17461,12 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
             }
             if let PureExprKind::Computation(PureComputation::Apply(application)) = kind {
                 let function = self.node(application.function())?;
-                if let Type::EffectfulFunction(_, codomain) = &function.ty {
-                    let latent = self.qualify_callable_row(
-                        codomain.effects(),
-                        &node.effects,
-                        type_binders,
-                        id,
-                    )?;
+                if let Some(row) = function
+                    .ty
+                    .function_view()
+                    .and_then(|function| function.effects())
+                {
+                    let latent = self.qualify_callable_row(row, &node.effects, type_binders, id)?;
                     expected = self.union_effect_rows_charged(&expected, &latent, id)?;
                 }
             }
@@ -17040,11 +17761,14 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
                                     )?;
                                 }
                                 if let PureComputation::Apply(application) = computation
-                                    && let Type::EffectfulFunction(_, result) =
-                                        &self.node(application.function())?.ty
+                                    && let Some(latent_row) = self
+                                        .node(application.function())?
+                                        .ty
+                                        .function_view()
+                                        .and_then(|function| function.effects())
                                 {
                                     let latent = self.qualify_callable_row(
-                                        result.effects(),
+                                        latent_row,
                                         &node.effects,
                                         type_binders,
                                         id,
@@ -20422,6 +21146,487 @@ mod tests {
         )
     }
 
+    fn value_usage_pure_fixture(
+        usage: crate::types::ValueUsage,
+    ) -> (
+        SourceFile,
+        crate::core::CoreBuilder,
+        Type,
+        ConstructorId,
+        Origin,
+    ) {
+        let file = SourceFile::new("usage.ash", "linear type Ticket = Ticket\n").unwrap();
+        let owner = crate::types::NominalTypeId::new(file.id(), 0);
+        let constructor = ConstructorId::new(owner, 0);
+        let origin = Origin::Source(file.span(ByteRange::new(0, 27).unwrap()).unwrap());
+        let constructor_origin =
+            Origin::Source(file.span(ByteRange::new(21, 27).unwrap()).unwrap());
+        let registry = crate::resolved::ResolvedRegistry::new(
+            vec![ResolvedNominalType {
+                id: owner,
+                declaration_kind: ResolvedNominalDeclarationKind::Data,
+                usage,
+                support: None,
+                spelling: "Ticket".into(),
+                constructors: Box::new([constructor]),
+                representation: None,
+                representation_provenance: None,
+                origin: origin.clone(),
+            }],
+            vec![ResolvedConstructor {
+                id: constructor,
+                owner,
+                spelling: "Ticket".into(),
+                payload: None,
+                origin: constructor_origin,
+            }],
+        )
+        .with_type_parameters(vec![(owner, Vec::new())]);
+        (
+            file,
+            crate::core::CoreBuilder::with_registry(Arc::new(registry)),
+            Type::Nominal(owner),
+            constructor,
+            origin,
+        )
+    }
+
+    #[test]
+    fn value_usage_pure_single_source_cannot_erase_the_only_qualifier() {
+        for usage in [
+            crate::types::ValueUsage::Linear,
+            crate::types::ValueUsage::Unrestricted,
+        ] {
+            let (file, mut builder, ticket, constructor, origin) = value_usage_pure_fixture(usage);
+            let value = builder.constructor(constructor, ticket, origin).unwrap();
+            let result = super::super::validate(builder.finish(value).unwrap(), &[&file]);
+            if usage == crate::types::ValueUsage::Linear {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().reason(), ValidationReason::Registry);
+            }
+        }
+    }
+
+    #[test]
+    fn value_usage_pure_rejects_polymorphic_duplication_and_delayed_capture() {
+        for delayed in [false, true] {
+            let (file, mut builder, ticket, constructor, origin) =
+                value_usage_pure_fixture(crate::types::ValueUsage::Linear);
+            let parameter = crate::types::TypeVariableId::generated(70);
+            let value = builder
+                .constructor(constructor, ticket.clone(), origin.clone())
+                .unwrap();
+            let root = if delayed {
+                let owned = builder.binder(ticket.clone(), origin.clone()).unwrap();
+                let occurrence = builder
+                    .variable(owned.id(), owned.ty().clone(), origin.clone())
+                    .unwrap();
+                let unit = builder.unit(Type::Unit, origin.clone()).unwrap();
+                let matched = builder
+                    .match_expression(
+                        occurrence,
+                        vec![crate::core::CoreMatchArm::new(
+                            CorePattern::new(
+                                ticket,
+                                origin.clone(),
+                                CorePatternKind::Constructor {
+                                    constructor,
+                                    payload: None,
+                                },
+                            ),
+                            unit,
+                            origin.clone(),
+                        )],
+                        Type::Unit,
+                        origin.clone(),
+                    )
+                    .unwrap();
+                let scheme =
+                    Type::Forall(Box::new([(parameter, Kind::Type)]), Box::new(Type::Unit));
+                let abstraction = builder
+                    .type_abstraction(
+                        vec![(parameter, Kind::Type)],
+                        matched,
+                        scheme.clone(),
+                        origin.clone(),
+                    )
+                    .unwrap();
+                builder
+                    .binding(owned, value, abstraction, scheme, origin.clone())
+                    .unwrap()
+            } else {
+                let scheme = Type::Forall(
+                    Box::new([(parameter, Kind::Type)]),
+                    Box::new(ticket.clone()),
+                );
+                let abstraction = builder
+                    .type_abstraction(
+                        vec![(parameter, Kind::Type)],
+                        value,
+                        scheme.clone(),
+                        origin.clone(),
+                    )
+                    .unwrap();
+                let polymorphic = builder.binder(scheme, origin.clone()).unwrap();
+                let first = builder
+                    .variable(polymorphic.id(), polymorphic.ty().clone(), origin.clone())
+                    .unwrap();
+                let first = builder
+                    .type_application(first, vec![Type::Int], ticket.clone(), origin.clone())
+                    .unwrap();
+                let second = builder
+                    .variable(polymorphic.id(), polymorphic.ty().clone(), origin.clone())
+                    .unwrap();
+                let second = builder
+                    .type_application(second, vec![Type::Bool], ticket.clone(), origin.clone())
+                    .unwrap();
+                let ty = Type::Tuple(Box::new([ticket.clone(), ticket]));
+                let pair = builder
+                    .tuple(vec![first, second], ty.clone(), origin.clone())
+                    .unwrap();
+                builder
+                    .binding(polymorphic, abstraction, pair, ty, origin.clone())
+                    .unwrap()
+            };
+            let error = super::super::validate(builder.finish(root).unwrap(), &[&file])
+                .expect_err("polymorphic values cannot conceal restricted ownership");
+            assert_eq!(error.reason(), ValidationReason::NodeType);
+        }
+    }
+
+    #[test]
+    fn value_usage_effect_usage_is_rechecked_after_both_transforms() {
+        for pass in 0..3 {
+            let (core, sources, relations) = hook_modules_fixture(
+                include_str!("../../tests/fixtures/value-usage/entry.ash"),
+                &[(
+                    "state.ash",
+                    include_str!("../../tests/fixtures/value-usage/state.ash"),
+                )],
+            );
+            let borrowed = sources.iter().collect::<Vec<_>>();
+            let valid = super::super::validate_effect_modules(core, &borrowed, &relations).unwrap();
+            assert_eq!(
+                crate::eval::evaluate_effect(&valid)
+                    .unwrap()
+                    .value
+                    .to_string(),
+                "21"
+            );
+            let rebuilt = if pass == 2 {
+                super::super::transform::fold_effect_literal_primitives(&valid)
+            } else {
+                super::super::transform::identity_effect_traversal(&valid)
+            }
+            .unwrap();
+            let validated =
+                super::super::validate_effect_modules(rebuilt, &borrowed, &relations).unwrap();
+            assert_eq!(
+                crate::eval::evaluate_effect(&validated)
+                    .unwrap()
+                    .value
+                    .to_string(),
+                "21"
+            );
+        }
+    }
+
+    #[test]
+    fn value_usage_independent_pure_rejects_phantom_nested_type_actual() {
+        let file = SourceFile::new(
+            "phantom.ash",
+            "linear type Ticket = Ticket\ntype Box<A> = Box(A)\n",
+        )
+        .unwrap();
+        let span = |start, end| file.span(ByteRange::new(start, end).unwrap()).unwrap();
+        let ticket_owner = crate::types::NominalTypeId::new(file.id(), 0);
+        let box_owner = crate::types::NominalTypeId::new(file.id(), 1);
+        let ticket_constructor = ConstructorId::new(ticket_owner, 0);
+        let box_constructor = ConstructorId::new(box_owner, 0);
+        let a = crate::types::TypeVariableId::resolved(file.id().into(), 0);
+        let registry = crate::resolved::ResolvedRegistry::new(
+            vec![
+                ResolvedNominalType {
+                    id: ticket_owner,
+                    declaration_kind: ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Linear,
+                    support: None,
+                    spelling: "Ticket".into(),
+                    constructors: Box::new([ticket_constructor]),
+                    representation: None,
+                    representation_provenance: None,
+                    origin: Origin::Source(span(0, 27)),
+                },
+                ResolvedNominalType {
+                    id: box_owner,
+                    declaration_kind: ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
+                    spelling: "Box".into(),
+                    constructors: Box::new([box_constructor]),
+                    representation: None,
+                    representation_provenance: None,
+                    origin: Origin::Source(span(28, 48)),
+                },
+            ],
+            vec![
+                ResolvedConstructor {
+                    id: ticket_constructor,
+                    owner: ticket_owner,
+                    spelling: "Ticket".into(),
+                    payload: None,
+                    origin: Origin::Source(span(21, 27)),
+                },
+                ResolvedConstructor {
+                    id: box_constructor,
+                    owner: box_owner,
+                    spelling: "Box".into(),
+                    payload: Some(Type::Variable(a)),
+                    origin: Origin::Source(span(42, 48)),
+                },
+            ],
+        )
+        .with_type_parameters(vec![
+            (ticket_owner, vec![]),
+            (
+                box_owner,
+                vec![ResolvedTypeVariable {
+                    id: a,
+                    spelling: "A".into(),
+                    kind: Kind::Type,
+                    origin: Origin::Source(span(37, 38)),
+                }],
+            ),
+        ]);
+        let mut builder = crate::core::CoreBuilder::with_registry(Arc::new(registry));
+        let origin = Origin::Source(span(0, 27));
+        let unit = builder.unit(Type::Unit, origin.clone()).unwrap();
+        let parameter = builder.binder(Type::Unit, origin.clone()).unwrap();
+        let function_type = Type::Function(Box::new(Type::Unit), Box::new(Type::Unit));
+        let function = builder
+            .function(parameter, unit, function_type.clone(), origin.clone())
+            .unwrap();
+        let phantom = crate::types::TypeVariableId::generated(70);
+        let scheme = Type::Forall(
+            Box::new([(phantom, Kind::Type)]),
+            Box::new(function_type.clone()),
+        );
+        let abstraction = builder
+            .type_abstraction(
+                vec![(phantom, Kind::Type)],
+                function,
+                scheme,
+                origin.clone(),
+            )
+            .unwrap();
+        let actual = Type::Application(
+            Box::new(Type::Nominal(box_owner)),
+            Box::new(Type::Nominal(ticket_owner)),
+        );
+        let applied = builder
+            .type_application(abstraction, vec![actual], function_type, origin)
+            .unwrap();
+        assert_eq!(
+            super::super::validate(builder.finish(applied).unwrap(), &[&file])
+                .unwrap_err()
+                .reason(),
+            ValidationReason::NodeType
+        );
+    }
+
+    #[test]
+    fn value_usage_independent_pure_rejects_restricted_function_capture() {
+        let (file, mut builder, ticket, _, origin) =
+            value_usage_pure_fixture(crate::types::ValueUsage::Linear);
+        let owned = builder.binder(ticket.clone(), origin.clone()).unwrap();
+        let unit = builder.binder(Type::Unit, origin.clone()).unwrap();
+        let captured = builder
+            .variable(owned.id(), ticket.clone(), origin.clone())
+            .unwrap();
+        let inner_ty = Type::Function(Box::new(Type::Unit), Box::new(ticket.clone()));
+        let inner = builder
+            .function(unit, captured, inner_ty.clone(), origin.clone())
+            .unwrap();
+        let outer = builder
+            .function(
+                owned,
+                inner,
+                Type::Function(Box::new(ticket), Box::new(inner_ty)),
+                origin,
+            )
+            .unwrap();
+        assert_eq!(
+            super::super::validate(builder.finish(outer).unwrap(), &[&file])
+                .unwrap_err()
+                .reason(),
+            ValidationReason::NodeType
+        );
+    }
+
+    #[test]
+    fn value_usage_independent_pure_rejects_drop_and_a_repeated_dag_edge() {
+        for duplicate in [false, true] {
+            let (file, mut builder, ticket, _, origin) =
+                value_usage_pure_fixture(crate::types::ValueUsage::Linear);
+            let parameter = builder.binder(ticket.clone(), origin.clone()).unwrap();
+            let (body, result) = if duplicate {
+                let occurrence = builder
+                    .variable(parameter.id(), parameter.ty().clone(), origin.clone())
+                    .unwrap();
+                let result = Type::Tuple(Box::new([ticket.clone(), ticket.clone()]));
+                (
+                    builder
+                        .tuple(vec![occurrence, occurrence], result.clone(), origin.clone())
+                        .unwrap(),
+                    result,
+                )
+            } else {
+                (
+                    builder.unit(Type::Unit, origin.clone()).unwrap(),
+                    Type::Unit,
+                )
+            };
+            let function = builder
+                .function(
+                    parameter,
+                    body,
+                    Type::Function(Box::new(ticket), Box::new(result)),
+                    origin,
+                )
+                .unwrap();
+            assert_eq!(
+                super::super::validate(builder.finish(function).unwrap(), &[&file])
+                    .unwrap_err()
+                    .reason(),
+                ValidationReason::NodeType
+            );
+        }
+    }
+
+    #[test]
+    fn value_usage_independent_effect_rejects_same_typed_local_alias() {
+        let source = "linear type Ticket = Ticket(Int)\nconsume : (Ticket, Ticket) -> Int\nconsume (left, right) = {\nlet a = match left {\nTicket(n) => n\n}\nlet b = match right {\nTicket(n) => n\n}\na + b\n}\nmain : Unit -> Int\nmain () = consume(Ticket(10), Ticket(11))\n";
+        for pass in 0..3 {
+            let (mut core, sources, relations) = hook_source_fixture(source);
+            let borrowed = sources.iter().collect::<Vec<_>>();
+            if pass > 0 {
+                let valid =
+                    super::super::validate_effect_modules(core, &borrowed, &relations).unwrap();
+                core = if pass == 1 {
+                    super::super::transform::identity_effect_traversal(&valid)
+                } else {
+                    super::super::transform::fold_effect_literal_primitives(&valid)
+                }
+                .unwrap();
+            }
+            let ticket = core
+                .registry
+                .nominals()
+                .iter()
+                .find(|nominal| nominal.spelling == "Ticket")
+                .unwrap()
+                .id;
+            let mut binders = Vec::new();
+            for node in &core.nodes {
+                if node.ty == Type::Nominal(ticket)
+                    && let Some(PureExprKind::Variable(variable)) =
+                        super::super::effect::EffectOperationFamily::pure(&node.kind)
+                    && variable.binder().module() == Some(ticket.module())
+                    && !binders.contains(&variable.binder())
+                {
+                    binders.push(variable.binder());
+                }
+            }
+            assert_eq!(binders.len(), 2);
+            for node in &mut core.nodes {
+                if let super::super::effect::EffectExprKind::Pure(PureExprKind::Variable(variable)) =
+                    &mut node.kind
+                    && variable.binder() == binders[1]
+                {
+                    *variable = super::super::variable::VariableNode::new(binders[0]);
+                }
+            }
+            assert_eq!(
+                super::super::validate_effect_modules(core, &borrowed, &relations)
+                    .unwrap_err()
+                    .reason(),
+                ValidationReason::NodeType
+            );
+        }
+    }
+
+    #[test]
+    fn value_usage_region_source_pin_rejects_changed_bytes() {
+        for altered in [false, true] {
+            let (core, mut sources, mut relations) =
+                hook_source_fixture("main : Unit -> Int\nmain () = 21\n");
+            let index = relations
+                .iter()
+                .position(|(module, _)| module.is_builtin_region())
+                .unwrap();
+            let old = relations[index].1;
+            let position = sources
+                .iter()
+                .position(|source| source.id() == old)
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                crate::module::region_builtin_source_text(),
+                if altered { "\n" } else { "" }
+            );
+            let replacement = SourceFile::new("@compiler.region", text).unwrap();
+            relations[index].1 = replacement.id();
+            sources[position] = replacement;
+            let borrowed = sources.iter().collect::<Vec<_>>();
+            let validator = Validator::new_modules(&core, &borrowed, &relations).unwrap();
+            let result = validator.validate_reserved_builtin_sources();
+            if altered {
+                assert_eq!(result.unwrap_err().reason(), ValidationReason::Registry);
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn value_usage_survives_effect_transforms_and_rejects_qualifier_erasure() {
+        for pass in 0..3 {
+            let (mut core, sources, relations) = hook_source_fixture(
+                "linear type Ticket = Ticket(Int)\nconsume : Ticket -> Int\nconsume ticket = match ticket {\nTicket(n) => n\n}\nmain : Unit -> Int\nmain () = consume(Ticket(21))\n",
+            );
+            let borrowed = sources.iter().collect::<Vec<_>>();
+            if pass > 0 {
+                let valid =
+                    super::super::validate_effect_modules(core, &borrowed, &relations).unwrap();
+                core = if pass == 1 {
+                    super::super::transform::identity_effect_traversal(&valid)
+                } else {
+                    super::super::transform::fold_effect_literal_primitives(&valid)
+                }
+                .unwrap();
+            }
+            let ticket = core
+                .registry
+                .nominals()
+                .iter()
+                .find(|nominal| nominal.spelling == "Ticket")
+                .unwrap()
+                .id;
+            assert!(
+                Arc::get_mut(&mut core.registry)
+                    .unwrap()
+                    .set_nominal_usage_for_core_test(
+                        ticket,
+                        crate::types::ValueUsage::Unrestricted
+                    )
+            );
+            let error = super::super::validate_effect_modules(core, &borrowed, &relations)
+                .expect_err("resident linear syntax cannot be erased from Core metadata");
+            assert_eq!(error.reason(), ValidationReason::Registry);
+        }
+    }
+
     fn hook_source_fixture(source: &str) -> HookFixture {
         hook_modules_fixture(source, &[])
     }
@@ -20993,10 +22198,10 @@ mod tests {
             ],
         ));
         prove_registration_transforms(hook_modules_fixture(
-            "import @builtin.cell as Cell\nimport helper (Adjust, Read, read, Box, make, impl Make)\nconstant : Unit -> Int\nconstant ignored = 1\nmain : Unit -> Int\nmain () = resource cell<R> c = 42 {\nnewtype Token = Token(Unit)\nlet saved = Token(())\nwith Read<Token> {\nread ignored = handle (Cell.read c) with Cell.Ops<R> {\nread value => resume 42\nwrite value => resume ()\n}\n}\nhook Adjust {\nlet callback = make (Box saved)\nlet result = register Adjust callback {\nperform Adjust.publish constant\n}\nresult ()\n}\n}\n",
+            "import @builtin.cell as Cell\nimport helper (Adjust, Read, read, Box, make, invoke, impl Make)\nconstant : Unit -> Int\nconstant ignored = 1\nmain : Unit -> Int\nmain () = resource cell<R> c = 42 {\nnewtype Token = Token(Unit)\nlet saved = Token(())\nwith Read<Token> {\nread ignored = handle (Cell.read c) with Cell.Ops<R> {\nread value => resume 42\nwrite value => resume ()\n}\n}\nhook Adjust {\nlet environment = make (Box saved)\nlet callback : (Unit -> Int) -> (Unit -> Int) = fn(previous) {\nfn(ignored) {\ninvoke((environment, ()))\n}\n}\nlet result = register Adjust callback {\nperform Adjust.publish constant\n}\nresult ()\n}\n}\n",
             &[(
                 "helper.ash",
-                "pub effect Adjust {\npublish : (Unit -> Int) -> (Unit -> Int)\n}\npub interface Read<A> {\nread : A -> Int\n}\npub type Box<A> = Box(A)\npub interface Make<A> {\nmake : A -> ((Unit -> Int) -> (Unit -> Int))\n}\npub impl<A> Make<Box<A>> where Read<A> {\nmake (Box saved) = fn(previous) {\nfn(ignored) {\nread saved\n}\n}\n}\n",
+                "pub effect Adjust {\npublish : (Unit -> Int) -> (Unit -> Int)\n}\npub interface Read<A> {\nread : A -> Int\n}\npub type Box<A> = Box(A)\npub opaque type Env<A> = Env((A, A -> Int))\npub interface Make<A> {\nmake : A -> Env<A>\n}\npub impl<A> Make<Box<A>> where Read<A> {\nmake saved = {\nlet code : Box<A> -> Int = fn(boxed) {\nmatch boxed {\nBox(value) => read(value)\n}\n}\nEnv((saved, code))\n}\n}\npub invoke<A> : (Env<A>, Unit) -> Int\ninvoke (Env((saved, code)), ignored) = code(saved)\n",
             )],
         ));
         prove_registration_transforms(hook_source_fixture(
@@ -32145,6 +33350,7 @@ mod tests {
     fn rewrite_int_to_bool_for_test(ty: &mut Type) {
         enum Task<'a> {
             Visit(&'a Type),
+            Qualified(crate::types::ValueUsage, crate::types::ScopeSupport),
             Application,
             Function,
             EffectfulFunction(crate::types::EffectRow),
@@ -32155,6 +33361,14 @@ mod tests {
         let mut output = Vec::new();
         while let Some(task) = pending.pop() {
             match task {
+                Task::Visit(Type::Qualified(shape, usage, support)) => {
+                    pending.push(Task::Qualified(*usage, support.clone()));
+                    pending.push(Task::Visit(shape));
+                }
+                Task::Qualified(usage, support) => {
+                    let shape = output.pop().expect("qualified shape");
+                    output.push(Type::Qualified(Box::new(shape), usage, support));
+                }
                 Task::Visit(Type::Bytes) => output.push(Type::Bytes),
                 Task::Visit(Type::String) => output.push(Type::String),
                 Task::Visit(Type::Int) => output.push(Type::Bool),
@@ -32720,6 +33934,9 @@ mod tests {
         let mut work = vec![root];
         while let Some(ty) = work.pop() {
             match ty {
+                Type::Qualified(_, _, _) => {
+                    panic!("legacy mutation fixture has no qualified metadata")
+                }
                 Type::Variable(identity) => swap_type_variable_identity(identity, left, right),
                 Type::Tuple(elements) => work.extend(elements.iter_mut()),
                 Type::Application(function, argument) | Type::Function(function, argument) => {
@@ -33524,6 +34741,7 @@ mod tests {
     struct CompleteModuleValidationWork {
         ordinary_registry: usize,
         row_structure: usize,
+        usage_source: usize,
         method_authority: usize,
         envelopes: usize,
         graph: usize,
@@ -33536,12 +34754,15 @@ mod tests {
         identity_discovery: usize,
         term_scopes: usize,
         type_scopes: usize,
+        usage_check: usize,
+        execution_metadata: usize,
     }
 
     impl CompleteModuleValidationWork {
         fn total(&self) -> usize {
             self.ordinary_registry
                 + self.row_structure
+                + self.usage_source
                 + self.method_authority
                 + self.envelopes
                 + self.graph
@@ -33554,6 +34775,8 @@ mod tests {
                 + self.identity_discovery
                 + self.term_scopes
                 + self.type_scopes
+                + self.usage_check
+                + self.execution_metadata
         }
     }
 
@@ -33842,6 +35065,24 @@ mod tests {
             .expect("row structure is part of registry work");
 
         previous = validator.type_work.get();
+        let mut usage_source_work = TypeWorkBudget::with_limit(
+            validator
+                .type_work_limit
+                .saturating_sub(validator.type_work.get()),
+        );
+        let usage_source = source_declarations::authenticate_usage(
+            &validator.program.registry,
+            &validator.sources,
+            validator.module_sources.as_ref(),
+            &mut usage_source_work,
+        );
+        validator.charge_type_work(usage_source_work.used())?;
+        let usage_source = usage_source?;
+        validator.validate_scope_source_envelopes(usage_source.as_ref())?;
+        validator.validate_foreign_callable_sources()?;
+        let usage_source = validator.type_work.get() - previous;
+
+        previous = validator.type_work.get();
         let authenticated = validator.validate_method_evidence_authority()?;
         let method_authority = validator.type_work.get() - previous;
         previous = validator.type_work.get();
@@ -33898,6 +35139,37 @@ mod tests {
         let type_scopes = validator.type_work.get() - previous;
 
         previous = validator.type_work.get();
+        let mut usage_work = TypeWorkBudget::with_limit(
+            validator
+                .type_work_limit
+                .saturating_sub(validator.type_work.get()),
+        );
+        let usage = super::super::usage::check(
+            &validator.program.nodes,
+            &[validator.program.root],
+            &validator.program.registry,
+            &validator.program.method_evidence,
+            &validator.program.method_evidence_anchors,
+            &mut usage_work,
+        );
+        validator.charge_type_work(usage_work.used())?;
+        usage.map_err(|error| {
+            ValidationError::new(
+                if error.resource {
+                    ValidationReason::Resource
+                } else {
+                    ValidationReason::NodeType
+                },
+                error.node,
+            )
+        })?;
+        let usage_check = validator.type_work.get() - previous;
+
+        previous = validator.type_work.get();
+        validator.derive_execution_metadata()?;
+        let execution_metadata = validator.type_work.get() - previous;
+
+        previous = validator.type_work.get();
         assert!(
             validator
                 .authenticated_abstract_nominals
@@ -33917,6 +35189,7 @@ mod tests {
         Ok(CompleteModuleValidationWork {
             ordinary_registry,
             row_structure: terms.row_structure(),
+            usage_source,
             method_authority,
             envelopes,
             graph,
@@ -33929,6 +35202,8 @@ mod tests {
             identity_discovery,
             term_scopes,
             type_scopes,
+            usage_check,
+            execution_metadata,
         })
     }
 
@@ -33944,7 +35219,9 @@ mod tests {
         // global parameter record and row authentication.
         const SOURCE_PAIR_COUNT: usize = 4;
         const FOREIGN_SOURCE_BYTES: usize = 216;
-        const RESERVED_SOURCE_SCAN_WORK: usize = SOURCE_PAIR_COUNT + FOREIGN_SOURCE_BYTES;
+        const REGION_SOURCE_BYTES: usize = 610;
+        const RESERVED_SOURCE_SCAN_WORK: usize =
+            SOURCE_PAIR_COUNT + FOREIGN_SOURCE_BYTES + REGION_SOURCE_BYTES;
         const CANONICAL_REGISTRY_RECORDS: usize = RESERVED_SOURCE_SCAN_WORK + R;
         const ROW_STRUCTURE: usize = 2 * S + 2 * R;
         // The seven stored envelopes contain 42 Type/binder-Kind cells:
@@ -33985,9 +35262,30 @@ mod tests {
         // binder cells, and 5 free-variable set entries.
         const TERM_SCOPE_TYPE_WORK: usize = 0;
         const TYPE_SCOPE_WORK: usize = 42 + 16 + 5;
+        // Usage activation inspects all seventeen Type/row fields. Each field
+        // pays one pending push, one pop, and one retained-field push. Their
+        // The feature walk repeats the 42 envelope and 16 binder cells above,
+        // except the four irrelevant three-cell Kind interiors. Each of the
+        // resolved and generated Kind arrows occurs in two Foralls. It inspects each Forall
+        // binder head once, without a duplicate predicate traversal.
+        // Two actual TypeAbstraction rows and one canonical parameter are
+        // independently checked for Scope. Every row payload is empty.
+        const USAGE_METADATA_FIELD_WORK: usize = 3 * (2 * 2 + 2 * 3 + 2 * 2 + 3);
+        const USAGE_TYPE_AND_KIND_WORK: usize =
+            ENVELOPE_TYPE_AND_KIND_CELLS + BINDER_TYPE_AND_KIND_CELLS - 2 * K_R - 2 * K_G;
+        const USAGE_ACTIVATION_WORK: usize =
+            USAGE_METADATA_FIELD_WORK + USAGE_TYPE_AND_KIND_WORK + 2 + R;
+        // Execution metadata reserves the seven-node table. Each of the two
+        // ordinary functions has one bound Variable body: pending seed (2),
+        // bound seed (2), visit (2), free-variable push (1), and final bound
+        // filter (1). Both capture outputs and lexical Scope inventories are empty.
+        const EXECUTION_CAPTURE_WORK: usize = 2 + 2 + 2 + 1 + 1;
+        const EXECUTION_METADATA_WORK: usize = 7 + 2 * EXECUTION_CAPTURE_WORK;
         const EXPECTED: CompleteModuleValidationWork = CompleteModuleValidationWork {
             ordinary_registry: CANONICAL_REGISTRY_RECORDS,
             row_structure: ROW_STRUCTURE,
+            // Filled below from the four independently lexed source outputs.
+            usage_source: 0,
             // Four seven-node carrier/owner/use reservations/scans, one
             // recursive-member visit, and six ordinary child edges. There
             // are no method anchors or retained carriers in this donor.
@@ -34006,6 +35304,8 @@ mod tests {
             identity_discovery: 1,
             term_scopes: TERM_SCOPE_TYPE_WORK,
             type_scopes: TYPE_SCOPE_WORK,
+            usage_check: USAGE_ACTIVATION_WORK,
+            execution_metadata: EXECUTION_METADATA_WORK,
         };
 
         assert_eq!(CORE_VALIDATION_TYPE_WORK_LIMIT, 983_040);
@@ -34015,7 +35315,26 @@ mod tests {
             crate::module::foreign_builtin_source_text().len(),
             FOREIGN_SOURCE_BYTES
         );
+        assert_eq!(
+            crate::module::region_builtin_source_text().len(),
+            REGION_SOURCE_BYTES
+        );
         let sources = linked_fixture_sources(&fixture);
+        // Each well-formed source pays its bytes, one lexical unit per token
+        // (including EOF), and one unit per retained token inspected for a
+        // contextual usage modifier. No restricted declaration triggers a parse.
+        let usage_source_work = sources
+            .iter()
+            .map(|source| {
+                let lexed = crate::lexer::lex(source).expect("the original source lexes");
+                assert!(lexed.diagnostics.is_empty());
+                source.text().len() + 2 * lexed.tokens.len()
+            })
+            .sum();
+        let expected = CompleteModuleValidationWork {
+            usage_source: usage_source_work,
+            ..EXPECTED
+        };
         let prelude = Validator::new_modules(&fixture.program, &sources, &fixture.module_sources)
             .expect("the canonical prelude fixture initializes");
         assert_registry_prelude_work(&prelude, RESERVED_SOURCE_SCAN_WORK);
@@ -34038,13 +35357,21 @@ mod tests {
         assert_eq!(
             run_complete_module_validation_phases(&mut measured, terms)
                 .expect("the measured cumulative fixture validates"),
-            EXPECTED,
+            expected,
         );
 
-        let exact_work = EXPECTED.total();
+        let exact_work = expected.total();
         assert_eq!(
             exact_work,
-            266 - 2 + RESERVED_SOURCE_SCAN_WORK + 5 + 35 + 30 + 1
+            266 - 2
+                + RESERVED_SOURCE_SCAN_WORK
+                + 5
+                + 35
+                + 30
+                + 1
+                + USAGE_ACTIVATION_WORK
+                + EXECUTION_METADATA_WORK
+                + usage_source_work
         );
         let mut exact = Validator::new_modules(&fixture.program, &sources, &fixture.module_sources)
             .expect("the exact module/source relation is canonical");
@@ -34054,7 +35381,7 @@ mod tests {
         assert_eq!(
             run_complete_module_validation_phases(&mut exact, terms)
                 .expect("the complete additive allowance fits"),
-            EXPECTED,
+            expected,
         );
         assert_eq!(exact.type_work.get(), CORE_VALIDATION_TYPE_WORK_LIMIT);
 
@@ -34081,7 +35408,7 @@ mod tests {
         assert_eq!(
             run_complete_module_validation_phases(&mut retry, terms)
                 .expect("the same fixture succeeds with its exact allowance on retry"),
-            EXPECTED,
+            expected,
         );
     }
 
@@ -35225,6 +36552,9 @@ mod tests {
         let mut work = vec![root];
         while let Some(ty) = work.pop() {
             match ty {
+                Type::Qualified(_, _, _) => {
+                    panic!("legacy mutation fixture has no qualified metadata")
+                }
                 Type::Variable(parameter) => {
                     if *parameter == old {
                         *parameter = new;
@@ -35304,6 +36634,9 @@ mod tests {
         let mut work = vec![root];
         while let Some(ty) = work.pop() {
             match ty {
+                Type::Qualified(_, _, _) => {
+                    panic!("legacy mutation fixture has no qualified metadata")
+                }
                 Type::Tuple(elements) => work.extend(elements.iter()),
                 Type::Application(function, argument) | Type::Function(function, argument) => {
                     work.push(argument);
@@ -35365,6 +36698,9 @@ mod tests {
         let mut work = vec![root];
         while let Some(ty) = work.pop() {
             match ty {
+                Type::Qualified(_, _, _) => {
+                    panic!("legacy mutation fixture has no qualified metadata")
+                }
                 Type::Variable(parameter) if *parameter == sought => return true,
                 Type::Tuple(elements) => work.extend(elements.iter()),
                 Type::Application(function, argument) | Type::Function(function, argument) => {
@@ -37269,6 +38605,8 @@ mod tests {
                         spelling: "Box".into(),
                         constructors: vec![constructor].into_boxed_slice(),
                         declaration_kind: ResolvedNominalDeclarationKind::Data,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         representation_provenance: None,
                         origin: Origin::Source(span),
@@ -37325,6 +38663,8 @@ mod tests {
                     0,
                 )),
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Newtype,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: Some(Type::Int),
                 id: owner,
                 spelling: "UserId".to_owned(),
@@ -37469,6 +38809,8 @@ mod tests {
                 vec![ResolvedNominalType {
                     id: owner,
                     declaration_kind,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     spelling: "Wrapped".to_owned(),
                     constructors: Box::new([constructor]),
                     representation: Some(representation),
@@ -37544,6 +38886,8 @@ mod tests {
                     crate::resolved::ResolvedNominalType {
                         representation_provenance: None,
                         declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         id: first_nominal,
                         spelling: "Shared".into(),
@@ -37553,6 +38897,8 @@ mod tests {
                     crate::resolved::ResolvedNominalType {
                         representation_provenance: None,
                         declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         id: second_nominal,
                         spelling: "Shared".into(),
@@ -37752,6 +39098,8 @@ mod tests {
             crate::resolved::ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: owner,
                 spelling: spelling.into(),
@@ -38722,6 +40070,8 @@ mod tests {
             vec![crate::resolved::ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: owner,
                 spelling: "Wide".into(),
@@ -38914,6 +40264,8 @@ mod tests {
         let owner = crate::resolved::ResolvedNominalType {
             representation_provenance: None,
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             id: nominal,
             spelling: "Wide".into(),
@@ -38953,6 +40305,8 @@ mod tests {
             vec![crate::resolved::ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: nominal,
                 spelling: "Wide".into(),
@@ -39054,6 +40408,8 @@ mod tests {
                 vec![crate::resolved::ResolvedNominalType {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: nominal,
                     spelling: "Holder".into(),
@@ -39207,6 +40563,8 @@ mod tests {
                 vec![crate::resolved::ResolvedNominalType {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: owner,
                     spelling: "Holder".into(),
@@ -39296,6 +40654,8 @@ mod tests {
             vec![crate::resolved::ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: owner,
                 spelling: "Holder".into(),
@@ -39352,6 +40712,8 @@ mod tests {
                 crate::resolved::ResolvedNominalType {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: pair,
                     spelling: "Pair".into(),
@@ -39361,6 +40723,8 @@ mod tests {
                 crate::resolved::ResolvedNominalType {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: higher,
                     spelling: "Higher".into(),
@@ -39370,6 +40734,8 @@ mod tests {
                 crate::resolved::ResolvedNominalType {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: owner,
                     spelling: "Use".into(),
@@ -39449,6 +40815,8 @@ mod tests {
             vec![crate::resolved::ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: owner,
                 spelling: "Holder".into(),
@@ -39627,7 +40995,12 @@ mod tests {
         // Function: tuple-domain pairs plus Bool codomain = W + 2.
         // Constructor: binder record + Kind pair, tuple payload pairs,
         // application link, and nominal head = W + 5.
-        const EXACT_SUCCESS_WORK: usize = 2 * WIDTH + 7;
+        // Canonical constructor formation additionally derives the payload's
+        // live premises: one seed, Tuple and Union tasks (4 each), W pending
+        // payload slots, and W primitive visits (4 each). Empty support adds
+        // no phase steps, so this independent query costs 5W + 9.
+        const CONSTRUCTOR_PREMISE_WORK: usize = 5 * WIDTH + 9;
+        const EXACT_SUCCESS_WORK: usize = 2 * WIDTH + 7 + CONSTRUCTOR_PREMISE_WORK;
         let file = source();
         let node_origin = origin(&file);
         let arena = super::super::dialect::ArenaId::new(106);
@@ -39690,6 +41063,8 @@ mod tests {
             vec![crate::resolved::ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: nominal,
                 spelling: "Wide".into(),
@@ -39845,6 +41220,8 @@ mod tests {
                 crate::resolved::ResolvedNominalType {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: monomorphic,
                     spelling: "Mono".into(),
@@ -39854,6 +41231,8 @@ mod tests {
                 crate::resolved::ResolvedNominalType {
                     representation_provenance: None,
                     declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
                     representation: None,
                     id: parameterized,
                     spelling: "Poly".into(),
@@ -39975,6 +41354,8 @@ mod tests {
                     vec![crate::resolved::ResolvedNominalType {
                         representation_provenance: None,
                         declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         id: nominal,
                         spelling: "Deep".into(),
@@ -40354,6 +41735,8 @@ mod tests {
                         crate::resolved::ResolvedNominalType {
                             representation_provenance: None,
                             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                            usage: crate::types::ValueUsage::Unrestricted,
+                            support: None,
                             representation: None,
                             id: owner,
                             spelling: "Deep".into(),
@@ -40451,6 +41834,8 @@ mod tests {
                         crate::resolved::ResolvedNominalType {
                             representation_provenance: None,
                             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                            usage: crate::types::ValueUsage::Unrestricted,
+                            support: None,
                             representation: None,
                             id: owner,
                             spelling: "Deep".into(),
@@ -40859,7 +42244,7 @@ mod tests {
         const NEWTYPE_PARAMETER_WORK: usize = 4 * 2 + 1;
         // The original public graph retains foreign, compiler region and
         // entry sources. The reserved-source pass charges each pair and every
-        // canonical foreign source byte; it is separate from conversion work.
+        // canonical foreign/region source byte; it is separate from conversion work.
         let [foreign, region, entry] = measured.graph.modules() else {
             panic!("all three canonical sources remain admitted")
         };
@@ -40876,8 +42261,9 @@ mod tests {
                 .map(|module| (module.id(), module.source().id()))
                 .collect::<Vec<_>>()
         );
-        let reserved_source_scan_work =
-            measured.module_sources.len() + foreign.source().text().len();
+        let reserved_source_scan_work = measured.module_sources.len()
+            + foreign.source().text().len()
+            + region.source().text().len();
         let owner = measured
             .program
             .registry
@@ -41421,6 +42807,8 @@ mod registry_order_tests {
             let nominal = |id, name: &str, start, end| ResolvedNominalType {
                 id,
                 declaration_kind: ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 spelling: name.into(),
                 constructors: vec![ConstructorId::new(id, 0)].into_boxed_slice(),
                 representation: None,

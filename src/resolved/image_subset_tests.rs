@@ -11,6 +11,8 @@ fn ordinary_image_registry() -> ResolvedRegistry {
             id: nominal,
             spelling: "Tag".to_owned(),
             declaration_kind: ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             representation_provenance: None,
             constructors: Box::new([constructor]),
@@ -148,7 +150,7 @@ fn native_image_subset_retains_ordinary_type_and_row_owners_with_exact_work() {
     let mut measured = TypeWorkBudget::unbounded();
     assert!(
         registry
-            .native_image_subset_with_source_scopes(&[], &[], &mut measured)
+            .native_image_subset_with_source_scopes(&[], &[], &[], &[], &mut measured)
             .unwrap()
     );
     let required = measured.used();
@@ -156,12 +158,14 @@ fn native_image_subset_retains_ordinary_type_and_row_owners_with_exact_work() {
         let mut exact = TypeWorkBudget::with_limit(required);
         assert!(
             registry
-                .native_image_subset_with_source_scopes(&[], &[], &mut exact)
+                .native_image_subset_with_source_scopes(&[], &[], &[], &[], &mut exact)
                 .unwrap()
         );
         assert_eq!(exact.used(), required);
         assert!(matches!(
             registry.native_image_subset_with_source_scopes(
+                &[],
+                &[],
                 &[],
                 &[],
                 &mut TypeWorkBudget::with_limit(required - 1)
@@ -204,10 +208,228 @@ fn native_image_subset_refuses_missing_extra_or_invalid_kind_owner_records() {
             registry.native_image_subset_with_source_scopes(
                 &[],
                 &[],
+                &[],
+                &[],
                 &mut TypeWorkBudget::unbounded()
             ),
             Ok(false),
             "accepted malformed owner inventory {index}"
         );
     }
+}
+
+fn lexical_scope_registry() -> (ResolvedRegistry, NominalTypeId) {
+    let source = SourceFile::new("scope-image-subset.ash", "scope<S> { () }").unwrap();
+    let id = NominalTypeId::lexical(ModuleId::from(source.id()), 0);
+    let span = source.span(ByteRange::new(6, 7).unwrap()).unwrap();
+    let registry = ResolvedRegistry::new(Vec::new(), Vec::new())
+        .with_lexical_nominals_with_budget(
+            vec![ResolvedNominalType {
+                id,
+                spelling: "S".to_owned(),
+                declaration_kind: ResolvedNominalDeclarationKind::Scope,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: Some(ScopeSupport::empty()),
+                representation: None,
+                representation_provenance: None,
+                constructors: Box::new([]),
+                origin: Origin::Source(span),
+            }],
+            Vec::new(),
+            vec![(id, Vec::new())],
+            &mut TypeWorkBudget::unbounded(),
+        )
+        .unwrap();
+    (registry, id)
+}
+
+#[test]
+fn native_image_subset_retains_only_the_exact_scope_header_inventory() {
+    let (registry, id) = lexical_scope_registry();
+    assert!(
+        registry
+            .native_image_subset_with_source_scopes(
+                &[],
+                &[],
+                &[id],
+                &[],
+                &mut TypeWorkBudget::unbounded()
+            )
+            .unwrap()
+    );
+    for supplied in [
+        vec![],
+        vec![id, id],
+        vec![NominalTypeId::new(id.module(), id.declaration())],
+    ] {
+        assert!(
+            !registry
+                .native_image_subset_with_source_scopes(
+                    &[],
+                    &[],
+                    &supplied,
+                    &[],
+                    &mut TypeWorkBudget::unbounded()
+                )
+                .unwrap()
+        );
+    }
+    for mutation in 0..6 {
+        let mut donor = registry.clone();
+        let nominal = &mut donor.lexical_nominals[0];
+        match mutation {
+            0 => nominal.support = None,
+            1 => nominal.declaration_kind = ResolvedNominalDeclarationKind::Data,
+            2 => nominal.usage = crate::types::ValueUsage::Linear,
+            3 => nominal.representation = Some(Type::Unit),
+            4 => nominal.constructors = Box::new([ConstructorId::new(id, 0)]),
+            5 => {
+                donor.lexical_nominal_positions.insert(id, 1);
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            !donor
+                .native_image_subset_with_source_scopes(
+                    &[],
+                    &[],
+                    &[id],
+                    &[],
+                    &mut TypeWorkBudget::unbounded()
+                )
+                .unwrap(),
+            "mutation {mutation}"
+        );
+    }
+    let mut measured = TypeWorkBudget::unbounded();
+    registry
+        .native_image_subset_with_source_scopes(&[], &[], &[id], &[], &mut measured)
+        .unwrap();
+    let required = measured.used();
+    for remaining in 0..required {
+        let mut short = TypeWorkBudget::with_limit(9 + remaining);
+        short.charge(9).unwrap();
+        assert!(matches!(
+            registry.native_image_subset_with_source_scopes(&[], &[], &[id], &[], &mut short),
+            Err(ResolvedBuildFailure::TypeResource)
+        ));
+    }
+    let mut exact = TypeWorkBudget::with_limit(9 + required);
+    exact.charge(9).unwrap();
+    assert!(
+        registry
+            .native_image_subset_with_source_scopes(&[], &[], &[id], &[], &mut exact)
+            .unwrap()
+    );
+    assert_eq!(exact.used(), 9 + required);
+    // The canonical public query treats an absent zero-arity row as empty.
+    let mut normalized = registry.clone();
+    normalized.nominal_parameters.remove(&id);
+    assert!(
+        normalized
+            .native_image_subset_with_source_scopes(
+                &[],
+                &[],
+                &[id],
+                &[],
+                &mut TypeWorkBudget::unbounded(),
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn native_image_subset_checks_the_exact_kind_of_retained_method_formals() {
+    let mut registry = ordinary_effect_registry();
+    let id = TypeVariableId::resolved(ModuleId::new(92), 2);
+    let span = registry
+        .type_variables()
+        .next()
+        .unwrap()
+        .origin
+        .primary_span();
+    registry = registry.with_additional_type_variables([ResolvedTypeVariable {
+        id,
+        spelling: "S".to_owned(),
+        kind: Kind::Scope,
+        origin: Origin::Source(span),
+    }]);
+    assert!(
+        !registry
+            .native_image_subset_with_source_scopes(
+                &[],
+                &[],
+                &[],
+                &[],
+                &mut TypeWorkBudget::unbounded()
+            )
+            .unwrap()
+    );
+    assert!(
+        !registry
+            .native_image_subset_with_source_scopes(
+                &[],
+                &[],
+                &[],
+                &[(id, &Kind::Type)],
+                &mut TypeWorkBudget::unbounded()
+            )
+            .unwrap()
+    );
+    assert!(
+        registry
+            .native_image_subset_with_source_scopes(
+                &[],
+                &[],
+                &[],
+                &[(id, &Kind::Scope)],
+                &mut TypeWorkBudget::unbounded()
+            )
+            .unwrap()
+    );
+    // The original-view Type-only fallback cannot impersonate this inventory.
+    assert!(
+        !registry
+            .native_image_subset_with_source_scopes(
+                &[],
+                &[id],
+                &[],
+                &[],
+                &mut TypeWorkBudget::unbounded()
+            )
+            .unwrap()
+    );
+    let mut measured = TypeWorkBudget::unbounded();
+    registry
+        .native_image_subset_with_source_scopes(&[], &[], &[], &[(id, &Kind::Scope)], &mut measured)
+        .unwrap();
+    let required = measured.used();
+    for remaining in 0..required {
+        let mut short = TypeWorkBudget::with_limit(5 + remaining);
+        short.charge(5).unwrap();
+        assert!(matches!(
+            registry.native_image_subset_with_source_scopes(
+                &[],
+                &[],
+                &[],
+                &[(id, &Kind::Scope)],
+                &mut short
+            ),
+            Err(ResolvedBuildFailure::TypeResource)
+        ));
+    }
+    let mut exact = TypeWorkBudget::with_limit(5 + required);
+    exact.charge(5).unwrap();
+    assert!(
+        registry
+            .native_image_subset_with_source_scopes(
+                &[],
+                &[],
+                &[],
+                &[(id, &Kind::Scope)],
+                &mut exact
+            )
+            .unwrap()
+    );
+    assert_eq!(exact.used(), 5 + required);
 }

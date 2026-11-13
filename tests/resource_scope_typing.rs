@@ -1057,11 +1057,11 @@ fn imported_implementation_method_preserves_selected_prerequisite_capture() {
     for nested in [false, true] {
         let tree = Tree::new();
         let implementations = if nested {
-            "pub impl<A> Read<Box<A>> where Read<A> {\nread (Box value) = read value\n}\npub impl<A> Make<Box<Box<A>>> where Read<Box<A>> {\nmake (Box value) = fn(ignored) {\nread value\n}\n}\n"
+            "pub impl<A> Read<Box<A>> where Read<A> {\nread (Box value) = read value\n}\npub impl<A> Make<Box<Box<A>>> where Read<Box<A>> {\nmake saved = {\nlet code : Box<Box<A>> -> Int = fn(boxed) {\nmatch boxed {\nBox(value) => read(value)\n}\n}\nEnv((saved, code))\n}\n}\n"
         } else {
-            "pub impl<A> Make<Box<A>> where Read<A> {\nmake (Box value) = fn(ignored) {\nread value\n}\n}\n"
+            "pub impl<A> Make<Box<A>> where Read<A> {\nmake saved = {\nlet code : Box<A> -> Int = fn(boxed) {\nmatch boxed {\nBox(value) => read(value)\n}\n}\nEnv((saved, code))\n}\n}\n"
         };
-        fs::write(tree.0.join("helper.ash"), format!("pub interface Read<A> {{\nread : A -> Int\n}}\npub type Box<A> = Box(A)\npub interface Make<A> {{\nmake : A -> (Unit -> Int)\n}}\n{implementations}")).unwrap();
+        fs::write(tree.0.join("helper.ash"), format!("pub interface Read<A> {{\nread : A -> Int\n}}\npub type Box<A> = Box(A)\npub opaque type Env<A> = Env((A, A -> Int))\npub interface Make<A> {{\nmake : A -> Env<A>\n}}\n{implementations}pub invoke<A> : (Env<A>, Unit) -> Int\ninvoke (Env((saved, code)), ignored) = code(saved)\n")).unwrap();
         for body in [
             "handle (Cell.read c) with Cell.Ops<R> {\nread value => resume 42\nwrite value => resume ()\n}",
             "copied",
@@ -1074,7 +1074,7 @@ fn imported_implementation_method_preserves_selected_prerequisite_capture() {
                 "Box saved"
             };
             let source = format!(
-                "import @builtin.cell as Cell\nimport helper (Read, read, Box, make, impl Make{additional})\nmain : Unit -> Int\nmain () = {{\nlet escaped = resource cell<R> c = 41 {{\nlet copied = Cell.read c\nnewtype Token = Token(Unit)\nlet saved = Token(())\nwith Read<Token> {{\nread ignored = {body}\n}}\nlet later : Unit -> Int = make ({argument})\nlater\n}}\n42\n}}\n"
+                "import @builtin.cell as Cell\nimport helper (Read, read, Box, make, invoke, impl Make{additional})\nmain : Unit -> Int\nmain () = {{\nlet escaped = resource cell<R> c = 41 {{\nlet copied = Cell.read c\nnewtype Token = Token(Unit)\nlet saved = Token(())\nwith Read<Token> {{\nread ignored = {body}\n}}\nlet environment = make ({argument})\nlet later : Unit -> Int = fn(ignored) {{\ninvoke((environment, ()))\n}}\nlater\n}}\n42\n}}\n"
             );
             let outcome = tree.check(&source);
             let expected = if body.starts_with("handle") {
@@ -1090,14 +1090,14 @@ fn imported_implementation_method_preserves_selected_prerequisite_capture() {
 #[test]
 fn nested_implementation_adapters_preserve_method_local_arguments_and_pure_execution() {
     let tree = Tree::new();
-    fs::write(tree.0.join("helper.ash"), "pub interface Read<A> {\nread : A -> Int\n}\npub type Box<A> = Box(A)\npub interface Make<A> {\nmake : A -> (Unit -> Int)\n}\npub impl<A> Make<Box<A>> where Read<A> {\nmake (Box value) = fn(ignored) {\nread value\n}\n}\npub interface Lift<A> {\nlift<B> : (A, B) -> (Unit -> Int)\n}\npub impl<A> Lift<Box<A>> where Make<A> {\nlift (Box value, ignored) = make value\n}\n").unwrap();
+    fs::write(tree.0.join("helper.ash"), "pub interface Read<A> {\nread : A -> Int\n}\npub type Box<A> = Box(A)\npub opaque type Env<A> = Env((A, A -> Int))\npub interface Make<A> {\nmake : A -> Env<A>\n}\npub impl<A> Make<Box<A>> where Read<A> {\nmake saved = {\nlet code : Box<A> -> Int = fn(boxed) {\nmatch boxed {\nBox(value) => read(value)\n}\n}\nEnv((saved, code))\n}\n}\npub invoke<A> : (Env<A>, Unit) -> Int\ninvoke (Env((saved, code)), ignored) = code(saved)\npub interface Lift<A> {\nlift<B> : (A, B) -> Env<A>\n}\npub impl<A> Lift<Box<A>> where Make<A> {\nlift (saved, ignored) = {\nlet code : Box<A> -> Int = fn(boxed) {\nmatch boxed {\nBox(value) => invoke((make value, ()))\n}\n}\nEnv((saved, code))\n}\n}\n").unwrap();
     for body in [
         "handle (Cell.read c) with Cell.Ops<R> {\nread value => resume 42\nwrite value => resume ()\n}",
         "copied",
         "42",
     ] {
         let source = format!(
-            "import @builtin.cell as Cell\nimport helper (Read, read, Box, lift, impl Lift, impl Make)\nmain : Unit -> Int\nmain () = {{\nlet escaped = resource cell<R> c = 41 {{\nlet copied = Cell.read c\nnewtype Token = Token(Unit)\nlet saved = Token(())\nwith Read<Token> {{\nread ignored = {body}\n}}\nlet later : Unit -> Int = lift (Box (Box saved), true)\nlater\n}}\n42\n}}\n"
+            "import @builtin.cell as Cell\nimport helper (Read, read, Box, lift, invoke, impl Lift, impl Make)\nmain : Unit -> Int\nmain () = {{\nlet escaped = resource cell<R> c = 41 {{\nlet copied = Cell.read c\nnewtype Token = Token(Unit)\nlet saved = Token(())\nwith Read<Token> {{\nread ignored = {body}\n}}\nlet environment = lift (Box (Box saved), true)\nlet later : Unit -> Int = fn(ignored) {{\ninvoke((environment, ()))\n}}\nlater\n}}\n42\n}}\n"
         );
         let outcome = tree.check(&source);
         let expected = if body.starts_with("handle") {
@@ -1126,13 +1126,15 @@ fn nested_implementation_adapters_preserve_method_local_arguments_and_pure_execu
         } else {
             ""
         };
-        let body = format!("{{\n{request}let later : Unit -> Int = {call}\nlater ()\n}}");
+        let body = format!(
+            "{{\n{request}let environment = {call}\nlet later : Unit -> Int = fn(ignored) {{\ninvoke((environment, ()))\n}}\nlater ()\n}}"
+        );
         let body = if variant == "effect" {
             format!("handle {body} with Ask {{\nask ignored => resume 42\n}}")
         } else {
             body
         };
-        fs::write(tree.0.join("entry.ash"), format!("import helper (Read, read, Box, {imports})\ntype Token = Token(Int)\nimpl Read<Token> {{\nread (Token value) = value\n}}\n{effects}main : Unit -> Int\nmain () = {body}\n")).unwrap();
+        fs::write(tree.0.join("entry.ash"), format!("import helper (Read, read, Box, invoke, {imports})\ntype Token = Token(Int)\nimpl Read<Token> {{\nread (Token value) = value\n}}\n{effects}main : Unit -> Int\nmain () = {body}\n")).unwrap();
         let observation = ash::driver::run_path(ash::driver::RunConfiguration {
             entry: tree.0.join("entry.ash"),
             roots: ModuleRoots::empty(),
@@ -1145,10 +1147,10 @@ fn nested_implementation_adapters_preserve_method_local_arguments_and_pure_execu
 #[test]
 fn same_typed_implementation_methods_keep_their_own_capture_summaries() {
     let tree = Tree::new();
-    fs::write(tree.0.join("helper.ash"), "pub interface Read<A> {\nread : A -> Int\n}\npub type Box<A> = Box(A)\npub interface Two<A> {\nfirst : A -> (Unit -> Int)\nsecond : A -> (Unit -> Int)\n}\npub impl<A> Two<Box<A>> where Read<A> {\nfirst (Box value) = fn(ignored) {\nread value\n}\nsecond (Box value) = fn(ignored) {\n42\n}\n}\n").unwrap();
+    fs::write(tree.0.join("helper.ash"), "pub interface Read<A> {\nread : A -> Int\n}\npub type Box<A> = Box(A)\npub opaque type Env<A> = Env((A, A -> Int))\npub interface Two<A> {\nfirst : A -> Env<A>\nsecond : A -> Env<A>\n}\npub impl<A> Two<Box<A>> where Read<A> {\nfirst saved = {\nlet code : Box<A> -> Int = fn(boxed) {\nmatch boxed {\nBox(value) => read(value)\n}\n}\nEnv((saved, code))\n}\nsecond saved = {\nlet code : Box<A> -> Int = fn(boxed) {\nmatch boxed {\nBox(value) => 42\n}\n}\nEnv((saved, code))\n}\n}\npub invoke<A> : (Env<A>, Unit) -> Int\ninvoke (Env((saved, code)), ignored) = code(saved)\n").unwrap();
     for method in ["first", "second"] {
         let source = format!(
-            "import @builtin.cell as Cell\nimport helper (Read, read, Box, first, second, impl Two)\nmain : Unit -> Int\nmain () = {{\nlet escaped = resource cell<R> c = 41 {{\nnewtype Token = Token(Unit)\nlet saved = Token(())\nwith Read<Token> {{\nread ignored = handle (Cell.read c) with Cell.Ops<R> {{\nread value => resume 42\nwrite value => resume ()\n}}\n}}\nlet later : Unit -> Int = {method} (Box saved)\nlater\n}}\n42\n}}\n"
+            "import @builtin.cell as Cell\nimport helper (Read, read, Box, first, second, invoke, impl Two)\nmain : Unit -> Int\nmain () = {{\nlet escaped = resource cell<R> c = 41 {{\nnewtype Token = Token(Unit)\nlet saved = Token(())\nwith Read<Token> {{\nread ignored = handle (Cell.read c) with Cell.Ops<R> {{\nread value => resume 42\nwrite value => resume ()\n}}\n}}\nlet environment = {method} (Box saved)\nlet later : Unit -> Int = fn(ignored) {{\ninvoke((environment, ()))\n}}\nlater\n}}\n42\n}}\n"
         );
         let outcome = tree.check(&source);
         let expected = if method == "first" {
@@ -2131,12 +2133,12 @@ fn cell_n07_indexed_operation_metadata_alone_crosses_with_its_owner() {
 #[test]
 fn cell_n04_wrappers_and_selected_fields_keep_only_actual_payload_dependencies() {
     let tree = Tree::new();
-    fs::write(tree.0.join("helper.ash"), "pub opaque type Pair<A,B> = Hidden(A,B)\npub pack<A,B> : (A,B) -> Pair<A,B>\npack (first,second) = Hidden(first,second)\npub first<A,B> : Pair<A,B> -> A\nfirst (Hidden(first,second)) = first\npub second<A,B> : Pair<A,B> -> B\nsecond (Hidden(first,second)) = second\npub hold<A> : A -> (Unit -> Int)\nhold value = fn(ignored) {\nlet held = value\n42\n}\n").unwrap();
+    fs::write(tree.0.join("helper.ash"), "pub opaque type Pair<A,B> = Hidden(A,B)\npub pack<A,B> : (A,B) -> Pair<A,B>\npack (first,second) = Hidden(first,second)\npub first<A,B> : Pair<A,B> -> A\nfirst (Hidden(first,second)) = first\npub second<A,B> : Pair<A,B> -> B\nsecond (Hidden(first,second)) = second\npub opaque type Env<A> = Env((A, A -> Int))\npub hold<A> : A -> Env<A>\nhold value = {\nlet code : A -> Int = fn(value) {\nlet held = value\n42\n}\nEnv((value, code))\n}\npub invoke<A> : (Env<A>, Unit) -> Int\ninvoke (Env((saved, code)), ignored) = code(saved)\n").unwrap();
     for hidden in [false, true] {
         for clear in [false, true] {
             for (selection, expected) in [("first", Some("ResourceEscape")), ("second", None)] {
                 let dependent = if hidden {
-                    "let dependent = Helper.hold b"
+                    "let environment = Helper.hold b\nlet dependent : Unit -> Int = fn(ignored) {\nHelper.invoke((environment, ()))\n}"
                 } else {
                     "let dependent : Unit -> Int = fn(ignored) {\nlet held = b\n42\n}"
                 };
@@ -2154,7 +2156,7 @@ fn cell_n04_wrappers_and_selected_fields_keep_only_actual_payload_dependencies()
                             &source,
                             "Cell.write (a,payload)",
                             if hidden {
-                                "let held = value"
+                                "Helper.invoke((environment, ()))"
                             } else {
                                 "let held = b"
                             },

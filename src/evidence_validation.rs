@@ -1013,6 +1013,7 @@ fn collect_linked_constraint_variables(
             continue;
         }
         match ty {
+            Type::Qualified(_, _, _) => return Err(unknown(span)),
             Type::Variable(identity) => {
                 let mut retained = false;
                 for candidate in output.iter() {
@@ -5016,6 +5017,7 @@ fn validate_type_with_application_policy(
                     continue;
                 }
                 match ty {
+                    Type::Qualified(_, _, _) => return Err(invalid_root(span)),
                     Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {}
                     Type::Nominal(id) => {
                         if registry.nominal_kind(*id).is_none() {
@@ -5760,7 +5762,8 @@ fn schedule_lexical_block<'a>(
                     pending.push(&member.initializer);
                 }
             }
-            ResolvedLocalDeclaration::Newtype(nominal) => {
+            ResolvedLocalDeclaration::Newtype(nominal)
+            | ResolvedLocalDeclaration::Scope(nominal) => {
                 if header_scope.is_some() {
                     charge(budget, 2, block.span)?;
                     method_scopes
@@ -5920,7 +5923,9 @@ fn block_schedule_shape_with_annotation_check(
                         .ok_or_else(|| resource(block.span))?;
                 }
             }
-            ResolvedLocalDeclaration::Newtype(_) => has_lexical_scope |= include_nominals,
+            ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {
+                has_lexical_scope |= include_nominals;
+            }
         }
     }
     Ok((additional, has_lexical_scope))
@@ -5947,7 +5952,7 @@ fn schedule_counted_block<'a>(
             ResolvedLocalDeclaration::Recursive(group) => {
                 pending.extend(group.members.iter().rev().map(|member| &member.initializer));
             }
-            ResolvedLocalDeclaration::Newtype(_) => {}
+            ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {}
         }
     }
     Ok(())

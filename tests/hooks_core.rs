@@ -176,10 +176,10 @@ fn imported_opaque_callback_factory_executes_after_both_transforms() {
 #[test]
 fn imported_evidence_method_factory_adds_a_live_resource_dependency_after_transforms() {
     transformed(
-        "import @builtin.cell as Cell\nimport helper (Adjust, Read, read, Box, make, impl Make)\nconstant : Unit -> Int\nconstant ignored = 1\nmain : Unit -> Int\nmain () = resource cell<R> c = 42 {\nnewtype Token = Token(Unit)\nlet saved = Token(())\nwith Read<Token> {\nread ignored = handle (Cell.read c) with Cell.Ops<R> {\nread value => resume 42\nwrite value => resume ()\n}\n}\nhook Adjust {\nlet callback = make (Box saved)\nlet result = register Adjust callback {\nperform Adjust.publish constant\n}\nresult ()\n}\n}\n",
+        "import @builtin.cell as Cell\nimport helper (Adjust, Read, read, Box, make, invoke, impl Make)\nconstant : Unit -> Int\nconstant ignored = 1\nmain : Unit -> Int\nmain () = resource cell<R> c = 42 {\nnewtype Token = Token(Unit)\nlet saved = Token(())\nwith Read<Token> {\nread ignored = handle (Cell.read c) with Cell.Ops<R> {\nread value => resume 42\nwrite value => resume ()\n}\n}\nhook Adjust {\nlet environment = make (Box saved)\nlet callback : (Unit -> Int) -> (Unit -> Int) = fn(previous) {\nfn(ignored) {\ninvoke((environment, ()))\n}\n}\nlet result = register Adjust callback {\nperform Adjust.publish constant\n}\nresult ()\n}\n}\n",
         &[(
             "helper.ash",
-            "pub effect Adjust {\npublish : (Unit -> Int) -> (Unit -> Int)\n}\npub interface Read<A> {\nread : A -> Int\n}\npub type Box<A> = Box(A)\npub interface Make<A> {\nmake : A -> ((Unit -> Int) -> (Unit -> Int))\n}\npub impl<A> Make<Box<A>> where Read<A> {\nmake (Box saved) = fn(previous) {\nfn(ignored) {\nread saved\n}\n}\n}\n",
+            "pub effect Adjust {\npublish : (Unit -> Int) -> (Unit -> Int)\n}\npub interface Read<A> {\nread : A -> Int\n}\npub type Box<A> = Box(A)\npub opaque type Env<A> = Env((A, A -> Int))\npub interface Make<A> {\nmake : A -> Env<A>\n}\npub impl<A> Make<Box<A>> where Read<A> {\nmake saved = {\nlet code : Box<A> -> Int = fn(boxed) {\nmatch boxed {\nBox(value) => read(value)\n}\n}\nEnv((saved, code))\n}\n}\npub invoke<A> : (Env<A>, Unit) -> Int\ninvoke (Env((saved, code)), ignored) = code(saved)\n",
         )],
         "42",
     );

@@ -1651,10 +1651,63 @@ pub trait CoreOperationFamily: Clone + Copy + fmt::Debug + Eq + PartialEq + 'sta
     )> {
         None
     }
+    /// Returns an exact authenticated primitive's instantiated authority contract.
+    /// `true` reports exhausted work/storage; `false` reports invalid or
+    /// unsupported metadata. The kind lookup comes only from actual checked
+    /// TypeAbs/Forall binder rows; canonical kinds take precedence. It supplies
+    /// no phase, freshness or native evidence. Whole-graph family admission owns
+    /// scaffolding that returns `None`; an unknown operation family fails closed.
+    fn native_authority_contract(
+        kind: &Self::Kind,
+        _registry: &ResolvedRegistry,
+        _scope_lookup: &dyn Fn(TypeVariableId) -> bool,
+        _charge: &mut dyn FnMut(usize) -> Result<(), ()>,
+    ) -> Result<Option<crate::types::AuthorityContract>, bool> {
+        if Self::pure(kind).is_some() {
+            Ok(None)
+        } else {
+            Err(false)
+        }
+    }
+    /// Admits family-owned control and returns authenticated demand-body overrides.
+    /// The error records resource refusal and an optional failing node index.
+    /// Families without an interpretation reject every non-pure node.
+    fn value_usage_overrides<'a>(
+        node_count: usize,
+        kind_at: &dyn Fn(usize) -> Option<&'a Self::Kind>,
+        _registry: &ResolvedRegistry,
+        charge: &mut dyn FnMut(usize) -> Result<(), ()>,
+    ) -> Result<HashMap<usize, NodeId>, (bool, Option<usize>)> {
+        for index in 0..node_count {
+            charge(16).map_err(|()| (true, Some(index)))?;
+            if kind_at(index).and_then(Self::pure).is_none() {
+                return Err((false, Some(index)));
+            }
+        }
+        Ok(HashMap::new())
+    }
+    /// Checks managed backing for actually interpreted native replies.
+    /// New operation families must supply their own authenticated interpretation.
+    fn check_native_host_backing<'a>(
+        _root: NodeId,
+        _node_count: usize,
+        _kind_at: &dyn Fn(usize) -> Option<&'a Self::Kind>,
+        _charge: &mut dyn FnMut(usize) -> Result<(), ()>,
+    ) -> Result<(), (bool, Option<usize>)> {
+        Err((false, None))
+    }
     /// Mutably borrows an ordinary Core feature when present.
     fn pure_mut(kind: &mut Self::Kind) -> Option<&mut PureExprKind>;
     /// Visits binders owned by dialect operations at their enclosing node.
     fn visit_operation_binders<'a>(_kind: &'a Self::Kind, _visit: &mut dyn FnMut(&'a TypedBinder)) {
+    }
+    /// Visits structural type indices bound by an operation's lexical scope.
+    /// Ordinary scope validation authenticates their binding edges; this query
+    /// only supports free-index accounting over an already admitted family.
+    fn visit_operation_type_binders(
+        _kind: &Self::Kind,
+        _visit: &mut dyn FnMut(crate::types::TypeVariableId),
+    ) {
     }
     /// Visits type-bearing metadata owned by dialect operations.
     fn visit_operation_type_metadata<'a>(
@@ -1711,6 +1764,15 @@ impl CoreOperationFamily for PureOperationFamily {
 
     fn pure(kind: &Self::Kind) -> Option<&PureExprKind> {
         Some(kind)
+    }
+
+    fn check_native_host_backing<'a>(
+        _root: NodeId,
+        _node_count: usize,
+        _kind_at: &dyn Fn(usize) -> Option<&'a Self::Kind>,
+        _charge: &mut dyn FnMut(usize) -> Result<(), ()>,
+    ) -> Result<(), (bool, Option<usize>)> {
+        Ok(())
     }
 
     fn pure_mut(kind: &mut Self::Kind) -> Option<&mut PureExprKind> {
@@ -1874,6 +1936,13 @@ impl<F: CoreOperationFamily> UnvalidatedCoreProgram<F> {
         nodes
             .try_reserve_exact(self.nodes.len())
             .map_err(|_| BuildError::TypeWorkExceeded)?;
+        let execution_metadata =
+            super::capture::execution_metadata(&self.nodes, &self.registry, work).map_err(
+                |failure| match failure {
+                    super::capture::Failure::Resource => BuildError::TypeWorkExceeded,
+                    _ => BuildError::InvalidPayload,
+                },
+            )?;
         let (registry, method_evidence, anchors, parameter_anchors, arena, stored, root) =
             self.into_parts();
         for node in stored {
@@ -1892,6 +1961,7 @@ impl<F: CoreOperationFamily> UnvalidatedCoreProgram<F> {
             arena,
             nodes,
             root,
+            execution_metadata,
         )))
     }
 
@@ -1913,6 +1983,39 @@ impl<F: CoreOperationFamily> UnvalidatedCoreProgram<F> {
             &mut self.method_evidence,
             Arc::clone(empty_method_evidence()),
         ));
+    }
+}
+
+impl<F: CoreOperationFamily> UnvalidatedCoreProgram<F> {
+    pub(crate) fn check_source_value_usage(
+        &self,
+        work: &mut TypeWorkBudget,
+    ) -> Result<(), super::usage::UsageError> {
+        let backing = F::check_native_host_backing(self.root, self.nodes.len(),
+            &|index| self.nodes.get(index).map(|node| &node.kind),
+            &mut |units| work.charge(units)).map_err(|(resource, index)| super::usage::UsageError {
+                resource,
+                node: index.and_then(|index| u32::try_from(index).ok()).map(|index| NodeId::new(self.arena,index)),
+                span: index.and_then(|index| self.nodes.get(index)).and_then(|node| node.origin.as_ref()).map(|origin| origin.primary_span()),
+                message: "native pointer-pair replies require the canonical Host entry without allocation overrides",
+            });
+        backing?;
+        let result = super::usage::check(
+            &self.nodes,
+            &[self.root],
+            &self.registry,
+            &self.method_evidence,
+            &self.method_evidence_anchors,
+            work,
+        );
+        result.map_err(|mut error| {
+            error.span = error.span.or_else(|| {
+                self.nodes
+                    .get(self.root.value() as usize)
+                    .and_then(|node| node.origin.as_ref().map(|origin| origin.primary_span()))
+            });
+            error
+        })
     }
 }
 
@@ -1947,6 +2050,7 @@ pub struct CoreProgram<F: CoreOperationFamily> {
     arena: ArenaId,
     nodes: Box<[CoreTypedExpr<F>]>,
     root: NodeId,
+    execution_metadata: super::capture::ExecutionMetadata,
     network_admissions: Vec<NetworkAdmission>,
 }
 
@@ -1954,6 +2058,7 @@ pub struct CoreProgram<F: CoreOperationFamily> {
 pub type PureProgram = CoreProgram<PureOperationFamily>;
 
 impl<F: CoreOperationFamily> CoreProgram<F> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         registry: Arc<ResolvedRegistry>,
         method_evidence: Arc<MethodEvidenceCatalog>,
@@ -1962,6 +2067,7 @@ impl<F: CoreOperationFamily> CoreProgram<F> {
         arena: ArenaId,
         nodes: Vec<CoreTypedExpr<F>>,
         root: NodeId,
+        execution_metadata: super::capture::ExecutionMetadata,
     ) -> Self {
         Self {
             registry,
@@ -1971,6 +2077,7 @@ impl<F: CoreOperationFamily> CoreProgram<F> {
             arena,
             nodes: nodes.into_boxed_slice(),
             root,
+            execution_metadata,
             network_admissions: Vec::new(),
         }
     }
@@ -2000,6 +2107,23 @@ impl<F: CoreOperationFamily> CoreProgram<F> {
         usize::try_from(id.value())
             .ok()
             .and_then(|index| self.nodes.get(index))
+    }
+
+    /// Returns the derived actual free-value layout of an ordinary Function.
+    /// The table is recomputed at admission and never accepted from an image claim.
+    #[must_use]
+    pub fn function_capture_binders(&self, id: NodeId) -> Option<&[BinderId]> {
+        if id.arena() != self.arena {
+            return None;
+        }
+        self.execution_metadata
+            .get(usize::try_from(id.value()).ok()?)
+    }
+
+    /// Authenticated lexical Scope names, including known unopened names.
+    #[must_use]
+    pub fn scope_nominals(&self) -> &[crate::types::NominalTypeId] {
+        self.execution_metadata.scope_nominals()
     }
 
     /// Returns the number of validated nodes.
@@ -2090,6 +2214,10 @@ impl<F: CoreOperationFamily> ValidatedCoreProgram<F> {
         self.0.registry()
     }
 
+    pub(crate) fn scope_nominals(&self) -> &[crate::types::NominalTypeId] {
+        self.0.scope_nominals()
+    }
+
     pub(crate) fn method_evidence(&self) -> &Arc<MethodEvidenceCatalog> {
         self.0.method_evidence()
     }
@@ -2107,6 +2235,12 @@ impl<F: CoreOperationFamily> ValidatedCoreProgram<F> {
 pub(crate) fn forge_validated_for_test<F: CoreOperationFamily>(
     program: UnvalidatedCoreProgram<F>,
 ) -> ValidatedCoreProgram<F> {
+    let execution_metadata = super::capture::execution_metadata(
+        &program.nodes,
+        &program.registry,
+        &mut TypeWorkBudget::unbounded(),
+    )
+    .expect("test capture graph");
     let (
         registry,
         method_evidence,
@@ -2135,6 +2269,7 @@ pub(crate) fn forge_validated_for_test<F: CoreOperationFamily>(
         arena,
         nodes,
         root,
+        execution_metadata,
     ))
 }
 
@@ -4334,15 +4469,13 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
             }
             let function = application.function().index()?;
             let function = self.nodes.get(function).ok_or(BuildError::InvalidNodeId)?;
-            if let Type::EffectfulFunction(_, codomain) = &function.ty {
-                if self.is_deferred_cleanup_row(&effects)
-                    || self.is_deferred_cleanup_row(codomain.effects())
-                {
-                    return clone_effect_row_with_budget(codomain.effects(), &mut self.type_work)
+            if let Some(latent) = function.ty.function_view().and_then(|view| view.effects()) {
+                if self.is_deferred_cleanup_row(&effects) || self.is_deferred_cleanup_row(latent) {
+                    return clone_effect_row_with_budget(latent, &mut self.type_work)
                         .map_err(|_| BuildError::TypeWorkExceeded);
                 }
                 effects = effects
-                    .union_with_budget(codomain.effects(), &mut self.type_work)
+                    .union_with_budget(latent, &mut self.type_work)
                     .map_err(|()| BuildError::TypeWorkExceeded)?
                     .map_err(|_| BuildError::InvalidPayload)?;
             }
@@ -4566,16 +4699,26 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
                 .nodes
                 .get(function.index()?)
                 .ok_or(BuildError::InvalidNodeId)?;
-            if let Type::EffectfulFunction(_, codomain) = &function.ty {
+            let mut callable_type = &function.ty;
+            while let Type::Qualified(shape, _, _) = callable_type {
+                self.type_work
+                    .charge(1)
+                    .map_err(|()| BuildError::TypeWorkExceeded)?;
+                callable_type = shape;
+            }
+            if let Some(latent) = callable_type
+                .function_view()
+                .and_then(|view| view.effects())
+            {
                 // Recomputing cleanup-dependent ancestors must not erase the
                 // lexical lacks attached when this application was elaborated.
                 // They are provisional builder facts: independent validation
                 // authenticates them against the enclosing forall contract.
                 let reported = F::effect_row(&self.nodes[index].effects);
-                let callable = match (codomain.effects().tail(), reported.tail()) {
+                let callable = match (latent.tail(), reported.tail()) {
                     (Some(tail), Some(previous)) if tail.variable() == previous.variable() => {
                         crate::types::rebuild_effect_row_with_budget(
-                            codomain.effects().known(),
+                            latent.known(),
                             Some(tail.variable()),
                             tail.lacks().iter().chain(previous.lacks()),
                             crate::types::clone_type_with_budget,
@@ -4583,7 +4726,7 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
                         )
                         .map_err(|()| BuildError::TypeWorkExceeded)?
                     }
-                    _ => clone_effect_row_with_budget(codomain.effects(), &mut self.type_work)
+                    _ => clone_effect_row_with_budget(latent, &mut self.type_work)
                         .map_err(|()| BuildError::TypeWorkExceeded)?,
                 };
                 effects = effects
@@ -5151,6 +5294,16 @@ fn scan_type_admission<'a>(
             .map_err(|_| BuildError::TypeWorkExceeded)?;
         match task {
             TypeAdmissionTask::Visit(ty, depth) => match ty {
+                Type::Qualified(shape, _, support) => {
+                    if charge_structure {
+                        type_work
+                            .charge(1 + support.atoms().len())
+                            .map_err(|()| BuildError::TypeWorkExceeded)?;
+                    }
+                    let child_depth = depth.saturating_add(1);
+                    exceeded |= child_depth > CORE_PAYLOAD_DEPTH_LIMIT;
+                    work.push(TypeAdmissionTask::Visit(shape, child_depth));
+                }
                 Type::Inference(_) => contains_inference = true,
                 Type::Application(function, argument) => {
                     let child_depth = depth.saturating_add(1);
@@ -5201,7 +5354,7 @@ fn scan_type_admission<'a>(
                     work.push(TypeAdmissionTask::Owner(arguments, child_depth));
                 }
                 Type::EffectfulFunction(domain, computation) => {
-                    if !allow_effectful {
+                    if !allow_effectful && !computation.effects().is_empty() {
                         return Err(BuildError::InvalidPayload);
                     }
                     charge_effect_row_cells(computation.effects(), type_work)
@@ -6679,6 +6832,8 @@ mod tests {
                         representation_provenance: None,
                         id: owner,
                         declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         representation: None,
                         spelling: "Wide".to_owned(),
                         constructors: vec![constructor].into_boxed_slice(),
@@ -7937,6 +8092,87 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
             root.arena(),
             u32::try_from(ordinal).map_err(|_| BuildError::InvalidNodeId)?,
         ))
+    }
+    pub(crate) fn check_value_usage(
+        &self,
+        roots: &[(BinderId, NodeId)],
+        work: &mut TypeWorkBudget,
+    ) -> Result<(), super::usage::UsageError> {
+        work.charge(roots.len())
+            .map_err(|()| super::usage::UsageError::resource())?;
+        let mut nodes = Vec::new();
+        nodes
+            .try_reserve_exact(roots.len())
+            .map_err(|_| super::usage::UsageError::resource())?;
+        nodes.extend(roots.iter().map(|(_, node)| *node));
+        super::usage::check(
+            &self.nodes,
+            &nodes,
+            &self.registry,
+            &self.method_evidence,
+            &self.method_evidence_anchors,
+            work,
+        )
+    }
+    pub(crate) fn function_body_capture_binders(
+        &self,
+        body: NodeId,
+        parameter: BinderId,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Vec<BinderId>, BuildError> {
+        if self.arena != Some(body.arena()) || body.index()? >= self.nodes.len() {
+            return Err(BuildError::InvalidNodeId);
+        }
+        super::capture::function_body_capture_binders(&self.nodes, body, parameter, work).map_err(
+            |failure| match failure {
+                super::capture::Failure::Resource => BuildError::TypeWorkExceeded,
+                _ => BuildError::InvalidPayload,
+            },
+        )
+    }
+    pub(crate) fn infer_function_authority(
+        &self,
+        body: NodeId,
+        parameter: &TypedBinder,
+        work: &mut TypeWorkBudget,
+    ) -> Result<crate::types::AuthorityContract, super::usage::UsageError> {
+        if self.arena != Some(body.arena()) {
+            return Err(super::usage::UsageError::rule(
+                "authority inference encountered a foreign arena",
+            ));
+        }
+        let captures =
+            super::capture::function_body_capture_binders(&self.nodes, body, parameter.id(), work)
+                .map_err(|failure| match failure {
+                    super::capture::Failure::Resource => super::usage::UsageError::resource(),
+                    _ => super::usage::UsageError::rule(
+                        "authority inference requires an exact capture footprint",
+                    ),
+                })?;
+        let overrides = F::value_usage_overrides(
+            self.nodes.len(),
+            &|index| self.nodes.get(index).map(|node| &node.kind),
+            &self.registry,
+            &mut |units| work.charge(units),
+        )
+        .map_err(|(resource, _)| {
+            if resource {
+                super::usage::UsageError::resource()
+            } else {
+                super::usage::UsageError::rule(
+                    "this control graph cannot supply an authority-inference candidate",
+                )
+            }
+        })?;
+        super::authority_inference::infer(
+            &self.nodes,
+            body,
+            parameter,
+            &captures,
+            &self.registry,
+            &overrides,
+            work,
+        )
     }
     pub(in crate::core) fn registry(&self) -> &ResolvedRegistry {
         &self.registry

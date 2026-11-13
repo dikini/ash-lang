@@ -20,11 +20,21 @@ pub(super) fn refuse_disposal_growth() -> bool {
     machine_test_hooks::FAIL_DISPOSAL_GROWTH.replace(false)
 }
 #[cfg(test)]
+#[path = "function_capture_tests.rs"]
+mod function_capture_tests;
+#[cfg(test)]
 #[path = "machine_retained_tests.rs"]
 mod machine_retained_tests;
 #[cfg(test)]
 #[path = "machine_storage_tests.rs"]
 mod machine_storage_tests;
+
+#[cfg(test)]
+#[path = "fresh_scope_tests.rs"]
+mod fresh_scope_tests;
+#[cfg(test)]
+#[path = "native_pair_tests.rs"]
+mod native_pair_tests;
 
 use super::disposal::{self, Pending};
 use super::{
@@ -178,6 +188,31 @@ impl Environment {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.head.is_none()
+    }
+
+    /// Project authenticated free values into fresh Host environment storage.
+    /// Type-instantiation snapshots remain frozen independently of value fields.
+    fn project_captures(
+        &self,
+        captures: &[BinderId],
+        program: &ExecutableProgram,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, RuntimeFailure> {
+        charge_runtime_work(work, captures.len(), RuntimePhase::Capture)?;
+        let mut projected = Self {
+            head: None,
+            len: 0,
+            instantiation: self.instantiation.clone(),
+        };
+        for binder in captures {
+            // Visible bindings bound chain visits and recursive lookup work.
+            charge_runtime_work(work, self.len.saturating_add(1), RuntimePhase::Capture)?;
+            let value = self
+                .lookup(*binder, program)
+                .ok_or(RuntimeFailure::MissingBinding)?;
+            projected = projected.extend_in_phase(*binder, value, RuntimePhase::Capture)?;
+        }
+        Ok(projected)
     }
 
     fn lookup(&self, binder: BinderId, program: &ExecutableProgram) -> Option<Value> {
@@ -1107,6 +1142,13 @@ impl Drop for CapturedContinuation {
     }
 }
 
+/// Storage and registration prepared before a synchronous native pair call.
+struct NativePairReply {
+    location: Location,
+    boundary: usize,
+    record: usize,
+}
+
 struct Transition {
     control: Control,
     frame: Option<Frame>,
@@ -1869,7 +1911,44 @@ impl<'runtime> Machine<'runtime> {
         scope.finish(result)
     }
 
+    fn open_lexical_scope(
+        &mut self,
+        owner: crate::types::NominalTypeId,
+        body: NodeId,
+        mut environment: Environment,
+    ) -> Result<(), RuntimeFailure> {
+        let next = self
+            .next_activation
+            .checked_add(1)
+            .ok_or(RuntimeFailure::ResourceCapacity)?;
+        let key = ActivationKey(self.next_activation);
+        let instantiation =
+            environment
+                .instantiation
+                .open_scope(owner, key, &mut self.instantiation_work)?;
+        // Every fallible operation precedes publication. All lexical/native
+        // and legacy activations share this monotonic namespace.
+        environment.instantiation = instantiation;
+        self.next_activation = next;
+        self.apply(Transition::direct(Control::Evaluate(body, environment)));
+        Ok(())
+    }
+
     fn run_loop(&mut self) -> Result<Evaluation, RuntimeFailure> {
+        let owners = match &self.program {
+            ExecutableProgram::Pure(program) => program.scope_nominals(),
+            ExecutableProgram::Effect(program) => program.scope_nominals(),
+        };
+        if !owners.is_empty() {
+            let Some(Control::Evaluate(_, environment)) = self.control.as_mut() else {
+                return Err(RuntimeFailure::InvalidControlState);
+            };
+            if !environment.instantiation.has_scope_inventory() {
+                environment.instantiation = environment
+                    .instantiation
+                    .with_scope_inventory(owners, &mut self.instantiation_work)?;
+            }
+        }
         loop {
             disposal::check()?;
             if let Some(host) = &mut self.syntax_host {
@@ -1951,8 +2030,28 @@ impl<'runtime> Machine<'runtime> {
                             RuntimePhase::Evaluation,
                         )?;
                     }
-                    let transition =
-                        dispatch_entry(&self.program, node, environment, &mut self.heap)?;
+                    if let Ok(PureExprKind::Computation(PureComputation::LocalNominalScope(scope))) =
+                        pure_expression(&self.program, node)
+                        && self
+                            .program
+                            .registry()
+                            .nominal(scope.owner())
+                            .is_some_and(|nominal| {
+                                nominal.declaration_kind
+                                    == crate::resolved::ResolvedNominalDeclarationKind::Scope
+                            })
+                    {
+                        let (owner, body) = (scope.owner(), scope.body());
+                        self.open_lexical_scope(owner, body, environment)?;
+                        continue;
+                    }
+                    let transition = dispatch_entry(
+                        &self.program,
+                        node,
+                        environment,
+                        &mut self.heap,
+                        &mut self.instantiation_work,
+                    )?;
                     if matches!(
                         &transition.frame,
                         Some(Frame::NativeInterpretBoundary { .. })
@@ -4850,20 +4949,121 @@ impl<'runtime> Machine<'runtime> {
             };
             arguments.push(NativeArgument(pointer));
         }
-        let reply = self
-            .source_bindings
-            .ok_or(RuntimeFailure::ForeignBinding)?
-            .invoke(symbol, &arguments)?;
+        let bindings = self.source_bindings.ok_or(RuntimeFailure::ForeignBinding)?;
+        if !bindings.contains_checked_symbol(symbol) {
+            return Err(RuntimeFailure::ForeignBinding);
+        }
+        let pair_reply = if symbol.result() == NativeResult::PointerPair {
+            Some(self.prepare_native_pair_reply()?)
+        } else {
+            None
+        };
+        let reply = bindings.invoke(symbol, &arguments)?;
         let result = match (symbol.result(), reply) {
             (NativeResult::Address, NativeReply::Address(pointer)) => {
                 Value::Address(super::value::Address::new(pointer))
             }
             (NativeResult::Void, NativeReply::Void) => Value::Unit,
+            (NativeResult::PointerPair, NativeReply::PointerPair(pair)) => {
+                self.publish_native_pair_reply(pair_reply.expect("prepared native pair"), pair)
+            }
             _ => return Err(RuntimeFailure::ForeignBinding),
         };
         drop(retained);
         self.apply(Transition::direct(Control::Return(result)));
         Ok(())
+    }
+
+    /// Only the authenticated fixed Host entry may supply managed reply backing.
+    /// No custom provider or suspended completion can be bypassed by this path.
+    fn prepare_native_pair_reply(&mut self) -> Result<NativePairReply, RuntimeFailure> {
+        charge_effect_work(
+            &mut self.instantiation_work,
+            self.frames.len().saturating_add(8),
+            RuntimePhase::Access,
+        )?;
+        let mut selected = None;
+        for (index, frame) in self.frames.iter().enumerate() {
+            match frame {
+                Frame::RegionBoundary {
+                    node,
+                    key,
+                    allocate,
+                    release,
+                    preceding,
+                    ..
+                } => {
+                    if selected.is_some()
+                        || !self.region_scope(*node).is_some_and(|scope| scope.entry)
+                        || !matches!(allocate, Value::RegionHostFunction { owner, release: false } if owner == key)
+                        || !matches!(release, Value::RegionHostFunction { owner, release: true } if owner == key)
+                        || !matches!(preceding, Value::Unit)
+                    {
+                        return Err(RuntimeFailure::ForeignBinding);
+                    }
+                    selected = Some((index, *key));
+                }
+                Frame::RegionCompletion { .. } => return Err(RuntimeFailure::ForeignBinding),
+                _ => {}
+            }
+        }
+        let (boundary, owner) = selected.ok_or(RuntimeFailure::ForeignBinding)?;
+        let next = self
+            .next_region_invocation
+            .checked_add(1)
+            .ok_or(RuntimeFailure::ResourceCapacity)?;
+        let invocation = super::value::RegionInvocation {
+            owner,
+            serial: self.next_region_invocation,
+        };
+        let mut fields = Vec::new();
+        reserve_control(&mut fields, 2, RuntimeResource::HeapCells, true)?;
+        fields.resize(2, Value::Unit);
+        let mut fields = fields.into_boxed_slice();
+        let locator = super::value::Address::new(fields.as_mut_ptr().cast());
+        reserve_control(&mut self.heap, 1, RuntimeResource::HeapCells, false)?;
+        admit_heap_cell(self.heap.len())?;
+        let Frame::RegionBoundary { records, .. } = &mut self.frames[boundary] else {
+            unreachable!("selected Host boundary");
+        };
+        reserve_control(records, 1, RuntimeResource::HeapCells, false)?;
+        let location = self.heap.len();
+        let record = records.len();
+        self.heap.push(HeapCell::Tuple(fields));
+        records.push(BackingRecord {
+            locator,
+            extent: 2 * core::mem::size_of::<Value>(),
+            usable_bytes: 2 * core::mem::size_of::<Value>(),
+            alignment: core::mem::align_of::<Value>(),
+            invocation,
+            location: Some(location),
+            initialized: false,
+        });
+        self.next_region_invocation = next;
+        Ok(NativePairReply {
+            location,
+            boundary,
+            record,
+        })
+    }
+
+    /// The synchronous callback cannot change this machine's prepared storage.
+    /// Replace only Unit placeholders; publication performs no fallible work.
+    fn publish_native_pair_reply(
+        &mut self,
+        prepared: NativePairReply,
+        pair: crate::foreign::source_runtime::NativePointerPair,
+    ) -> Value {
+        let HeapCell::Tuple(fields) = &mut self.heap[prepared.location] else {
+            unreachable!("prepared native pair backing");
+        };
+        fields[0] = Value::Address(super::value::Address::new(pair.first));
+        fields[1] = Value::Address(super::value::Address::new(pair.second));
+        let Frame::RegionBoundary { records, .. } = &mut self.frames[prepared.boundary] else {
+            unreachable!("prepared native pair owner");
+        };
+        records[prepared.record].initialized = true;
+        Value::Location(prepared.location)
     }
 
     fn interpret_store_probe(
@@ -5739,6 +5939,7 @@ fn dispatch_entry(
     node: NodeId,
     environment: Environment,
     heap: &mut Vec<HeapCell>,
+    work: &mut TypeWorkBudget,
 ) -> Result<Transition, RuntimeFailure> {
     let expression = program.node(node).ok_or(RuntimeFailure::MissingNode)?;
     let (kind, origin) = match expression {
@@ -5823,9 +6024,14 @@ fn dispatch_entry(
         PureExprKind::Value(PureValue::Integer(integer)) => enter_integer(integer),
         PureExprKind::Value(PureValue::Boolean(boolean)) => enter_boolean(*boolean),
         PureExprKind::Value(PureValue::Unit(unit)) => enter_unit(*unit),
-        PureExprKind::Value(PureValue::Function(function)) => {
-            enter_function(function, program.clone(), environment, origin.clone())
-        }
+        PureExprKind::Value(PureValue::Function(function)) => enter_function(
+            node,
+            function,
+            program.clone(),
+            environment,
+            origin.clone(),
+            work,
+        )?,
         PureExprKind::Variable(variable) => enter_variable(program, *variable, environment)?,
         PureExprKind::Computation(PureComputation::Bind(binding)) => {
             enter_binding(binding, environment)
@@ -5852,6 +6058,17 @@ fn dispatch_entry(
             Transition::direct(Control::Evaluate(operation.child(), environment))
         }
         PureExprKind::Computation(PureComputation::LocalNominalScope(scope)) => {
+            if program
+                .registry()
+                .nominal(scope.owner())
+                .is_some_and(|nominal| {
+                    nominal.declaration_kind
+                        == crate::resolved::ResolvedNominalDeclarationKind::Scope
+                })
+            {
+                // Scope must pass through Machine's fresh-activation entry.
+                return Err(RuntimeFailure::InvalidControlState);
+            }
             Transition::direct(Control::Evaluate(scope.body(), environment))
         }
         PureExprKind::Computation(PureComputation::TypeAbstraction(operation)) => {
@@ -5994,18 +6211,28 @@ fn enter_type_application(
 }
 
 fn enter_function(
+    node: NodeId,
     function: &crate::core::function::FunctionNode,
     program: ExecutableProgram,
     environment: Environment,
     origin: crate::source::Origin,
-) -> Transition {
-    Transition::direct(Control::Return(Value::Function(Closure {
-        parameter: function.parameter().id(),
-        body: function.body(),
-        program,
-        environment,
-        origin,
-    })))
+    work: &mut TypeWorkBudget,
+) -> Result<Transition, RuntimeFailure> {
+    let captures = match &program {
+        ExecutableProgram::Pure(program) => program.function_capture_binders(node),
+        ExecutableProgram::Effect(program) => program.function_capture_binders(node),
+    }
+    .ok_or(RuntimeFailure::InvalidControlState)?;
+    let environment = environment.project_captures(captures, &program, work)?;
+    Ok(Transition::direct(Control::Return(Value::Function(
+        Closure {
+            parameter: function.parameter().id(),
+            body: function.body(),
+            program,
+            environment,
+            origin,
+        },
+    ))))
 }
 
 fn enter_variable(
@@ -10008,6 +10235,7 @@ value ignored => {handler}
             initializer,
             Environment::new(),
             &mut Vec::new(),
+            &mut TypeWorkBudget::unbounded(),
         )
         .unwrap();
         let Control::Return(callback) = transition.control else {
@@ -13576,15 +13804,19 @@ value ignored => {handler}
             &mut [HeapCell],
         ) -> Result<Transition, RuntimeFailure>;
 
-        let _: fn(&IntegerNode) -> Transition = enter_integer;
-        let _: fn(BooleanNode) -> Transition = enter_boolean;
-        let _: fn(UnitNode) -> Transition = enter_unit;
-        let _: fn(
+        type EnterFunction = fn(
+            NodeId,
             &FunctionNode,
             ExecutableProgram,
             Environment,
             crate::source::Origin,
-        ) -> Transition = enter_function;
+            &mut TypeWorkBudget,
+        ) -> Result<Transition, RuntimeFailure>;
+
+        let _: fn(&IntegerNode) -> Transition = enter_integer;
+        let _: fn(BooleanNode) -> Transition = enter_boolean;
+        let _: fn(UnitNode) -> Transition = enter_unit;
+        let _: EnterFunction = enter_function;
         let _: EnterConstructor = enter_constructor;
         let _: fn(
             &ExecutableProgram,
@@ -13782,7 +14014,13 @@ value ignored => {handler}
         let executable = ExecutableProgram::Pure(Arc::clone(&program));
 
         assert!(matches!(
-            dispatch_entry(&executable, variable, Environment::new(), &mut Vec::new()),
+            dispatch_entry(
+                &executable,
+                variable,
+                Environment::new(),
+                &mut Vec::new(),
+                &mut TypeWorkBudget::unbounded()
+            ),
             Err(RuntimeFailure::MissingBinding)
         ));
         assert!(matches!(
@@ -13839,6 +14077,8 @@ value ignored => {handler}
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: nominal,
                 spelling: "Flag".into(),
@@ -13934,6 +14174,7 @@ value ignored => {handler}
             first_initializer,
             recursive_environment,
             &mut heap,
+            &mut TypeWorkBudget::unbounded(),
         )
         .expect("first initializer should enter");
         let Transition {
@@ -13961,6 +14202,7 @@ value ignored => {handler}
             second_initializer,
             recursive_environment,
             &mut heap,
+            &mut TypeWorkBudget::unbounded(),
         )
         .expect("second initializer should enter");
         let Transition {
@@ -14321,8 +14563,14 @@ value ignored => {handler}
         let executable = ExecutableProgram::Pure(program.shared());
         let mut heap = Vec::new();
 
-        let transition = dispatch_entry(&executable, root, Environment::new(), &mut heap)
-            .expect("dispatch should enter the conversion child");
+        let transition = dispatch_entry(
+            &executable,
+            root,
+            Environment::new(),
+            &mut heap,
+            &mut TypeWorkBudget::unbounded(),
+        )
+        .expect("dispatch should enter the conversion child");
         let Control::Evaluate(entered, _) = transition.control else {
             panic!("conversion dispatch should directly evaluate its child");
         };
@@ -14364,6 +14612,8 @@ value ignored => {handler}
                     ResolvedNominalType {
                         id: box_owner,
                         declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         spelling: "Box".to_owned(),
                         constructors: Box::new([box_constructor]),
                         representation: None,
@@ -14373,6 +14623,8 @@ value ignored => {handler}
                     ResolvedNominalType {
                         id: wrapped_owner,
                         declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Newtype,
+                        usage: crate::types::ValueUsage::Unrestricted,
+                        support: None,
                         spelling: "Wrapped".to_owned(),
                         constructors: Box::new([wrapped_constructor]),
                         representation: Some(Type::Nominal(box_owner)),

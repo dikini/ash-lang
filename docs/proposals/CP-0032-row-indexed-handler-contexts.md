@@ -1,951 +1,928 @@
-# CP-0032: Row-Indexed Handler Contexts
+# CP-0032: Effects and Resources through Typed Interfaces
 
 - ID: `CP-0032`
-- Status: accepted
-- Related: [DN-0059](../design/DN-0059-compositional-contracts-and-evidence.md),
-  [DN-0060](../design/DN-0060-typed-data-and-control-roadmap.md),
-  [DN-0061](../design/DN-0061-effects-and-resources-first-slice.md).
+- Status: nominal usage, qualified capture/fresh authority, sequential control and generic-capture/coroutine slices authorized; broader foundation proposed
+- Related: [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md),
+  [DN-0061](../design/DN-0061-effects-and-resources-first-slice.md),
+  [DN-0059](../design/DN-0059-compositional-contracts-and-evidence.md),
+  [TASK-0065](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md).
 
-> Accepted together with the
-> [effects elaboration proposal](../design/effects-resources/effect-interface-elaboration-proposal.md)
-> as one package that may authorize implementation tasks. The change is not yet
-> implemented and does not describe current Ash. Its examples use current effect
-> declarations; parameterless examples must be migrated when the companion
-> effects declaration change is implemented.
+> This is the joint effects/resource foundation proposal following DN-0063.
+> The bounded nominal-usage, qualified-capture/fresh-authority, sequential-control and generic-capture slices below
+> are authorized for implementation. The whole foundation remains incomplete.
+> This is transition authority, not current Ash or resumption of the frozen delivery.
+
+## Revision scope
+
+On 2026-11-05 the user separated the base interface/function implementation
+from syntax sugar and DX, and combined effects and resources in one design
+path. [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md)
+is the shared design record; this proposal owns their eventual joint semantic
+transition. Its stable ID and path are retained from the earlier row-indexed
+context proposal. Row-indexed contexts are now a candidate mechanism, not the
+definition of the whole foundation.
+
+The foundation must be expressible and checked using explicit Ash values,
+functions, continuations, interfaces and implementations. Resources are a
+primary use case: lexical service scope, typed access, backing validity and
+completion guide the effect contracts from the start. Syntax expansion must
+not supply missing semantics or privileged authority.
+
+The former companion now records the separate
+[syntax-sugar and DX follow-up](../design/effects-resources/effect-interface-elaboration-proposal.md),
+planned by [TASK-0066](../tasks/TASK-0066-effects-resources-syntax-and-dx.md).
+Its expansion rules, source compatibility and diagnostics are not prerequisites
+for accepting the base implementation. Ordinary diagnostics for explicit Ash
+code remain part of the base language contract.
+
+The fixed-result workers, compiler-owned `Comp`, packet/`bind`/`run` machinery,
+source/worker pairing and worker-specific construction rules remain withdrawn.
+There is no requirement to preserve a composition rejected by its ordinary
+callable and interface types. Each function has one published contract, not
+context-dependent direct and CPS forms.
+
+On 2026-11-12 the user authorized the
+[four-step foundation investigation](../design/effects-logic/redesign-catalogue-and-proof-plan.md#recommended-route-and-replacement-criteria).
+Its design target includes one-shot, multi-shot and discardable control,
+linear/affine values and arrows, lexical lifetime validity, early close and
+live-authority transitions. The
+[common typing fragment](../design/effects-logic/common-typing-judgments.md)
+records candidate rules, derivations and remaining proof bridges. That initial
+investigation did not accept unfinished rules. Subsequent implementation
+authorization is bounded by the slices below.
+All current builtin resource APIs are removal targets without successor API
+requirements. Their general ownership/backing observations remain evidence.
+
+## Authorized initial nominal-usage slice
+
+On 2026-11-12 the user requested evaluation of explicit linear access tokens
+against Lean and implementation of step 4. Start with ordinary nominal-state
+programs and general use typing. This bounded implementation does not accept
+the whole foundation or claim that token names establish physical ownership.
+
+The initial source contract is:
+
+- Module declarations may use contextual `linear` or `affine` before `type` or
+  `newtype`, following optional `pub opaque`. Omission preserves unrestricted
+  usage. The modifier changes permissions of ordinary values, not their kind.
+- Linear values forbid structural omission and duplication; affine values
+  permit omission and forbid duplication. Products require the intersection of
+  their fields' permissions. Every nominal constructor's payload must support
+  its declaration's permissions; a wrapper cannot erase a restricted field.
+- Ordinary function code remains reusable independently of its parameter and
+  result usage. Parameters, patterns and sequential bindings account for
+  restricted values pathwise. Alternative branches receive the same incoming
+  obligations. Passing or returning a value transfers its consuming use; it
+  does not promise invocation of a callback or physical release.
+- Restricted capture into current unrestricted closures, recursive closures
+  and materialized adapters is rejected. Qualified closure types are a later
+  connected extension. An unrelated restricted binding outside the actual
+  environment does not count as a capture.
+- Current unconstrained type parameters admit unrestricted actuals. Reject
+  restricted instantiation until parameter permission contracts exist. Concrete
+  method signatures may still mention restricted nominals while quantifying
+  unrestricted service/brand parameters.
+- Restricted local nominal declarations and unsupported primitive/control
+  combinations reject explicitly. Initial restricted programs admit only
+  authenticated compiler-generated default-host construction. They cannot
+  combine restricted state with legacy implicit capture, source handlers or
+  custom region providers. A written empty row or `DefaultAlloc` label alone
+  does not establish that boundary.
+
+Local declaration/body usage rules apply before module publication. The complete
+linked graph's control combination is a source-owned program typing check after
+composition; an opaque consumer does not reconstruct dependency bodies. Both
+judgments are independently checked from actual Core bodies and authenticated
+declarations. Permission metadata survives
+opaque imports, evidence, transforms and private images. No token-specific type,
+resource family, Core operation or runtime packet is introduced.
+Existing private-image representation limits still apply: the connected
+image/native discriminator uses ordinary data, while newtypes retain their
+existing image refusal.
+
+The connected discriminator uses two modules with opaque ordinary linear state,
+explicit successor values, an ordinary interface method, Bool replies, Int
+answers, method work after continuation return and final settlement. It must
+execute through the public driver and revalidated transformed Core; malformed
+Core and images must not erase its permissions. Linear/affine omission,
+duplication, branch, hidden-field, generic and capture cases supply negative
+controls. The task-owned plan records precise interfaces and verification.
+
+The Lean evaluation must distinguish use typing from primitive realization.
+`Owner -> Access -> Owner` can serialize authority, while completion must
+disable the ready-to-close state until its obligation is settled. A wrapper
+around unrestricted Address cannot prove that correspondence. Backing, early
+physical release, general lexical-support inference, failures/suspension and
+restricted closures remain undelivered by this initial slice. Current builtin
+removal follows verified replacement of retained obligations; this slice does
+not declare them retired.
+
+## Authorized qualified capture and fresh authority slice
+
+The user's subsequent 2026-11-12 instruction authorizes completing qualified
+capture, lexical support and fresh authority, followed by a connected resource
+example with early close and actual completion through an opaque interface.
+The [design contract](../design/effects-logic/qualified-capture-and-fresh-authority.md)
+and [task-owned plan](../tasks/qualified-capture-and-fresh-authority-plan.md)
+bound this extension. This authorization does not accept the entire replacement
+or waive its remaining proof and retirement requirements.
+
+The semantic delta from the initial nominal-usage slice is:
+
+- A general qualified value type retains shape, structural permissions and
+  lexical support. Ordinary functions infer permissions and support from their
+  actual captured values/evidence/backing. Creating a closure transfers each
+  restricted capture once; its latent body is checked separately. A function's
+  argument permissions do not determine its code-value permissions. Annotation
+  may remove permissions or conservatively widen support, never invent them.
+- Names appearing anywhere in a type/contract must be formed lexically, while
+  retained support describes actual value dependencies. Type/evidence support
+  projections are required where generic abstraction can hide dependencies;
+  unsupported cases reject explicitly instead of losing support. Fixed nominal
+  permissions remain supported by every retained field.
+- Callable computation types preserve checked phase transitions alongside
+  results and requirements, including first-class and opaque-returned callables.
+  The general phases are Unissued, Live and Closed. Ordinary bodies compose
+  transitions sequentially; branches agree on outgoing phases. Unmentioned
+  scopes are unchanged. A written transition cannot invent authority.
+  Contracts also publish checked scope-apartness obligations. Substitution may
+  alias formals and must recheck these obligations and canonical phase-map
+  collisions; distinct names cannot justify separate acquisition/retirement.
+- Every use of a safe supported value requires live support. Early close
+  invalidates future uses without removing the lexical name. Application
+  protects the evaluated callee during argument evaluation and its actual
+  active backing during execution, while transferring captured fields into
+  the body. Required outside linear completion must survive retirement.
+- A general Scope kind and constructorless lexical opening introduce a fresh
+  activation on every execution, initially Unissued. The existing local
+  nominal Core carrier receives the new checked rule; ordinary local newtypes
+  do not issue authority. Exit requires Unissued or Closed and complete
+  nonescape through types, contracts, evidence, requirements and retained roots.
+  Frozen scope substitution distinguishes re-entry and nested activations.
+- General foreign-abstract nominal types have authenticated ABI erasure,
+  permissions and support, with no Ash construction or elimination even in
+  their defining module. Native producer/access/release behavior remains an
+  explicit external assumption. Checked source wrappers preserve authority by
+  moving these actual restricted fields; a linear wrapper around raw Address
+  is not an ownership proof.
+- A foreign symbol may explicitly publish an ordinary callable while retaining
+  its original native requirement identity. Scope-owned authenticated native
+  boundaries discharge exact locally instantiated requirements without
+  capturing an implicit Ash remainder. Generic helper contracts retain those
+  requirements until discharge. Host/bridge discovery recognizes authenticated
+  nested boundaries; source handlers cannot override this path.
+- A flat pointer-pair native result supplies ordinary authority/view and
+  authority/snapshot tuples. All fallible work required to accept and publish
+  an owned reply is preflighted before invocation. Scope erasure and exact native
+  contracts survive imports, transforms, independent Core checking and images.
+
+The connected example uses actual native backing for at least two mutable
+objects, an opaque interface and ordinary Ready/Pending wrappers. Pending
+contains the real linear callable and unique authority. Its action retains a
+View of S and takes/returns authority, so settlement must precede release.
+The client includes reusable view capture/repeated invocation, linear capture,
+affine discard, early close and an independent snapshot used after close.
+Malformed imported contracts/Core/images, stale supported aliases, held-callee
+invalidation and stranded completion provide negative controls. Native and
+source-removed image execution must reach the same implementation.
+Image controls require lossless metadata, exact generated expected facts and
+malformed-record refusal. Under
+[AD-0013](../decisions/AD-0013-generated-native-bridges-and-program-builds.md),
+independent Core validation precedes encoding; private-image startup does not
+repeat that proof or authenticate arbitrary well-formed executable-graph edits.
+
+Managed closures/tuples/dictionaries remain on the authenticated default host
+allocation route. Native code cannot accept/retain managed Ash values or
+callbacks. Type abstractions and recursive closures with unsupported restricted
+captures or lexical support, arbitrary heap placement, owning stack cloning,
+rollback and concurrency are excluded
+from this bounded product. The design considers one-shot, discardable and
+multi-shot ordinary continuations together; sequential replay is not a claim
+of those additional runtime facilities. Acquisition has an all-or-nothing
+normal-success contract; later abort/quota/native-error/unwind cleanup remains
+an explicit outcome obligation. Legacy builtin APIs are still removal targets,
+with no successor API requirement, and are not declared removed by this slice.
+
+Affected specification areas are type/kind and callable formation, closure and
+aggregate introduction, application and branch typing, scope validity, foreign
+declarations, source-to-Core admission, publication and native lowering. Update
+them to demonstrated implementation only at the reviewed local checkpoint.
+No new worker, resource family or recursive Core expression form is authorized.
+
+## Authorized sequential continuation-control slice
+
+On 2026-11-13 the user authorized the fixture-driven completion plan for normal,
+sequential ordinary continuation control. The
+[implementation contract](../design/effects-logic/ordinary-continuation-control.md)
+and [task-owned plan](../tasks/continuation-control-plan.md) bound this slice.
+Reuse the existing Amb depth-first/breadth-first search, minimax and native
+scoped-resource fixtures. Preserve their independent expected results.
+
+The slice composes the existing qualified value, ordinary call, data, evidence,
+lexical-support and authority-transition rules. It establishes concrete
+fixed-permission interfaces first; a nominal receiver and method name confer no
+control or resource authority. It introduces no implicit stack capture or new
+Core expression form. Scope-polymorphic code remains subject to the actual
+qualified contract. Abstract receiver/usage quantification is not inferred from
+unrestricted Type parameters; a missing general rule must be justified by a
+concrete contract and recorded here before product implementation.
+
+An ordinary operation passes its service, payload and continuation explicitly.
+Reply and answer types remain distinct, and method work after continuation
+return is ordinary checked sequencing. One-shot means one consuming use on a
+normally completing path; entry, forwarding and checked settlement are distinct
+consuming operations. Exactly one body entry requires its stronger protocol.
+Affine structural omission has no implicit completion effects.
+
+Alternative entry and close consume the same owned receiver. Effectful close
+must execute or lawfully transfer its actual mandatory work, preserve outside
+completion and satisfy the surviving service requirements. A suspended-job
+example must execute an observable prefix before returning its owned remainder;
+omitting a never-started thunk is not that evidence.
+
+Owned replay consumes its receiver and returns a checked successor plus an
+answer. The successor and answer partition actual exclusive authority; neither
+phase endpoints nor an interface declaration alone establish restoration.
+Results retain their support and cannot become invalid when branch or template
+backing closes. Reusable closure entry independently checks live support and
+each invocation's full phase contract. Sequential replay implies neither
+rollback nor overlapping execution.
+
+The first fixture checkpoint exposed two incomplete consumers of existing
+type rules. Interface publication must compare canonical qualified shape,
+permission, support and callable phase contracts, charging their traversals;
+equal qualified headers cannot fail solely because the comparator lacks that
+case. Ordinary application establishes its authenticated declared result's
+support validity after the domain, Names, phase and frame obligations succeed.
+Symbolic Type-parameter facts are post-call validity facts, not empty support
+or unrestricted permission. Concrete result scopes must already be live;
+unknown/evidence support and apartness refusals remain. Phase changes invalidate
+old symbolic facts and branches retain only facts established on every arm.
+Inference and independent validation must agree on these implications of the
+existing equality/application rules. These repairs introduce no new
+quantifier, permission or continuation form.
+
+Required evidence includes same-continuation repeated entry, minimax pruning
+with skipped-work observations, L/A/U captures, actual owned suspension and
+settlement, successor replay, positive/negative opaque imports, independent
+Core checks, supported transforms and source-removed native execution. Reuse
+existing proofs with explicit transfer premises; record composition,
+substitution, inference and correspondence obligations separately. Native
+realization assumptions, abnormal outcomes, legacy builtin retirement and main
+integration remain outside this bounded slice.
+
+## Authorized generic-capture and coroutine slice
+
+On 2026-11-13 the user authorized the next generic captured-support milestone
+and ordinary coroutine fixtures built around effects as explicit continuations.
+The [design/experiment contract](../design/effects-logic/generic-capture-and-coroutines.md)
+and [task-owned plan](../tasks/generic-capture-and-coroutines-plan.md) bound
+this slice. First compare written and inferred closures with nominal
+environments and closed method code. A bare arrow's justified empty-support
+refusal is not evidence that a new quantifier or Core form is necessary.
+
+The intended contract validates actual captured fields at creation, records
+their full permissions/support, and justifies per-invocation latent validity
+from those fields and the ordinary argument. Captured symbolic support is not
+empty support, arbitrary ambient phase information or permission to accept a
+restricted actual at an unrestricted Type parameter. Scope/phase-changing
+cases retain their checked frame and apartness obligations.
+
+Lexical Names remain independent of retained support. A projection `support(A)`
+alone cannot carry every free Scope mentioned by an actual A. Generalising
+capture must preserve an authenticated full type/nominal carrier through
+substitution or refuse cases without one. Unknown support/evidence cannot
+justify apartness or revive a stale value. Any selected additional rule is
+recorded here and in the design before product implementation.
+
+Coroutine fixtures use ordinary interface operations, explicit continuations
+or actual suspended data. They must observe a prefix, bidirectional replies,
+multiple yields and method suffixes, L/A/U permissions, actual mandatory
+settlement, delegation/sequential interleaving and lexical/frame counterexamples.
+They introduce no automatic stack capture, new coroutine expression form or
+implicit cleanup. Generic q/chi polymorphism is not selected without a concrete
+contract that existing fixed-permission representations cannot express.
+
+Required evidence includes the three-representation gap table, selected typed
+capture/substitution/frame proof, opaque imports, independent Core, supported
+transforms, source-removed native execution, negative metadata/ownership/scope
+and work-budget controls, demonstrated spec changes and a fresh frozen gate.
+The preceding control milestone's receipt does not verify these new inputs.
+Preparing the wholesale legacy-resource deletion catalogue is also authorized;
+no replacement built-in resource API is required. Actual deletion, abnormal
+cleanup semantics, full compiler correspondence and main integration remain
+separate work unless explicitly included by a subsequent recorded contract.
+
+### Selected bounded symbolic-capture contract
+
+The first 16-case checkpoint distinguishes generic inferred capture from
+ordinary nominal transport. Independent contract review selects the following
+bounded extension, without a new quantifier or Core expression form:
+
+- An ordinary fixed-U Type parameter may contribute `support(A)` to an actual
+  closure's support. Its actual field must be valid at creation, and the stored
+  bound must cover that projection. A written empty bound remains empty.
+- Each invocation checks current callable support. The latent body may assume
+  validity from its actual captured field types and ordinary parameter, not
+  arbitrary creation-context symbolic or phase facts. Identity chi means no
+  phase change, not absence of live-support premises.
+- The private body-entry/frame judgment combines declared chi with the stable
+  live premises of authenticated callable/domain support. An absent concrete
+  scope receives Live-to-Live for this body check; a conflicting declared
+  prephase rejects. Declared transitions remain unchanged, and every added
+  scope must remain live at exit under exact postcondition checking. Stored
+  chi and its structural equality are not widened or weakened.
+- Free type dependencies in captured fields and latent code require a surviving
+  full type occurrence in callable shape or authenticated nominal actuals.
+  Mention solely in a support projection is insufficient. Substitution must
+  retain actual lexical Names, including closed code with empty retained support.
+- Evidence projections, unsupported recursion/abstraction and changing-phase
+  use under unresolved support retain their existing refusals. Concrete L/A
+  fields use their existing rules; abstract Type parameters do not gain usage
+  polymorphism.
+
+Source inference and independent Core must implement the same premise and
+carrier distinction, with cumulative work charging and failure-safe publication.
+Use existing symbolic support metadata. If a demonstrated public closure contract
+requires spelling its projection, permit only projection of an already bound
+kind-Type formal through that existing atom; reject unbound, Scope, row and
+higher-kinded misuse. This adds no support variable or quantifier. The design
+records whether that source spelling is actually needed and its exact grammar
+before parser implementation.
+
+### Selected support-projection spelling
+
+The broader library run exposed a necessary public raw-callback contract in
+`contextual_callback_inference_retains_known_rows_and_solves_only_the_residual`.
+Its generic `relay` takes a `Unit -> T` callback under an open operation row;
+the captured-method case supplies a callback retaining a value of type T.
+Replacing it with a nominal environment would remove the callback-inference
+case, and making T concrete would remove the generic-result case. Root and the
+independent reviewer select spelling the existing TypeParameter support atom.
+
+This proposed grammar extends only the entries of the existing finite support
+bound. `scope_reference` keeps its existing meaning; `upper_identifier` names
+an already bound, unqualified Type formal for the projection:
+
+```ebnf
+scope_support ::= "@" "{" [ support_atom { "," support_atom } ] "}" ;
+support_atom ::= scope_reference | "support" "(" upper_identifier ")" ;
+```
+
+`support` is contextual only in a support bound. Resolution requires the exact
+bound parameter identity to have kind Type; unbound names, nominal types,
+Scope/row parameters, higher-kinded formals and arbitrary type expressions are
+not admitted projections. Preserve source spans and order for authentication
+and diagnostics. Normalize mixed concrete and symbolic entries using existing
+finite support canonicalization, including repeated entries. Substitution
+uses the existing actual-support rule. There is no new support variable,
+quantifier, permission or phase contract.
+
+The selected relay header is
+`relay<R: EffectRow,T> : ((Unit -> T ! {| R}) @ {support(T)}) -> T ! {| R}`.
+Its full T result remains a lexical Names carrier. A projection alone cannot
+repair a void-returning callback that erases the captured actual's Names.
+Retain written-empty and projection-only refusals. Required evidence includes
+parser/projection spans, wrong-kind/unbound failures, mixed canonical support,
+opaque publication/import, independent source-provenance authentication,
+generic actual substitution and the original row-residual assertions.
+
+### Selected private projection-inference contract
+
+The public factory discriminator reaches support substitution with a fresh,
+unsolved Type actual before ordinary argument inference. Shared substitution
+correctly refuses this projection and projections requiring unauthenticated
+nominal facts. Source must realize the existing substitution rule without
+treating unknown support as empty or leaving a rigid formal unbound.
+
+The selected implementation interface is private to Source candidates:
+
+- A support-only `TypeParameter(Generated(private_id))` placeholder records one
+  pending projection. A private registry maps it to the exact owned actual Type
+  or Inference term. The ordinary type shape still receives its real actual;
+  the placeholder never replaces that shape or becomes a genuine formal.
+- Private IDs ascend separately from the existing descending genuine-formal
+  allocator. Both check collision before mutation, preserving the existing
+  identity-space and imported/generated-fragment invariants. Authenticate the
+  disjoint ranges against current registry/import facts, without resetting or
+  widening a work allowance. A placeholder is never registered as a real type
+  parameter, proof witness or live-support fact.
+- Source instantiation stages the pending projection before canonical support
+  substitution would reject it. Source zonking solves the ordinary actual and
+  expands support using authenticated registry templates, including nominal,
+  aggregate and chained actuals. Shared `types.rs` substitution remains
+  conservative by default; authenticated canonical consumers have the separate
+  realization obligation below.
+- Unsolved projections remain explicit private debts and deferred restrictions;
+  they establish no successful compatibility or validity judgment. Recheck the
+  final qualified metadata, full actual Names and ordinary constraints after
+  expansion. Reject cycles, wrong kinds and unsupported evidence rather than
+  converting them to empty support or apartness.
+- Complete ordinary Type/row expansion before the final private-support
+  normalization. Row solutions can introduce issued projections; the returned
+  pending status must include those occurrences. This is one ordered pass, not
+  permission to discard metadata or accept unresolved support.
+- Successful module/body publication, evidence or summary retention, builder
+  freeze, independent Core and image/native preparation require no residual
+  placeholder or unresolved debt. Missing or leaked private IDs must reject
+  explicitly. Opaque clients receive only ordinary canonical support metadata.
+- Failed instantiation restores its private allocator/debt checkpoint; existing
+  candidate rollback covers this state too. Charge lookup, traversal, staging,
+  storage, recursive expansion and validation cumulatively before the work.
+  Preserve ownership and iterative disposal on refusal, including deep actuals.
+- Failed selection/publication preparation retains its selected occurrences
+  and snapshots for retry; it publishes no partial catalogue. Normalize and
+  stage owned metadata before commit, preserving the spent work prefix.
+- Required controls include inferred scalar and still-generic actuals, raw
+  supported-View/aggregate factories, live versus stale invocation, latent Names
+  with empty support, mixed/repeated bounds, metadata-only cycles, forged IDs,
+  collision refusal and exact/one-short/fresh failure-prefix accounting. Keep
+  projected scalar/allocating callbacks separate from a correctly Source-owned
+  refusal of projected qualification combined with legacy source handlers.
+
+This realizes inference of existing support atoms. It adds no canonical type
+atom, quantifier or Core expression form. The Lean model proves final actual
+support substitution under its stated premises, not this elaborator's debt
+solver, allocator, rollback or compiler correspondence.
+
+The bounded Source authority judgment still requires determined metadata before
+local function generalization. This slice retains that ordering with a
+Source-owned contextual refusal. A standalone Plain-pattern function may
+generalize in the unrestricted graph but require an expected type when an
+import activates bounded qualified checking. Preserve both baselines and the
+annotated positives. No general deferred-body or authority-inference queue is
+selected here.
+
+### Authenticated projection substitution in canonical consumers
+
+Source-private discharge is not sufficient. Independent Core type application
+reconstructs the instantiated function type, and method/evidence consumers
+instantiate interface-head and method formals too. A projection whose actual is
+a nominal View or aggregate needs the authenticated nominal support template;
+the default shared substitution deliberately has no such authority and refuses.
+
+Use the same ordinary substitution rule through a registry-aware hook at these
+canonical consumers. It accepts fully formed actual types and derives their
+support from authenticated registry facts and current real type binders.
+Rigid Type actuals retain their symbolic projection; supported nominal and
+aggregate actuals expand to their actual support. Inference, unresolved private
+IDs, wrong kinds and unsupported evidence remain refusals. The default public
+substitution API stays conservative when no authenticated hook is supplied.
+Canonical checking authenticates binder identity and kind, not a Source numeric
+range: genuine locally bound generated Core Type formals remain valid actuals.
+
+Cover final Source instantiation, implementation/method-evidence substitution,
+Core type application and method-scheme reconstruction, plus supported
+transforms and images. Canonical consumers use no Source debt registry, do not
+reopen provider bodies, and do not alter an actual's shape or add a fabricated
+qualification to bypass substitution. Charge actual lookup/expansion and preserve
+failure-safe work accounting. An independently supplied result type cannot
+establish its own support contract.
+
+The same substitution contract applies to newtype representations, constructor
+payloads and instantiated interface-head/export mirrors. Representation-cycle
+checking traverses a qualified type's underlying representation after kind
+checking has authenticated its metadata. Qualifiers do not hide representation
+cycles or remove child-work charges.
+
+Source instantiation of a requirement's owner arguments uses the same private
+projection-debt discipline as ordinary callable instantiation when its actuals
+are still inferred. An ordinary candidate such as `Keep<Carrier<T>>` remains
+distinct from a candidate head containing an explicit qualified callable.
+The latter also crosses qualification matching and overlap rules; this bounded
+slice retains that restriction with a Source-owned diagnostic. It does not
+admit qualified candidate heads by bypassing their scope check or comparing
+metadata before the required substitution.
+Qualified candidate prerequisites retain their existing admission restriction
+too, with a Source-owned diagnostic. Their qualification needs separate scope,
+instantiation and goal-matching validation; the candidate-head overlap example
+does not establish that prerequisites require the same coherence change.
+
+Required connected controls instantiate a published raw factory with a live
+View and aggregate, reject stale use and erased/full-Names metadata, and repeat
+independent Core checking and transformation. A raw factory in the native
+coroutine path must exercise actual opaque import, serialization and execution
+after source/image removal. These are elaboration/validation realization
+obligations for existing support substitution, not new canonical atoms or an
+additional theorem about the Source inference algorithm.
+
+### Completion of inferred callable metadata
+
+An unconstrained expected callable is not a written empty-support contract.
+The plain nested function `fn(left) { fn(right) { left } }` exposes a sequencing
+gap: its completed inner type is `(B -> A) @ {support(A)}`, while eagerly
+committing the expected inference root to bare `B -> A` leaves a stale bound.
+Separate capture-contract inference from effect-row inference.
+
+Select the following bounded Source realization:
+
+- After ordinary zonking, only an authenticated, still-unsolved inference root
+  of kind Type may take this path. Known function types, written
+  qualifications and aliases already solved to those contracts stay in check
+  mode.
+- Function exposure allocates the same domain/codomain checking shape but
+  carries the original root as a pending completion target. It does not commit
+  that root to the provisional bare arrow. Keep existing ambient rows and
+  effect inference unchanged.
+- The pending target permits capture inference for the completed callable.
+  For fixed-U, unscoped closures, an exact registered unsolved Type actual may
+  use the existing private support debt. Missing selected-method facts,
+  unsupported evidence and unresolved Scope authority remain refusals. A debt
+  supplies no empty support, validity fact or new use permission.
+- At completion, ordinary unification checks the pending root against the
+  complete callable, including q/rho. Any intervening solution must agree;
+  never overwrite an authenticated solution. Existing binding generalization
+  then solves ordinary shape variables and zonking discharges actual support.
+- Preserve final capture/Names/usage and no-private-publication checks. Charge
+  staging, traversal and completion before work; restore root/type/row/private
+  state on refusal while retaining the spent work prefix.
+
+This adds no body-authority queue or canonical type form. It does not select a
+kind-checking waiver. The measured Source candidate-kind barrier has the
+separate bounded interpretation below. Required
+controls retain the exact original nested-function inference, capture-free and
+known-input baselines, genuine generic full carriers, projection-only and L/A
+refusals, written-empty and solved-alias contracts, unchanged row behavior and
+exact/short/fresh/same-candidate failure accounting. Independent Core remains
+unable to consume Source-private debt.
+
+#### Source-private support kinds and occurs dependencies
+
+Delayed completion reaches a private support ID while authenticating the
+candidate solution's kind. The ordinary visitor asks the genuine-formal
+registry about every SupportParameter, but the Source marker is deliberately
+absent there. Select a borrowed Source-only kind view containing the issued
+debts, inference facts, ordinary solutions and authentication flags:
+
+- Only an issued ID in a SupportParameter occurrence may use this view. Before
+  consulting an existing temporary kind entry, reject private IDs in ordinary
+  Type, Scope, row-tail and binder positions. A legal occurrence cannot license
+  a later illegal use of the same ID.
+- A charged exact debt lookup must yield `Type::Inference(i)`, registered with
+  kind Type. If i has a solution, it must have the normal authenticated-solution
+  provenance. Missing or rolled-back IDs, wrong kinds and unauthenticated
+  solutions refuse. Compound debt actuals remain unsupported by this admission
+  unless ordinary normalization has already eliminated their private marker.
+- Insert the temporary kind classification only in this invocation's kind
+  environment. Do not register a genuine formal, substitute the ordinary
+  actual's shape, discharge support or grant validity/use permission. The kind
+  view is not a certificate that a candidate contains no private metadata.
+- Source occurs checking follows each admitted private support marker to its
+  exact actual inference and ordinary solution graph. Use charged traversal
+  and visited/cycle bookkeeping. A support-only edge must not hide a direct or
+  transitive recursive solution such as a root occurring in its own retained
+  support.
+- Canonical/default kind checking receives no Source view. Before helper or
+  canonical publication, normalize ordinary Type/row metadata and retain every
+  existing no-private and final capture/Names/usage check. Genuine bound
+  generated formals retain their normal canonical path.
+- Completion stages its fallible Core production before the final ordinary
+  root unification. On refusal, restore appended builder nodes/binders,
+  pending closure records and private debt state; ordinary unification restores
+  its failed type/row/inference mutations. Preserve the spent work prefix.
+
+Required evidence includes the original nested-function inference, legal versus
+illegal marker roles in one candidate, genuine generated binders, rolled-back
+and forged markers, wrong-kind/unregistered actuals, unauthenticated solutions,
+hidden direct/transitive occurs edges, final no-private publication and
+exact/every-short/fresh and same-Elaborator reconstruction controls for the
+completion state named above. This does not make an aborted public elaboration
+resumable or establish rollback of earlier context/cleanup mutations. This extends Source
+bookkeeping for existing type inference. It adds no canonical form or theorem
+about the compiler to the bounded Lean result.
+
+## Lessons from the frozen implementation
+
+The paused delivery is retained at local commit
+`38692c7b9fdf8d4c20ecdaa9810d42b047c804e5`. Its tests, failures and reviews
+provide implementation evidence at their recorded pins, not current language
+truth or proof of the revised design. The paths below refer to that frozen Git
+tree. Retrieve its evidence catalogue without resuming the worktree:
+
+```sh
+git show 38692c7b9fdf8d4c20ecdaa9810d42b047c804e5:docs/tasks/evidence/effects-as-interfaces/rule-to-derivation-catalogue.md
+```
+
+- **Allocation crosses generated-call boundaries.** The tuple controls check
+  selection before field evaluation, left-to-right fields and allocation after
+  those fields using the saved view. Method wrappers and closures also need
+  allocation. Ordinary continuation composition must account for their real
+  construction effects and storage at the actual construction point. Dropping
+  `Comp` removes a representation, not those operations. Frozen sources:
+  `tests/effect_runtime.rs::tuple_selects_its_view_before_fields_and_allocates_after_them`
+  and the catalogue's tuple, direct-region and constrained-application sections.
+  The distinct native allocator-provider path remains unestablished there.
+- **Service selection has several lifetimes.** The returned-callback and
+  clause-context controls distinguish invocation-time service selection from
+  installation-time clause context. Driver controls also distinguish a live
+  installation from a stale activation, sibling or older same-effect handler.
+  The revision must preserve the required distinctions through ordinary values
+  and evidence for admitted programs. Frozen sources:
+  `tests/effect_runtime.rs::returned_captured_callback_uses_each_invocation_handler`
+  and `docs/tasks/evidence/effects-as-interfaces/clause-driver-focused-20261104.json`.
+- **Resumption does not finish the clause.** The completion repair distinguishes
+  consumption of the selected continuation from remaining clause execution.
+  Requests can occur before or after resume, and tail and strict forms must
+  preserve their order. Keep these control obligations when replacing the
+  worker driver. Frozen source:
+  `docs/tasks/evidence/effects-as-interfaces/clause-completion-focused-20261104.json`.
+- **Method schemes belong to declarations.** The earlier observed-instance
+  collector could not admit a second distinct instance of the same operation.
+  Its replacement publishes the declaration's generic method and checks actual
+  instantiations. Linked method evidence is checked against its defining
+  publication, not authenticated merely by a matching signature or catalogue
+  allocation. Preserve exact identities and evidence scope without retaining
+  worker-specific Source/value parameter pairs. Frozen sources: the catalogue's
+  declaration-owned interface section and
+  `docs/tasks/evidence/effects-as-interfaces/effect-runtime-investigation-20261104.json`.
+- **Imports and transforms cross auxiliary evidence too.** Review found missing
+  local-producer checks in several relocation consumers. A later rejection path
+  copied a deep type before validation and iterative cleanup could own it.
+  Reuse the lessons about complete relocation, bounded rejection and small-stack
+  behavior; reassess the inventories and metadata required by the simpler
+  design. Frozen source: `docs/tasks/effects-as-interfaces-plan.md`, ordinary
+  method-evidence repair history through `b49a9a4d`.
+- **Recursive construction exposed a worker-specific mismatch.** The frozen
+  investigation observes a computation-wrapped initializer where the ordinary
+  recursive binder expects a function. That is evidence to remove the worker
+  assumption, not evidence that ordinary recursion needs a new admission rule.
+  Retain the real allocation, initialization-order and capture obligations.
+  Frozen source:
+  `docs/tasks/evidence/effects-as-interfaces/recursive-worker-investigation-20261105.json`.
+- **A passing component need not reach the intended consumer.** The monomorphic
+  evidence inventory was produced before Source checking later failed; its
+  structural application was not a validated program or runtime result.
+  Likewise, native controls blocked in Source did not establish allocator
+  execution. Acceptance must name and reach the actual consumer. Frozen source:
+  `docs/tasks/evidence/effects-as-interfaces/monomorphic-evidence-application-focused-20261105.json`
+  and the recursive investigation above.
+
+Use these seams to choose early connected checks, not additional layers to
+reproduce. Reassess each reusable patch and test against the revised contracts.
+Worker type pairing, computation wrappers and their special construction rules
+do not transfer merely because the frozen implementation needed them.
+
+The resource comparison must include a genuinely scoped backing value and
+cleanup through admitted exits. DN-0063's returned-reader probe used a nominal
+integer wrapper and existing binaries; it establishes neither scoped backing
+validity nor the proposed capability annotations. See its
+[evidence and limits](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md#observed-returned-callback-behavior).
 
 ## Current behavior
 
-An effectful function declares its effect requirements in its effect row. A
-function may quantify over an open row and pass an effectful function through
-that boundary. At execution, a request selects the nearest applicable handler
-in the active control. A caller need not install that handler locally: it may
-propagate the requirement in its own row.
+The [specification](../../spec/README.md) remains normative. Current Ash has
+ordinary functions, closures, nominal types, constrained schemes and interface
+evidence. The [effect rules](../../spec/static-semantics.md#effects) separately
+define exact effect identities, runtime nearest matching handling, structural
+one-shot/nonescaping resume capabilities and checked discard.
 
-Current Ash permits an `EffectRow` variable as a row tail, but not as an
-ordinary nominal type or interface argument. It therefore cannot express a
-handler context as a value type indexed by an effect row. See the current
-[kind](../../spec/static-semantics.md#kinds-monotypes-and-schemes),
-[row](../../spec/static-semantics.md#computation-types-and-effect-rows) and
-[effect](../../spec/static-semantics.md#effects) rules.
-
-Interface checking already selects implementation evidence and elaboration
-passes the corresponding method evidence across checked boundaries. It does
-not provide the row-indexed handler context proposed here. See
-[interface evidence lowering](../../spec/elaboration.md#interface-evidence-lowering).
+Current [generic cells](../../spec/static-semantics.md#generic-cell-foundation),
+[lexical regions](../../spec/static-semantics.md#lexical-regions-and-construction-dependencies),
+[cleanup](../../spec/static-semantics.md#scoped-cleanup-actions) and
+[Store](../../spec/static-semantics.md#scoped-retained-control) have dedicated
+contracts and consumers. Region access is separate from release ownership;
+many allocations can share one backing owner. Current value types do not
+provide DN-0063's proposed general value capability rows or general usage
+typing. `EffectRow` is not currently admitted as an ordinary nominal or
+interface argument; see the [kind rules](../../spec/static-semantics.md#kinds-monotypes-and-schemes).
 
 ## Proposed behavior
 
-Introduce a typed handler context indexed by an effect row. In this proposal,
-`Context<R>` is conceptual notation for that type, not proposed surface syntax.
-The context supplies the applicable handler values and their operation
-contracts for the effects required by `R`. It also accounts for existing
-default and builtin provisions; a private allocation requirement does not
-become a user-installed source handler.
-
-The context is analogous to interface dictionary evidence: a checked boundary
-states what is required, and the caller supplies the corresponding evidence.
-A handler value is distinct from implementation evidence. Several handler
-values can share one implementation while supplying different captured values.
-This analogy does not assume that current Ash has first-class dictionaries.
-
-Use one mechanism for a known collection of effects and an open row. A
-function generic over `R` can receive and forward `Context<R>` without
-enumerating `R` or inspecting the called function's body. Ordinary effectful
-calls retain their current source syntax. The proposed effects elaboration
-supplies an invocation-time context to a fixed-result function and composes its
-returned computation with the caller's remaining work through `bind`; see the
-[effects elaboration proposal](../design/effects-resources/effect-interface-elaboration-proposal.md#elaboration).
-
-### Row parameters
-
-Permit effect rows as kind-checked arguments to value-type constructors and
-interface contracts where required for contexts and handler methods. Support
-the corresponding row binders in implementations and methods where their
-contracts require them. Substitution must preserve exact effect identities,
-row equality and existing lacks constraints. An effect row remains a type-level
-argument; this does not turn a row into an ordinary runtime value.
-
-Extending the permitted argument kinds alone does not define a context. The
-type system and typed Core must also express its entry contracts and the
-context operations below. Ordinary source callers do not construct contexts
-explicitly. Authors can supply a worker through the `core` declaration boundary
-defined below.
-
-### Context shape
-
-Represent `Context<R>` as a compiler-generated, typed collection of handler
-entries indexed by `R`. The index states the effect requirements; it is not a
-runtime row value. An entry supplies the applicable handler value and its
-implementation evidence for one exact effect instance. It also carries that
-installation's boundary result type, output row and operation contracts. Two
-entries can have different boundary types and rows.
-
-For example, a view of `Context<{Ask, Log | R}>` exposes an `Ask` entry, a
-`Log` entry and an opaque `Context<R>` tail. The existing row formation rule
-establishes that those exact `Ask` and `Log` instances are absent from `R`.
-A function that knows only `R` can pass its tail on without enumerating it.
-The example omits any implicit allocation requirement for clarity.
-
-The view is not a layout determined by written row order. Elaboration supplies
-the typed view required by each use, reusing established row and interface
-evidence. When a slot's layout is known, generated Core can access it directly.
-The proposal does not require runtime effect-name lookup, a separate runtime
-allocation for every view, or a user-written context declaration. Typed Core
-must support the construction, projection and adaptation of these views;
-permitting a row argument in a nominal type alone is insufficient.
-
-### Context views and composition
-
-A context view relates a checked row requirement to the corresponding handler
-values and implementation evidence. It supports the following operations:
-
-1. **Select and forward.** Given a context for an explicitly known effect and
-   an open tail, select the handler for that exact effect instance and forward
-   the tail as a context for the tail row. A generic function may forward an
-   entirely abstract context unchanged. Selection must respect the operation's
-   checked handler contract.
-2. **Supply a call.** A call supplies the view required by the callee's checked
-   row, including when the caller has additional requirements. A higher-order
-   function passes its invocation-time context to an effectful function
-   argument. Checking the call uses the argument's established type and
-   evidence, not its body.
-3. **Install a handler.** The handler body receives a view in which its new
-   handler is selected for that exact instance. The surrounding view remains
-   available outside the boundary. Nested installations of the same effect
-   select the inner value within its scope, even when the values share an
-   implementation.
-4. **Resume a captured computation.** The continuation retains the context
-   applicable to its captured computation. The handler clause's own context
-   follows the separately proposed installation-time rule in the effects
-   proposal. An ordinary function value does not capture a handler merely
-   because it was defined within its scope.
-
-An explicit member of an open row is already required to be absent from its
-tail. The view for that member may therefore expose a known prefix and retain
-the rest as an opaque tail. Rows are unordered: equal rows with different
-written order must produce compatible views. A caller and callee may use
-different layouts only when their typed view or projection establishes the
-correspondence. A known slot can be accessed directly; an abstract tail must
-not be assigned a guessed numeric offset. The representation may share existing
-values and evidence rather than copy a whole context.
-
-### Deriving the context views
-
-Write `Entry(E)` for the checked association between an exact effect instance
-and one installed handler entry. This is notation for the entry contract, not
-a new source type. The following operations define the proposed typed views:
-
-- **Formation:** if `rho` has kind `EffectRow`, `Context<rho>` has kind `Type`.
-- **Known entry:** a view of `Context<{E | rho}>` supplies an `Entry(E)` and a
-  `Context<rho>`. Forming that row already requires `E` to be absent from
-  `rho`. The entry retains its own boundary result, output row and operation
-  evidence.
-- **Call:** given established evidence that the callee's row is included in
-  the caller's row, elaborate a view of the caller's context for the callee.
-  Forward an abstract common tail without inspecting it. Equal rows produce
-  compatible views regardless of their written order.
-- **Installation:** for a body requiring `{E} union rho`, take the checked
-  view of the installation context for `rho` and form the body view with the
-  new `Entry(E)`. After instantiation, every body-view occurrence equal to the
-  new exact `E` selects the new entry. Retain the installation context for the
-  handler clause and for code outside the handler. If it also contains an
-  outer `E` entry, that entry remains in the retained context; it is not a
-  second member of the body row.
-- **Instantiation:** substitute row and effect arguments in the view while
-  preserving kinds, exact identities and lacks facts. If two parameterized
-  instances become equal, both uses select the nearest applicable installation
-  of that exact instance. Boundary ordering is preserved; a previously chosen
-  symbolic slot must not select an outer handler after instantiation makes an
-  inner handler applicable. The instantiation supplies checked exact-instance
-  equality or inequality evidence to the view update, or specializes the view
-  using the same established substitution. When a caller's arguments are
-  themselves abstract, it forwards the decision as evidence or defers it to a
-  later instantiation; it must not choose equality or inequality prematurely.
-  Fully erased arguments without equivalent evidence cannot decide this case.
-
-The call and installation rules use the already checked row and handler
-contracts. A view or its checked projection may share entries with the source
-context. Neither operation rechecks their implementations. Existing builtin and
-default providers use their established contracts rather than requiring a
-fabricated source handler. `{E} union rho` is the current row union: known
-parameterized instances that are distinct before substitution may coalesce
-afterwards. The lacks requirement applies to an actual open tail, not to an
-assumed inequality between all symbolic known instances.
-
-### Elaborating selection after instantiation
-
-For an installation of `E<B>`, elaborate its body context as an overlay of the
-new `Entry(E<B>)` on the enclosing context. The overlay carries the installed
-entry's lexical instantiation and a checked view of the enclosing context.
-Its result is a context for the admitted union of the body requirements and
-`E<B>`; it does not assume arbitrary open-row unions are valid.
-
-For a request for `E<A>`, the overlay compares the exact instantiated effect
-identity and arguments of the request and installation, each under its own
-lexical instantiation:
-
-1. If they are equal, select the new entry. The equality witness transports
-   its operation and boundary contract to the requested exact instance.
-2. If they differ, combine that inequality with membership in the overlay to
-   establish membership in the enclosing context, and select from that
-   context. If the membership cannot be established, the composition is not
-   accepted.
-
-The installed instance itself selects the new entry directly. A generic
-function receives its context, row membership evidence and type instantiation;
-it forwards them across an opaque call without inspecting the callee. If a
-comparison remains abstract, the overlay retains both keys and resolves it
-after instantiation; specialization may resolve it earlier. The checked Core
-comparison must cover the same exact identities and nested type and row
-arguments as [current effect execution](../../spec/dynamic-semantics.md#type-instantiation-and-erasure).
-It must not guess a slot from a symbolic type or use an unchecked cast. A
-runtime representation may fuse an overlay or use a known slot when it
-preserves these rules.
-
-The following current Ash program tests the instantiation rule. The same
-generic `get` returns `20` when `A` and `B` are both `Unit`, and `11` when
-`A` is `Unit` and `B` is `Bool`:
-
-```ash
-effect Ask<T> {
-    ask : T -> Int
-}
-
-get<A, B> : (A, B) -> Int ! {Ask<A>}
-get (a, b) = handle ({
-    let x = perform Ask<A>.ask a
-    let y = perform Ask<B>.ask b
-    x + y
-}) with Ask<B> {
-    ask ignored => resume 10
-}
-
-main : Unit -> (Int, Int)
-main () = {
-    let same = handle (get ((), ())) with Ask<Unit> {
-        ask ignored => resume 1
-    }
-    let distinct = handle (get ((), true)) with Ask<Unit> {
-        ask ignored => resume 1
-    }
-    (same, distinct)
-}
-```
-
-When the instances are equal, the inner handler supplies both answers. When
-they differ, the outer handler supplies the first and the inner supplies the
-second. The program evaluates to `(20, 11) : (Int, Int)`.
-
-### Current Ash evidence for an open row
-
-Current Ash can forward an ordinary context value and an open effect row
-through the same generic function. This complete program evaluates to
-`31 : Int`:
-
-```ash
-effect Ask {
-    ask : Int -> Int
-}
-
-effect Log {
-    record : Int -> Unit
-}
-
-newtype AskContext = AskContext(Unit)
-newtype LogContext = LogContext(Unit)
-
-interface AskOp<C> {
-    request : (C, Int) -> Int ! {Ask}
-}
-
-interface LogOp<C> {
-    write : (C, Int) -> Unit ! {Log}
-}
-
-impl AskOp<AskContext> {
-    request (context, value) = perform Ask.ask value
-}
-
-impl LogOp<LogContext> {
-    write (context, value) = perform Log.record value
-}
-
-forward<C, R : EffectRow> : (C, C -> Int ! {| R}) -> Int ! {| R}
-forward (context, action) = action(context)
-
-question : AskContext -> Int ! {Ask}
-question context = request(context, 10)
-
-notify : LogContext -> Int ! {Log}
-notify context = {
-    let _ = write(context, 7)
-    20
-}
-
-main : Unit -> Int
-main () = {
-    let first = handle (forward(AskContext(()), question)) with Ask {
-        ask value => resume (value + 1)
-    }
-    let second = handle (forward(LogContext(()), notify)) with Log {
-        record value => resume ()
-    }
-    first + second
-}
-```
-
-The same `forward` passes either `C` to its action and propagates that action's
-row `R`. The existing compiler does not establish a relationship between `C`
-and `R`; it rejects a nominal `Context<R>` with an `EffectRow` argument as
-`kind.expected-type`. The interface methods above still invoke current effect
-requests. Thus this is evidence for forwarding, not an implementation of the
-proposed row-indexed context or the effects-to-interfaces conversion.
-
-### Deriving a handler boundary contract
-
-Consider a handler installed for an exact effect instance `E`. Its body has
-result type `A`; after removing `E`, its other effect requirements are `rho`.
-Let `epsilon` be the handler's output row. For every operation `op_i` of `E`,
-substitute the instance arguments into its declared type, giving
-`op_i : P_i -> Q_i`.
-
-The current [handler and resume rules](../../spec/static-semantics.md#effects)
-give these obligations:
-
-- The handled body's result, normal handler result and every clause result are
-  `A`. There is no separate return clause.
-- The residual body requirements `rho` and each clause's requirements fit in
-  `epsilon`. A direct request by a clause may introduce `E` again.
-- A request of `op_i` supplies a `P_i`. Resumption supplies a `Q_i` to the
-  captured computation and returns `A` with output row `epsilon` to the
-  clause.
-
-Consequently, the generated handler invocation supplies `P_i`, the ordinary
-function `k : Q_i -> A ! epsilon`, and scoped evidence for the same request's
-owner; it returns `A ! epsilon`. For a discard site, the request also supplies
-the close row `delta` and its checked close evidence. All operations at this
-installation share its `A` and `epsilon`; each request supplies its own `k`
-and owner.
-Existing one-shot and nonescape discipline is intended, but ordinary function
-typing cannot yet fully check one-shot use. This is an accepted known issue until general usage properties
-are available; it does not authorize escape or remove cleanup requirements.
-The boundary chooses `A` and `epsilon`: an implementation for one boundary
-may inspect its specific `A` after calling `k`. It need not implement the
-operation for every possible answer type.
-
-An ordinary method with a discard site is checked once and quantifies over
-each request's cleanup row `delta`. Its per-request evidence states that close
-is admitted and that its residual row after clause-local handling fits
-`epsilon` at each discard site.
-The adapter passes that row and the established evidence with the owner.
-The [discard context and evidence rules](../design/effects-resources/effect-interface-elaboration-proposal.md#discard-context-and-evidence)
-specify how the site supplies the context and how the evidence is composed.
-Distinct requests can have different cleanup rows; their unhandled rows need
-not fit `epsilon` before local handling.
-The same generated operation interface uses the owner for
-[private Store retain](../design/effects-resources/effect-interface-elaboration-proposal.md#private-store-retain).
-
-### Different boundaries in one call
-
-This current Ash program has an outer `Ask` handler with result `Int` and an
-inner `Log` handler with result `Bool`. The request for `Ask` crosses the
-`Log` boundary through the separately declared function `get`. It evaluates
-to `120 : Int`:
-
-```ash
-effect Ask {
-    ask : Int -> Int
-}
-
-effect Log {
-    record : Int -> Unit
-}
-
-get : Int -> Int ! {Ask, Log}
-get value = {
-    let answer = perform Ask.ask value
-    let _ = perform Log.record answer
-    answer + 1
-}
-
-main : Unit -> Int
-main () = handle ({
-    let flag = handle ({
-        let answer = get 0
-        answer == 2
-    }) with Log {
-        record value => {
-            let result = resume ()
-            match result {
-                true => false
-                false => true
-            }
-        }
-    }
-    match flag {
-        true => 10
-        false => 20
-    }
-}) with Ask {
-    ask value => {
-        let result = resume (value + 1)
-        result + 100
-    }
-}
-```
-
-The `Ask` clause resumes with `1`. The resumed `get` performs `Log`, then
-returns `2`. The inner body returns `true`; the `Log` clause turns it into
-`false`. The outer body consequently returns `20`, and the `Ask` clause adds
-`100`.
-
-Write `epsilon_ask` and `epsilon_log` for the respective output rows. At
-their requests, the ordinary continuation functions have these contracts:
-
-- `Ask`: `Int -> Int ! epsilon_ask`. Its continuation includes the inner
-  `Log` boundary and the outer body's match, ending at the `Ask` boundary.
-- `Log`: `Unit -> Bool ! epsilon_log`. Its continuation ends at the `Log`
-  boundary, before the outer body's match. The `Log` body's unhandled `Ask`
-  requirement is included in `epsilon_log`.
-
-`epsilon_ask` has neither explicit `Ask` nor `Log` in this example; implicit
-default allocation still follows the current rules. The two entries therefore
-cannot share one context-wide answer type or assume one context-wide output row.
-The same source `get` also runs with `Log` outside `Ask`, without changing its
-definition. A tested program using both arrangements returns `140 : Int`:
-`120` from the arrangement above and `20` from the reversed arrangement.
-
-### What a context entry must establish
-
-For an exact effect instance, a checked context entry must associate:
-
-1. The installed handler boundary's identity, its `A` and `epsilon`, and its
-   applicable handler value and implementation evidence.
-2. Each operation's instantiated `P_i` and `Q_i`, and its method contract for
-   `P_i`, `Q_i -> A ! epsilon`, and the request's cleanup function, returning
-   `A ! epsilon` for that *same* boundary.
-3. Evidence, at a request, that its captured segment ends at that boundary,
-   produces its `A ! epsilon`, restores intervening handlers on resumption and
-   excludes work outside that boundary. The generated `k` is the ordinary
-   function for that segment.
-
-Different entries must be able to hide different boundary types and rows from
-an opaque caller while retaining their association with the relevant handler
-and control. Conceptually an entry can package its boundary-specific types
-existentially; this is a requirement on the checked relationship, not a claim
-that current Ash supports that package or a decision on its representation.
-Boundary identity matters even if two boundaries happen to have equal types.
-
-### Caller-independent request conversion
-
-The row-indexed context selects an entry; the continuation also has to stop at
-that entry's boundary. The accepted design derives the composition using a
-typed representation of a computation. It retains the agreed ordinary
-continuation functions and caller-independent function definitions. It is a
-proposal for the Core representation, not current Ash syntax or a claim that
-the compiler already implements it.
-
-Write `Comp<chi, A>` for a computation returning `A` whose requirements fit
-the row `chi`. It has two outcomes:
-
-- `done(a)` returns `a : A`.
-- `request(b, op, p, k, owned)` records a request to selected boundary `b`.
-  For the operation's instantiated contract `op : P -> Q`, `p` has type `P`
-  and `k` is an ordinary function `Q -> Comp<chi, A>`. `owned` records the
-  captured control and resources using the existing ownership and close path.
-  The request carries checked evidence connecting `b`, `op`, the exact effect
-  instance, its row membership and the types `P` and `Q`.
-
-`b` identifies the particular live handler installation, not merely the
-handler's source declaration: recursive calls can have several active
-installations of the same declaration. Each installation supplies distinct
-scoped identity evidence. Requests and forwarding retain that evidence.
-
-`Comp` is a proposed generated Core representation of the computation type;
-it is not a new continuation type or a required source declaration. A typed
-request packet must keep the operation's parameter and result types associated
-with its continuation, including when the operation is hidden behind a row
-parameter. That requires an existentially scoped or equivalent typed packet;
-an untyped tag and cast is not sufficient. These outcomes describe behavior,
-not a requirement to allocate a runtime tree. A lower-level representation may
-replace them if it preserves the same checked contracts and behavior.
-
-### Source function values and application
-
-Use fixed-result functions as the canonical Core contract for source function
-values. Write `V(T)` for the translation of a source value type `T`. Every source
-arrow translates as follows:
+### Ordinary operation and callable contracts
+
+An interface states operations and type relationships; an impl supplies
+methods/evidence; actual handler values supply state. They are distinct roles.
+For an operation with operand `P` and reply `Q`, the ordinary CPS shape is:
 
 ```text
-V(A -> B ! rho) = (Context<rho>, V(A)) -> Comp<rho, V(B)>
+op : (H, P, Q -> A ! E) -> A ! E
 ```
 
-This is schematic Core notation, not source syntax. Here `rho` is the complete
-checked source row, including any default requirements. The translated function,
-called its worker, receives its invocation-time context and argument and returns
-a computation of its source result type. Translate source arrows recursively
-through function domains and results, tuples, nominal payloads and
-representations, value-type arguments and ordinary interface method types.
-Preserve defining identities, kinds and the exact effect-instance keys, row
-substitution and lacks facts. Translating a callable does not widen an effect
-argument or change its identity.
+`H` is the actual service value, `A` is the selected answer contract, and `E`
+accounts for continuation and implementation requirements. `Q`, a helper's
+own result and `A` need not be equal. This is a contract skeleton, not a
+complete lifetime, ownership or completion rule. The shared design must
+state its missing general premises before claiming those guarantees.
 
-Source scheme binders remain at their corresponding checked scheme boundaries.
-A monomorphic source function value has no additional binder for its caller's
-answer type or row. This same worker contract applies when a function crosses
-an opaque parameter, result or data-field boundary. A worker receives its
-context when called; defining or returning an ordinary closure does not capture
-the handler selection at its definition. Generated handler methods retain the
-separately proposed installation-time context.
+The explicit program calls an interface method to request an operation and
+calls its continuation to resume. Selecting a handler supplies a lexically
+available service value and its evidence through ordinary bindings and calls.
+It does not require a new installation, perform or resume special form.
+The author states the continuation boundary; the implementation does not
+capture an implicit stack or reopen an opaque caller to discover it.
 
-The earlier boundary contracts use source types. In generated Core, translate
-their operation parameter, reply and boundary result types with `V`. A generated
-resume continuation is already a Core function
-`V(Q) -> Comp<epsilon, V(A)>` retaining the context of its captured computation;
-do not apply the source-arrow translation to it again. The same applies to
-generated sequencing functions and handler adapters. Packet, sequencing and
-adapter equations use already translated Core value types.
+Named generic helpers may quantify over ordinary answer types and rows.
+Passed, returned and stored functions retain their actual ordinary contracts.
+No monomorphic target gains hidden answer polymorphism. Signature and type
+checking do not select another calling convention after a mismatch.
 
-#### Once-only elaboration
+### Lexically scoped services and typed dependencies
 
-The calling-convention change is a translation across a source-to-Core phase
-boundary. Its schematic type contracts are:
+Use the lexical binding of a service to determine what a computation can
+explicitly use. A helper can abstract over a service argument supplied at
+invocation, or a closure can deliberately capture a particular installed
+service. Defining a function within a service scope does not itself force
+retention. Two installations can share an implementation while having
+different state, identities and lifetimes.
 
-```text
-V : CheckedSourceValueType -> CoreValueType
-elaborate : CheckedSource -> Core
-```
+The general contracts must distinguish:
 
-The recursive translation consumes original checked source types and terms.
-Generated workers, continuations, sequencing functions, evidence adapters and
-their types are already Core; keep them outside that source traversal. Enforce
-this distinction at the compiler's artifact or IR boundary. Traversal order
-and physical representation are implementation choices; this adds no source
-type or continuation type.
+1. Operations or services required when a function is invoked.
+2. Particular service installations retained by a value or continuation.
+3. Backing-storage dependencies of the value's own representation and contents.
 
-The translation is not an idempotent rewrite over arbitrary function types:
-`V(V(T))` is outside its domain. Treating a generated Core arrow as a source
-arrow would introduce further context arguments and computation wrappers.
-Ordinary Core arrows therefore do not themselves trigger this translation.
+The same distinctions govern effects and resources. A reader can retain a
+reference while taking its read service at invocation; another reader can
+retain a particular service. Both still require valid reference backing.
+An empty access annotation does not prove lifetime independence.
 
-A source-only elaboration entry point excludes Core as input. An optional
-wrapper for this stage can accept both phases and pass already elaborated Core
-through unchanged, preserving its established facts. It must distinguish the
-phases explicitly, without inferring them from function shape or generated
-names. Such a wrapper can be idempotent; this proposal does not require it or
-claim idempotence for `V` itself. Core-to-Core transformations and ordinary
-Core validation remain separate operations; they do not rerun this source
-calling-convention translation.
+Specify the general introduction, scope, abstraction and composition rules
+for these dependencies through closures, data, selected evidence, recursive
+construction and opaque imports. Lexical bounds are the initial policy.
+Neither an effect name nor equality of handler types identifies a particular
+live installation. A resource-specific body analysis is not a substitute for
+the missing general contract.
 
-#### Sequencing and application
+### Resources as ordinary service implementations
 
-For sequencing, `bind` takes a `Comp<chi, A>` and an ordinary function from
-`A` to `Comp<chi, B>`, producing `Comp<chi, B>`. Its equations are:
+An arena, file or access endpoint is an ordinary value with ordinary typed
+operations. Allocation, reads, writes, access restriction, acquisition and
+release are Ash functions or interface operations, backed by general runtime
+or FFI operations where necessary. No primitive resource category, kind or
+universal compiler-recognized resource interface is selected.
 
-- `bind(done(a), f) = f(a)`.
-- `bind(request(b, op, p, k, owned), f)` is a request for the same boundary,
-  operation and operand, with continuation `fn(q) { bind(k(q), f) }` and
-  ownership extended to cover the newly captured work in `f`.
+One lexical arena supports many allocations. Access to an allocation is not
+release ownership of its arena, and a mutable binding does not imply a separate
+backing owner. The resource contract must relate actual storage, access and
+release and establish which results can survive its scope.
 
-The notation states Core equations; it is not Ash source code. The second
-equation appends the caller's remaining work to the request's continuation
-without opening or rechecking the function that made the request. The generated
-function retains the invocation-time context of the suspended work and the
-environment of `f`. When the captured continuation is one-shot, forwarding
-moves its authority into the new packet; it must not duplicate that authority.
-Ownership extension composes established scope and resource facts through the
-existing path without rechecking certified constituent fragments.
+Restriction or capability decomposition explicitly produces new values whose
+types state their operations and shared referents. Existing names keep their
+types. Under unrestricted usage, retaining the original access remains
+possible; no consumption, revocation or exclusivity follows merely from a
+split signature. DN-0063's value capability rows are a working candidate;
+nominal types and interface relations remain a comparison. Their precise rules
+are not accepted by this proposal's direction alone.
 
-Both inputs use a common row `chi`, established by the general function-effect
-compatibility and row-inference rules. More precisely, if the first computation
-requires `rho` and the second requires `sigma`, the checker must establish
-that both rows are included in `chi`. Weaken each computation using those
-established facts before applying `bind`. For closed inputs, infer the least
-row satisfying both inclusions and any surrounding constraints. Do not leave a
-free inference variable in Core. If independently abstract tails cannot be
-composed under the existing row rules, retain the current ambiguity rejection;
-do not silently equate them. Supporting a broader class of independent open-row
-constraints is outside this proposal.
+### Completion and usage
 
-At a source application, preserve evaluation of the function expression and
-then its argument before invoking the worker. For their evaluated values, the
-following rule composes the call with the caller's remaining work. Here `chi`
-is the common row established by the existing inclusion and inference rules,
-`project` supplies the worker's checked context view, and `widen` preserves the
-computation's selected boundaries, operation payloads and owned control.
+Ordinary continuation calls express resumption. Returning without invoking a
+continuation can abandon subsequent computation, but does not itself perform
+resource cleanup. An explicit completion function can implement a policy only
+under a contract relating it to the same owned work and valid service context.
 
-```sequent
-T-Worker-Call :=
-  worker : (Context<rho>, V(A)) -> Comp<rho, V(B)>
-  argument : V(A)
-  context : Context<chi>
-  w : rho subset-of chi
-  after : V(B) -> Comp<chi, Z>
-  ===>
-  bind(widen(worker(project(context, w), argument), w), after) : Comp<chi, Z>
-```
+The joint design must account for normal return, resumption, admitted
+abandonment, method work after resume, and unfinished cleanup. Starting a
+completion is distinct from finishing it. State which control paths are
+admitted and which general rules establish release ordering and preserve
+required outside completion. A post-return callback alone is insufficient.
 
-The caller's answer type `Z` and row `chi` belong to this composition, not to the
-stored worker type. A call with no remaining work uses `done` as its sequencing
-function. Checked function-effect compatibility adapters project contexts and
-widen worker results by this same contract; nested domain and result coercions
-follow the companion proposal's directional compatibility rule. None of these
-operations opens or rechecks the worker's body.
+General usage typing remains a known gap. Ordinary arrow types do not prove
+one-shot invocation, nonescape, consuming splits or cleanup when dropped.
+The foundation now designs one-shot, multi-shot and discardable control
+together, including retained-template settlement. A narrower implementation
+may be scheduled after its rules and exclusions are agreed. Backtracking and
+rollback are not implied by multi-shot. Early close must consume actual owner
+authority, invalidate dependent uses and preserve required outside completion.
+The proposal cannot promise these properties solely from an ordinary arrow.
 
-### Author-written workers
+### General language support and context candidates
 
-Permit a contextual `core` modifier before an equational global signature. The
-signature remains its source contract; its equations implement the translated
-worker contract directly. The initial extension adds this global form, reusing
-the existing signature and equation productions:
+Select new general type rules only against concrete explicit effect/resource
+programs. The rule record must identify its producer, published contract,
+consumer and positive/negative evidence. A required but missing general
+mechanism is a design gap, not permission to implement effect-specific magic.
 
-```ebnf
-core_global ::=
-  [ "pub" ] "core" global_signature line_end equation
-  { line_end equation } ;
-```
+#### Row parameters
 
-Add `core_global` as an alternative of `global_definition`. The modifier occurs
-only on the signature; each equation retains the declared function's ordinary
-name. Recognize `core` contextually in that position, without reserving it as
-an identifier elsewhere. This extension adds no local, method, inline
-operational, block or module `core` form.
+The proposed nominal/interface `EffectRow` parameters, substitution and lacks
+support remain candidates where actual ordinary contracts require them. The
+same applies to function-effect compatibility and shared-row inference. State
+their admitted argument kinds, variance, equality/inclusion evidence and
+ambiguity behavior before relying on them. Independent abstract tails are
+not silently equated or given an unrepresentable union.
 
-For a source arrow `A -> B ! rho`, each equation's argument pattern checks
-against `(Context<rho>, V(A))`, and its body checks against
-`Comp<rho, V(B)>`. Apply source signature rules, including row defaults, source
-scheme binders and requirements, before deriving that contract. Existing type
-and interface-evidence abstractions surround the worker as usual; its authored
-argument pattern need not bind the flattened evidence parameters. Body type
-variables denote their translated counterparts under those abstractions.
+#### Context views and composition
 
-The following example uses proposed syntax and is not executable in current
-Ash. The callback and outer call have the same complete checked row, including
-default allocation:
+Explicit handler values may be sufficient for a bounded program. A general
+`Context<R>` is a candidate for forwarding a collection of services through
+open-row boundaries, not a mandatory compiler-owned foundation. If retained,
+show its author-usable type and operations, including heterogeneous answer
+contracts, exact instance identity, substitution/coalescing, shadowing and
+opaque tails. Permitting a row parameter alone does not establish that
+representation. A same-typed service from another installation is not
+automatically interchangeable.
 
-```ash
-core apply<A, B, R : EffectRow> : (A -> B ! {| R}, A) -> B ! {| R}
-apply (ctx, (f, x)) = f(ctx, x)
-```
+### Compatibility and transition boundaries
 
-Here `f` already has its worker type. The explicit call supplies its context and
-returns its computation directly. An ordinary source caller still writes
-`apply(function, argument)`. Publish the checked source scheme and its matching
-worker together. Imports, recursion, aliases and higher-order source uses keep
-that source contract and use the ordinary call translation. They do not infer
-a source contract by reversing an arbitrary Core function type.
+The base slice introduces no new effect or resource syntax and performs no
+automatic CPS conversion. Existing surface forms and dedicated mechanisms
+remain current until a retaining transition explicitly replaces their
+consumers. A passing explicit library example does not retire them.
 
-Inside a `core` body, use ordinary expression presentations for the admitted
-Core functions, applications, bindings, primitives, tuples, constructors,
-patterns and matches. Function annotations, lambdas and calls use Core types
-and conventions throughout; do not repeat source row-default expansion or the
-source calling-convention translation. Source name resolution, scheme
-instantiation, requirement selection and evidence lowering still supply the
-checked bindings. An ordinary global or interface-method reference denotes its
-worker with the applicable type and evidence arguments supplied. The author
-passes contexts and composes computations explicitly, using only operations
-available under the checked environment and normal visibility rules.
-
-The modifier introduces no new primitive imports, source spellings for the
-conceptual `Context` or `Comp` types, or constructors for compiler-only evidence.
-A Core primitive already available to the body keeps its declared Core contract;
-it is not treated as a source helper and translated again. Same-spelled source
-definitions remain ordinary helpers with worker contracts. An unavailable Core
-operation remains unavailable. Source-only effect, resource and scoped-evidence
-forms have no implicit rewrite in a `core` body; reject them unless a separate
-Core-body rule admits them. This includes `perform`, `handle`, `resume`,
-`discard`, `retain`, resource/region scopes, hook and cleanup forms, and local
-`with` evidence declarations.
-
-The authored body is input to Core checking, not already validated Core.
-The `core` marker grants no unchecked authority. Ordinary Core type, row,
-interface, scope, provenance and existing ownership checks remain required.
-Preserve the source signature and body origins for diagnostics. The signature
-crosses the source translation once; the checked authored worker is not fed
-back through it. This boundary coexists with the source-only elaboration API
-and optional wrapper above without making `V` idempotent.
-
-### Handler adapters
-
-For a handler boundary `b` of effect instance `E`, let its body be a
-`Comp<({E} union rho), A>`, its output a `Comp<epsilon, A>`, and `rho` be included
-in `epsilon`. Write `handle_b` for its generated handler adapter. It uses the
-handler's installation context and interface implementation:
-
-1. `handle_b(done(a)) = done(a)`.
-2. For a request targeted at `b`, generate the continuation
-   `fn(q) { handle_b(k(q)) }` and scoped evidence for the owner of that same
-   delimited control. Call the matching interface method with its operand,
-   this ordinary function, that owner and the method's applicable evidence.
-   The continuation has type `Q -> Comp<epsilon, A>`
-   and the method returns `Comp<epsilon, A>`. Do not apply `handle_b` to the
-   method's result: the clause runs outside its own boundary.
-3. For a request targeted at a different boundary, forward the same request
-   with continuation `fn(q) { handle_b(k(q)) }` and ownership extended to
-   cover the intervening handled control. Its exact effect requirement must be
-   established in `epsilon` by the residual-row and view rules.
-
-Inside the handled body, the context must select `b` for each request whose
-instantiated exact instance is `E`, unless a more local handler for that
-instance is active. A request to an outer installation of the same instance
-cannot be forwarded from that body while `b` is the applicable handler.
-Requests made directly by the clause use its installation context outside `b`.
-The forwarding case checks its output-row membership; it must not drop an
-unhandled requirement merely because its target is different.
-
-Context selection and override compare exact effect identities after argument
-instantiation. The adapter compares the selected live boundary identity with
-`b`; two installations of the same exact effect still have distinct boundary
-identities. A successful boundary comparison supplies checked equality evidence
-linking the packet's selected entry, operation types, `A` and `epsilon` to this
-boundary. It is not a search by effect spelling and does not use an unchecked
-cast. In the forwarding case the added function reinstalls the intervening
-handler on resumption. In the matching case the function ends at the selected
-boundary. A clause can itself request `E`: it uses the captured installation
-context and its result is not recursively handled by the same `handle_b`.
-This is an instance of interpreting algebraic operations by a handler; see
-[Plotkin and Pretnar, *Handling Algebraic Effects*](https://arxiv.org/abs/1312.1399).
-That account motivates the adapter equations, but does not establish their
-correspondence to Ash's resource and control rules.
-
-In the `Ask`-outside-`Log` example, `handle_Log` forwards the `Ask` request
-with a continuation that reinstalls `Log`. The `Ask` method receives an
-`Int -> Comp<epsilon_ask, Int>`. When that function continues and `Log` is
-requested, the `Log` method receives a `Unit -> Comp<epsilon_log, Bool>`. It
-flips `true` to `false`; the outer body returns `20`, and the `Ask` method adds
-`100`. With the handlers reversed, the same elaborated `get` emits the same
-requests; the adapters are applied in the reversed order and the source result
-is `20`. No caller-specific handler order is added to `get`'s signature.
-
-For the source `get` above, let `rho` be its complete checked row, including
-default allocation. Its worker has type
-`(Context<rho>, Int) -> Comp<rho, Int>`. Its request for `Ask` continues locally
-by requesting `Log`, whose continuation returns `done` of the final integer.
-The caller uses the application rule to compose that computation with its own
-`after : Int -> Comp<chi, Z>`. Each intervening handler adapter supplies its own
-boundary result type through the rules above. An open row is forwarded through
-the worker's context view without enumerating its tail. No operation
-implementation is selected again merely because `bind` or `handle_b` forwards
-its established evidence.
-
-At a `handle` expression, body elaboration returns its computation with the
-body's fixed result type. Apply `handle_b` to that computation, then use `bind`
-to compose the handler's result with the continuation outside the boundary.
-Given established evidence `w : epsilon subset-of chi` for that composition,
-the translation is:
-
-```text
-bind(widen(handle_b(elab_body(body, body_context)), w), after)
-```
-
-Here `after` uses the caller's common row `chi`. Putting `after` inside the
-handled body instead would make it part of `k`, which changes the behavior when
-the handler continues after `resume` or discards the captured computation.
-
-This current Ash program checks that placement. `get`'s own handler returns
-`101`, after which its caller multiplies that result by `2`:
-
-```ash
-effect Ask {
-    ask : Unit -> Int
-}
-
-get : Unit -> Int
-get () = handle (perform Ask.ask ()) with Ask {
-    ask ignored => {
-        let result = resume 1
-        result + 100
-    }
-}
-
-main : Unit -> Int
-main () = {
-    let value = get ()
-    value * 2
-}
-```
-
-It evaluates to `202 : Int`. Putting the caller's multiplication inside the
-handler continuation would instead produce `102`.
-
-### One callback and different boundary results
-
-This source program uses one monomorphic callback under a `Bool`-result handler
-and then an `Int`-result handler. It uses a parameterized effect satisfying the
-companion declaration rule and evaluates to `(true, 2) : (Bool, Int)`:
-
-```ash
-effect Ask<T> {
-    ask : T -> Int
-}
-
-exercise : (Unit -> Int ! {Ask<Unit>}) -> (Bool, Int)
-exercise action = {
-    let flag = handle (action () == 1) with Ask<Unit> {
-        ask ignored => resume 1
-    }
-    let number = handle (action ()) with Ask<Unit> {
-        ask ignored => resume 2
-    }
-    (flag, number)
-}
-
-request : Unit -> Int ! {Ask<Unit>}
-request () = perform Ask<Unit>.ask ()
-
-main : Unit -> (Bool, Int)
-main () = exercise request
-```
-
-Let `rho` be the callback's complete checked row. The translated parameter is
-`action : (Context<rho>, Unit) -> Comp<rho, Int>`. The first call composes its
-result with `fn(n) { done(n == 1) }`, producing a `Bool` computation; the second
-uses its `Int` computation directly. The contexts select different installed
-entries, but both calls use the same fixed worker type. The callback needs no
-new source instantiation or generated caller-answer binder. The same recursive
-translation applies when the callback is returned by a function or stored in a
-data field. This example checks source behavior; the generated Core contract
-still requires implementation evidence.
-
-The rewrite intends to preserve the one-shot and nonescape discipline for its
-generated functions and packets. Until suitable general usage properties are
-available, ordinary function typing does not fully check one-shot use; this is
-an accepted known issue, not a proved part of the Core certificate. At the
-matching boundary, the packet's accumulated ownership identifies all the
-delimited work and resources in the generated `k`, including frames added by
-`bind` and forwarding. At an ordinary discard site, the generated `complete`
-uses the explicitly supplied owner and close evidence for that same control;
-`discard_control(k, complete)` invokes the existing owned-close path rather
-than simply dropping `k`. The clause then continues with `Unit`, subject to
-the existing cleanup ordering, effects and safety checks. This is the agreed
-stop-gap until resources and completion are expressed in the type system.
-
-Preserve source provenance for generated packets, functions and adapter
-applications. The system-level correspondence and required source-to-Core
-checks must establish the implementation against the current semantics, except for
-the separately proposed handler-context change and the stated checking gap.
+Existing resource, cleanup, Store, allocation and independent Core validation
+obligations must have an explicit disposition. The old compiler-owned owner,
+close and Store bridges are compatibility candidates, not mandatory new work.
+Choose any bridge only for a named consumer after agreeing the shared
+contracts and comparing its cost with direct replacement. The retained Store
+implementation can remain outside a bounded first slice, but any crossed
+boundary must preserve its actual admission and completion obligations.
 
 ## Semantic delta
 
-- Effect rows become admissible as the specified type and interface arguments;
-  the current kind and substitution restrictions are extended accordingly.
-- Typed Core gains the contracts and checked operations needed to construct,
-  pass, select and scope row-indexed handler contexts. Each entry carries the
-  derived contract of its own boundary. The proposed computation packets,
-  sequencing and handler adapter express continuation composition; their
-  operation payloads require typed existential scoping or an equivalent
-  general representation.
-- Source function values translate recursively to fixed-result workers taking
-  their invocation-time contexts. Call-site widening and `bind` compose caller
-  work without adding caller answer or row quantification inside value types.
-- An equational global may use `core` to supply its worker directly while
-  retaining its source scheme. The authored body checks in the Core phase and
-  remains outside the source calling-convention translation.
-- Ordinary Ash call syntax and existing effect-row identity and equality are
-  retained. The handler-context semantic change considered by the effects
-  proposal is separate from this type-system proposal.
-- No current interface implementation is required to be selected again merely
-  because its evidence crosses a context boundary. Check new composition
-  obligations using established facts; do not recheck certified bodies.
-- The initial rewrite accepts a known gap: ordinary function typing does not
-  fully verify one-shot use of generated continuations. General usage
-  properties are future work; the Core certificate must not claim this fact.
+The intended transition is a common typed foundation for explicit CPS effect
+services and lexical resource services. Policies belong in Ash; any needed
+language extensions establish general callable, evidence, scope, dependency
+and completion relationships. The exact extensions, changed accepted programs
+and removed dedicated paths remain to be specified and reviewed.
+
+Lexically selected explicit service values add no automatic ambient-handler
+lookup. Mapping existing effect syntax and its nearest-handler behavior onto
+this foundation, including the earlier installation-time clause-context
+candidate, belongs to the separate syntax proposal. No such source semantic
+change is accepted implicitly by this base design.
 
 ## Affected specification areas
 
-- [Syntax](../../spec/syntax.md#grammar): the contextual `core` modifier on an
-  equational global definition.
-- [Name resolution](../../spec/name-resolution.md#global-scope): source schemes
-  and worker references in authored Core bodies, including ordinary visibility.
 - [Kinds, monotypes and schemes](../../spec/static-semantics.md#kinds-monotypes-and-schemes):
-  row-kinded parameters, applications and substitution.
-- [Effect rows](../../spec/static-semantics.md#computation-types-and-effect-rows):
-  the relationship of row equality and lacks facts to context views.
-- [Interfaces](../../spec/static-semantics.md#interfaces-and-constrained-schemes) and
-  [effects](../../spec/static-semantics.md#effects): operation contracts,
-  evidence and scoped handler selection.
-- [Elaboration and typed Core](../../spec/elaboration.md): context construction,
-  passing, checked projections, recursive source-arrow translation, call-site
-  sequencing and source provenance.
+  any selected general parameters, dependency and callable contracts.
+- [Interfaces](../../spec/static-semantics.md#interfaces-and-constrained-schemes)
+  and [effect rows](../../spec/static-semantics.md#computation-types-and-effect-rows):
+  ordinary evidence, row composition and compatibility where required.
+- [Regions and construction](../../spec/static-semantics.md#lexical-regions-and-construction-dependencies),
+  [cleanup](../../spec/static-semantics.md#scoped-cleanup-actions) and
+  [retained control](../../spec/static-semantics.md#scoped-retained-control):
+  the explicit retained/replaced boundary, without silently removing guarantees.
+- [Elaboration and typed Core](../../spec/elaboration.md): general contracts,
+  publication, relocation, validation and execution consumers.
 
 ## Resulting specification truth
 
-After the complete change is implemented and integrated, the specification
-states how row arguments form context types and how typed contexts are passed,
-viewed and scoped. It states the checked relationship between each entry and
-its applicable handler contract. It does not describe the proposal itself as
-current behavior before that transition.
-
-It also states the fixed-result contract for translated source functions at
-every value boundary, and how calls compose returned computations with caller
-work using established row evidence. A `core` global retains its source contract
-while supplying a body checked directly against its worker contract.
+After a complete accepted transition is implemented and integrated, the
+specification must state the chosen general typing and execution rules, the
+explicit library contracts they support, retained operational boundaries and
+known usage limits. This proposal is not yet that complete transition.
+It does not make surface-sugar expansion or its DX part of the base result.
 
 ## Interactions
 
-The separately proposed function-effect compatibility and row-inference rules
-remain prerequisites for the effects elaboration. A context type does not by
-itself solve inference of a shared row. This proposal preserves the current
-ambiguity rejection for independently open rows when their composition cannot
-be established. Packets still require checked membership evidence.
+DN-0063's research comparisons guide both halves of the design. Their guarantees
+do not transfer automatically to Ash. Lexically scoped capability dependencies,
+many-object arena access and structured finalization are tests of the common
+foundation, not reasons to add a parallel resource mechanism.
 
-The context index is a row of requirements, not a stack of handlers. Scope and
-the supplied values determine which installed handler is applicable.
+[CP-0031](CP-0031-remove-legacy-integer-cell.md) remains a separate proposed
+migration, not a prerequisite or successor-API obligation for this wholesale
+removal. The current generic cell is evidence, not the permanent per-variable
+resource model. Current [expression syntax](../../spec/syntax-expansion.md)
+expands into ordinary expressions; broader declaration/CPS macro support is
+not a dependency of this base.
 
-The companion [effects declaration change](../design/effects-resources/effect-interface-elaboration-proposal.md#effect-declaration-change)
-requires effect parameters to be nonempty and used. Existing source examples,
-tests and libraries using the old declarations must be migrated as part of the
-same package; their current behavior is not a compatibility requirement.
-
-Diagnostics for every rewrite must identify the original source construct and
-relevant contract when an error is detected after elaboration. Preserve the
-source provenance and established boundary facts needed for this without
-reopening checked implementations.
+[TASK-0065](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md)
+plans the common foundation. TASK-0063 stays frozen; TASK-0064's retirement
+scope follows verified replacement slices. The new syntax/DX task has its own
+later semantic authority and cannot delay base acceptance merely because
+surface notation or source mapping remains unfinished.
 
 ## Non-goals
 
-This proposal does not by itself change the current handler semantics, select
-a new continuation type, define resource cleanup, or decide future multishot
-and discardable continuation behavior. The elaboration proposal records those
-separate obligations.
+No new `effect`, `perform`, `handle`, `resume`, `discard` or `let mut` sugar,
+automatic function conversion, or expansion-specific DX is implemented here.
+Ordinary diagnostics and source provenance remain required.
+
+This revision does not yet select complete general usage or repeated-resumption
+rules; both are initial design targets. Backtracking, independent-process
+lifetime relations, reclamation or revocation outside checked lexical owner
+transitions, a complete filesystem/FFI API and an obligatory memory policy
+remain outside its target.
+It does not authorize implementation, integration or disposal/resumption of
+the frozen worktree. Those exclusions do not waive crossed-boundary obligations.
 
 ## Required evidence
 
-- Show one checked row-polymorphic function called with different effect rows,
-  including a higher-order function argument, with the appropriate context
-  forwarded in each call and no rechecking of its body.
-- Check recursive source-arrow translation for function-valued parameters,
-  returned functions and data fields. Use the same opaque monomorphic callback
-  under both `Bool`- and `Int`-result handler boundaries with invocation-time
-  contexts and no added caller-answer or row quantification in its value type.
-  Check context projection and computation widening before call-site `bind`,
-  including valid and invalid row inclusions and nested function coercions.
-- Check the once-only source-to-Core boundary: nested source arrows translate,
-  while generated workers, continuations, sequencing functions and evidence
-  adapters receive no further context arguments or computation wrappers.
-  Establish that the source-only entry point excludes Core input; if a wrapper
-  for this stage accepts already elaborated Core, check that it preserves that
-  Core and its established facts without translating it again.
-- Check `core` global parsing, contextual use of the modifier, public and
-  private declarations, translated argument patterns, complete rows and
-  compiler-supplied type/evidence abstractions. Check direct worker calls,
-  ordinary helper and method references, recursion, imports and higher-order
-  source callers, with no second lowering of authored workers or nested Core
-  functions. Reject mismatched worker contracts, unavailable operations,
-  source-only body forms and unsupported placements of the modifier. Check
-  source-oriented diagnostics and the existing ownership/evidence checks.
-- Check known-prefix selection and opaque-tail forwarding, valid and invalid
-  lacks constraints, exact parameterized effect identities, equal rows written
-  in different orders, and a callee requiring a subset of the caller's row.
-- Check nested installations of the same effect, shared implementations with
-  different handler values, restoration of the outer view, and preservation of
-  default and builtin provisions.
-- Show that handler entry types and boundary-specific result and output rows
-  are checked; reject a mismatched operation or context. Establish how the
-  chosen view representation crosses an opaque or separately compiled boundary.
-- In the corresponding effects elaboration, check interleaved handlers, deep
-  resumption, work after `resume`, and a handler installed inside a callee whose
-  captured continuation excludes work outside its boundary.
-- Check actionable diagnostics from source through elaborated Core, including
-  errors at calls and handler clauses. Update the implementation, tests and
-  current specification together when the proposal is delivered.
+- Execute explicit interface/function programs without relying on effect or
+  resource sugar. Distinguish operation reply, helper result and answer types,
+  including a `Unit` reply/helper followed by an `Int` answer.
+- Show passed, returned and stored callable contracts, generic instantiation
+  and intended type, row and evidence rejections. Do not publish two forms of
+  one function or reopen opaque bodies.
+- Show lexically selected services, shared impls with different state, an
+  invocation-supplied service and a deliberately retained service. Classify
+  nested and heterogeneous boundaries from actual ordinary contracts.
+- Use genuine scoped backing: one arena, at least two allocations, ordinary
+  access, valid enclosing dependencies and rejected younger escape, including
+  closures and evidence. A nominal integer wrapper is not this evidence.
+- Check delayed read versus snapshot and access restriction/decomposition,
+  preserving backing dependencies and explicitly recording unrestricted usage.
+- Use a non-memory disposal example to test the same general completion
+  contract. Cover normal completion, resume, admitted abandonment, post-resume
+  method work, disposal order and unfinished completion.
+- For every selected general extension or retained bridge, name the rule,
+  producer, published facts, actual consumer, failure cases and known gap.
+  Account for current cleanup and Store consumers without mandating an unused
+  temporary bridge or claiming unique use/nonescape from ordinary arrows.
+- Verify allocation/construction order, imports, linking, transforms,
+  independent Core validation and native/private images through one production
+  path. Classify reused frozen evidence within its recorded scope.
+- Accept the exact semantic delta, general rules, boundary map and complete
+  delivery plan before implementation. Syntax/DX evidence is a separate task.

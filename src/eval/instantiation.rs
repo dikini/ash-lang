@@ -6,9 +6,10 @@ use super::super::value::ActivationKey;
 use super::RuntimeFailure;
 use super::{ResourceFailureCause, RuntimePhase, RuntimeResource};
 use crate::types::{
-    ComputationType, EffectInstance, EffectRow, IterativeTypeOwner, Kind, Type, TypeVariableId,
-    TypeWorkBudget, clone_effect_row_with_budget_and_failure, clone_type_with_budget,
-    discard_type_iteratively, substitute_type_and_row_variables_with,
+    ComputationType, EffectInstance, EffectRow, InferenceVariableId, IterativeTypeOwner, Kind,
+    NominalTypeId, Type, TypeVariableId, TypeWorkBudget, clone_effect_row_with_budget_and_failure,
+    clone_type_with_budget, discard_type_iteratively, erase_validated_type_for_runtime_with,
+    substitute_type_and_row_variables_with,
 };
 
 #[derive(Clone, Default)]
@@ -18,6 +19,9 @@ pub(in crate::eval) struct Instantiation(Option<Arc<Bindings>>);
 struct Bindings {
     types: HashMap<TypeVariableId, Type>,
     rows: HashMap<TypeVariableId, EffectRow>,
+    // None is an authenticated lexical Scope which has not been opened in
+    // this snapshot; absence means an ordinary nominal type.
+    scopes: HashMap<NominalTypeId, Option<InferenceVariableId>>,
 }
 
 impl Bindings {
@@ -121,6 +125,69 @@ fn clone_row(
 }
 
 impl Instantiation {
+    pub(super) fn has_scope_inventory(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|bindings| !bindings.scopes.is_empty())
+    }
+
+    pub(super) fn with_scope_inventory(
+        &self,
+        owners: &[NominalTypeId],
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, RuntimeFailure> {
+        let mut result = self.apply_in_phase(&Self::default(), &[], &[], &[], work, None)?;
+        let bindings = Arc::get_mut(
+            result
+                .0
+                .as_mut()
+                .ok_or(RuntimeFailure::InvalidControlState)?,
+        )
+        .ok_or(RuntimeFailure::InvalidControlState)?;
+        super::charge_effect_work(work, owners.len(), RuntimePhase::Evaluation)?;
+        bindings.scopes.try_reserve(owners.len()).map_err(|_| {
+            admission_failure(
+                None,
+                ResourceFailureCause::StorageReservationFailed,
+                Some(owners.len()),
+                None,
+            )
+        })?;
+        for owner in owners {
+            bindings.scopes.entry(*owner).or_insert(None);
+        }
+        Ok(result)
+    }
+
+    pub(super) fn open_scope(
+        &self,
+        owner: NominalTypeId,
+        key: ActivationKey,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, RuntimeFailure> {
+        super::charge_effect_work(work, 1, RuntimePhase::Evaluation)?;
+        if !self
+            .0
+            .as_ref()
+            .is_some_and(|bindings| bindings.scopes.contains_key(&owner))
+        {
+            return Err(RuntimeFailure::InvalidControlState);
+        }
+        let mut result = self.apply_in_phase(&Self::default(), &[], &[], &[], work, None)?;
+        let bindings = Arc::get_mut(
+            result
+                .0
+                .as_mut()
+                .ok_or(RuntimeFailure::InvalidControlState)?,
+        )
+        .ok_or(RuntimeFailure::InvalidControlState)?;
+        *bindings
+            .scopes
+            .get_mut(&owner)
+            .ok_or(RuntimeFailure::InvalidControlState)? = Some(InferenceVariableId::new(key.0));
+        Ok(result)
+    }
+
     // Validated Core contains no inference variables. Within this private
     // runtime context only, that disjoint leaf namespace encodes activation
     // atoms. Substitution and exact equality treat them opaquely; runtime
@@ -246,9 +313,13 @@ impl Instantiation {
             .ok_or_else(|| {
                 admission_failure(phase, ResourceFailureCause::ConfiguredCapacity, None, None)
             })?;
-        let requested = type_count.checked_add(row_count).ok_or_else(|| {
-            admission_failure(phase, ResourceFailureCause::ConfiguredCapacity, None, None)
-        })?;
+        let scope_count = previous.map_or(0, |bindings| bindings.scopes.len());
+        let requested = type_count
+            .checked_add(row_count)
+            .and_then(|count| count.checked_add(scope_count))
+            .ok_or_else(|| {
+                admission_failure(phase, ResourceFailureCause::ConfiguredCapacity, None, None)
+            })?;
         work.charge(requested).map_err(|()| {
             admission_failure(
                 phase,
@@ -273,7 +344,18 @@ impl Instantiation {
                 None,
             )
         })?;
+        bindings.scopes.try_reserve(scope_count).map_err(|_| {
+            admission_failure(
+                phase,
+                ResourceFailureCause::StorageReservationFailed,
+                Some(scope_count),
+                None,
+            )
+        })?;
         if let Some(previous) = previous {
+            bindings
+                .scopes
+                .extend(previous.scopes.iter().map(|(owner, key)| (*owner, *key)));
             for (parameter, ty) in &previous.types {
                 bindings.insert_type(
                     *parameter,
@@ -339,8 +421,41 @@ impl Instantiation {
                 )
             });
         };
+        // Only programs admitted to the qualified lexical slice carry this
+        // inventory. Its Core gate excludes legacy dynamic control before
+        // erasing proof metadata that is not a runtime effect identity.
+        let erased = if bindings.scopes.is_empty() {
+            None
+        } else {
+            let mut charge = |cells| {
+                work.charge(cells).map_err(|()| {
+                    metadata_failure(
+                        phase,
+                        ResourceFailureCause::WorkBudgetExhausted,
+                        Some(cells),
+                        Some(work.remaining()),
+                    )
+                })
+            };
+            Some(IterativeTypeOwner::new(
+                erase_validated_type_for_runtime_with(
+                    ty,
+                    &bindings.scopes,
+                    &mut charge,
+                    &mut |_| {
+                        metadata_failure(
+                            phase,
+                            ResourceFailureCause::StorageReservationFailed,
+                            None,
+                            None,
+                        )
+                    },
+                    &mut || RuntimeFailure::InvalidControlState,
+                )?,
+            ))
+        };
         substitute_type_and_row_variables_with(
-            ty,
+            erased.as_deref().unwrap_or(ty),
             &bindings.types,
             &bindings.rows,
             |cells| {
@@ -1014,3 +1129,7 @@ mod tests {
             .unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "scoped_instantiation_tests.rs"]
+mod scoped_instantiation_tests;

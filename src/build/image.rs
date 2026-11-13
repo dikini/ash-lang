@@ -162,6 +162,7 @@ enum OriginRecord {
 struct NominalId {
     module: u32,
     local: u32,
+    lexical: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -204,6 +205,13 @@ enum TypeTag {
         parameters: Slice,
     },
     EffectfulFunction,
+    ContractFunction {
+        authority: Slice,
+    },
+    Qualified {
+        usage: u8,
+        support: Slice,
+    },
     ArgumentType,
     ArgumentRow,
     Resource(ResourceIdentity),
@@ -460,6 +468,10 @@ enum NodeTag {
         parameters: Slice,
         body: u32,
     },
+    LocalNominalScope {
+        owner: NominalId,
+        body: u32,
+    },
     TypeApplication {
         function: u32,
         arguments: Slice,
@@ -512,6 +524,11 @@ struct NodeRecord {
 #[derive(Clone, Copy, Debug)]
 struct NominalRecord {
     id: NominalId,
+    declaration_kind: u8,
+    representation: Option<u32>,
+    representation_provenance: Option<u32>,
+    usage: u8,
+    support: Option<Slice>,
     spelling: Slice,
     constructors: Slice,
     origin: u32,
@@ -743,6 +760,7 @@ struct Encoder<'a> {
     structural: HashMap<StructuralKey, u32>,
     kind_records: HashMap<KindRecord, u32>,
     quantifier_vectors: HashMap<Box<[QuantifierRecord]>, Slice>,
+    qualification_vectors: HashMap<Box<[u32]>, Slice>,
     modules: HashMap<ModuleId, u32>,
     sources: HashMap<SourceId, u32>,
     binders: HashMap<BinderId, u32>,
@@ -814,6 +832,7 @@ fn encode_program<'work, F: crate::core::dialect::CoreOperationFamily>(
         structural: HashMap::new(),
         kind_records: HashMap::new(),
         quantifier_vectors: HashMap::new(),
+        qualification_vectors: HashMap::new(),
         modules: HashMap::new(),
         sources: HashMap::new(),
         binders: HashMap::new(),
@@ -1013,12 +1032,10 @@ impl Encoder<'_> {
     }
 
     fn nominal(&mut self, nominal: NominalTypeId) -> Result<NominalId, ImageFailure> {
-        if nominal.is_lexical() {
-            return Err(ImageFailure::Unsupported(Unsupported::RegistryMetadata));
-        }
         Ok(NominalId {
             module: self.module(nominal.module())?,
             local: nominal.declaration(),
+            lexical: nominal.is_lexical(),
         })
     }
 
@@ -1186,14 +1203,50 @@ impl Encoder<'_> {
     }
 
     fn encode_registry(&mut self, registry: &ResolvedRegistry) -> Result<(), ImageFailure> {
-        for nominal in registry.nominals() {
+        for nominal in registry
+            .nominals()
+            .iter()
+            .chain(registry.lexical_nominals())
+        {
             charge(self.work, 1)?;
-            if nominal.declaration_kind != ResolvedNominalDeclarationKind::Data
-                || nominal.representation.is_some()
-                || nominal.representation_provenance.is_some()
-            {
-                return Err(ImageFailure::Unsupported(Unsupported::RegistryMetadata));
-            }
+            let declaration_kind = match nominal.declaration_kind {
+                ResolvedNominalDeclarationKind::Data
+                    if !nominal.id.is_lexical()
+                        && nominal.representation.is_none()
+                        && nominal.representation_provenance.is_none() =>
+                {
+                    0
+                }
+                ResolvedNominalDeclarationKind::ForeignAbstract
+                    if self.image.effect_dialect
+                        && !nominal.id.is_lexical()
+                        && nominal.constructors.is_empty()
+                        && nominal.representation.is_some()
+                        && nominal.representation_provenance.is_some() =>
+                {
+                    1
+                }
+                ResolvedNominalDeclarationKind::Scope
+                    if self.image.effect_dialect
+                        && nominal.id.is_lexical()
+                        && nominal.constructors.is_empty()
+                        && nominal.representation.is_none()
+                        && nominal.representation_provenance.is_none() =>
+                {
+                    2
+                }
+                _ => return Err(ImageFailure::Unsupported(Unsupported::RegistryMetadata)),
+            };
+            let representation = nominal
+                .representation
+                .as_ref()
+                .map(|ty| self.encode_type(ty))
+                .transpose()?;
+            let representation_provenance = nominal
+                .representation_provenance
+                .as_ref()
+                .map(|provenance| self.encode_provenance(provenance))
+                .transpose()?;
             let id = self.nominal(nominal.id)?;
             let spelling = append(
                 &mut self.image.bytes,
@@ -1201,6 +1254,11 @@ impl Encoder<'_> {
                 self.work,
             )?;
             let origin = self.encode_origin(&nominal.origin)?;
+            let support = nominal
+                .support
+                .as_ref()
+                .map(|support| self.encode_support(support))
+                .transpose()?;
             let start = self.image.nominal_constructors.len();
             for constructor in &nominal.constructors {
                 let constructor = self.constructor(*constructor)?;
@@ -1211,6 +1269,15 @@ impl Encoder<'_> {
                 &mut self.image.nominals,
                 NominalRecord {
                     id,
+                    declaration_kind,
+                    representation,
+                    representation_provenance,
+                    usage: match nominal.usage {
+                        crate::types::ValueUsage::Unrestricted => 0,
+                        crate::types::ValueUsage::Affine => 1,
+                        crate::types::ValueUsage::Linear => 2,
+                    },
+                    support,
                     spelling,
                     constructors,
                     origin,
@@ -1604,6 +1671,12 @@ impl Encoder<'_> {
                         )?,
                     }
                 }
+                PureComputation::LocalNominalScope(scope) if self.image.effect_dialect => {
+                    NodeTag::LocalNominalScope {
+                        owner: self.nominal(scope.owner())?,
+                        body: self.node(scope.body())?,
+                    }
+                }
                 PureComputation::NewtypeConversion(_)
                 | PureComputation::LocalNominalScope(_)
                 | PureComputation::TypeAbstraction(_)
@@ -1745,7 +1818,7 @@ struct DecodedType {
 
 // A private layout marker for the matching compiler/runtime only. Neither the
 // embedded byte sequence nor its numeric tags promise compatibility.
-const PRIVATE_MAGIC: &[u8] = b"ash-private-program\x1a";
+const PRIVATE_MAGIC: &[u8] = b"ash-private-program\x1e";
 
 enum WireOutput<'a> {
     Encoded(Vec<u8>),
@@ -1996,7 +2069,7 @@ wire_struct!(
 wire_struct!(SourceRecord, role, path, text);
 wire_struct!(ProvenanceViewRecord, nodes, children, root);
 wire_struct!(SpanRecord, source, start, end);
-wire_struct!(NominalId, module, local);
+wire_struct!(NominalId, module, local, lexical);
 wire_struct!(ConstructorIdentity, owner, local);
 wire_struct!(TypeRecord, tag, children);
 wire_struct!(BinderRecord, id, ty, origin);
@@ -2016,7 +2089,18 @@ wire_struct!(PatternRecord, tag, children, ty, origin);
 wire_struct!(ArmRecord, pattern, body, origin);
 wire_struct!(RecursiveMemberRecord, binder, initializer);
 wire_struct!(NodeRecord, effects, tag, ty, origin);
-wire_struct!(NominalRecord, id, spelling, constructors, origin);
+wire_struct!(
+    NominalRecord,
+    id,
+    declaration_kind,
+    representation,
+    representation_provenance,
+    usage,
+    support,
+    spelling,
+    constructors,
+    origin
+);
 wire_struct!(ConstructorRecord, id, spelling, payload, origin);
 
 impl Wire for GeneratedReason {
@@ -2167,6 +2251,15 @@ impl Wire for TypeTag {
                 parameters.write(writer)
             }
             Self::EffectfulFunction => 11u8.write(writer),
+            Self::ContractFunction { authority } => {
+                17u8.write(writer)?;
+                authority.write(writer)
+            }
+            Self::Qualified { usage, support } => {
+                18u8.write(writer)?;
+                usage.write(writer)?;
+                support.write(writer)
+            }
             Self::ArgumentType => 12u8.write(writer),
             Self::ArgumentRow => 13u8.write(writer),
             Self::Instance(id) => {
@@ -2198,6 +2291,13 @@ impl Wire for TypeTag {
                 parameters: Wire::read(reader)?,
             },
             11 => Self::EffectfulFunction,
+            17 => Self::ContractFunction {
+                authority: Wire::read(reader)?,
+            },
+            18 => Self::Qualified {
+                usage: Wire::read(reader)?,
+                support: Wire::read(reader)?,
+            },
             12 => Self::ArgumentType,
             13 => Self::ArgumentRow,
             14 => Self::Instance(Wire::read(reader)?),
@@ -2492,6 +2592,11 @@ impl Wire for NodeTag {
                 body.write(writer)?;
                 interpretations.write(writer)
             }
+            Self::LocalNominalScope { owner, body } => {
+                43u8.write(writer)?;
+                owner.write(writer)?;
+                body.write(writer)
+            }
             Self::TypeAbstraction { parameters, body } => {
                 15u8.write(writer)?;
                 parameters.write(writer)?;
@@ -2745,6 +2850,10 @@ impl Wire for NodeTag {
             14 => Self::NativeInterpret {
                 body: Wire::read(reader)?,
                 interpretations: Wire::read(reader)?,
+            },
+            43 => Self::LocalNominalScope {
+                owner: Wire::read(reader)?,
+                body: Wire::read(reader)?,
             },
             15 => Self::TypeAbstraction {
                 parameters: Wire::read(reader)?,
@@ -3130,7 +3239,7 @@ impl PureImage {
             decoder.modules.push(module, decoder.work)?;
         }
         let registry = if seen_common {
-            decoder.extended_registry()?.registry
+            decoder.extended_registry(None)?.registry
         } else {
             if !self.effects.is_empty()
                 || !self.kinds.is_empty()
@@ -3144,7 +3253,7 @@ impl PureImage {
             {
                 return Err(ImageFailure::InvalidRecord);
             }
-            decoder.registry()?
+            decoder.registry(None)?
         };
         if !registry
             .monomorphic_image_subset(decoder.work)
@@ -3220,10 +3329,12 @@ impl Decoder<'_> {
 
     fn nominal(&mut self, id: NominalId) -> Result<NominalTypeId, ImageFailure> {
         charge(self.work, 1)?;
-        Ok(NominalTypeId::new(
-            *get(&self.modules, id.module)?,
-            id.local,
-        ))
+        let module = *get(&self.modules, id.module)?;
+        Ok(if id.lexical {
+            NominalTypeId::lexical(module, id.local)
+        } else {
+            NominalTypeId::new(module, id.local)
+        })
     }
 
     fn constructor(&mut self, id: ConstructorIdentity) -> Result<ConstructorId, ImageFailure> {
@@ -3382,14 +3493,57 @@ impl Decoder<'_> {
             .map_err(ImageFailure::from)
     }
 
-    fn registry(&mut self) -> Result<ResolvedRegistry, ImageFailure> {
+    fn registry(
+        &mut self,
+        provenance: Option<&RestoredProvenance>,
+    ) -> Result<ResolvedRegistry, ImageFailure> {
         let mut nominals = NominalBuffer(Vec::new());
+        let mut lexical = NominalBuffer(Vec::new());
         let mut constructors = ConstructorBuffer(Vec::new());
         for nominal in &self.image.nominals {
             charge(self.work, 1)?;
             let id = self.nominal(nominal.id)?;
             let spelling = self.text(nominal.spelling)?;
             let origin = self.origin(nominal.origin)?;
+            let declaration_kind = match nominal.declaration_kind {
+                0 if !id.is_lexical()
+                    && nominal.representation.is_none()
+                    && nominal.representation_provenance.is_none() =>
+                {
+                    ResolvedNominalDeclarationKind::Data
+                }
+                1 if self.image.effect_dialect
+                    && !id.is_lexical()
+                    && nominal.constructors.len == 0
+                    && nominal.representation.is_some()
+                    && nominal.representation_provenance.is_some() =>
+                {
+                    ResolvedNominalDeclarationKind::ForeignAbstract
+                }
+                2 if self.image.effect_dialect
+                    && id.is_lexical()
+                    && nominal.constructors.len == 0
+                    && nominal.representation.is_none()
+                    && nominal.representation_provenance.is_none() =>
+                {
+                    ResolvedNominalDeclarationKind::Scope
+                }
+                _ => return Err(ImageFailure::InvalidRecord),
+            };
+            let representation = nominal.representation.map(|ty| self.ty(ty)).transpose()?;
+            let representation_provenance = nominal
+                .representation_provenance
+                .map(|slot| {
+                    let arena = provenance.ok_or(ImageFailure::InvalidRecord)?;
+                    let view = get(&arena.views, slot)?;
+                    charge(self.work, 1)?;
+                    Ok::<_, ImageFailure>(view.clone())
+                })
+                .transpose()?;
+            let support = nominal
+                .support
+                .map(|support| self.decode_support(support))
+                .transpose()?;
             let mut identities = Vec::new();
             for identity in nominal.constructors.get(&self.image.nominal_constructors)? {
                 let identity = self.constructor(*identity)?;
@@ -3397,23 +3551,38 @@ impl Decoder<'_> {
             }
             // Reserve before releasing the iterative origin owner.
             charge(self.work, 1)?;
-            nominals
+            let target = if id.is_lexical() {
+                &mut lexical
+            } else {
+                &mut nominals
+            };
+            target
                 .0
                 .try_reserve(1)
                 .map_err(|_| ImageFailure::Resource)?;
-            nominals.0.push(ResolvedNominalType {
+            target.0.push(ResolvedNominalType {
+                support,
                 id,
-                declaration_kind: ResolvedNominalDeclarationKind::Data,
+                declaration_kind,
+                usage: match nominal.usage {
+                    0 => crate::types::ValueUsage::Unrestricted,
+                    1 => crate::types::ValueUsage::Affine,
+                    2 => crate::types::ValueUsage::Linear,
+                    _ => return Err(ImageFailure::InvalidRecord),
+                },
                 spelling,
                 constructors: identities.into_boxed_slice(),
-                representation: None,
-                representation_provenance: None,
+                representation: representation.map(IterativeTypeOwner::into_inner),
+                representation_provenance,
                 origin: origin.take(),
             });
         }
         for constructor in &self.image.constructors {
             charge(self.work, 1)?;
             let id = self.constructor(constructor.id)?;
+            if id.owner().is_lexical() {
+                return Err(ImageFailure::InvalidRecord);
+            }
             let spelling = self.text(constructor.spelling)?;
             let payload = constructor.payload.map(|ty| self.ty(ty)).transpose()?;
             let origin = self.origin(constructor.origin)?;
@@ -3430,7 +3599,23 @@ impl Decoder<'_> {
                 origin: origin.take(),
             });
         }
-        ResolvedRegistry::new_with_budget(nominals.into_vec(), constructors.into_vec(), self.work)
+        let registry = ResolvedRegistry::new_with_budget(
+            nominals.into_vec(),
+            constructors.into_vec(),
+            self.work,
+        )
+        .map_err(|_| ImageFailure::RegistryAdmission)?;
+        let mut parameters = Vec::new();
+        for nominal in &lexical.0 {
+            push(&mut parameters, (nominal.id, Vec::new()), self.work)?;
+        }
+        registry
+            .with_lexical_nominals_with_budget(
+                lexical.into_vec(),
+                Vec::new(),
+                parameters,
+                self.work,
+            )
             .map_err(|_| ImageFailure::RegistryAdmission)
     }
 
@@ -3556,7 +3741,9 @@ impl Decoder<'_> {
                 return Err(ImageFailure::Unsupported(Unsupported::EffectOperation));
             }
 
-            NodeTag::TypeAbstraction { .. } | NodeTag::TypeApplication { .. } => {
+            NodeTag::TypeAbstraction { .. }
+            | NodeTag::TypeApplication { .. }
+            | NodeTag::LocalNominalScope { .. } => {
                 return Err(ImageFailure::Unsupported(Unsupported::ErasedTypeOperation));
             }
             NodeTag::RegionBinding {
@@ -3847,6 +4034,9 @@ impl Decoder<'_> {
 #[cfg(test)]
 #[path = "image_provenance_tests.rs"]
 mod provenance_tests;
+#[cfg(test)]
+#[path = "qualified_image_admission_tests.rs"]
+mod qualified_image_admission_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4221,6 +4411,77 @@ mod tests {
             ),
             Err(ImageFailure::InvalidRecord)
         ));
+    }
+
+    #[test]
+    fn value_usage_image_preserves_opaque_qualifiers_without_original_files() {
+        let tree = SourceTree::new();
+        tree.write(
+            "entry.ash",
+            include_str!("../../tests/fixtures/value-usage/entry.ash"),
+        );
+        tree.write(
+            "state.ash",
+            include_str!("../../tests/fixtures/value-usage/state.ash"),
+        );
+        let compiled = compile_path(tree.configuration()).unwrap();
+        let (program, provenance) = compiled.effect_build_input().unwrap();
+        let mut work = TypeWorkBudget::default();
+        let build =
+            encode_effect_for_build(program, provenance, super::super::NATIVE_TARGET, &mut work)
+                .unwrap();
+        assert!(
+            build
+                .image
+                .nominals
+                .iter()
+                .any(|nominal| nominal.usage == 2)
+        );
+        let bytes = build.image.encode_bytes(&mut work).unwrap();
+        let facts = build.image.encode_native_expectations(&mut work).unwrap();
+        drop(compiled);
+        drop(tree);
+        let mut startup = TypeWorkBudget::default();
+        let decoded = PureImage::decode_bytes(&bytes, &mut startup).unwrap();
+        decoded
+            .admit_expected_native_facts(&facts, &mut startup)
+            .unwrap();
+        let restored = decoded.restore_effect(&mut startup).unwrap();
+        assert!(
+            restored
+                .program
+                .registry()
+                .nominals()
+                .iter()
+                .any(|nominal| nominal.usage == crate::types::ValueUsage::Linear)
+        );
+        assert_eq!(
+            crate::eval::evaluate_effect(&restored.program)
+                .unwrap()
+                .value
+                .to_string(),
+            "21"
+        );
+        let mut tampered = PureImage::decode_bytes(&bytes, &mut TypeWorkBudget::default()).unwrap();
+        tampered
+            .nominals
+            .iter_mut()
+            .find(|nominal| nominal.usage == 2)
+            .unwrap()
+            .usage = 0;
+        let altered = tampered
+            .encode_bytes(&mut TypeWorkBudget::default())
+            .unwrap();
+        assert!(
+            super::super::__run_private_effect_image(
+                &super::super::runtime_fingerprint(),
+                &altered,
+                Box::leak(facts.into_boxed_slice()),
+                &[],
+                None
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -4858,6 +5119,7 @@ mod tests {
             structural: HashMap::new(),
             kind_records: HashMap::new(),
             quantifier_vectors: HashMap::new(),
+            qualification_vectors: HashMap::new(),
             modules: HashMap::new(),
             sources: HashMap::new(),
             binders: HashMap::new(),
@@ -5522,7 +5784,9 @@ mod tests {
             let result = decoder.structural(root).map(drop);
             assert!(
                 work.remaining() > work.limit() / 2,
-                "depth refusal is not work exhaustion"
+                "depth refusal is not work exhaustion: used={} limit={} result={result:?}",
+                work.used(),
+                work.limit()
             );
             result
         }
@@ -5622,6 +5886,7 @@ mod tests {
                 structural: HashMap::new(),
                 kind_records: HashMap::new(),
                 quantifier_vectors: HashMap::new(),
+                qualification_vectors: HashMap::new(),
                 modules: HashMap::from([(module, 0)]),
                 sources: HashMap::new(),
                 binders: HashMap::new(),
@@ -6051,6 +6316,7 @@ main () = {
                 structural: HashMap::new(),
                 kind_records: HashMap::new(),
                 quantifier_vectors: HashMap::new(),
+                qualification_vectors: HashMap::new(),
                 modules: HashMap::new(),
                 sources: HashMap::new(),
                 binders: HashMap::new(),
@@ -6182,6 +6448,7 @@ main () = {
                 structural: HashMap::new(),
                 kind_records: HashMap::new(),
                 quantifier_vectors: HashMap::new(),
+                qualification_vectors: HashMap::new(),
                 modules: HashMap::from([(ModuleId::from(source.id()), 0)]),
                 sources: HashMap::from([(source.id(), 0)]),
                 binders: HashMap::new(),
@@ -6306,6 +6573,8 @@ main () = {
             vec![ResolvedNominalType {
                 id: owner,
                 declaration_kind: ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 spelling: "Boxed".to_owned(),
                 constructors: Box::new([constructor]),
                 representation: None,
@@ -6390,6 +6659,7 @@ enum TypeVariableIdentity {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 enum KindRecord {
     Type,
+    Scope,
     EffectRow,
     Function { domain: u32, codomain: u32 },
 }
@@ -6438,6 +6708,12 @@ struct AbstractNominalRecord {
 
 #[derive(Clone, Copy, Debug)]
 enum ProvenanceRecord {
+    Qualified {
+        span: SpanRecord,
+        ty: u32,
+        usage: Option<u8>,
+        support: Option<Slice>,
+    },
     Resource {
         span: SpanRecord,
         resource: ResourceIdentity,
@@ -6453,6 +6729,7 @@ enum ProvenanceRecord {
         domain: u32,
         codomain: u32,
         effect_arguments: Slice,
+        authority: Slice,
     },
     Application {
         span: SpanRecord,
@@ -6662,6 +6939,7 @@ impl Wire for KindRecord {
     fn write(&self, writer: &mut WireWriter<'_>) -> Result<(), ImageFailure> {
         match self {
             Self::Type => 0u8.write(writer),
+            Self::Scope => 3u8.write(writer),
             Self::EffectRow => 1u8.write(writer),
             Self::Function { domain, codomain } => {
                 2u8.write(writer)?;
@@ -6673,6 +6951,7 @@ impl Wire for KindRecord {
     fn read(reader: &mut WireReader<'_>) -> Result<Self, ImageFailure> {
         match u8::read(reader)? {
             0 => Ok(Self::Type),
+            3 => Ok(Self::Scope),
             1 => Ok(Self::EffectRow),
             2 => Ok(Self::Function {
                 domain: Wire::read(reader)?,
@@ -6687,6 +6966,18 @@ impl Wire for ProvenanceRecord {
     const MINIMUM: usize = 1 + SpanRecord::MINIMUM;
     fn write(&self, writer: &mut WireWriter<'_>) -> Result<(), ImageFailure> {
         match self {
+            Self::Qualified {
+                span,
+                ty,
+                usage,
+                support,
+            } => {
+                6u8.write(writer)?;
+                span.write(writer)?;
+                ty.write(writer)?;
+                usage.write(writer)?;
+                support.write(writer)
+            }
             Self::Resource {
                 span,
                 resource,
@@ -6711,12 +7002,14 @@ impl Wire for ProvenanceRecord {
                 domain,
                 codomain,
                 effect_arguments,
+                authority,
             } => {
                 2u8.write(writer)?;
                 span.write(writer)?;
                 domain.write(writer)?;
                 codomain.write(writer)?;
-                effect_arguments.write(writer)
+                effect_arguments.write(writer)?;
+                authority.write(writer)
             }
             Self::Application {
                 span,
@@ -6739,6 +7032,12 @@ impl Wire for ProvenanceRecord {
     }
     fn read(reader: &mut WireReader<'_>) -> Result<Self, ImageFailure> {
         match u8::read(reader)? {
+            6 => Ok(Self::Qualified {
+                span: Wire::read(reader)?,
+                ty: Wire::read(reader)?,
+                usage: Wire::read(reader)?,
+                support: Wire::read(reader)?,
+            }),
             5 => Ok(Self::Resource {
                 span: Wire::read(reader)?,
                 resource: Wire::read(reader)?,
@@ -6754,6 +7053,7 @@ impl Wire for ProvenanceRecord {
                 domain: Wire::read(reader)?,
                 codomain: Wire::read(reader)?,
                 effect_arguments: Wire::read(reader)?,
+                authority: Wire::read(reader)?,
             }),
             3 => Ok(Self::Application {
                 span: Wire::read(reader)?,
@@ -6780,6 +7080,10 @@ enum StructuralInput<'a> {
     Instance(&'a crate::types::EffectInstance),
     Argument(&'a crate::types::KindedArgument),
 }
+
+#[path = "image_qualification.rs"]
+mod qualification;
+use qualification::{decode_usage, encode_usage};
 
 #[path = "image_row_order.rs"]
 mod row_order;
@@ -6845,6 +7149,10 @@ impl Encoder<'_> {
                         return Err(ImageFailure::Resource);
                     }
                     match kind {
+                        crate::types::Kind::Scope => {
+                            let slot = self.intern_kind(KindRecord::Scope)?;
+                            push(&mut results, slot, self.work)?;
+                        }
                         crate::types::Kind::Type | crate::types::Kind::EffectRow => {
                             let tag = if matches!(kind, crate::types::Kind::Type) {
                                 KindRecord::Type
@@ -6982,6 +7290,7 @@ impl Encoder<'_> {
                                     | Type::Bytes
                                     | Type::String
                                     | Type::Nominal(_)
+                                    | Type::Qualified(_, _, _)
                                     | Type::Function(_, _)
                                     | Type::Tuple(_)
                                     | Type::Application(_, _)
@@ -7008,7 +7317,23 @@ impl Encoder<'_> {
                             Type::Function(_, _) => (TypeTag::Function, 2),
                             Type::Application(_, _) => (TypeTag::Application, 2),
                             Type::Tuple(elements) => (TypeTag::Tuple, elements.len()),
-                            Type::EffectfulFunction(_, _) => (TypeTag::EffectfulFunction, 3),
+                            Type::Qualified(_, usage, support) => (
+                                TypeTag::Qualified {
+                                    usage: encode_usage(*usage),
+                                    support: self.encode_support(support)?,
+                                },
+                                1,
+                            ),
+                            Type::EffectfulFunction(_, result) => (
+                                if result.authority().is_identity() {
+                                    TypeTag::EffectfulFunction
+                                } else {
+                                    TypeTag::ContractFunction {
+                                        authority: self.encode_authority(result.authority())?,
+                                    }
+                                },
+                                3,
+                            ),
                             Type::Forall(parameters, _) => (
                                 TypeTag::Forall {
                                     parameters: self.encode_quantifiers(parameters)?,
@@ -7059,6 +7384,16 @@ impl Encoder<'_> {
                     charge(self.work, count)?;
                     match input {
                         StructuralInput::Type(ty) => match ty {
+                            Type::Qualified(shape, _, _) => {
+                                push(
+                                    &mut tasks,
+                                    Task::Visit(
+                                        StructuralInput::Type(shape),
+                                        structural_child_depth(tag, 0, depth),
+                                    ),
+                                    self.work,
+                                )?;
+                            }
                             Type::Function(left, right) | Type::Application(left, right) => {
                                 push(
                                     &mut tasks,
@@ -7309,6 +7644,9 @@ impl Decoder<'_> {
                         return Err(ImageFailure::Resource);
                     }
                     match *get(self.fact_table(&self.image.kinds, |p| p.kinds)?, slot)? {
+                        KindRecord::Scope => {
+                            push(&mut results, crate::types::Kind::Scope, self.work)?;
+                        }
                         KindRecord::Type => {
                             push(&mut results, crate::types::Kind::Type, self.work)?;
                         }
@@ -7415,6 +7753,7 @@ impl Decoder<'_> {
                                 | TypeTag::Bytes
                                 | TypeTag::String
                                 | TypeTag::Nominal(_)
+                                | TypeTag::Qualified { .. }
                                 | TypeTag::Function
                                 | TypeTag::Tuple
                                 | TypeTag::Application
@@ -7430,7 +7769,8 @@ impl Decoder<'_> {
                     let count = children.len();
                     let valid = match record.tag {
                         TypeTag::Function | TypeTag::Application => count == 2,
-                        TypeTag::EffectfulFunction => count == 3,
+                        TypeTag::EffectfulFunction | TypeTag::ContractFunction { .. } => count == 3,
+                        TypeTag::Qualified { .. } => count == 1,
                         TypeTag::Forall { .. } | TypeTag::ArgumentType | TypeTag::ArgumentRow => {
                             count == 1
                         }
@@ -7583,18 +7923,32 @@ impl Decoder<'_> {
                                         Type::Application(left, right)
                                     }
                                 }
-                                TypeTag::EffectfulFunction => {
+                                TypeTag::Qualified { usage, support } => {
+                                    let usage = decode_usage(usage)?;
+                                    let support = self.decode_support(support)?;
+                                    let shape =
+                                        results.pop().ok_or(ImageFailure::InvalidRecord)?.ty()?;
+                                    Type::Qualified(Box::new(shape.into_inner()), usage, support)
+                                }
+                                TypeTag::EffectfulFunction | TypeTag::ContractFunction { .. } => {
                                     let row =
                                         results.pop().ok_or(ImageFailure::InvalidRecord)?.row()?;
                                     let value =
                                         results.pop().ok_or(ImageFailure::InvalidRecord)?.ty()?;
                                     let domain =
                                         results.pop().ok_or(ImageFailure::InvalidRecord)?.ty()?;
+                                    let authority = match tag {
+                                        TypeTag::ContractFunction { authority } => {
+                                            self.decode_authority(authority)?
+                                        }
+                                        _ => crate::types::AuthorityContract::identity(),
+                                    };
                                     Type::EffectfulFunction(
                                         Box::new(domain.into_inner()),
-                                        Box::new(crate::types::ComputationType::new(
+                                        Box::new(crate::types::ComputationType::with_authority(
                                             value.into_inner(),
                                             row,
+                                            authority,
                                         )),
                                     )
                                 }
@@ -7839,6 +8193,20 @@ impl Encoder<'_> {
                 index(start.checked_add(child).ok_or(ImageFailure::Resource)?)
             };
             let record = match node {
+                P::Qualified {
+                    span,
+                    ty,
+                    usage,
+                    support,
+                } => ProvenanceRecord::Qualified {
+                    span: self.span(*span)?,
+                    ty: root(*ty)?,
+                    usage: usage.map(encode_usage),
+                    support: support
+                        .as_deref()
+                        .map(|support| self.encode_scope_occurrences(support))
+                        .transpose()?,
+                },
                 P::Fact(span) => ProvenanceRecord::Fact(self.span(*span)?),
                 P::Tuple { span, elements }
                 | P::Row {
@@ -7869,7 +8237,9 @@ impl Encoder<'_> {
                     domain,
                     codomain,
                     effect_arguments,
+                    authority,
                 } => {
+                    let authority = self.encode_authority_occurrences(authority)?;
                     let span = self.span(*span)?;
                     let domain = root(*domain)?;
                     let codomain = root(*codomain)?;
@@ -7886,6 +8256,7 @@ impl Encoder<'_> {
                         domain,
                         codomain,
                         effect_arguments: Slice::of(&self.image.provenance_children, child_start)?,
+                        authority,
                     }
                 }
                 P::Application {
@@ -8332,10 +8703,9 @@ impl Encoder<'_> {
                 available: discard.use_state() == crate::core::ResumeUse::Available,
             }),
             EffectExprKind::Operation(EffectOperation::Request(request)) => {
-                // Generic helper templates retain lexical rigid actuals. The
-                // independent Core scope/kind gate checks those binders, and
-                // existing runtime instantiation specializes the complete vector.
-                // Only executable interpreter bindings must be closed here.
+                // Generic helper templates retain lexical rigid actuals checked
+                // before encoding. Runtime instantiation specializes the complete
+                // request and native-boundary vectors together.
                 Ok(NodeTag::Request {
                     effect: self.encode_structural(StructuralInput::Instance(request.effect()))?,
                     operation: self.operation_identity(request.operation())?,
@@ -8574,6 +8944,19 @@ impl Decoder<'_> {
                     Ok(roots.into_boxed_slice())
                 };
                 let record = match *record {
+                    ProvenanceRecord::Qualified {
+                        span,
+                        ty,
+                        usage,
+                        support,
+                    } => P::Qualified {
+                        span: self.span(span)?,
+                        ty: root(ty)?,
+                        usage: usage.map(decode_usage).transpose()?,
+                        support: support
+                            .map(|support| self.decode_scope_occurrences(support))
+                            .transpose()?,
+                    },
                     ProvenanceRecord::Resource {
                         span,
                         resource,
@@ -8597,11 +8980,13 @@ impl Decoder<'_> {
                         domain,
                         codomain,
                         effect_arguments,
+                        authority,
                     } => P::Function {
                         span: self.span(span)?,
                         domain: root(domain)?,
                         codomain: root(codomain)?,
                         effect_arguments: roots(effect_arguments, self.work)?,
+                        authority: self.decode_authority_occurrences(authority)?,
                     },
                     ProvenanceRecord::Application {
                         span,
@@ -8667,10 +9052,14 @@ impl Decoder<'_> {
             origin,
         })
     }
-    fn extended_registry(&mut self) -> Result<RestoredNativeRegistry, ImageFailure> {
+    fn extended_registry(
+        &mut self,
+        catalog: Option<&crate::core::dialect::MethodEvidenceCatalog>,
+    ) -> Result<RestoredNativeRegistry, ImageFailure> {
         use crate::foreign::checked_source::*;
 
-        let mut registry = self.registry()?;
+        let arena = self.provenance_arena()?;
+        let mut registry = self.registry(arena.as_ref())?;
         let mut nominal_owners = HashMap::new();
         let mut parameter_ids = HashMap::new();
         charge(
@@ -8794,7 +9183,6 @@ impl Decoder<'_> {
         registry = registry
             .with_type_parameters_with_budget(nominal_parameters.into_vec(), self.work)
             .map_err(|_| ImageFailure::RegistryAdmission)?;
-        let arena = self.provenance_arena()?;
         let mut effects = ResolvedEffectBuffer(Vec::new());
         let mut canonical_parameters = ParameterBuffer(Vec::new());
         charge(self.work, self.image.effects.len())?;
@@ -8956,9 +9344,13 @@ impl Decoder<'_> {
                 .map_err(|_| ImageFailure::RegistryAdmission)?;
         }
         let mut identities = Vec::new();
+        let mut source_scopes = Vec::new();
         for node in &self.image.nodes {
             charge(self.work, 1)?;
-            if let NodeTag::CellScope { acquisition, .. } = node.tag {
+            if let NodeTag::LocalNominalScope { owner, .. } = node.tag {
+                let owner = self.nominal(owner)?;
+                push(&mut source_scopes, owner, self.work)?;
+            } else if let NodeTag::CellScope { acquisition, .. } = node.tag {
                 push(
                     &mut identities,
                     self.cell_acquisition(acquisition)?.identity,
@@ -8980,8 +9372,18 @@ impl Decoder<'_> {
                 push(&mut identities, identity, self.work)?;
             }
         }
+        let source_parameters = catalog
+            .map(|catalog| method_registry_parameters(catalog, &registry, self.work))
+            .transpose()?
+            .unwrap_or_default();
         if !registry
-            .native_image_subset_with_source_scopes(&identities, &[], self.work)
+            .native_image_subset_with_source_scopes(
+                &identities,
+                &[],
+                &source_scopes,
+                &source_parameters,
+                self.work,
+            )
             .map_err(|_| ImageFailure::RegistryAdmission)?
         {
             return Err(ImageFailure::Unsupported(Unsupported::RegistryMetadata));
@@ -9142,12 +9544,16 @@ impl PureImage {
             decoder.sources.push(source, decoder.work)?;
             decoder.modules.push(module, decoder.work)?;
         }
+        let catalog = decoder.method_catalog(
+            self.main_method_catalog
+                .ok_or(ImageFailure::InvalidRecord)?,
+        )?;
         let RestoredNativeRegistry {
             registry,
             provenance,
             prepared,
             symbols,
-        } = decoder.extended_registry()?;
+        } = decoder.extended_registry(Some(&catalog))?;
         charge(decoder.work, 1)?;
         let registry = Arc::new(registry);
         let binder_ids = decoder.source_binder_reservations()?;
@@ -9175,10 +9581,6 @@ impl PureImage {
             decoded_rows,
             work,
         };
-        let catalog = decoder.method_catalog(
-            self.main_method_catalog
-                .ok_or(ImageFailure::InvalidRecord)?,
-        )?;
         let mut builder = crate::core::EffectCoreBuilder::with_registry_for_image(
             Arc::clone(&registry),
             Arc::clone(&catalog),
@@ -9281,7 +9683,7 @@ impl Decoder<'_> {
     fn effect_node(
         &mut self,
         builder: &mut crate::core::EffectCoreBuilder,
-        _registry: &ResolvedRegistry,
+        registry: &ResolvedRegistry,
         nodes: &[NodeId],
         symbols: &[Arc<crate::foreign::checked_source::CheckedForeignSymbol>],
         tag: NodeTag,
@@ -9740,8 +10142,8 @@ impl Decoder<'_> {
                 operand,
             } => {
                 let effect = self.structural(effect)?.instance()?;
-                // Preserve template formals; final independent Core validation
-                // rejects free/out-of-scope variables and inference recipes.
+                // Preserve the template formals authenticated by independent
+                // Core validation before encoding this private construction image.
                 let operation = self.operation_identity(operation)?;
                 let operand = *get(nodes, operand)?;
                 return builder
@@ -9766,7 +10168,9 @@ impl Decoder<'_> {
                 for record in interpretations.get(&self.image.interpretations)? {
                     let instance = self.structural(record.effect)?.instance()?;
                     let symbol = get(symbols, record.symbol)?;
-                    if instance.effect() != symbol.effect() || !instance.arguments().is_empty() {
+                    if instance.effect() != symbol.effect()
+                        || instance.arguments().len() != symbol.parameter_ids().len()
+                    {
                         return Err(ImageFailure::InvalidRecord);
                     }
                     push(
@@ -9786,6 +10190,20 @@ impl Decoder<'_> {
                         )
                     })
                     .map_err(ImageFailure::from);
+            }
+            NodeTag::LocalNominalScope { owner, body } => {
+                let owner = self.nominal(owner)?;
+                if !owner.is_lexical()
+                    || registry.nominal(owner).is_none_or(|nominal| {
+                        nominal.declaration_kind != ResolvedNominalDeclarationKind::Scope
+                    })
+                {
+                    return Err(ImageFailure::InvalidRecord);
+                }
+                let body = *get(nodes, body)?;
+                builder.with_caller_type_work(self.work, |builder| {
+                    builder.local_nominal_scope(owner, body, ty.into_inner(), origin.take())
+                })?
             }
             NodeTag::TypeAbstraction { parameters, body } => {
                 let body = *get(nodes, body)?;
@@ -10043,9 +10461,17 @@ fn encode_native_preparation(
             push(&mut identities, scope.identity(), work)?;
         }
     }
+    let source_parameters =
+        method_registry_parameters(program.method_evidence(), program.registry(), work)?;
     if !program
         .registry()
-        .native_image_subset_with_source_scopes(&identities, &[], work)
+        .native_image_subset_with_source_scopes(
+            &identities,
+            &[],
+            program.scope_nominals(),
+            &source_parameters,
+            work,
+        )
         .map_err(|_| ImageFailure::RegistryAdmission)?
     {
         return Err(ImageFailure::Unsupported(Unsupported::RegistryMetadata).into());
@@ -10423,4 +10849,50 @@ impl Decoder<'_> {
         }
         Ok(binders)
     }
+}
+
+fn method_registry_parameters<'a>(
+    catalog: &'a crate::core::dialect::MethodEvidenceCatalog,
+    registry: &ResolvedRegistry,
+    work: &mut TypeWorkBudget,
+) -> Result<Vec<(crate::types::TypeVariableId, &'a crate::types::Kind)>, ImageFailure> {
+    let mut parameters = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let source_parameters = catalog
+        .methods()
+        .iter()
+        .flat_map(|method| method.parameters.iter())
+        .chain(
+            catalog
+                .implementation_owners()
+                .iter()
+                .flat_map(|owner| owner.source_parameters.iter()),
+        )
+        .chain(
+            catalog
+                .domains()
+                .iter()
+                .flat_map(|domain| domain.source_parameters.iter()),
+        );
+    for (id, kind) in source_parameters {
+        charge(work, 1)?;
+        let Some(canonical) = registry.type_variable(*id) else {
+            if matches!(id, crate::types::TypeVariableId::Generated(_)) {
+                continue;
+            }
+            return Err(ImageFailure::RegistryAdmission);
+        };
+        if !crate::types::same_kind_with_budget(&canonical.kind, kind, work)
+            .map_err(|()| ImageFailure::Resource)?
+        {
+            return Err(ImageFailure::RegistryAdmission);
+        }
+        if !seen.contains(id) {
+            charge(work, 1)?;
+            seen.try_reserve(1).map_err(|_| ImageFailure::Resource)?;
+            seen.insert(*id);
+            push(&mut parameters, (*id, kind), work)?;
+        }
+    }
+    Ok(parameters)
 }

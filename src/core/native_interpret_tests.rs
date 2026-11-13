@@ -49,6 +49,7 @@ impl Drop for Directory {
 struct Fixture {
     graph: ModuleGraph,
     registry: Arc<ResolvedRegistry>,
+    binding_registry: ResolvedRegistry,
     make: Arc<CheckedForeignSymbol>,
     stop: Arc<CheckedForeignSymbol>,
     echo: Arc<CheckedForeignSymbol>,
@@ -167,6 +168,12 @@ impl Fixture {
             address.origin.primary_span(),
         )];
         let mut work = TypeWorkBudget::default();
+        let binding_registry = foreign
+            .registry()
+            .as_ref()
+            .clone()
+            .with_effects_with_budget(effects.clone(), &mut work)
+            .unwrap();
         let mut registry = ResolvedRegistry::default()
             .with_effects_with_budget(effects, &mut work)
             .unwrap()
@@ -181,6 +188,7 @@ impl Fixture {
         Self {
             graph,
             registry,
+            binding_registry,
             make,
             stop,
             echo,
@@ -336,7 +344,7 @@ impl Fixture {
 
     fn donor(&self) -> Arc<CheckedForeignSymbol> {
         let mut work = TypeWorkBudget::default();
-        let context = ForeignBindingContext::new(&self.registry);
+        let context = ForeignBindingContext::new(&self.binding_registry);
         Arc::new(
             bind_foreign_symbol(
                 self.make.library(),

@@ -314,6 +314,9 @@ fn successful_definition_checks_retain_the_body_and_declared_result_origins() {
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => global.interface.name.id,
             ResolvedDefinitionKind::InlineOperational(global) => global.header.name.id,
+            ResolvedDefinitionKind::ForeignCallable(_) => {
+                panic!("fixture should declare an ordinary function")
+            }
         };
         let root = core
             .node(core_source_group(&core, binder))
@@ -332,6 +335,9 @@ fn successful_definition_checks_retain_the_body_and_declared_result_origins() {
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => global.equations[0].span,
             ResolvedDefinitionKind::InlineOperational(_) => program.definitions()[0].span,
+            ResolvedDefinitionKind::ForeignCallable(_) => {
+                panic!("fixture should declare an ordinary function")
+            }
         };
         let closure = source_closure(&core, member.initializer(), function_span);
 
@@ -339,6 +345,9 @@ fn successful_definition_checks_retain_the_body_and_declared_result_origins() {
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => global.equations[0].body.span,
             ResolvedDefinitionKind::InlineOperational(global) => global.body.result.span,
+            ResolvedDefinitionKind::ForeignCallable(_) => {
+                panic!("fixture should declare an ordinary function")
+            }
         };
         // initialize_region_buffer returns the context binding around the buffer;
         // successful checking records its cause on that returned expression.
@@ -378,6 +387,9 @@ fn successful_definition_checks_retain_the_body_and_declared_result_origins() {
                 definition.body.result.span,
                 definition.header.result_type.span,
             ),
+            ResolvedDefinitionKind::ForeignCallable(_) => {
+                panic!("fixture should declare an ordinary function")
+            }
         }
     }
 }
@@ -400,6 +412,9 @@ fn both_global_presentations_retain_exact_binding_function_parameter_and_applica
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => global.interface.name.id,
             ResolvedDefinitionKind::InlineOperational(global) => global.header.name.id,
+            ResolvedDefinitionKind::ForeignCallable(_) => {
+                panic!("fixture should declare an ordinary function")
+            }
         };
         let root = core
             .node(core_source_group(&core, binder))
@@ -424,6 +439,9 @@ fn both_global_presentations_retain_exact_binding_function_parameter_and_applica
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => global.equations[0].span,
             ResolvedDefinitionKind::InlineOperational(_) => program.definitions()[0].span,
+            ResolvedDefinitionKind::ForeignCallable(_) => {
+                panic!("fixture should declare an ordinary function")
+            }
         };
         let closure = source_closure(&core, member.initializer(), function_span);
         let function = core.node(closure).unwrap();
@@ -482,6 +500,9 @@ fn both_global_presentations_retain_exact_binding_function_parameter_and_applica
                         .origin
                         .primary_span()
                 );
+            }
+            ResolvedDefinitionKind::ForeignCallable(_) => {
+                panic!("fixture should declare an ordinary function")
             }
         }
 

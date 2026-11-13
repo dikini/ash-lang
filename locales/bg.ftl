@@ -1304,3 +1304,5 @@ foreign-privilege-unavailable = Контролираните чужди изви
 lex-invalid-string-escape = Това екраниране не е позволено в низ.
 lex-unterminated-string = Низът няма затваряща двойна кавичка.
 lex-invalid-string-character = Низът съдържа нов ред или неекраниран контролен ASCII символ.
+
+value-usage = Стойността нарушава декларирано разрешение за копиране, изоставяне или прихващане.

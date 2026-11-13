@@ -54,6 +54,28 @@ wrapper allocation or runtime tag. Interface evidence remains nominal: an
 implementation for the representation does not satisfy a requirement for the
 `newtype`.
 
+Module-level `linear type` and `linear newtype` declarations require one use
+of each binding on every normal syntactic path. `affine` permits omission but
+forbids repeated use. Unmodified declarations remain unrestricted. These
+[value-use rules](static-semantics.md#value-usage-permissions) preserve opaque
+permissions and check wrapper fields, patterns and captures. Their initial
+control subset admits default host construction and authenticated native
+boundaries, and excludes legacy implicit control and custom providers.
+
+Qualified values additionally record use permission and retained lexical
+support. Capture permissions combine by intersection: a linear capture requires
+linear use; affine-only restricted captures permit omission but forbid
+duplication. Callable permission is separate from
+argument permission. `scope<S> { ... }` opens a fresh constructorless lexical
+Scope, and callable `state` contracts check live-authority transitions and early
+close on normal return. Actual captures, held values and full lexical names
+remain checked across opaque interfaces. These
+checks include generic retained-support projections such as `support(A)`;
+full type occurrences independently preserve the actual type's lexical names.
+The
+[qualified-value rules](static-semantics.md#qualified-values-and-lexical-authority)
+do not establish general multi-shot control or cleanup on abnormal outcomes.
+
 A local `newtype` introduces one compile-time lexical identity for the
 following declarations and result of its block. Its representation sees the
 preceding type scope; later declarations may shadow the nominal and constructor
@@ -95,7 +117,7 @@ later facades may select explicitly. Body-free summaries preserve canonical
 interface parameter and determination records, complete applications, method
 schemes, and their defining identities.
 
-Ash's monomorphic kind language contains `Type`, `EffectRow`, and
+Ash's monomorphic kind language contains `Type`, `Scope`, `EffectRow`, and
 right-associative function kinds such as `Type -> Type`. Declaration parameters
 may state their kinds.
 Every omitted declaration kind annotation and every binder introduced by an
@@ -143,8 +165,15 @@ boundary; Work/Ack and its errors are ordinary Ash code.
 A passive `foreign library` declares a target profile and symbols with source
 signatures and C link names. Each symbol is an ordinary effect with one `call`
 operation. Imports preserve its defining identity and perform no native work.
-Ordinary source handlers may handle these operations; generated linked hosts
-supply native interpretation for the remaining required symbol effects.
+Ordinary source handlers may handle these operations where control admission
+permits them; authenticated lexical boundaries and generated linked hosts
+supply native interpretation for their exact required symbol instances.
+A constructorless `foreign type` retains its declared permission, support and
+representation without an Ash constructor or elimination, including in its
+defining module. An optional symbol `callable` clause introduces an ordinary
+function with the library's visibility. The
+[bounded native rules](static-semantics.md#source-foreign-declarations) check
+Scope erasure and phase contracts; native behavior remains an external premise.
 
 `@builtin.foreign` supplies opaque nominal `Address` and pure `null`, `is_null`
 and `equal` functions. Address transports a C data pointer, including null,
@@ -153,11 +182,14 @@ neither allocation identity nor validity. Copying an Address creates no
 ownership, lifetime or resource dependency. There is no constructor, arithmetic,
 dereference, memory-copy or freeing primitive.
 
-Whole `Unit` arguments map to no C arguments; whole Address or Bytes arguments
-map to one pointer. Flat tuples of Address/Bytes map to pointers in source order.
-Address results map to pointers and Unit results to actual C void. Bytes is
-argument-only. Numeric slots, out-pointers, nested tuples, Unit tuple components,
-callbacks, variadics and structs by value are unsupported.
+Whole `Unit` arguments map to no C arguments. Address and admitted
+foreign-abstract Address erasures map to data pointers. Eligible Bytes arguments
+map to readonly pointers; flat argument tuples map their slots in source order.
+An Address-like result maps to one pointer, a flat pair of Address-like results
+to a fixed C pair of data pointers, and Unit to actual C void. Bytes is
+argument-only and is unsupported with Scope parameters or a nonempty phase
+contract. Numeric slots, out-pointers, nested tuples, Unit tuple components,
+callbacks, variadics and other structures passed by value are unsupported.
 
 A Bytes argument exposes its immutable backing through a readonly pointer held
 through the synchronous call. There is no hidden length, NUL terminator or

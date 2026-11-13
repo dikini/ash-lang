@@ -130,6 +130,17 @@ fn contains_inference(root: &Type) -> bool {
                 }
             }
             Task::Type(Type::Inference(_)) => return true,
+            Task::Type(Type::Qualified(shape, _, support)) => {
+                if support.atoms().iter().any(|atom| {
+                    matches!(
+                        atom,
+                        ash::types::SupportAtom::Scope(ash::types::ScopeAtom::Inference(_))
+                    )
+                }) {
+                    return true;
+                }
+                pending.push(Task::Type(shape));
+            }
             Task::Type(Type::Tuple(elements)) => pending.extend(elements.iter().map(Task::Type)),
             Task::Type(
                 Type::Application(function, argument) | Type::Function(function, argument),
@@ -141,6 +152,22 @@ fn contains_inference(root: &Type) -> bool {
                 pending.extend(arguments.iter().map(Task::Argument))
             }
             Task::Type(Type::EffectfulFunction(domain, codomain)) => {
+                if codomain
+                    .authority()
+                    .steps()
+                    .iter()
+                    .any(|step| matches!(step.scope(), ash::types::ScopeAtom::Inference(_)))
+                    || codomain
+                        .authority()
+                        .apartness()
+                        .iter()
+                        .any(|(left, right)| {
+                            matches!(left, ash::types::ScopeAtom::Inference(_))
+                                || matches!(right, ash::types::ScopeAtom::Inference(_))
+                        })
+                {
+                    return true;
+                }
                 pending.push(Task::Row(codomain.effects()));
                 pending.push(Task::Type(codomain.value()));
                 pending.push(Task::Type(domain));

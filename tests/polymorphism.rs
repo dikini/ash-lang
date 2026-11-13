@@ -1140,6 +1140,9 @@ fn eligible_local_relay_generalizes_higher_kinded_parameters() {
                     );
                     work.push((Payload::Type(body), below_function));
                 }
+                Payload::Type(ash::types::Type::Qualified(shape, _, _)) => {
+                    work.push((Payload::Type(shape), below_function));
+                }
                 Payload::Type(ash::types::Type::Function(domain, codomain)) => {
                     work.push((Payload::Type(codomain), true));
                     work.push((Payload::Type(domain), true));
@@ -1383,6 +1386,114 @@ fn nested_anonymous_functions_refine_inferred_codomains() {
 
     assert_eq!(observation.value_display(), "42");
     assert_eq!(observation.type_display(), "Int");
+
+    fn check_scheme(program: &ValidatedEffectProgram, source: SourceId) {
+        let mut found = 0;
+        let mut work = vec![program.root()];
+        let mut visited = HashSet::new();
+        while let Some(id) = work.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            let node = program.node(id).unwrap();
+            for index in 0..node.kind.child_count() {
+                work.push(node.kind.child_at(index).unwrap());
+            }
+            if node.origin.primary_span().source() != source {
+                continue;
+            }
+            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+                abstraction,
+            ))) = &node.kind
+            else {
+                continue;
+            };
+            let Type::Forall(parameters, body) = &node.ty else {
+                continue;
+            };
+            if parameters.len() != 2 {
+                continue;
+            }
+            let outer = body.function_view().expect("inferred K outer callable");
+            let Type::Qualified(shape, usage, support) = outer.value() else {
+                continue;
+            };
+            found += 1;
+            assert_eq!(parameters.as_ref(), abstraction.parameters());
+            assert!(parameters.iter().all(|(_, kind)| *kind == Kind::Type));
+            let Type::Variable(a) = outer.domain() else {
+                panic!("generalized left")
+            };
+            let inner = shape.function_view().expect("inferred K inner callable");
+            let Type::Variable(b) = inner.domain() else {
+                panic!("generalized right")
+            };
+            assert_ne!(a, b);
+            assert!(parameters.iter().any(|(id, _)| id == a));
+            assert!(parameters.iter().any(|(id, _)| id == b));
+            assert_eq!(*usage, ash::types::ValueUsage::Unrestricted);
+            assert_eq!(
+                support.atoms(),
+                &[ash::types::SupportAtom::TypeParameter(*a)]
+            );
+            assert_eq!(inner.value(), &Type::Variable(*a));
+            for view in [outer, inner] {
+                assert!(view.authority().is_none_or(|chi| chi.is_identity()));
+                assert!(view.effects().is_none_or(|row| {
+                    row.tail().is_none()
+                        && row
+                            .known()
+                            .iter()
+                            .all(|instance| instance.arguments().is_empty())
+                }));
+            }
+        }
+        assert_eq!(
+            found, 1,
+            "one K scheme retains its bound support/full carrier"
+        );
+    }
+    const SOURCE: &str = "main : Unit -> Int\nmain () = {\nlet first = fn(left) {\nfn(right) {\nleft\n}\n}\nfirst(42)(false)\n}\n";
+    let fixture = elaborated_effect(SOURCE);
+    let source = fixture
+        .sources
+        .iter()
+        .find(|source| source.text() == SOURCE)
+        .unwrap()
+        .id();
+    check_scheme(&fixture.program, source);
+    for core in [
+        identity_effect_traversal(&fixture.program).unwrap(),
+        fold_effect_literal_primitives(&fixture.program).unwrap(),
+    ] {
+        let transformed = validate_effect_modules(
+            core,
+            &fixture.sources.iter().collect::<Vec<_>>(),
+            &fixture.module_sources,
+        )
+        .unwrap();
+        check_scheme(&transformed, source);
+        assert_eq!(
+            evaluate_effect(&transformed).unwrap().value.to_string(),
+            "42"
+        );
+    }
+}
+
+#[test]
+fn inferred_nested_capture_keeps_fixed_permissions_and_full_names_carriers() {
+    let shared = "main : Unit -> (Int, Bool)\nmain () = {\nlet first = fn(left) {\nfn(right) {\nleft\n}\n}\n(first(42)(false), first(true)(42))\n}\n";
+    assert_eq!(run(shared).value_display(), "(42, true)");
+    let capture_free = "main : Unit -> Bool\nmain () = {\nlet second = fn(left) {\nfn(right) {\nright\n}\n}\nsecond(42)(false)\n}\n";
+    assert_eq!(run(capture_free).value_display(), "false");
+    for usage in ["linear", "affine"] {
+        let source = format!(
+            "main : Unit -> Int\nmain () = {{\nlet first = fn(left) {{\nfn(right) {{\nleft\n}}\n}}\nlet action : {usage} (Unit -> Int) = fn(()) {{\n42\n}}\nlet saved = first(action)(false)\nsaved(())\n}}\n"
+        );
+        assert_eq!(reason(&source), "type.value-usage");
+    }
+    let void_carrier = "main : Unit -> Int\nmain () = {\nlet forget = fn(left) {\nfn(()) {\nlet held = left\n()\n}\n}\nlet unused = forget(42)\n42\n}\n";
+    assert_eq!(reason(void_carrier), "type.value-usage");
 }
 
 #[test]

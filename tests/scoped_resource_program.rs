@@ -1,0 +1,125 @@
+//! Actual completion and early close through an imported opaque interface.
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+use ash::{
+    build::{BuildConfiguration, NativeLinkInput, build_prepared, prepare_program},
+    driver::{RunConfiguration, compile_path},
+    module::ModuleRoots,
+};
+
+const ENTRY: &str = include_str!("fixtures/value-usage/scoped_entry.ash");
+const NATIVE: &str = include_str!("fixtures/value-usage/scoped_native.ash");
+const RESOURCE: &str = include_str!("fixtures/value-usage/scoped_resource.ash");
+const C: &str = include_str!("fixtures/value-usage/scoped-native-resource.c");
+const HEADER: &str = include_str!("fixtures/value-usage/scoped-native-resource.h");
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        static IDS: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let id = IDS.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "ash-scoped-resource-program-{}-{id}",
+                std::process::id()
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("scoped resource fixture: {error}"),
+            }
+        }
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn checked_tool(command: &mut Command) {
+    let output = command.output().expect("native fixture tool is installed");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn opaque_scoped_resource_completes_and_closes_in_source_removed_native_program() {
+    let fixture = Fixture::new();
+    for (name, source) in [
+        ("entry.ash", ENTRY),
+        ("scoped_native.ash", NATIVE),
+        ("scoped_resource.ash", RESOURCE),
+    ] {
+        fs::write(fixture.0.join(name), source).unwrap();
+    }
+    let compiled = compile_path(RunConfiguration {
+        entry: fixture.0.join("entry.ash"),
+        roots: ModuleRoots::empty(),
+    })
+    .unwrap();
+    for name in ["entry.ash", "scoped_native.ash", "scoped_resource.ash"] {
+        fs::remove_file(fixture.0.join(name)).unwrap();
+    }
+    let c = fixture.0.join("scoped-native-resource.c");
+    let object = fixture.0.join("scoped-native-resource.o");
+    let archive = fixture.0.join("libscoped-resource.a");
+    fs::write(&c, C).unwrap();
+    fs::write(fixture.0.join("scoped-native-resource.h"), HEADER).unwrap();
+    checked_tool(
+        Command::new("cc")
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-c"])
+            .arg(&c)
+            .arg("-o")
+            .arg(&object),
+    );
+    checked_tool(Command::new("ar").arg("crs").arg(&archive).arg(&object));
+    let mut configuration = BuildConfiguration::new(fixture.0.join("program"));
+    configuration.native_inputs = vec![NativeLinkInput::StaticArchive(archive)];
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
+    configuration.cargo_target_directory = Some(target.join("ffi-native-hosts"));
+    let prepared = prepare_program(&compiled, configuration).unwrap();
+    assert!(prepared.generated_rust().contains("NativePointerPair"));
+    drop(compiled);
+    let built = build_prepared(prepared).unwrap_or_else(|error| {
+        let log = error
+            .build_log()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .unwrap_or_default();
+        panic!("{error}\n{log}");
+    });
+    let generated = built.generated_source();
+    let generated_directory = generated.parent().unwrap();
+    fs::remove_file(generated).unwrap();
+    fs::remove_file(generated_directory.join("program-image.bin")).unwrap();
+    fs::remove_file(generated_directory.join("expected-facts.bin")).unwrap();
+    let mut child = Command::new(built.executable())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > Duration::from_secs(30) {
+            child.kill().unwrap();
+            let _ = child.wait();
+            panic!("scoped resource executable exceeded its deadline");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"21\n");
+}

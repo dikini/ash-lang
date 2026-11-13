@@ -1337,6 +1337,9 @@ fn resolution_binder_policies_are_executable_and_ordered() {
                         .collect::<Vec<_>>(),
                 );
             }
+            ResolvedDefinitionKind::ForeignCallable(_) => {
+                panic!("binder-policy fixture should declare ordinary functions")
+            }
         }
     }
     assert_eq!(
@@ -1751,7 +1754,8 @@ fn elaboration_distinguishes_structural_application_from_simultaneous_instantiat
             }
             ResolvedDefinitionKind::Equational(_)
             | ResolvedDefinitionKind::ForeignConstant(_)
-            | ResolvedDefinitionKind::InlineOperational(_) => None,
+            | ResolvedDefinitionKind::InlineOperational(_)
+            | ResolvedDefinitionKind::ForeignCallable(_) => None,
         })
         .expect("keep should resolve");
     let keep_binder = keep.name.id;

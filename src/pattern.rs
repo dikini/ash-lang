@@ -8,7 +8,7 @@ use std::{
 use crate::{
     core::{CorePattern, CorePatternKind},
     resolved::ResolvedRegistry,
-    types::{ConstructorId, Type, discard_type_iteratively, substitute_type_variables_with},
+    types::{ConstructorId, Type, discard_type_iteratively},
 };
 
 /// A binder-free pattern shape used for coverage witnesses.
@@ -117,13 +117,15 @@ pub const USEFULNESS_STATE_LIMIT: usize = 100_000;
 /// Maximum cumulative matrix and specialization work for one elaboration pass.
 pub const USEFULNESS_WORK_LIMIT: usize = 1_000_000;
 
-/// A compiler resource boundary reached while analyzing pattern coverage.
+/// Failure to analyze the supplied typed pattern coverage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UsefulnessError {
     /// The usefulness state budget was exhausted.
     StateLimit,
     /// The cumulative case-group work budget was exhausted.
     WorkLimit,
+    /// A supposedly checked payload has unsupported substitution metadata.
+    InvalidType,
 }
 
 impl UsefulnessError {
@@ -132,6 +134,7 @@ impl UsefulnessError {
         match self {
             Self::StateLimit => (Message::coverage_state_limit(), "coverage-states"),
             Self::WorkLimit => (Message::coverage_work_limit(), "coverage-work"),
+            Self::InvalidType => (Message::elaboration_invalid_state(), "coverage-type"),
         }
     }
 }
@@ -647,6 +650,10 @@ fn charge_types(types: &[Type], budget: &mut UsefulnessBudget) -> Result<(), Use
             Task::Type(ty) => {
                 budget.charge(1)?;
                 match ty {
+                    Type::Qualified(shape, _, support) => {
+                        budget.charge(support.atoms().len())?;
+                        work.push(Task::Type(shape));
+                    }
                     Type::ResourceApply(_, arguments) => {
                         work.extend(arguments.iter().map(Task::Argument))
                     }
@@ -733,7 +740,8 @@ impl Heads<'_> {
 }
 
 fn heads_for_type<'a>(ty: &Type, registry: &'a ResolvedRegistry) -> Option<Heads<'a>> {
-    match ty {
+    match ty.unqualified_shape() {
+        Type::Qualified(_, _, _) => None,
         Type::Bool => Some(Heads::Boolean),
         Type::Unit => Some(Heads::Unit),
         Type::Tuple(elements) => Some(Heads::Tuple(elements.len())),
@@ -814,12 +822,15 @@ fn head_types(
                         replacements.insert_replacing(parameter.id, argument.as_ref().clone());
                         current = function;
                     }
-                    substitute_type_variables_with(
-                        payload,
-                        replacements.as_map(),
-                        |cells| budget.charge(cells),
-                        || UsefulnessError::WorkLimit,
-                    )?
+                    registry
+                        .substitute_type_and_row_variables_with(
+                            payload,
+                            replacements.as_map(),
+                            &HashMap::new(),
+                            |cells| budget.charge(cells),
+                            || UsefulnessError::WorkLimit,
+                        )?
+                        .map_err(|_| UsefulnessError::InvalidType)?
                 }
                 Type::Nominal(owner) if *owner == constructor.owner => {
                     charge_types(std::slice::from_ref(payload), budget)?;
@@ -956,6 +967,8 @@ mod tests {
             vec![ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id: owner,
                 spelling: "Wide".to_owned(),

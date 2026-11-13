@@ -292,7 +292,7 @@ fn exact_unit_formulas_remain_attached_to_their_owning_probes() {
             "occurrence publication type ledger",
             EVIDENCE_SOURCE,
             "fn pending_method_arguments_have_exact_atomic_publication_boundaries()",
-            "const EXACT_TYPE_WORK: usize = 1 + 2;",
+            "const EXACT_TYPE_WORK: usize = 1 + 2 + (1 + 1) + 2 + 1;",
         ),
         (
             "selected method rigidity",

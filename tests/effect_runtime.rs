@@ -423,7 +423,7 @@ fn generic_method_row_forwarding_accepts_an_empty_effect_row() {
     let evaluation = run_effect_source(
         "generic-method-empty-row",
         concat!(
-            "relay<R : EffectRow, T> : (Unit -> T ! {| R}) -> T ! {| R}\n",
+            "relay<R : EffectRow, T> : ((Unit -> T ! {| R}) @ {support(T)}) -> T ! {| R}\n",
             "relay f = f ()\n",
             "interface Read<A> {\nread<T> : (A, T) -> T\n}\n",
             "impl Read<Int> {\nread (ignored, extra) = relay (fn(ignored) {\nextra\n})\n}\n",

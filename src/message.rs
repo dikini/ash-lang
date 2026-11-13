@@ -1288,6 +1288,8 @@ messages! {
     type_mismatch => "type-mismatch" { expected: &'a str = "Int", found: &'a str = "Bool" },
     /// An outward type or effect row retains a local nominal identity.
     local_nominal_escape => "local-nominal-escape" {},
+    /// A declared copy, drop or capture permission was violated.
+    value_usage => "value-usage" {},
     /// The scope that owns the escaping local nominal identity.
     local_nominal_scope => "local-nominal-scope" {},
     /// An outward value, type or effect retains a resource dependency.

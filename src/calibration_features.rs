@@ -353,6 +353,9 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                         pending.push(Visit::Expr(&binary.right, scope));
                     }
                     SurfaceExprKind::Block(block) => pending.push(Visit::Block(block, scope)),
+                    SurfaceExprKind::Scope(opening) => {
+                        pending.push(Visit::Block(&opening.body, scope));
+                    }
                     SurfaceExprKind::Function(function) => {
                         features.functions += 1;
                         pending.push(Visit::Pattern(&function.parameter));
@@ -447,6 +450,9 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                 features.type_nodes += 1;
                 features.type_depth = features.type_depth.max(depth);
                 match &ty.kind {
+                    SurfaceTypeKind::Qualified { ty, .. } => {
+                        pending.push(Visit::Type(ty, depth + 1));
+                    }
                     SurfaceTypeKind::RowArgument(row) => {
                         pending.push(Visit::Row(row, depth + 1));
                     }
@@ -477,7 +483,8 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                         pending.push(Visit::Kind(domain, depth + 1));
                         pending.push(Visit::Kind(codomain, depth + 1));
                     }
-                    SurfaceKindKind::Type | SurfaceKindKind::EffectRow => {}
+                    SurfaceKindKind::Type | SurfaceKindKind::Scope | SurfaceKindKind::EffectRow => {
+                    }
                 }
             }
             Visit::Parameter(parameter) => {

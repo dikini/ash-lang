@@ -24,6 +24,7 @@ module_declaration ::=
   | implementation_declaration
   | effect_declaration
   | foreign_library_declaration
+  | foreign_abstract_declaration
   | syntax_declaration
   | global_definition ;
 
@@ -58,20 +59,21 @@ template_token ::= /one token other than a group delimiter or "$"/ ;
 syntax_matcher_input ::= /input accepted by the selected syntax matcher/ ;
 
 type_declaration ::=
-  [ "pub" [ "opaque" ] ]
+  [ "pub" [ "opaque" ] ] [ usage_modifier ]
   "type" upper_identifier [ type_parameters ] "=" [ line_end ] constructor_declaration
   { line_end "|" constructor_declaration } ;
 type_parameters ::=
   "<" type_parameter { "," type_parameter } ">" ;
 type_parameter ::= upper_identifier [ ":" kind ] ;
 kind ::= kind_atom [ "->" kind ] ;
-kind_atom ::= "Type" | "EffectRow" | "(" kind ")" ;
+kind_atom ::= "Type" | "Scope" | "EffectRow" | "(" kind ")" ;
 constructor_declaration ::=
   upper_identifier [ "(" type { "," type } ")" ] ;
 newtype_declaration ::=
-  [ "pub" [ "opaque" ] ]
+  [ "pub" [ "opaque" ] ] [ usage_modifier ]
   "newtype" upper_identifier [ type_parameters ] "="
   upper_identifier "(" type ")" ;
+usage_modifier ::= "linear" | "affine" ;
 
 effect_declaration ::=
   [ "pub" ] "effect" upper_identifier [ type_parameters ]
@@ -80,14 +82,18 @@ effect_declaration ::=
   "}" ;
 effect_operation ::= identifier ":" type ;
 
+foreign_abstract_declaration ::=
+  [ "pub" ] "foreign" [ usage_modifier ] "type" upper_identifier
+  [ type_parameters ] ":" type ;
 foreign_library_declaration ::=
   [ "pub" ] "foreign" "library" upper_identifier
   "{" line_end foreign_member
   { line_end foreign_member } [ line_end ] "}" ;
 foreign_member ::= "profile" string_literal | foreign_symbol ;
 foreign_symbol ::=
-  "symbol" upper_identifier ":" type
-  "{" [ line_end ] "name" string_literal [ line_end ] "}" ;
+  "symbol" upper_identifier [ type_parameters ] ":" type
+  "{" [ line_end ] "name" string_literal [ line_end ]
+  [ "callable" identifier [ line_end ] ] "}" ;
 string_literal ::= /double-quoted-UTF-8-with-defined-escapes/ ;
 
 interface_declaration ::=
@@ -177,6 +183,7 @@ region_expression ::=
   "region" "<" upper_identifier ">" identifier
     [ "=" primary_expression ] block ;
 region_selection_expression ::= "using" primary_expression block ;
+scope_expression ::= "scope" "<" upper_identifier ">" block ;
 
 expression ::=
     syntax_invocation
@@ -188,6 +195,7 @@ expression ::=
   | resource_expression
   | region_expression
   | region_selection_expression
+  | scope_expression
   | equality_expression ;
 equality_expression ::= additive_expression [ "==" additive_expression ] ;
 additive_expression ::=
@@ -233,8 +241,15 @@ juxtaposed_constructor_pattern ::=
   constructor_reference ( pattern | juxtaposed_constructor_pattern ) ;
 typed_pattern ::= pattern ":" type ;
 type ::= atomic_type | atomic_type "->" computation_type ;
-computation_type ::= type [ "!" effect_row ] ;
-atomic_type ::=
+computation_type ::= type [ "!" effect_row ] [ authority_contract ] ;
+authority_contract ::= "state" "{" [ authority_step { "," authority_step } ] "}" ;
+authority_step ::= scope_reference ":" scope_phase "->" scope_phase ;
+scope_phase ::= "Unissued" | "Live" | "Closed" ;
+scope_reference ::= upper_identifier | upper_identifier "." upper_identifier ;
+scope_support ::= "@" "{" [ support_atom { "," support_atom } ] "}" ;
+support_atom ::= scope_reference | "support" "(" upper_identifier ")" ;
+atomic_type ::= [ usage_modifier ] unqualified_atomic_type [ scope_support ] ;
+unqualified_atomic_type ::=
   "Int"
   | "Bool"
   | "Unit"
@@ -288,8 +303,9 @@ nor a block uses a trailing semicolon.
 
 A foreign library contains exactly one profile and zero or more symbols. The
 profile and symbol link names use the quoted-string lexical form. Each symbol
-has a closed source function signature and a `name` clause; there are no library
-or symbol type parameters. [Static semantics](static-semantics.md#source-foreign-declarations)
+has a source function signature closed under its explicit Scope parameters and
+a `name` clause. A library has no type parameters; a symbol may bind Scope
+parameters and optionally publish one lowercase `callable` name. [Static semantics](static-semantics.md#source-foreign-declarations)
 defines the supported pointer/Bytes/void mapping. Effect arguments elsewhere
 retain their written order and the kinds required by their declarations.
 
@@ -331,16 +347,27 @@ members, as in `List.Option` and `List.Some`. Qualification has exactly these
 two components; it does not repeat the dependency's path.
 
 An unmodified declaration is private. On a declaration, `pub` marks a global,
-nominal data type, `newtype`, interface, effect, foreign library,
-or implementation as public.
+nominal data type, `newtype`, foreign-abstract type, interface, effect, foreign
+library, or implementation as public.
 On an import, `pub` re-exports the selected channels. `pub opaque type` exports
 the nominal name without exporting its constructors; `pub opaque newtype`
 applies the same access rule to the sole newtype constructor. `pub type` and
 `pub newtype` export the nominal name and accessible constructor or constructor
-family. `opaque` is valid only between `pub` and `type` or `newtype`;
-constructors cannot carry individual modifiers. An equational global
+family. `opaque` follows `pub`, before the optional usage modifier and `type`
+or `newtype`. The contextual modifiers `linear` and `affine` apply to
+module-level nominal declarations and qualified atomic or grouped value types.
+A declaration with no modifier is unrestricted. A type qualification with no
+modifier preserves its underlying permission; a bare function arrow describes
+unrestricted code. The modifiers retain their ordinary identifier meaning
+outside these positions. Constructors cannot carry individual modifiers. An equational global
 writes `pub` once before its global signature, not on its equation heads. An
 inline operational global writes `pub` before `fn`.
+
+A finite support bound may mix Scope references with `support(A)`, the retained
+support projection of an already bound Type formal. The projection takes one
+unqualified parameter name, not an arbitrary type expression. Repeated entries
+normalize with the ordinary finite support union. `support` is contextual only
+inside this bound; resolution and kind checking authenticate its parameter.
 
 An interface declaration has one or more ordered parameters, an optional
 determination edge, and a nonempty body of method signatures. Each side of an
@@ -369,13 +396,13 @@ kinds, or the closing angle bracket are syntax failures; recovery does not
 publish a partial method binder list.
 
 Every declaration-level type binder uses `type_parameter`. Its optional kind
-annotation contains `Type`, `EffectRow`, a function kind, or a parenthesized
-kind. Static semantics admits `EffectRow` in complete global and eligible
+annotation contains `Type`, `Scope`, `EffectRow`, a function kind, or a
+parenthesized kind. Static semantics admits `EffectRow` in complete global and eligible
 generalized-local binders. It forbids `EffectRow` within a written function-kind
 annotation. A resource acquisition identity binder has kind `Type`.
 The spellings
-`Type` and `EffectRow` are contextual: they denote kinds only inside a kind
-annotation and remain ordinary `upper_identifier` spellings elsewhere. For
+`Type`, `Scope` and `EffectRow` are contextual: they denote kinds only inside a
+kind annotation and remain ordinary `upper_identifier` spellings elsewhere. For
 example, this complete entry module declares and uses a nominal type named
 `Type`:
 

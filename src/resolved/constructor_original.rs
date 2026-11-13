@@ -129,6 +129,8 @@ impl ConstructorOriginal {
             return Err(invalid());
         }
         let expected_payload = match owner.declaration_kind {
+            ResolvedNominalDeclarationKind::ForeignAbstract
+            | ResolvedNominalDeclarationKind::Scope => return Err(invalid()),
             ResolvedNominalDeclarationKind::Data => constructor.payload.as_ref(),
             ResolvedNominalDeclarationKind::Newtype => {
                 Some(owner.representation.as_ref().ok_or_else(invalid)?)
@@ -184,6 +186,8 @@ mod tests {
                         vec![ResolvedNominalType {
                             id,
                             declaration_kind: ResolvedNominalDeclarationKind::Data,
+                            usage: crate::types::ValueUsage::Unrestricted,
+                            support: None,
                             spelling: "C".to_owned(),
                             constructors: Box::new([constructor]),
                             representation: None,

@@ -4,10 +4,18 @@ use std::{error::Error, fmt};
 /// One C data-pointer argument. The caller separately retains any managed backing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeArgument(pub *mut core::ffi::c_void);
+/// A flat C struct with two data pointers, returned in declaration order.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativePointerPair {
+    pub first: *mut core::ffi::c_void,
+    pub second: *mut core::ffi::c_void,
+}
 /// The direct C result, with no implicit conversion or policy wrapper.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeReply {
     Address(*mut core::ffi::c_void),
+    PointerPair(NativePointerPair),
     Void,
 }
 /// The generated callback was supplied an incompatible argument vector.

@@ -46,8 +46,22 @@ polymorphic functions and their validated instantiation so exact operation
 identities remain meaningful across generic calls. No type or kind becomes a
 source-inspectable value, and type/row instantiation alone allocates no ordinary
 heap cell.
-Validated newtype conversions and local nominal scopes are likewise erased
-static operations rather than values.
+Validated newtype conversions and ordinary local newtype scopes are erased
+static operations rather than values. Entering a constructorless lexical Scope
+opens a fresh activation from the evaluator's shared fresh counter. Lexical
+Scope/type instantiation is held in immutable environment snapshots. Re-entry
+therefore creates a distinct activation even if C reuses an address; closures
+retain the snapshot under which they were materialized. No source Scope value
+or additional heap allocation is introduced by the identity alone.
+
+The qualified judgment accounts for actual free value and selected-evidence
+captures, including required backing. Its usable-root relation does not require
+erasing inaccessible physical host copies or inert unrestricted names. A
+consuming call transfers captured fields into the body while retaining its
+active storage backing. Static qualified judgments establish live support and completion order
+before execution; storing or entering a closure does not itself run its latent
+phase transition. These normal-return rules establish no cleanup guarantee for
+exception, cancellation, abort or suspension.
 
 ## Initial configuration
 
@@ -194,6 +208,7 @@ family type-erasure-steps:
     CONFIG(heap, environment, NewtypeConversion(owner, direction, child), continuation) -> CONFIG(heap, environment, child, continuation)
 
   E-Local-Nominal-Scope :=
+    owner is an ordinary local newtype, not a lexical Scope marker
     ===>
     CONFIG(heap, environment, LocalNominalScope(owner, body), continuation) -> CONFIG(heap, environment, body, continuation)
 ```
@@ -206,9 +221,11 @@ Core validation has already authenticated the owner, direction, child and
 result types, representation substitution, and provenance, so evaluation does
 not inspect conversion metadata or consult a registry.
 
-`E-Local-Nominal-Scope` likewise enters its body directly with the same heap,
-environment, and continuation. The owner has already been authenticated and
-creates no runtime identity, environment entry, frame, or registry state. A
+For an ordinary local newtype, `E-Local-Nominal-Scope` likewise enters its body
+directly with the same heap, environment and continuation. That owner creates
+no runtime identity, environment entry, frame or registry state. A Scope marker
+instead enters the body with the fresh frozen activation substitution described
+above; it is not governed by this erasure rule. A
 closure whose exposed computation is identity-free may retain ordinary erased
 representation values and execute its lexical code after this step's body
 returns; no runtime scope authority needs to survive with it.
@@ -539,7 +556,9 @@ Application evaluates the function before the argument. Once both are runtime
 values, a lexical function matches its domain pattern, extends its captured
 environment, and enters its body. Its lexical instantiation remains fixed while
 fresh body construction uses the caller's selected allocation context. The
-callable record and captures do not move or reinitialize. A payload constructor
+callable's code and existing storage are not reinitialized. The qualified use
+rule determines whether captured fields may be shared or are consumed and
+transferred into this body invocation. A payload constructor
 initializes a supplied nominal record with the argument as payload in Effect
 execution; the direct allocation rule below applies to Pure Core.
 
@@ -766,7 +785,10 @@ selection uses the same innermost-first order as ordinary handlers and cells.
 In the rules below, `prefix` contains exactly the continuation entries nearer
 than the displayed native boundary. No entry in it may accept the requested
 instance. Thus a nearer matching source handler uses `E-Request-Select` instead,
-without looking up or invoking a native binding. An unrelated nearer boundary
+without looking up or invoking a native binding, when ordinary handler admission
+permits that program. The activated qualified fragment rejects source handlers;
+its authenticated local native boundary discharges the exact required instance
+without implicit continuation capture. An unrelated nearer boundary
 is crossed by the search but remains in the continuation.
 
 `entry` retrieves the exact original symbol for the operation from the selected
@@ -780,11 +802,14 @@ alone do not authenticate a replacement binding.
 `marshal(heap, domain, operand_value) = arguments, keepalive` is metanotation
 for the supported source-to-C mapping, not a source operation or a new memory
 interface. For whole Unit and `()`, the pointer vector and `keepalive` are empty.
-For whole Address and `a_p`, they are `[p]` and empty. For whole Bytes and `bytes`,
-they are `[backing(bytes)]` and `[bytes]`. For a flat Address/Bytes tuple,
-`tuple_fields` supplies its fields and these pointer vectors and retained Bytes
-values concatenate in source order. `backing(bytes)` denotes its existing
-readonly backing pointer; retaining that Bytes value keeps this backing alive.
+For an admitted Address-like slot and its opaque pointer value `a_p`, they are
+`[p]` and empty. Foreign-abstract slots use only their authenticated native
+erasure; this supplies no Ash representation conversion. For eligible whole
+Bytes and `bytes`, they are `[backing(bytes)]` and `[bytes]`. For a flat tuple of
+admitted slots, `tuple_fields` supplies its fields and these pointer vectors and
+retained Bytes values concatenate in source order. Symbols with Scope parameters
+or a nonempty phase contract cannot marshal Bytes. `backing(bytes)` denotes its
+existing readonly backing pointer; retaining that Bytes value keeps this backing alive.
 No length, terminator, encoding conversion, copying or mutable view is added.
 Empty Bytes promises no readable byte, and its pointer does not encode emptiness.
 Unsupported source domains have already been rejected statically.
@@ -793,9 +818,15 @@ The callback-outcome premise describes one synchronous external invocation, not
 a pure query or a retryable test. Its Bytes `keepalive` values remain retained
 from marshaling through callback return and result conversion. An Address reply
 preserves its pointer, including null; a C void reply becomes `()` without
-reading a C result. Both rules consume only the request frame and return to the
-same continuation, including every crossed and selected boundary. They create
-no clause owner, captured continuation, resume or discard capability.
+reading a C result. A fixed C pointer-pair reply becomes an ordinary Ash pair of
+the two declared Address-like slots in source order. All fallible work needed
+to accept and publish that owned reply, including its Ash tuple storage, is
+preflighted before the synchronous invocation. The result-erasure premises
+below consult the exact admitted symbol signature and formal Scope map.
+`publish_prepared_pair` denotes the existing tuple initialization/publication
+steps using that prepared storage; it adds no source operation or Core form.
+These rules consume only the request frame and return to the same continuation,
+including every crossed and selected boundary. They create no clause owner, captured continuation, resume or discard capability.
 
 ```sequent
 family native-request-steps:
@@ -807,10 +838,25 @@ family native-request-steps:
     instantiate(handled, instantiation(boundary_environment)) = requested
     linked_binding(symbol) = callback
     marshal(heap, domain(symbol), operand_value) = arguments, keepalive
-    result_type(symbol) = Address
+    result_erasure(symbol) = data pointer
     callback(arguments) returns data pointer p while keepalive is retained
     ===>
     CONFIG(heap, environment_value, operand_value, REQUEST(operation, request_instantiation) :: continuation) -> CONFIG(heap, environment_value, a_p, continuation)
+
+  E-Native-Pair-Return :=
+    requested = instantiate(instance(operation), request_instantiation)
+    continuation = prefix ++ NATIVE(interpretations, boundary_environment) :: outer
+    no boundary in prefix accepts requested
+    entry(interpretations, operation) = symbol, handled
+    instantiate(handled, instantiation(boundary_environment)) = requested
+    linked_binding(symbol) = callback
+    marshal(heap, domain(symbol), operand_value) = arguments, keepalive
+    result_erasure(symbol) = fixed pair of data pointers
+    all work and reply storage prepared before callback invocation
+    callback(arguments) returns (p, q) while keepalive is retained
+    publish_prepared_pair(heap, reply_storage, a_p, a_q) = heap_1, pair_value
+    ===>
+    CONFIG(heap, environment_value, operand_value, REQUEST(operation, request_instantiation) :: continuation) -> CONFIG(heap_1, environment_value, pair_value, continuation)
 
   E-Native-Void-Return :=
     requested = instantiate(instance(operation), request_instantiation)

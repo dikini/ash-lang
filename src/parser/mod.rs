@@ -7,6 +7,8 @@ mod event;
 mod expression;
 mod grammar;
 mod project;
+#[cfg(test)]
+mod qualified_tests;
 
 use std::fmt;
 use std::ops::Deref;
@@ -65,6 +67,8 @@ pub enum NodeKind {
     ForeignLibrary,
     /// One structured foreign member.
     ForeignMember,
+    /// One constructorless native nominal declaration and its erasure contract.
+    ForeignAbstractDeclaration,
 
     /// A nominal type declaration.
     TypeDeclaration,
@@ -112,6 +116,8 @@ pub enum NodeKind {
     RecursiveBindingMember,
     /// An anonymous function expression.
     FunctionExpression,
+    /// One generative lexical Scope binder and its body.
+    ScopeExpression,
     /// A structured match expression.
     MatchExpression,
     /// A lexical effect handler expression.
@@ -180,6 +186,16 @@ pub enum NodeKind {
     TypedPattern,
     /// A right-associated type.
     Type,
+    /// A permission/support wrapper around one atomic or grouped type.
+    QualifiedType,
+    /// One written `@ { ... }` support bound.
+    ScopeSupport,
+    /// Projection of an already-bound Type formal: `support(A)`.
+    SupportProjection,
+    /// One written callable `state { ... }` contract.
+    AuthorityContract,
+    /// One scope's phase precondition and postcondition.
+    AuthorityStep,
     /// One written closed or open effect row.
     EffectRow,
     /// One effect instance in a written row.

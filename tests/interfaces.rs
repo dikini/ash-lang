@@ -240,6 +240,7 @@ fn method_occurrences(definition: &CheckedDefinition, method: MethodId) -> Vec<&
                 schedule_local_expressions(declaration, &mut expressions);
             }
         }
+        ash::resolved::ResolvedDefinitionKind::ForeignCallable(_) => {}
     }
 
     let mut slots = Vec::new();
@@ -346,7 +347,7 @@ fn schedule_local_expressions<'a>(
         ResolvedLocalDeclaration::Recursive(group) => {
             expressions.extend(group.members.iter().map(|member| &member.initializer));
         }
-        ResolvedLocalDeclaration::Newtype(_) => {}
+        ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {}
     }
 }
 
@@ -402,7 +403,8 @@ fn ordinary_multi_parameter_relation_selects_and_evaluates() {
             | ash::resolved::ResolvedDefinitionKind::ForeignConstant(global) => {
                 global.interface.name.spelling == "main"
             }
-            ash::resolved::ResolvedDefinitionKind::InlineOperational(_) => false,
+            ash::resolved::ResolvedDefinitionKind::InlineOperational(_)
+            | ash::resolved::ResolvedDefinitionKind::ForeignCallable(_) => false,
         })
         .expect("the checked main definition should remain available");
     let occurrences = method_occurrences(main, method);
@@ -637,7 +639,8 @@ fn polymorphic_method_occurrence_instantiates_all_binders_once() {
             | ash::resolved::ResolvedDefinitionKind::ForeignConstant(global) => {
                 global.interface.name.spelling == "use_pairing"
             }
-            ash::resolved::ResolvedDefinitionKind::InlineOperational(_) => false,
+            ash::resolved::ResolvedDefinitionKind::InlineOperational(_)
+            | ash::resolved::ResolvedDefinitionKind::ForeignCallable(_) => false,
         })
         .expect("the checked constrained global should remain available");
     let occurrences = method_occurrences(definition, method);
@@ -699,7 +702,8 @@ fn linked_polymorphic_method_evidence_evaluates() {
             | ash::resolved::ResolvedDefinitionKind::ForeignConstant(global) => {
                 global.interface.name.spelling == "map_pair"
             }
-            ash::resolved::ResolvedDefinitionKind::InlineOperational(_) => false,
+            ash::resolved::ResolvedDefinitionKind::InlineOperational(_)
+            | ash::resolved::ResolvedDefinitionKind::ForeignCallable(_) => false,
         })
         .expect("the constrained consumer should check separately from its implementation");
     let occurrences = method_occurrences(map_pair, map_method.id);
