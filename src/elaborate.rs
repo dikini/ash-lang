@@ -2638,6 +2638,41 @@ impl Drop for OriginOwner {
     }
 }
 
+/// A compiler-requested local result, released only after its complete normal
+/// module check succeeds. The type and origin retain their bounded owners.
+pub(crate) struct CheckedEscapeResult {
+    pub(crate) binder: BinderId,
+    ty: IterativeTypeOwner,
+    effects: EffectRow,
+    origin: OriginOwner,
+}
+
+impl std::fmt::Debug for CheckedEscapeResult {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CheckedEscapeResult")
+            .field("binder", &self.binder)
+            .field("ty", &*self.ty)
+            .field("effects", &self.effects)
+            .field("origin", self.origin.as_ref())
+            .finish()
+    }
+}
+
+impl CheckedEscapeResult {
+    pub(crate) fn ty(&self) -> &Type {
+        &self.ty
+    }
+
+    pub(crate) fn effects(&self) -> &EffectRow {
+        &self.effects
+    }
+
+    pub(crate) fn origin(&self) -> &Origin {
+        self.origin.as_ref()
+    }
+}
+
 #[cfg(test)]
 struct CheckedTypeVariableBuffer(Vec<crate::resolved::ResolvedTypeVariable>);
 
@@ -3339,6 +3374,15 @@ pub struct CoreElaborator<F: CoreLoweringFamily> {
     method_capture_binders: Vec<(crate::interface::LexicalEvidenceId, MethodId, BinderId)>,
     checked_lexical_sources: Vec<CheckedLexicalSource>,
     global_capture_uses: Vec<CheckedGlobalUse>,
+    quote_sites: Vec<QuoteSynthesisSite>,
+    checked_quote_sites: Vec<CheckedQuoteSite>,
+    advance_sites: Vec<crate::syntax::ResolvedAdvanceSite>,
+    advance_seen: Vec<bool>,
+    checked_advance_sites: Vec<CheckedAdvanceSite>,
+    quote_syntax_work: Option<crate::syntax_resource::SyntaxBudget>,
+    quote_resource_failure: Option<crate::syntax_resource::ResourceFailure>,
+    escape_result_requests: Vec<BinderId>,
+    escape_results: Vec<CheckedEscapeResult>,
 
     implementation_capture_roots: Vec<(BinderId, NodeId)>,
     expected_effect_rows: Vec<EffectRow>,
@@ -3348,6 +3392,38 @@ pub struct CoreElaborator<F: CoreLoweringFamily> {
         HashMap<crate::module::ModuleId, crate::core::transform::FragmentIdentities>,
     fragment_catalog_offsets:
         HashMap<crate::module::ModuleId, crate::core::dialect::CompletedCatalogOffsets>,
+}
+
+#[derive(Debug)]
+struct QuoteSynthesisSite {
+    owner: crate::module::ModuleId,
+    callee: usize,
+    constructor: crate::types::ConstructorId,
+    template: Arc<crate::syntax::QuoteTemplate>,
+    constructor_body: Option<NodeId>,
+    constructor_result: Option<NodeId>,
+    closure: Option<NodeId>,
+}
+
+#[derive(Debug)]
+pub(crate) struct CheckedQuoteSite {
+    pub(crate) owner: crate::module::ModuleId,
+    pub(crate) constructor: crate::types::ConstructorId,
+    pub(crate) template: Arc<crate::syntax::QuoteTemplate>,
+    pub(crate) application: NodeId,
+    pub(crate) callee: NodeId,
+    pub(crate) argument: NodeId,
+    pub(crate) constructor_body: NodeId,
+    pub(crate) constructor_result: NodeId,
+    pub(crate) closure: NodeId,
+}
+
+/// The direct checked Apply and its enclosing tuple completion Match.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CheckedAdvanceSite {
+    pub(crate) owner: BinderId,
+    pub(crate) application: NodeId,
+    pub(crate) completion: NodeId,
 }
 
 /// Pure Core elaboration with its uninhabited operation family.
@@ -3739,6 +3815,154 @@ fn observe_module_body(span: Span, kind: ObservedModuleBody, purpose: Elaboratio
 }
 
 impl<F: CoreLoweringFamily> CoreElaborator<F> {
+    pub(crate) fn set_quote_syntax_work(
+        &mut self,
+        work: Option<crate::syntax_resource::SyntaxBudget>,
+    ) {
+        self.quote_syntax_work = work;
+    }
+
+    pub(crate) fn take_quote_syntax_work(
+        &mut self,
+    ) -> (
+        Option<crate::syntax_resource::SyntaxBudget>,
+        Option<crate::syntax_resource::ResourceFailure>,
+    ) {
+        (
+            self.quote_syntax_work.take(),
+            self.quote_resource_failure.take(),
+        )
+    }
+
+    pub(crate) fn take_checked_quote_sites(&mut self) -> Vec<CheckedQuoteSite> {
+        std::mem::take(&mut self.checked_quote_sites)
+    }
+    pub(crate) fn take_checked_advance_sites(&mut self) -> Vec<CheckedAdvanceSite> {
+        std::mem::take(&mut self.checked_advance_sites)
+    }
+
+    fn install_advance_sites(
+        &mut self,
+        sites: &[crate::syntax::ResolvedAdvanceSite],
+    ) -> Result<(), TypeError> {
+        self.type_work
+            .charge(sites.len().checked_mul(2).ok_or_else(type_resource)?)
+            .map_err(|()| type_resource())?;
+        self.advance_sites
+            .try_reserve_exact(sites.len())
+            .map_err(|_| type_resource())?;
+        self.advance_seen
+            .try_reserve_exact(sites.len())
+            .map_err(|_| type_resource())?;
+        self.advance_sites.extend_from_slice(sites);
+        self.advance_seen.resize(sites.len(), false);
+        Ok(())
+    }
+
+    fn advance_site_for_binding(
+        &mut self,
+        binding: &crate::resolved::ResolvedBinding,
+    ) -> Result<Option<usize>, TypeError> {
+        if self.advance_sites.is_empty() {
+            return Ok(None);
+        }
+        self.type_work.charge(4).map_err(|()| type_resource())?;
+        let Some((MethodEvidenceOwner::Global(owner), actual_owner)) = self.checked_body_owner
+        else {
+            return Ok(None);
+        };
+        if owner != actual_owner {
+            return Err(invalid_state());
+        }
+        let crate::resolved::ResolvedPatternKind::Tuple(elements) = &binding.pattern.kind else {
+            return Ok(None);
+        };
+        let [first, second] = elements.as_slice() else {
+            return Ok(None);
+        };
+        let (
+            crate::resolved::ResolvedPatternKind::Binder(first),
+            crate::resolved::ResolvedPatternKind::Binder(second),
+        ) = (&first.kind, &second.kind)
+        else {
+            return Ok(None);
+        };
+        let binders = [first.id, second.id];
+        let mut result = None;
+        for (index, site) in self.advance_sites.iter().enumerate() {
+            self.type_work.charge(4).map_err(|()| type_resource())?;
+            if site.owner == owner && site.binders == binders && result.replace(index).is_some() {
+                return Err(invalid_state());
+            }
+        }
+        Ok(result)
+    }
+
+    fn push_checked_advance_site(&mut self, site: CheckedAdvanceSite) -> Result<(), TypeError> {
+        let live = self.checked_advance_sites.len();
+        let work = if live == self.checked_advance_sites.capacity() {
+            live.checked_mul(2)
+                .and_then(|value| value.checked_add(2))
+                .ok_or_else(type_resource)?
+        } else {
+            1
+        };
+        self.type_work.charge(work).map_err(|()| type_resource())?;
+        if live == self.checked_advance_sites.capacity() {
+            self.checked_advance_sites
+                .try_reserve_exact(1)
+                .map_err(|_| type_resource())?;
+        }
+        self.checked_advance_sites.push(site);
+        Ok(())
+    }
+
+    fn charge_quote_work(&mut self, units: usize) -> Result<(), TypeError> {
+        let work = self.quote_syntax_work.as_mut().ok_or_else(invalid_state)?;
+        if let Err(failure) = work.charge_units(units) {
+            self.quote_resource_failure = Some(failure);
+            return Err(invalid_state());
+        }
+        Ok(())
+    }
+
+    fn install_quote_sites(
+        &mut self,
+        owner: crate::module::ModuleId,
+        sites: &[crate::syntax::ResolvedQuoteSite],
+    ) -> Result<(), TypeError> {
+        if sites.is_empty() {
+            return Ok(());
+        }
+        self.charge_quote_work(sites.len().saturating_mul(2))?;
+        self.quote_sites
+            .try_reserve_exact(sites.len())
+            .map_err(|_| type_resource())?;
+        for site in sites {
+            self.quote_sites.push(QuoteSynthesisSite {
+                owner,
+                callee: site.callee,
+                constructor: site.constructor,
+                template: Arc::clone(&site.template),
+                constructor_body: None,
+                constructor_result: None,
+                closure: None,
+            });
+        }
+        Ok(())
+    }
+
+    fn quote_site_for(&mut self, callee: &ResolvedExpr) -> Result<Option<usize>, TypeError> {
+        let identity = std::ptr::from_ref(callee) as usize;
+        for index in 0..self.quote_sites.len() {
+            self.charge_quote_work(1)?;
+            if self.quote_sites[index].callee == identity {
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
+    }
+
     fn elaborate_module_program_plain(
         &mut self,
         program: &ValidatedInterfaceProgram,
@@ -3966,6 +4190,15 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             next_handler: 0,
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
+            quote_sites: Vec::new(),
+            checked_quote_sites: Vec::new(),
+            advance_sites: Vec::new(),
+            advance_seen: Vec::new(),
+            checked_advance_sites: Vec::new(),
+            quote_syntax_work: None,
+            quote_resource_failure: None,
+            escape_result_requests: Vec::new(),
+            escape_results: Vec::new(),
         }
     }
 
@@ -4120,6 +4353,15 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             next_handler: 0,
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
+            quote_sites: Vec::new(),
+            checked_quote_sites: Vec::new(),
+            advance_sites: Vec::new(),
+            advance_seen: Vec::new(),
+            checked_advance_sites: Vec::new(),
+            quote_syntax_work: None,
+            quote_resource_failure: None,
+            escape_result_requests: Vec::new(),
+            escape_results: Vec::new(),
         })
     }
 
@@ -4487,6 +4729,15 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             next_handler: 0,
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
+            quote_sites: Vec::new(),
+            checked_quote_sites: Vec::new(),
+            advance_sites: Vec::new(),
+            advance_seen: Vec::new(),
+            checked_advance_sites: Vec::new(),
+            quote_syntax_work: None,
+            quote_resource_failure: None,
+            escape_result_requests: Vec::new(),
+            escape_results: Vec::new(),
         };
         Ok(elaborator)
     }
@@ -5399,6 +5650,15 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             next_handler: 0,
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
+            quote_sites: Vec::new(),
+            checked_quote_sites: Vec::new(),
+            advance_sites: Vec::new(),
+            advance_seen: Vec::new(),
+            checked_advance_sites: Vec::new(),
+            quote_syntax_work: None,
+            quote_resource_failure: None,
+            escape_result_requests: Vec::new(),
+            escape_results: Vec::new(),
         })
     }
 
@@ -6002,6 +6262,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             lexical_captures: std::mem::take(&mut self.checked_lexical_captures),
             scoped_owners: std::mem::take(&mut self.checked_scoped_owners),
             global_uses: std::mem::take(&mut self.global_capture_uses),
+            quote_sites: std::mem::take(&mut self.checked_quote_sites),
+            advance_sites: std::mem::take(&mut self.checked_advance_sites),
             generated_type_variables: GeneratedTypeVariableRegistry::default(),
             imported_type_origins: HashMap::new(),
             next_generated_type_variable: u32::MAX,
@@ -6862,6 +7124,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Ok(identity)
     }
 
+    #[cfg(test)]
     fn lower_constructor_function(
         &mut self,
         owner: crate::types::NominalTypeId,
@@ -6869,6 +7132,25 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         source_scheme: Type,
         origin: &Origin,
         span: Span,
+    ) -> Result<NodeId, TypeError> {
+        self.lower_constructor_function_with_quote(
+            owner,
+            constructor,
+            source_scheme,
+            origin,
+            span,
+            None,
+        )
+    }
+
+    fn lower_constructor_function_with_quote(
+        &mut self,
+        owner: crate::types::NominalTypeId,
+        constructor: Option<crate::types::ConstructorId>,
+        source_scheme: Type,
+        origin: &Origin,
+        span: Span,
+        quote_site: Option<usize>,
     ) -> Result<NodeId, TypeError> {
         let source_scheme = IterativeTypeOwner::new(source_scheme);
         let (source_parameters, source_body) = match &*source_scheme {
@@ -6878,6 +7160,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let generated_marker = self.generated_type_variables.len();
         let next_generated_type_variable = self.next_generated_type_variable;
         let builder_checkpoint = self.builder.checkpoint();
+        let mut produced_quote_nodes = None;
         let result = (|| {
             let scratch_work = source_parameters
                 .len()
@@ -6941,35 +7224,42 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             let child = self
                 .builder
                 .variable(parameter.id(), child_type, origin.clone())?;
-            let conversion = if let Some(constructor) = constructor {
-                self.initialize_region_record(
+            let (conversion, constructor_result) = if let Some(constructor) = constructor {
+                let (body, result) = self.initialize_region_record_with_result(
                     Some(constructor),
                     vec![child],
                     &codomain,
                     &effects,
                     span,
-                )?
+                )?;
+                (body, Some(result))
             } else {
                 let conversion_type = self.clone_type(&codomain)?;
-                self.builder.newtype_conversion(
-                    owner,
-                    NewtypeConversionDirection::Wrap,
-                    child,
-                    conversion_type,
-                    origin.clone(),
-                )?
+                (
+                    self.builder.newtype_conversion(
+                        owner,
+                        NewtypeConversionDirection::Wrap,
+                        child,
+                        conversion_type,
+                        origin.clone(),
+                    )?,
+                    None,
+                )
             };
             let function_type = IterativeTypeOwner::new(Type::function_computation(
                 domain.into_inner(),
                 ComputationType::with_authority(codomain.into_inner(), effects, authority),
             ));
             if generated_parameters.is_empty() {
-                return self.construct_function(
+                let function = self.construct_function(
                     parameter,
                     conversion,
                     function_type.into_inner(),
                     origin.clone(),
-                );
+                )?;
+                produced_quote_nodes =
+                    constructor_result.map(|result| (conversion, result, function));
+                return Ok(function);
             }
             let retained_function_type = self.clone_type(&function_type)?;
             let function = self.construct_function(
@@ -6978,6 +7268,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 retained_function_type,
                 origin.clone(),
             )?;
+            produced_quote_nodes = constructor_result.map(|result| (conversion, result, function));
             let scheme_parameters = clone_kinded_type_parameters_with_budget(
                 &generated_parameters,
                 &mut self.type_work,
@@ -6995,6 +7286,13 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             self.builder.rollback(builder_checkpoint);
             self.generated_type_variables.truncate(generated_marker);
             self.next_generated_type_variable = next_generated_type_variable;
+        } else if let Some(index) = quote_site {
+            let (body, constructor_result, closure) =
+                produced_quote_nodes.ok_or_else(invalid_state)?;
+            let site = self.quote_sites.get_mut(index).ok_or_else(invalid_state)?;
+            site.constructor_body = Some(body);
+            site.constructor_result = Some(constructor_result);
+            site.closure = Some(closure);
         }
         result
     }
@@ -12043,6 +12341,95 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         }
     }
 
+    fn transfer_quote_sites<S: CheckedFragmentSource>(
+        &mut self,
+        fragment: &CheckedTypedFragment<S>,
+        transfer: &crate::core::transform::FragmentNodeMap<'_>,
+    ) -> Result<(), TypeError> {
+        for site in &fragment.advance_sites {
+            self.type_work.charge(3).map_err(|()| type_resource())?;
+            fragment
+                .builder
+                .checked_fragment_node(site.application, &mut self.type_work)?;
+            fragment
+                .builder
+                .checked_fragment_node(site.completion, &mut self.type_work)?;
+            let application = transfer.mapped(site.application);
+            let completion = transfer.mapped(site.completion);
+            match (application, completion) {
+                (Err(_), Err(_)) => continue,
+                (Ok(application), Ok(completion)) => {
+                    let node = self
+                        .builder
+                        .checked_fragment_node(completion, &mut self.type_work)?;
+                    let Some(crate::core::PureExprKind::Computation(
+                        crate::core::PureComputation::Match(matched),
+                    )) = F::pure(node.kind)
+                    else {
+                        return Err(invalid_state());
+                    };
+                    if matched.scrutinee() != application {
+                        return Err(invalid_state());
+                    }
+                    self.push_checked_advance_site(CheckedAdvanceSite {
+                        owner: site.owner,
+                        application,
+                        completion,
+                    })?;
+                }
+                _ => return Err(invalid_state()),
+            }
+        }
+        for site in &fragment.quote_sites {
+            self.charge_quote_work(1)?;
+            // Validate the recorded source ID even when this root does not reach it.
+            fragment
+                .builder
+                .checked_fragment_node(site.application, &mut self.type_work)?;
+            let Ok(application) = transfer.mapped(site.application) else {
+                continue;
+            };
+            self.charge_quote_work(5)?;
+            let callee = transfer
+                .mapped(site.callee)
+                .map_err(fragment_transfer_error)?;
+            let argument = transfer
+                .mapped(site.argument)
+                .map_err(fragment_transfer_error)?;
+            let constructor_body = transfer
+                .mapped(site.constructor_body)
+                .map_err(fragment_transfer_error)?;
+            let constructor_result = transfer
+                .mapped(site.constructor_result)
+                .map_err(fragment_transfer_error)?;
+            let closure = transfer
+                .mapped(site.closure)
+                .map_err(fragment_transfer_error)?;
+            let live = self.checked_quote_sites.len();
+            let work = if live == self.checked_quote_sites.capacity() {
+                live.saturating_mul(2).saturating_add(2)
+            } else {
+                1
+            };
+            self.charge_quote_work(work)?;
+            if live == self.checked_quote_sites.capacity() {
+                self.checked_quote_sites.reserve_exact(1);
+            }
+            self.checked_quote_sites.push(CheckedQuoteSite {
+                owner: site.owner,
+                constructor: site.constructor,
+                template: Arc::clone(&site.template),
+                application,
+                callee,
+                argument,
+                constructor_body,
+                constructor_result,
+                closure,
+            });
+        }
+        Ok(())
+    }
+
     fn relocate_completed_module_group<S: CheckedFragmentSource>(
         &mut self,
         group: &ResolvedModuleGroup,
@@ -12174,6 +12561,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 foreign_constant: binding.foreign_constant,
             });
         }
+        self.transfer_quote_sites(fragment, &transfer)?;
         let retained = fragment.builder.module_method_evidence_anchors();
         self.type_work
             .charge(retained.len())
@@ -13095,6 +13483,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 ));
             }
         }
+        self.transfer_quote_sites(fragment, &transfer)?;
         transfer.mapped(root).map_err(fragment_transfer_error)
     }
 
@@ -18334,13 +18723,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     function_span,
                     argument,
                     recursive_call,
+                    quote_site,
                 } => {
                     let function = values.pop().ok_or_else(invalid_state)?;
                     self.schedule_application_argument(
-                        whole_span,
-                        function_span,
+                        (whole_span, function_span),
                         argument,
                         recursive_call,
+                        quote_site,
                         function.into_inner(),
                         &mut tasks,
                     )?;
@@ -18873,6 +19263,33 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     }
 
     #[inline(never)]
+    fn finalize_escape_results(&mut self) -> Result<(), TypeError> {
+        if self.escape_result_requests.len() != self.escape_results.len() {
+            return Err(invalid_state());
+        }
+        for request in &self.escape_result_requests {
+            let mut found = false;
+            for result in &self.escape_results {
+                self.type_work.charge(1).map_err(|()| type_resource())?;
+                if result.binder == *request {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return Err(invalid_state());
+            }
+        }
+        let mut results = std::mem::take(&mut self.escape_results);
+        for result in &mut results {
+            let ty = self.zonk(&result.ty)?;
+            result.ty.replace(ty);
+            result.effects = self.zonk_effect_row(&result.effects)?;
+        }
+        self.escape_results = results;
+        Ok(())
+    }
+
     fn finish_expression_binding(
         &mut self,
         binding: &ResolvedBinding,
@@ -18990,6 +19407,58 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             } => {
                 discard_type_iteratively(ty);
                 discard_origin_iteratively(pattern_origin);
+                let mut requested = false;
+                for candidate in &self.escape_result_requests {
+                    self.type_work.charge(1).map_err(|()| type_resource())?;
+                    if *candidate == binder.id() {
+                        requested = true;
+                        break;
+                    }
+                }
+                if requested {
+                    for prior in &self.escape_results {
+                        self.type_work.charge(1).map_err(|()| type_resource())?;
+                        if prior.binder == binder.id() {
+                            return Err(invalid_state());
+                        }
+                    }
+                    let ResolvedPatternKind::Binder(source_binder) = &binding.pattern.kind else {
+                        return Err(invalid_state());
+                    };
+                    if source_binder.id != binder.id() {
+                        return Err(invalid_state());
+                    }
+                    let live = self.escape_results.len();
+                    self.type_work
+                        .charge(if live == self.escape_results.capacity() {
+                            live.saturating_mul(2).saturating_add(1)
+                        } else {
+                            1
+                        })
+                        .map_err(|()| type_resource())?;
+                    if live == self.escape_results.capacity() {
+                        self.escape_results
+                            .try_reserve_exact(1)
+                            .map_err(|_| type_resource())?;
+                    }
+                    let ty = IterativeTypeOwner::new(self.clone_type(&binding_type.ty)?);
+                    let effects =
+                        clone_effect_row_with_budget(&initializer_effects, &mut self.type_work)
+                            .map_err(|()| type_resource())?;
+                    let origin = OriginOwner::new(
+                        crate::resolved::clone_effect_origin_with_budget(
+                            &source_binder.origin,
+                            &mut self.type_work,
+                        )
+                        .map_err(|()| type_resource())?,
+                    );
+                    self.escape_results.push(CheckedEscapeResult {
+                        binder: binder.id(),
+                        ty,
+                        effects,
+                        origin,
+                    });
+                }
                 let quantified = generalized.into_boxed_slice();
                 let context_quantified =
                     clone_kinded_type_parameters_with_budget(&quantified, &mut self.type_work)
@@ -19226,6 +19695,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 }
             },
             ResolvedExprKind::Constructor(occurrence) => {
+                let quote_site = self.quote_site_for(current)?;
+                if let Some(index) = quote_site
+                    && self.quote_sites[index].constructor != occurrence.constructor
+                {
+                    return Err(invalid_state());
+                }
                 let constructor = self
                     .registry
                     .constructor(occurrence.constructor)
@@ -19322,6 +19797,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         })
                     })
                     .flatten();
+                if quote_site.is_some() && (!F::EFFECTS || region_api.is_none() || !has_payload) {
+                    return Err(invalid_state());
+                }
                 let allocation = region_api.map_or_else(EffectRow::empty, |api| {
                     EffectRow::singleton(EffectInstance::new(api.default_alloc(), Box::new([])))
                 });
@@ -19366,12 +19844,13 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 };
                 let mut node = if is_newtype || (F::EFFECTS && region_api.is_some() && has_payload)
                 {
-                    self.lower_constructor_function(
+                    self.lower_constructor_function_with_quote(
                         constructor_owner,
                         (!is_newtype).then_some(occurrence.constructor),
                         core_scheme,
                         &occurrence.origin,
                         current.span,
+                        quote_site,
                     )?
                 } else if F::EFFECTS && region_api.is_some() && !has_payload {
                     discard_type_iteratively(core_scheme);
@@ -19430,6 +19909,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 });
             }
             ResolvedExprKind::Apply(application) => {
+                let quote_site = self.quote_site_for(&application.function)?;
                 let recursive_call = matches!(
                     &application.function.kind,
                     ResolvedExprKind::Occurrence(occurrence)
@@ -19441,6 +19921,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     function_span: application.function.span,
                     argument: &application.argument,
                     recursive_call,
+                    quote_site,
                 });
                 tasks.push(ElaborationTask::Synthesize {
                     expression: &application.function,
@@ -19712,6 +20193,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 function,
                 codomain,
                 latent_effects,
+                quote_site,
             } => {
                 let argument = values.pop().ok_or_else(invalid_state)?;
                 values.push(self.finish_application(
@@ -19722,6 +20204,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     codomain,
                     latent_effects,
                     argument.into_inner(),
+                    quote_site,
                 )?);
             }
             ElaborationTask::AfterLeft {
@@ -20160,7 +20643,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             } else {
                 None
             };
-            match &source_declarations[retained_declarations.len()] {
+            let source_declaration = &source_declarations[retained_declarations.len()];
+            let advance_site = match source_declaration {
+                ResolvedLocalDeclaration::Binding(binding) => {
+                    self.advance_site_for_binding(binding)?
+                }
+                _ => None,
+            };
+            match source_declaration {
                 ResolvedLocalDeclaration::Evidence(_) => {}
                 ResolvedLocalDeclaration::Binding(binding) => {
                     let mut ids = Vec::new();
@@ -20260,18 +20750,54 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     pattern_count,
                 } => {
                     let effect_span = origin.primary_span();
-                    (
-                        self.lower_match_expression(
-                            initializer,
-                            vec![CoreMatchArm::new(pattern, body.node, origin.clone())],
-                            core_body_type,
-                            origin,
-                            contains_newtype,
-                            pattern_count,
-                        )?,
-                        effects,
-                        effect_span,
-                    )
+                    if advance_site.is_some() {
+                        self.type_work.charge(2).map_err(|()| type_resource())?;
+                        if contains_newtype {
+                            return Err(invalid_state());
+                        }
+                        let checked = self
+                            .builder
+                            .checked_fragment_node(initializer, &mut self.type_work)?;
+                        if !matches!(
+                            F::pure(checked.kind),
+                            Some(crate::core::PureExprKind::Computation(
+                                crate::core::PureComputation::Apply(_)
+                            ))
+                        ) {
+                            return Err(invalid_state());
+                        }
+                    }
+                    let completion = self.lower_match_expression(
+                        initializer,
+                        vec![CoreMatchArm::new(pattern, body.node, origin.clone())],
+                        core_body_type,
+                        origin,
+                        contains_newtype,
+                        pattern_count,
+                    )?;
+                    if let Some(index) = advance_site {
+                        self.type_work.charge(3).map_err(|()| type_resource())?;
+                        let checked = self
+                            .builder
+                            .checked_fragment_node(completion, &mut self.type_work)?;
+                        let Some(crate::core::PureExprKind::Computation(
+                            crate::core::PureComputation::Match(matched),
+                        )) = F::pure(checked.kind)
+                        else {
+                            return Err(invalid_state());
+                        };
+                        if matched.scrutinee() != initializer || self.advance_seen[index] {
+                            return Err(invalid_state());
+                        }
+                        let owner = self.advance_sites[index].owner;
+                        self.push_checked_advance_site(CheckedAdvanceSite {
+                            owner,
+                            application: initializer,
+                            completion,
+                        })?;
+                        self.advance_seen[index] = true;
+                    }
+                    (completion, effects, effect_span)
                 }
                 ElaboratedDeclaration::Recursive {
                     members,
@@ -20400,13 +20926,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
 
     fn schedule_application_argument<'a>(
         &mut self,
-        whole_span: Span,
-        function_span: Span,
+        spans: (Span, Span),
         argument: &'a ResolvedExpr,
         recursive_call: bool,
+        quote_site: Option<usize>,
         function: TypedNode,
         tasks: &mut ElaborationTaskBuffer<'a>,
     ) -> Result<(), TypeError> {
+        let (whole_span, function_span) = spans;
         let mut function = TypedNodeOwner::new(function);
         let source_function_ty = function.take_type();
         let mut function_ty =
@@ -20484,6 +21011,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             function: function.into_inner(),
             codomain: codomain.into_inner(),
             latent_effects,
+            quote_site,
         });
         tasks.push(ElaborationTask::Check {
             expression: argument,
@@ -20508,6 +21036,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         codomain: ProvenancedType,
         latent_effects: EffectRow,
         argument: TypedNode,
+        quote_site: Option<usize>,
     ) -> Result<TypedNode, TypeError> {
         let function = TypedNodeOwner::new(function);
 
@@ -20530,6 +21059,25 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             primary: Box::new(Origin::Source(whole_span)),
             related: vec![function_span, argument_span],
         };
+        if let Some(index) = quote_site {
+            let site = self.quote_sites.get(index).ok_or_else(invalid_state)?;
+            if site.constructor_body.is_none()
+                || site.constructor_result.is_none()
+                || site.closure.is_none()
+            {
+                return Err(invalid_state());
+            }
+            let live = self.checked_quote_sites.len();
+            let work = if live == self.checked_quote_sites.capacity() {
+                live.saturating_mul(2).saturating_add(2)
+            } else {
+                1
+            };
+            self.charge_quote_work(work)?;
+            if live == self.checked_quote_sites.capacity() {
+                self.checked_quote_sites.reserve_exact(1);
+            }
+        }
         let node = F::push_application(
             &mut self.builder,
             ApplicationNode::new(function.node, argument.node),
@@ -20537,6 +21085,20 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             core_effects,
             origin,
         )?;
+        if let Some(index) = quote_site {
+            let site = self.quote_sites.get(index).ok_or_else(invalid_state)?;
+            self.checked_quote_sites.push(CheckedQuoteSite {
+                owner: site.owner,
+                constructor: site.constructor,
+                template: Arc::clone(&site.template),
+                application: node,
+                callee: function.node,
+                argument: argument.node,
+                constructor_body: site.constructor_body.ok_or_else(invalid_state)?,
+                constructor_result: site.constructor_result.ok_or_else(invalid_state)?,
+                closure: site.closure.ok_or_else(invalid_state)?,
+            });
+        }
         Ok(TypedNode {
             diagnostic: None,
             node,
@@ -26321,6 +26883,9 @@ pub(crate) fn check_module_with_budget_and_rewrite_work(
             constraint_work,
             primary_work,
             rewrite_work,
+            None,
+            None,
+            None,
         )
     } else {
         check_module_with_budget_family::<PureOperationFamily>(
@@ -26330,12 +26895,16 @@ pub(crate) fn check_module_with_budget_and_rewrite_work(
             constraint_work,
             primary_work,
             rewrite_work,
+            None,
+            None,
+            None,
         )
     }
 }
 
 /// Checks one module for the public file pipeline's established Effect
 /// profile, including compiler-owned modules with otherwise pure bodies.
+#[cfg(test)]
 pub(crate) fn check_module_in_effect_profile_with_rewrite_work(
     resolved: ResolvedModule,
     type_work: &mut TypeWorkBudget,
@@ -26351,7 +26920,61 @@ pub(crate) fn check_module_in_effect_profile_with_rewrite_work(
         constraint_work,
         primary_work,
         rewrite_work,
+        None,
+        None,
+        None,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_module_in_effect_profile_with_quote_work(
+    resolved: ResolvedModule,
+    type_work: &mut TypeWorkBudget,
+    coverage_work: &mut UsefulnessBudget,
+    constraint_work: &mut InterfaceConstraintBudget,
+    primary_work: Option<TypeWorkBudget>,
+    rewrite_work: Option<TypeWorkBudget>,
+    syntax_work: Option<&mut crate::syntax_resource::SyntaxBudget>,
+    resource_failure: &mut Option<crate::syntax_resource::ResourceFailure>,
+) -> Result<CheckedModule, TypeError> {
+    check_module_with_budget_family::<EffectOperationFamily>(
+        resolved,
+        type_work,
+        coverage_work,
+        constraint_work,
+        primary_work,
+        rewrite_work,
+        syntax_work,
+        Some(resource_failure),
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_escape_probes_with_quote_work(
+    resolved: ResolvedModule,
+    type_work: &mut TypeWorkBudget,
+    coverage_work: &mut UsefulnessBudget,
+    constraint_work: &mut InterfaceConstraintBudget,
+    primary_work: Option<TypeWorkBudget>,
+    rewrite_work: Option<TypeWorkBudget>,
+    syntax_work: Option<&mut crate::syntax_resource::SyntaxBudget>,
+    resource_failure: &mut Option<crate::syntax_resource::ResourceFailure>,
+    requested: &[BinderId],
+) -> Result<(CheckedModule, Vec<CheckedEscapeResult>), TypeError> {
+    let mut results = Vec::new();
+    let checked = check_module_with_budget_family::<EffectOperationFamily>(
+        resolved,
+        type_work,
+        coverage_work,
+        constraint_work,
+        primary_work,
+        rewrite_work,
+        syntax_work,
+        Some(resource_failure),
+        Some((requested, &mut results)),
+    )?;
+    Ok((checked, results))
 }
 
 #[allow(
@@ -26367,6 +26990,9 @@ fn check_module_with_budget_family<
     constraint_work: &mut InterfaceConstraintBudget,
     primary_work: Option<TypeWorkBudget>,
     rewrite_work: Option<TypeWorkBudget>,
+    mut syntax_work: Option<&mut crate::syntax_resource::SyntaxBudget>,
+    resource_failure: Option<&mut Option<crate::syntax_resource::ResourceFailure>>,
+    escape: Option<(&[BinderId], &mut Vec<CheckedEscapeResult>)>,
 ) -> Result<CheckedModule, TypeError> {
     resolved
         .authenticate_owner_definitions(type_work)
@@ -26434,7 +27060,23 @@ fn check_module_with_budget_family<
         primary_work,
         rewrite_work,
     )?;
+    elaborator.quote_syntax_work = syntax_work.as_deref_mut().map(std::mem::take);
     let result: Result<_, TypeError> = (|| {
+        if let Some((requested, _)) = escape.as_ref() {
+            elaborator
+                .type_work
+                .charge(requested.len())
+                .map_err(|()| type_resource())?;
+            elaborator
+                .escape_result_requests
+                .try_reserve_exact(requested.len())
+                .map_err(|_| type_resource())?;
+            elaborator
+                .escape_result_requests
+                .extend_from_slice(requested);
+        }
+        elaborator.install_quote_sites(resolved.module(), resolved.quote_sites())?;
+        elaborator.install_advance_sites(resolved.advance_sites())?;
         let interface_facts = checked_interface_facts(
             &resolved,
             &checked_interfaces,
@@ -26652,6 +27294,23 @@ fn check_module_with_budget_family<
         })();
         std::mem::swap(&mut elaborator.constraint_work, constraint_work);
         let (globals, physical_bindings) = finalization?;
+        if !elaborator.advance_sites.is_empty() {
+            elaborator
+                .type_work
+                .charge(
+                    elaborator
+                        .advance_seen
+                        .len()
+                        .checked_add(1)
+                        .ok_or_else(type_resource)?,
+                )
+                .map_err(|()| type_resource())?;
+            if elaborator.advance_seen.iter().any(|seen| !seen)
+                || elaborator.checked_advance_sites.len() != elaborator.advance_sites.len()
+            {
+                return Err(invalid_state());
+            }
+        }
         let mut exports = ExportSummary::freeze(
             &resolved,
             &schemes,
@@ -26665,6 +27324,9 @@ fn check_module_with_budget_family<
         exports
             .retain_local_lowering(local_lowering, &mut elaborator.type_work)
             .map_err(resolved_build_error)?;
+        if escape.is_some() {
+            elaborator.finalize_escape_results()?;
+        }
 
         Ok((
             schemes,
@@ -26677,6 +27339,12 @@ fn check_module_with_budget_family<
             physical_bindings,
         ))
     })();
+    if let (Some(destination), Some(work)) = (syntax_work, elaborator.quote_syntax_work.take()) {
+        *destination = work;
+    }
+    if let Some(destination) = resource_failure {
+        *destination = elaborator.quote_resource_failure.take();
+    }
     *type_work = std::mem::take(&mut elaborator.type_work);
     *coverage_work = std::mem::take(&mut elaborator.coverage_work);
     let (
@@ -26725,6 +27393,7 @@ fn check_module_with_budget_family<
         resolved.definitions().len(),
         resolved.implementations().len(),
     )?;
+    let escape_results = std::mem::take(&mut elaborator.escape_results);
     let typed_fragment = F::retain_checked_fragment(CheckedTypedFragment {
         builder: elaborator.builder,
         globals,
@@ -26736,6 +27405,8 @@ fn check_module_with_budget_family<
         lexical_captures: elaborator.checked_lexical_captures,
         scoped_owners: elaborator.checked_scoped_owners,
         global_uses: elaborator.global_capture_uses,
+        quote_sites: elaborator.checked_quote_sites,
+        advance_sites: elaborator.checked_advance_sites,
         generated_type_variables: elaborator.generated_type_variables,
         imported_type_origins: elaborator.imported_type_origins,
         next_generated_type_variable: elaborator.next_generated_type_variable,
@@ -26761,7 +27432,7 @@ fn check_module_with_budget_family<
             .into_iter()
             .map(CheckedImplementationBody::new),
     );
-    Ok(CheckedModule::new(
+    let checked = CheckedModule::new(
         resolved,
         CheckedModuleParts {
             definitions: definitions.into_boxed_slice(),
@@ -26775,7 +27446,11 @@ fn check_module_with_budget_family<
             exports,
             typed_fragment: Some(typed_fragment),
         },
-    ))
+    );
+    if let Some((_, destination)) = escape {
+        *destination = escape_results;
+    }
+    Ok(checked)
 }
 
 fn build_evidence_selector(
@@ -27359,6 +28034,7 @@ enum ElaborationTask<'a> {
         function_span: Span,
         argument: &'a ResolvedExpr,
         recursive_call: bool,
+        quote_site: Option<usize>,
     },
 
     FinishApplication {
@@ -27368,6 +28044,7 @@ enum ElaborationTask<'a> {
         function: TypedNode,
         codomain: ProvenancedType,
         latent_effects: EffectRow,
+        quote_site: Option<usize>,
     },
     AfterMatchScrutinee {
         expression: &'a crate::resolved::ResolvedMatchExpr,
@@ -27714,6 +28391,8 @@ pub(crate) struct CheckedTypedFragment<F: CoreOperationFamily> {
     lexical_captures: Vec<CheckedLexicalCapture>,
     scoped_owners: Vec<CheckedScopedOwner>,
     global_uses: Vec<CheckedGlobalUse>,
+    quote_sites: Vec<CheckedQuoteSite>,
+    advance_sites: Vec<CheckedAdvanceSite>,
     generated_type_variables: GeneratedTypeVariableRegistry,
     imported_type_origins: HashMap<TypeVariableId, GeneratedTypeOrigin>,
     next_generated_type_variable: u32,
@@ -30450,6 +31129,21 @@ fn equational_origin(
     equational: &crate::resolved::ResolvedEquationalGlobal,
 ) -> Origin {
     let first = equational.equations.first();
+    if let Some(equation) = first
+        && equation.body.span.source() != equation.span.source()
+    {
+        return Origin::Related {
+            primary: Box::new(Origin::Expansion {
+                invocation: equation.span,
+                definition: equation.body.span,
+            }),
+            related: vec![
+                definition_span,
+                equational.interface.span,
+                equational.interface.annotation.span,
+            ],
+        };
+    }
     Origin::Related {
         primary: Box::new(Origin::Source(
             first.map_or(definition_span, |equation| equation.span),
@@ -34601,6 +35295,189 @@ mod tests {
     };
 
     static MODULE_FIXTURE_IDS: AtomicU64 = AtomicU64::new(0);
+
+    fn equational_origin_fixture(
+        definition: Span,
+        interface: Span,
+        annotation: Span,
+        equation: Option<(Span, Span)>,
+    ) -> crate::resolved::ResolvedEquationalGlobal {
+        use crate::resolved::{
+            Binder, ResolvedEquation, ResolvedEquationHead, ResolvedExternalInterface,
+        };
+
+        let binder = BinderId::resolved(ModuleId::new(0), 0);
+        crate::resolved::ResolvedEquationalGlobal {
+            interface: ResolvedExternalInterface {
+                name: Binder {
+                    id: binder,
+                    spelling: "value".into(),
+                    origin: Origin::Source(definition),
+                },
+                annotation: ResolvedType {
+                    ty: Type::Unit,
+                    provenance: ResolvedTypeProvenance::new(
+                        vec![ResolvedTypeProvenanceNode::Fact(annotation)],
+                        0,
+                    ),
+                    origin: Origin::Source(annotation),
+                    span: annotation,
+                },
+                requirements: Box::new([]),
+                type_parameters: Box::new([]),
+                span: interface,
+            },
+            equations: equation
+                .into_iter()
+                .map(|(span, body)| ResolvedEquation {
+                    name: ResolvedEquationHead {
+                        binder,
+                        spelling: "value".into(),
+                        origin: Origin::Source(span),
+                    },
+                    patterns: Vec::new(),
+                    body: ResolvedExpr {
+                        kind: ResolvedExprKind::Unit,
+                        span: body,
+                        diagnostic: None,
+                    },
+                    span,
+                })
+                .collect(),
+        }
+    }
+
+    fn validate_equational_test_origin(
+        origin: Origin,
+        sources: &[&SourceFile],
+    ) -> Result<(), crate::core::ValidationError> {
+        let mut builder = CoreBuilder::new();
+        let root = builder
+            .unit(
+                Type::Unit,
+                Origin::Generated {
+                    cause: Box::new(origin),
+                    reason: GeneratedReason::FunctionLowering,
+                },
+            )
+            .unwrap();
+        crate::core::validate(builder.finish(root).unwrap(), sources).map(|_| ())
+    }
+
+    #[test]
+    fn equational_origin_same_source_shape_is_unchanged() {
+        let source = SourceFile::new("caller.ash", "0123456789abcdefghijklmnop").unwrap();
+        let span = |start, end| source.span(ByteRange::new(start, end).unwrap()).unwrap();
+        let (definition, interface, annotation, equation, body) = (
+            span(0, 5),
+            span(6, 10),
+            span(11, 15),
+            span(16, 21),
+            span(21, 26),
+        );
+        let global =
+            equational_origin_fixture(definition, interface, annotation, Some((equation, body)));
+        assert_eq!(
+            equational_origin(definition, &global),
+            Origin::Related {
+                primary: Box::new(Origin::Source(equation)),
+                related: vec![definition, interface, annotation, body],
+            }
+        );
+        let duplicate = equational_origin_fixture(
+            definition,
+            definition,
+            definition,
+            Some((equation, definition)),
+        );
+        assert_eq!(
+            equational_origin(definition, &duplicate).related_spans(),
+            &[definition, definition, definition, definition]
+        );
+        let empty = equational_origin_fixture(definition, interface, annotation, None);
+        assert_eq!(
+            equational_origin(definition, &empty),
+            Origin::Related {
+                primary: Box::new(Origin::Source(definition)),
+                related: vec![definition, interface, annotation],
+            }
+        );
+    }
+
+    #[test]
+    fn equational_origin_cross_source_quote_retains_both_sources() {
+        let caller = SourceFile::new("caller.ash", "0123456789abcdefghijklmnop").unwrap();
+        let quote = SourceFile::new("quote.ash", "quote construction").unwrap();
+        let span = |start, end| caller.span(ByteRange::new(start, end).unwrap()).unwrap();
+        let (definition, interface, annotation, invocation) =
+            (span(0, 5), span(6, 10), span(11, 15), span(16, 21));
+        let quoted = quote.span(ByteRange::new(0, 18).unwrap()).unwrap();
+        let mut global = equational_origin_fixture(
+            definition,
+            interface,
+            annotation,
+            Some((invocation, quoted)),
+        );
+        let frame = Arc::new(crate::syntax::ExpansionFrame {
+            invocation,
+            definition: quoted,
+        });
+        let mut diagnostic = crate::syntax::DiagnosticLocation::new(quoted.into());
+        diagnostic.frames.push(Arc::clone(&frame));
+        global.equations[0].body.diagnostic = Some(Box::new(diagnostic));
+        let origin = equational_origin(definition, &global);
+        assert_eq!(
+            origin,
+            Origin::Related {
+                primary: Box::new(Origin::Expansion {
+                    invocation,
+                    definition: quoted,
+                }),
+                related: vec![definition, interface, annotation],
+            }
+        );
+        assert_eq!(origin.primary_span(), invocation);
+        assert!(Arc::ptr_eq(
+            &global.equations[0].body.diagnostic.as_ref().unwrap().frames[0],
+            &frame
+        ));
+        validate_equational_test_origin(origin, &[&caller, &quote]).unwrap();
+    }
+
+    #[test]
+    fn equational_origin_cross_source_quote_still_checks_definition_source() {
+        let caller = SourceFile::new("caller.ash", "0123456789abcdefghijklmnop").unwrap();
+        let quote = SourceFile::new("quote.ash", "quote construction").unwrap();
+        let span = |start, end| caller.span(ByteRange::new(start, end).unwrap()).unwrap();
+        let (definition, interface, annotation, invocation) =
+            (span(0, 5), span(6, 10), span(11, 15), span(16, 21));
+        let quoted = quote.span(ByteRange::new(0, 18).unwrap()).unwrap();
+        let make = |interface, body| {
+            equational_origin_fixture(definition, interface, annotation, Some((invocation, body)))
+        };
+        let missing = equational_origin(definition, &make(interface, quoted));
+        assert_eq!(
+            validate_equational_test_origin(missing, &[&caller])
+                .unwrap_err()
+                .cause_name(),
+            Some("unadmitted-origin-source")
+        );
+        let outside = Span::unchecked_for_test(quote.id(), ByteRange::new(0, 19).unwrap());
+        let invalid = equational_origin(definition, &make(interface, outside));
+        assert_eq!(
+            validate_equational_test_origin(invalid, &[&caller, &quote])
+                .unwrap_err()
+                .cause_name(),
+            Some("invalid-origin-span")
+        );
+        let foreign_related = equational_origin(definition, &make(quoted, quoted));
+        assert_eq!(
+            validate_equational_test_origin(foreign_related, &[&caller, &quote])
+                .unwrap_err()
+                .cause_name(),
+            Some("related-origin-source")
+        );
+    }
 
     #[test]
     fn wide_handler_coverage_is_exact_atomic_and_retryable() {
@@ -45341,6 +46218,7 @@ mod tests {
                             },
                             codomain,
                             latent_effects: EffectRow::empty(),
+                            quote_site: None,
                         },
                         &mut TypeContext::new(),
                     ),

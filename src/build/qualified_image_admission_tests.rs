@@ -48,7 +48,7 @@ impl Drop for Fixture {
     }
 }
 
-fn connected_wire() -> (Vec<u8>, Vec<u8>) {
+fn connected_wire() -> (Vec<u8>, Vec<u8>, Vec<u32>) {
     let fixture = Fixture::new();
     let compiled = compile_path(RunConfiguration {
         entry: fixture.0.join("entry.ash"),
@@ -59,6 +59,7 @@ fn connected_wire() -> (Vec<u8>, Vec<u8>) {
     let build = encode_effect_for_build(
         program,
         provenance,
+        compiled.effect_build_quote_guards().unwrap(),
         super::super::NATIVE_TARGET,
         &mut TypeWorkBudget::unbounded(),
     )
@@ -92,10 +93,11 @@ fn connected_wire() -> (Vec<u8>, Vec<u8>) {
         .image
         .encode_native_expectations(&mut TypeWorkBudget::unbounded())
         .unwrap();
-    drop(build);
+    let quote_guards = build.quote_guards;
+    drop(build.image);
     drop(compiled);
     drop(fixture);
-    (bytes, facts)
+    (bytes, facts, quote_guards)
 }
 fn decoded(bytes: &[u8]) -> PureImage {
     PureImage::decode_bytes(bytes, &mut TypeWorkBudget::unbounded()).unwrap()
@@ -103,13 +105,13 @@ fn decoded(bytes: &[u8]) -> PureImage {
 
 #[test]
 fn scoped_nominal_roles_erasure_support_and_original_roots_match_exact_expected_facts() {
-    let (bytes, facts) = connected_wire();
+    let (bytes, facts, quote_guards) = connected_wire();
     let baseline = decoded(&bytes);
     baseline
         .admit_expected_native_facts(&facts, &mut TypeWorkBudget::unbounded())
         .unwrap();
     baseline
-        .restore_effect(&mut TypeWorkBudget::unbounded())
+        .restore_effect_checked(&facts, &quote_guards, &mut TypeWorkBudget::unbounded())
         .unwrap();
     let foreign = baseline
         .nominals
@@ -156,7 +158,7 @@ fn scoped_nominal_roles_erasure_support_and_original_roots_match_exact_expected_
 
 #[test]
 fn malformed_scope_node_owners_are_refused_separately_from_native_fact_comparison() {
-    let (bytes, facts) = connected_wire();
+    let (bytes, facts, quote_guards) = connected_wire();
     let baseline = decoded(&bytes);
     let scope_node = baseline
         .nodes
@@ -187,7 +189,11 @@ fn malformed_scope_node_owners_are_refused_separately_from_native_fact_compariso
             .unwrap();
         assert!(
             matches!(
-                changed.restore_effect(&mut TypeWorkBudget::unbounded()),
+                changed.restore_effect_checked(
+                    &facts,
+                    &quote_guards,
+                    &mut TypeWorkBudget::unbounded()
+                ),
                 Err(ImageFailure::InvalidRecord)
                     | Err(ImageFailure::Unsupported(Unsupported::RegistryMetadata))
             ),

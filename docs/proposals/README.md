@@ -29,10 +29,6 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
 ## Accepted changes
 
-- [CP-0034: Top-Level Declaration and Derive Macros](CP-0034-top-level-declaration-macros.md)
-  — accepted module-level syntax rewriting and derives; implementation and
-  connected evidence remain outstanding.
-
 The [specification](../../spec/README.md) records the accepted, implemented
 `ffi-ash` language, including generic cells, lexical regions, retained control
 and pinned workers. Their transitions are integrated into Main. The bounded

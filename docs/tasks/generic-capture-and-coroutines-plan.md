@@ -268,3 +268,41 @@ arbitrary heap placement, general q/chi polymorphism or legacy deletion.
 Read the [bounded local outcome record](../../target/codex-generic-capture/verification/acceptance/final-acceptance.md)
 for the final frozen-input gate and independent audit. Component checkpoints
 and this pre-gate plan do not establish that outcome.
+
+## Authorized main-integration follow-up
+
+The original milestone is locally accepted by run `1794570847735289232-4`:
+seven fresh stages, 124 target processes and 4,187 passing tests, independently
+audited at its 9,974-input freeze. Its implementation is protected in checkpoint
+`a06ef8423fe338b11f9f7513289649282e86b098` with exact tree
+`219d3307d0d3883a95a5e5c9ee0f4bfdc8bbad63`.
+
+The user's subsequent instruction authorizes merging current main into this
+branch and resolving every conflict before further foundation work. This
+supersedes the earlier launch's no-merge permission boundary for that local
+integration only; it does not authorize publication or moving local main.
+[TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md#main-integration-2026-11-13)
+records the target `368d9ca4`, real common base, connected boundaries, owners
+and conditional whole remaining estimate. Preserve the upstream declaration
+macro implementation and its document retirements with the captured-support,
+Scope, native and evidence contracts. Check actual consumers as well as text
+conflicts. The same developer owns product/Git/Cargo, root owns docs/acceptance,
+and the same reviewer independently checks resolutions and evidence.
+
+After focused interop/regression checks and review, settle the index and retain
+the merge on this branch, freeze repository inputs, then run seven fresh stages
+at the integrated tip. Reuse the compatible build cache, not previous semantic
+acceptance. The integrated gate uses the same environment and command as above
+with receipt directory `target/codex-main-integration/verification`. Record
+commit parents, exact tree, unchanged local main, current pins and native
+identity, plus independent acceptance/readback. No push is authorized. The
+[integration outcome](../../target/codex-main-integration/verification/acceptance/final-acceptance.md)
+distinguishes that result from the earlier milestone's immutable acceptance.
+
+Keep the measured coordinate-transport and phase-aware linking limits, and the
+inherited summary-publication bug, in the existing TASK-0065 integration
+findings. Public-factory success is a narrower positive, not a repair for the
+private/bare-declaration failure. Preserve the original failing inputs and
+first-owner traces. This merge adds no language prohibition or broader
+foundation work to resolve those limits; the final gate must preserve every
+previously accepted profile and the new discriminating controls.

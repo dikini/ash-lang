@@ -1,11 +1,39 @@
 # Ash effects and resources: updated design and implementation report
 
-**Snapshot:** 2026-11-13 generic-capture and coroutine implementation in progress,
-branch `codex/explicit-linear-tokens`, checked-in `HEAD` `23cd7848`. This is a
+**Snapshot:** 2026-11-13 main integration in progress on
+`codex/explicit-linear-tokens`, protected by checkpoint `a06ef842`, targeting
+remote main `368d9ca4`. This is a
 non-normative worktree report. The initial report was prepared by Luna
 (`gpt-6-luna`, `max` effort), then updated by the implementation agent and
 reviewed against the linked receipts. Luna 6.1 was requested but unavailable in
 this session.
+
+The generic-capture/sequential-coroutine milestone has
+[bounded local acceptance](../../../target/codex-generic-capture/verification/acceptance/final-acceptance.md):
+seven fresh stages, 124 targets and 4,187 passing tests. The checkpoint preserves
+its exact 9,974-input tree. The user then authorized merging main's completed
+declaration-macro implementation before further foundation work. Resolution
+must preserve both features across parser, provenance, image, evaluator and
+architecture boundaries, including auto-merged consumers. The new
+[integration outcome](../../../target/codex-main-integration/verification/acceptance/final-acceptance.md)
+requires independent resolution review and a fresh integrated gate; the earlier
+acceptance does not establish combined behavior. The following generic-capture
+checkpoints describe the pre-integration implementation and its evidence.
+
+The integration candidate preserves declaration/derive macros and qualified
+capture/Scope metadata across syntax traversal, source provenance and image
+reconstruction. Checked Scope Method admission requires exact declaration
+authority; unchecked restoration still refuses Method-local formals. Concrete
+MethodEvidence uses checked restoration and execution. The
+[integration findings](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#main-integration-2026-11-13)
+distinguish those repairs from three measured limits: raw foreign-coordinate
+reparsing without selected macro context, runtime retention of compiler-private
+Syntax hosts in qualified graphs, and an existing deferred-representation
+summary-publication bug. The older copied compiler reproduces that bug but is
+not the exact accepted-checkpoint executable. Supported public-factory and
+unqualified macro/foreign controls remain separate from the precise refusal
+probes. No new language restriction, phase-aware linker or summary repair is
+claimed; the linked integration outcome determines final acceptance.
 
 The preceding sequential continuation-control slice passed its
 [frozen seven-stage gate](../../../target/codex-continuation-control/verification/run-1794547689705180306-3.json):

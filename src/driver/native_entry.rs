@@ -6,7 +6,7 @@ pub(super) fn find<'a>(
     core: &'a CompiledCore,
     work: &mut TypeWorkBudget,
 ) -> Result<Option<&'a ValidatedEffectProgram>, RuntimeFailure> {
-    let CompiledCore::Effect(program) = core else {
+    let CompiledCore::Effect(program, _) = core else {
         return Ok(None);
     };
     for node in program.nodes() {

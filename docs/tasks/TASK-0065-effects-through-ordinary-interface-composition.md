@@ -1,7 +1,7 @@
 # TASK-0065: Effects and Resources through Ordinary Interfaces
 
 - ID: `TASK-0065`
-- Status: active generic-capture/coroutine extension; broader replacement planned
+- Status: active main integration; broader replacement planned
 - Related: [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md),
   [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md),
   [TASK-0066](TASK-0066-effects-resources-syntax-and-dx.md),
@@ -133,6 +133,108 @@ under the named usage gap and actual retained restrictions. A nominal-wrapper
 reader, a Source refusal, or an unconsumed Core fixture is not this evidence.
 
 ## Progress
+
+### Main integration, 2026-11-13
+
+The user explicitly authorized merging current remote main into this branch
+and resolving all conflicts before further foundation work. The complete
+pre-integration working tree is protected by checkpoint
+`a06ef8423fe338b11f9f7513289649282e86b098`, whose tree
+`219d3307d0d3883a95a5e5c9ee0f4bfdc8bbad63` matches all 9,974 inputs of the
+accepted generic-capture milestone. Original index bytes, status, binary diffs
+and a canonical-file archive remain in the ignored integration evidence.
+
+Remote main is pinned to `368d9ca43525601f8bd1046b3a1f9b514beb972c`, the
+completed declaration-macro implementation. The real common base is
+`f63d7a1e809043ddecaf8d619a0805c9f5759afe`. The actual merge initially has
+23 conflicting paths: 12 documents, two specifications, eight compiler files
+and architecture tests. Preserve macro dispatch, generated origins, checked
+owner/image reconstruction and evaluator frames together with qualified
+types, Scope/native authenticity, evidence and continuation metadata. Review
+auto-merged consumers as well as textual conflicts. Main's retired macro
+proposal and execution plans remain retired; Git preserves their history.
+
+The same developer owns Git mutations, product integration and all Cargo work;
+root owns documents/specifications and acceptance, and the same independent
+reviewer owns plan, resolution and receipt review. Use one Cargo job and the
+compatible `target/codex-qualified-capture` cache. Evidence belongs to
+`target/codex-main-integration/verification`. Resolve and review the connected
+parser/provenance/image/evaluator/architecture boundaries, run discriminating
+interop and regression controls, then freeze all repository inputs for seven
+fresh stages and an independently audited retained merge commit. The earlier
+gate accepts its original tree only. This authorization does not publish the
+branch, modify local main or close the broader foundation.
+
+The initial conditional forecast is 2–4 active hours for reconciliation and
+review, plus approximately 30–60 minutes of serial focused/diagnostic/lint,
+final-gate and audit work with compatible caches. Allow 4–8 active hours if
+cross-feature semantic failures appear. The 15–30 minute final-gate slot is
+only one component; upstream's larger macro corpus can change its duration.
+These are estimates, not delivered progress or acceptance.
+
+The resolved walkers traverse qualified shapes, support/type names,
+computation authority and lexical Scope bodies on their existing work ledgers.
+Checked image admission carries Scope Method formals through inventory,
+encoding, owner reconstruction, decoding and registry subsetting. Admission
+requires the declaring Method, formal ordinal/ID, catalog kind and original
+owner/slot/origin to agree; broader implementation coverage cannot supply that
+authority. The checked expansion-Interface helper keeps its Type-only bound.
+This does not classify handwritten Source Interface behavior.
+
+The unchecked image reader retains its refusal of Method-local formals after
+catalog decoding moves earlier. Separate expected-fact comparison does not
+convey the private checked-image proof. Genuine Method/Scope positives use
+checked restoration with their actual expectations and quote coordinates;
+ordinary nominal/global image controls retain their supported path. Concrete
+MethodEvidence now has a checked round-trip/execution control instead of the
+obsolete unsupported-profile expectation. The architecture inventory preserves
+all 47 controls and their profiles, following moved quote-site ownership and
+shifted lexical-block selectors.
+
+Three measured limits remain outside this merge's repairs:
+
+- Foreign abstract-source authentication reparses raw declarations without the
+  selected declaration-macro context. A mixed invocation can fail before
+  foreign coordinate and representation authentication. Supporting it needs
+  authenticated admitted-coordinate transport, preserving exact source,
+  module, declaration order, formal/kind/origin and representation obligations.
+- Qualified graphs containing generated declarations can retain compiler-private
+  Syntax host bodies in the runtime graph. Final elaboration then refuses the
+  host's `Ops.capture` Request. Phase-aware executable-fragment linking must
+  preserve actual runtime imports, definition-context helpers, nominal and
+  evidence facts, and surviving quotations. Module spelling cannot establish
+  privacy, and the existing Request/handler checks remain required.
+- A bare public foreign Scope declaration, or the private-factory comparison,
+  can fail summary publication with `InternalInvalidState`. The actual owner is
+  a deferred-representation intrinsic-usage query, mapped through invalid type
+  provenance. A pinned older copied compiler reproduces both failures and the
+  public-factory success; it is not the exact checkpoint acceptance executable.
+  The corresponding summary slice is unchanged from the checkpoint. Missing
+  representation dependencies in retained query roots are a supported static
+  diagnosis, not a verified repair. Preserve these inputs as an existing
+  publication bug, not a language rejection or a fixed case.
+
+The discriminating controls keep the supported public-factory execution,
+precise foreign-coordinate and Syntax-host refusals, written-bound cause, and
+an unqualified generated two-formal declaration beside a closed foreign symbol
+that validates independently and returns 42. These do not establish arbitrary
+macro/qualified/foreign composition. The
+[integration outcome](../../target/codex-main-integration/verification/acceptance/final-acceptance.md)
+will record frozen focused results, the retained merge identity, the fresh full
+gate and independent acceptance. Earlier Lean/C evidence transfers only for
+its unchanged component sources. Broader foundation acceptance stays open.
+
+The first retained-tip gate exposed four accounting-test mismatches. The Core
+fixture's independent formula omitted 12 public-header lexer lookaheads.
+Import fixtures must exclude both the two-unit admitted-coordinate preparation
+and the later qualification query when selecting an earlier candidate cutoff.
+Their successful totals stay unchanged. An isolated short query and exact
+retry establish the partially spent suffix for precise cumulative equality.
+The repaired controls retain candidate/provenance/query causes, source spans,
+exact allowances and retry checks. Only tests change; production charging,
+phase order and resource limits stay unchanged. All four focused controls and
+the subsequent full workspace diagnostic pass. That diagnostic does not
+replace the required fresh seven-stage gate at the amended merge tip.
 
 ### Generic captured-support and coroutine launch, 2026-11-13
 

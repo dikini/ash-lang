@@ -131,7 +131,15 @@ fn transformed_resource_reauthenticates_scope_native_and_capture_metadata_and_ru
         folded.registry(),
         original.registry()
     ));
-    compiled.core = CompiledCore::Effect(folded);
+    let CompiledCore::Effect(_, quote_guards) = &compiled.core else {
+        panic!("native fixture has effect Core");
+    };
+    assert!(
+        quote_guards.is_empty(),
+        "this fixture has no quote sites to relocate"
+    );
+    let quote_guards = std::sync::Arc::clone(quote_guards);
+    compiled.core = CompiledCore::Effect(folded, quote_guards);
     for name in ["entry.ash", "scoped_native.ash", "scoped_resource.ash"] {
         fs::remove_file(fixture.0.join(name)).unwrap();
     }

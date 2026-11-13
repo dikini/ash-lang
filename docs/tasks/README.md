@@ -17,12 +17,11 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
   the capacity repair for [issue #196](https://github.com/dikini/ash-lang/issues/196).
 - [TASK-0059: Nested Cell Validation](TASK-0059-nested-cell-validation.md) tracks
   the correction for [issue #195](https://github.com/dikini/ash-lang/issues/195).
+- [TASK-0068: Top-Level Declaration and Derive Macros](TASK-0068-top-level-declaration-macros.md)
+  tracks the declaration and derive transition and its remaining gates.
 
 ## Planned and paused deliveries
 
-- [TASK-0068: Top-Level Declaration and Derive Macros](TASK-0068-top-level-declaration-macros.md)
-  owns the accepted CP-0034 delivery. Its branch and role assignments remain
-  to be selected; implementation has not started.
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
   plans the separate follow-up over the demonstrated base. Its source syntax,
   idempotent expansion and diagnostics do not gate TASK-0065 acceptance.

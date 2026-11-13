@@ -105,7 +105,15 @@ fn transformed_generic_coroutines_execute_with_actual_view_support_without_sourc
         rebuilt.registry(),
         original.registry()
     ));
-    compiled.core = CompiledCore::Effect(rebuilt);
+    let CompiledCore::Effect(_, quote_guards) = &compiled.core else {
+        panic!("native fixture has effect Core");
+    };
+    assert!(
+        quote_guards.is_empty(),
+        "this fixture has no quote sites to relocate"
+    );
+    let quote_guards = std::sync::Arc::clone(quote_guards);
+    compiled.core = CompiledCore::Effect(rebuilt, quote_guards);
     for name in [
         "entry.ash",
         "scoped_native.ash",

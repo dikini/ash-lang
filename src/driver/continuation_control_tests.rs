@@ -101,7 +101,15 @@ fn transformed_owned_search_replays_or_settles_without_source_or_image_files() {
         rebuilt.registry(),
         original.registry()
     ));
-    compiled.core = CompiledCore::Effect(rebuilt);
+    let CompiledCore::Effect(_, quote_guards) = &compiled.core else {
+        panic!("native fixture has effect Core");
+    };
+    assert!(
+        quote_guards.is_empty(),
+        "this fixture has no quote sites to relocate"
+    );
+    let quote_guards = std::sync::Arc::clone(quote_guards);
+    compiled.core = CompiledCore::Effect(rebuilt, quote_guards);
     for name in [
         "entry.ash",
         "scoped_native.ash",

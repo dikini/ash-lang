@@ -124,14 +124,16 @@ fn concrete_implementation_and_prerequisite_evidence_roundtrip_without_sources()
             );
         }
         let anchors = program.method_evidence_anchors().len();
-        let image = encode_effect_for_build(
+        let build = encode_effect_for_build(
             program,
             provenance,
+            compiled.effect_build_quote_guards().unwrap(),
             crate::build::NATIVE_TARGET,
             &mut TypeWorkBudget::default(),
         )
-        .unwrap()
-        .image;
+        .unwrap();
+        let quote_guards = build.quote_guards;
+        let image = build.image;
         let bytes = image.encode_bytes(&mut TypeWorkBudget::default()).unwrap();
         let expected = image
             .encode_native_expectations(&mut TypeWorkBudget::default())
@@ -141,10 +143,9 @@ fn concrete_implementation_and_prerequisite_evidence_roundtrip_without_sources()
         drop(fixture);
         let mut work = TypeWorkBudget::default();
         let image = PureImage::decode_bytes(&bytes, &mut work).unwrap();
-        image
-            .admit_expected_native_facts(&expected, &mut work)
+        let restored = image
+            .restore_effect_checked(&expected, &quote_guards, &mut work)
             .unwrap();
-        let restored = image.restore_effect(&mut work).unwrap();
         let actual = restored.program.method_evidence();
         assert_eq!(inventory(actual), expected_inventory);
         assert_eq!(restored.program.method_evidence_anchors().len(), anchors);
@@ -177,7 +178,13 @@ fn concrete_method_image_encoding_and_restore_keep_the_cumulative_budget() {
     let compiled = compile_path(fixture.configuration()).unwrap();
     let (program, provenance) = compiled.effect_build_input().unwrap();
     let encode = |work: &mut TypeWorkBudget| {
-        encode_effect_for_build(program, provenance, crate::build::NATIVE_TARGET, work)
+        encode_effect_for_build(
+            program,
+            provenance,
+            compiled.effect_build_quote_guards().unwrap(),
+            crate::build::NATIVE_TARGET,
+            work,
+        )
     };
     let mut measured = TypeWorkBudget::default();
     let build = encode(&mut measured).unwrap();
@@ -206,8 +213,7 @@ fn concrete_method_image_encoding_and_restore_keep_the_cumulative_budget() {
         .unwrap();
     let restore = |work: &mut TypeWorkBudget| {
         let image = PureImage::decode_bytes(&bytes, work)?;
-        image.admit_expected_native_facts(&expected, work)?;
-        image.restore_effect(work)
+        image.restore_effect_checked(&expected, &build.quote_guards, work)
     };
     let mut measured = TypeWorkBudget::default();
     restore(&mut measured).unwrap();
@@ -317,14 +323,16 @@ fn fixed_head_monomorphic_prerequisite_retains_concrete_source_through_image() {
             )
         })
     }));
-    let image = encode_effect_for_build(
+    let build = encode_effect_for_build(
         program,
         provenance,
+        compiled.effect_build_quote_guards().unwrap(),
         crate::build::NATIVE_TARGET,
         &mut TypeWorkBudget::default(),
     )
-    .unwrap()
-    .image;
+    .unwrap();
+    let quote_guards = build.quote_guards;
+    let image = build.image;
     let bytes = image.encode_bytes(&mut TypeWorkBudget::default()).unwrap();
     let expected = image
         .encode_native_expectations(&mut TypeWorkBudget::default())
@@ -334,10 +342,9 @@ fn fixed_head_monomorphic_prerequisite_retains_concrete_source_through_image() {
     drop(fixture);
     let mut work = TypeWorkBudget::default();
     let image = PureImage::decode_bytes(&bytes, &mut work).unwrap();
-    image
-        .admit_expected_native_facts(&expected, &mut work)
+    let restored = image
+        .restore_effect_checked(&expected, &quote_guards, &mut work)
         .unwrap();
-    let restored = image.restore_effect(&mut work).unwrap();
     let actual = restored.program.method_evidence();
     assert_eq!(inventory(actual), expected_inventory);
     for source in actual.concrete_sources() {
