@@ -25,14 +25,8 @@ pub struct SurfaceModule {
     pub type_declarations: Vec<SurfaceTypeDeclaration>,
     /// Interface declarations in source order.
     pub interfaces: Vec<SurfaceInterfaceDeclaration>,
-    /// Effect declarations in source order.
-    pub effects: Vec<SurfaceEffectDeclaration>,
     /// Implementation declarations in source order.
     pub implementations: Vec<SurfaceImplementation>,
-    /// Experimental source resource assemblies in source order.
-    pub resources: Vec<SurfaceResourceDefinition>,
-    /// Product source resource declarations, distinct from experimental assemblies.
-
     /// Global definitions in source order.
     pub definitions: Vec<SurfaceDefinition>,
     /// The complete accepted source span.
@@ -156,15 +150,11 @@ pub enum SurfaceSyntaxCaptureKind {
 pub enum SurfaceDeclarationIndex {
     /// A passive foreign-library declaration.
     ForeignLibrary(usize),
-    /// An experimental source resource assembly.
-    Resource(usize),
 
     /// A nominal type declaration.
     Type(usize),
     /// An interface declaration.
     Interface(usize),
-    /// An effect declaration.
-    Effect(usize),
     /// A global definition.
     Global(usize),
     /// An implementation declaration.
@@ -346,33 +336,6 @@ pub struct SurfaceInterfaceMethod {
     pub span: Span,
 }
 
-/// One module-owned effect API declaration.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceEffectDeclaration {
-    /// Whether the complete effect API is exported.
-    pub public: bool,
-    /// The declared effect spelling.
-    pub name: SurfaceName,
-    /// Ordered ordinary type parameters.
-    pub parameters: Vec<SurfaceTypeParameter>,
-    /// Operations in declaration order; parsed APIs are nonempty.
-    /// The sealed compiler-synthesized NativeHost builtin is the sole empty API.
-    pub operations: Vec<SurfaceEffectOperation>,
-    /// The complete declaration span.
-    pub span: Span,
-}
-
-/// One signature-only operation local to its owning effect.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceEffectOperation {
-    /// The effect-local operation spelling.
-    pub name: SurfaceName,
-    /// The declared source value type.
-    pub annotation: SurfaceType,
-    /// The complete operation signature span.
-    pub span: Span,
-}
-
 /// One source implementation declaration with flat method equations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SurfaceImplementation {
@@ -541,33 +504,6 @@ pub enum SurfaceExprKind {
     Scope(Box<SurfaceScopeExpr>),
     /// A structured total match.
     Match(SurfaceMatchExpr),
-    /// An operation request with a primary operand.
-    Perform(SurfacePerformExpr),
-    /// A lexical handler for one exact effect instance.
-    Handle(SurfaceHandleExpr),
-    /// A resume request owned by the nearest operation clause.
-    Resume(Box<SurfaceExpr>),
-    /// A parsed acquisition, pending resource identity and lifetime checking.
-    Resource(Box<SurfaceResourceExpr>),
-    /// A lexical region whose identity is available during provider preparation.
-    Region(Box<SurfaceRegionExpr>),
-    /// Selection of an existing region for fresh construction only.
-    RegionSelection(Box<SurfaceRegionSelectionExpr>),
-
-    /// A lexical fresh-window scope rooted in authenticated native state.
-
-    /// An instance of an experimental source resource assembly.
-    ProviderResource(Box<SurfaceProviderResourceExpr>),
-    /// An empty-chain scope, pending hook API and effect checking.
-    Hook(Box<SurfaceHookExpr>),
-    /// A scoped transformer, pending hook API and lifetime checking.
-    Registration(Box<SurfaceRegistrationExpr>),
-    /// A scoped action, pending cleanup type and lifetime checking.
-    Cleanup(Box<SurfaceCleanupExpr>),
-    /// Nullary consumption of the nearest clause's captured continuation.
-    Discard,
-    /// Nullary transfer of the nearest private checkpoint clause's capture.
-    Retain,
 }
 
 /// One invocation's captured syntax.
@@ -655,50 +591,6 @@ pub struct SurfaceDeclarationCapture {
     pub(crate) contents: Arc<[crate::syntax::MacroOutputNode]>,
 }
 
-/// The closed set of builtin acquisition designators.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SurfaceResourceKind {
-    /// A scoped mutable integer cell.
-    Cell,
-}
-
-/// Source ownership of one builtin acquisition.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceResourceExpr {
-    /// The contextual designator selected after `resource`.
-    pub kind: SurfaceResourceKind,
-    /// The uppercase rigid identity binder, scoped only over `body`.
-    pub identity: SurfaceName,
-    /// The ordinary handle binder, scoped only over `body`.
-    pub handle: SurfaceName,
-    /// The primary initializer evaluated in the preceding scope.
-    pub initializer: SurfaceExpr,
-    /// The block owned by this acquisition.
-    pub body: SurfaceBlock,
-}
-
-/// Source ownership of one lexical region declaration.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceRegionExpr {
-    /// The uppercase prospective region identity, scoped over provider and body.
-    pub identity: SurfaceName,
-    /// The live access binder, scoped only over the body.
-    pub handle: SurfaceName,
-    /// The optional explicit allocator pair, evaluated under the preceding selection.
-    pub provider: Option<SurfaceExpr>,
-    /// The block owned by this region.
-    pub body: SurfaceBlock,
-}
-
-/// Source ownership of one allocation selection and its restoration boundary.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceRegionSelectionExpr {
-    /// The primary operand naming existing live region access.
-    pub region: SurfaceExpr,
-    /// The block evaluated with the selected allocation default.
-    pub body: SurfaceBlock,
-}
-
 /// Source ownership of one generative lexical Scope binder.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SurfaceScopeExpr {
@@ -706,74 +598,6 @@ pub struct SurfaceScopeExpr {
     pub identity: SurfaceName,
     /// The body checked and executed under one fresh activation.
     pub body: SurfaceBlock,
-}
-
-/// Source ownership of one empty-chain hook scope.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceHookExpr {
-    /// The exact written target; this form introduces no source binder.
-    pub effect: SurfaceEffectInstance,
-    /// The block owned by this scope.
-    pub body: SurfaceBlock,
-}
-
-/// Source ownership of one scoped hook registration.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceRegistrationExpr {
-    /// The exact written target; this form introduces no source binder.
-    pub effect: SurfaceEffectInstance,
-    /// The primary transformer evaluated in the preceding context.
-    pub transformer: SurfaceExpr,
-    /// The block executed with the registration active.
-    pub body: SurfaceBlock,
-}
-
-/// Source ownership of one cleanup invocation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceCleanupExpr {
-    /// The action evaluated in the preceding context.
-    pub action: SurfaceExpr,
-    /// The block executed with the cleanup obligation active.
-    pub body: SurfaceBlock,
-}
-
-/// One explicit source operation request.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfacePerformExpr {
-    pub effect: SurfaceReference,
-    pub arguments: Vec<SurfaceType>,
-    pub operation: SurfaceName,
-    pub operand: Box<SurfaceExpr>,
-}
-
-/// One finite direct-provider window. The fresh argument position comes from
-/// the exact declared family; this syntax alone grants no native permission.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceProviderResourceExpr {
-    pub family: SurfaceReference,
-    pub arguments: Vec<SurfaceType>,
-    pub handle: SurfaceName,
-    pub initializer: SurfaceExpr,
-    pub body: SurfaceBlock,
-}
-
-/// One lexical source handler.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceHandleExpr {
-    pub body: Box<SurfaceExpr>,
-    pub effect: SurfaceEffectInstance,
-    /// Optional actual store used to establish a private retained-control root.
-    pub store: Option<Box<SurfaceExpr>>,
-    pub clauses: Vec<SurfaceHandlerClause>,
-}
-
-/// One source-ordered handler operation clause.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceHandlerClause {
-    pub operation: SurfaceName,
-    pub pattern: SurfacePattern,
-    pub body: SurfaceExpr,
-    pub span: Span,
 }
 
 /// A structured match expression.
@@ -1222,67 +1046,5 @@ pub struct SurfaceEffectInstance {
     /// Ordered written arguments.
     pub arguments: Vec<SurfaceType>,
     /// The complete instance span.
-    pub span: Span,
-}
-
-/// An experimental source resource assembly; checking supplies lifecycle authority.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceResourceDefinition {
-    /// Module export visibility.
-    pub public: bool,
-    /// Opaque access-family name.
-    pub name: SurfaceName,
-    /// Ordered parameters; the first denotes fresh instance identity.
-    pub parameters: Vec<SurfaceTypeParameter>,
-    /// Initializer type template.
-    pub input: SurfaceType,
-    /// Controlled provider state type template.
-    pub state: SurfaceType,
-    /// Report result type template.
-    pub result: SurfaceType,
-    /// Sole answer parameter scoped over the result template.
-    pub answer: SurfaceTypeParameter,
-    /// Sealed forwarding interface application.
-    pub provider: SurfaceRequirement,
-    /// Effect implemented by the handler templates.
-    pub provided: SurfaceEffectInstance,
-    /// Registered effect interpreted only inside provider templates.
-    pub interpreted: SurfaceEffectInstance,
-    /// Optional A-0 family template; resolution and checking supply authority.
-    pub family: Option<SurfaceResourceFamily>,
-    /// Acquire input binder.
-    pub acquire_binder: SurfaceName,
-    /// Acquisition expression template.
-    pub acquire: SurfaceExpr,
-    /// Finish state binder.
-    pub finish_binder: SurfaceName,
-    /// Completion expression template.
-    pub finish: SurfaceExpr,
-    /// State binder shared by handler clauses.
-    pub handlers_binder: SurfaceName,
-    /// Source handler clause templates.
-    pub handlers: Vec<SurfaceHandlerClause>,
-    /// Complete declaration span.
-    pub span: Span,
-}
-
-/// One experimental resource family template, without checked evidence authority.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SurfaceResourceFamily {
-    /// Payload parameter scoped over this template, separate from the answer.
-    pub parameter: SurfaceTypeParameter,
-    /// Written requirements; checking authenticates the sealed layout relation.
-    pub requirements: Vec<SurfaceRequirement>,
-    /// Forwarding interface application template.
-    pub provider: SurfaceRequirement,
-    /// Effect implemented by the family handler clauses.
-    pub provided: SurfaceEffectInstance,
-    /// Registered effect interpreted inside those clauses.
-    pub interpreted: SurfaceEffectInstance,
-    /// Provider state binder shared by this family's clauses.
-    pub handlers_binder: SurfaceName,
-    /// Source handler templates, retaining their original spans.
-    pub handlers: Vec<SurfaceHandlerClause>,
-    /// Complete family block span.
     pub span: Span,
 }

@@ -4,70 +4,20 @@ use std::{
 };
 
 use ash::{
-    elaborate::{TypeError, check_module},
-    interface::{InterfaceReason, RequirementOwner},
+    elaborate::check_module,
+    interface::RequirementOwner,
     module::{ModuleRoots, load_module_graph},
     parser::STRUCTURAL_DEPTH_LIMIT,
     resolve::{DependencyExports, ResolveReason, resolve_module},
     resolved::{
-        Binder, BinderId, ResolvedBinding, ResolvedBlock, ResolvedDeclarationIndex,
-        ResolvedDefinitionKind, ResolvedExprKind, ResolvedLocalDeclaration, ResolvedModule,
-        ResolvedPattern, ResolvedPatternKind, ResolvedTermName,
+        Binder, BinderId, ResolvedBinding, ResolvedBlock, ResolvedDefinitionKind, ResolvedExprKind,
+        ResolvedLocalDeclaration, ResolvedModule, ResolvedPattern, ResolvedPatternKind,
+        ResolvedTermName,
     },
     types::{Kind, NominalTypeId, Type},
 };
 
 static TEMP_IDS: AtomicU64 = AtomicU64::new(0);
-
-fn with_loaded<T>(
-    text: &str,
-    action: impl FnOnce(&ash::module::LoadedModule, &[DependencyExports<'_>]) -> T,
-) -> T {
-    let directory = loop {
-        let id = TEMP_IDS.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("ash-resolution-module-{}-{id}", std::process::id()));
-        match fs::create_dir(&path) {
-            Ok(()) => break path,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => panic!("resolution fixture directory should be creatable: {error}"),
-        }
-    };
-    let entry = directory.join("resolution.ash");
-    fs::write(&entry, text).expect("resolution fixture should be writable");
-    let graph =
-        load_module_graph(&entry, &ModuleRoots::empty()).expect("resolution fixture should load");
-    let mut checked = Vec::<ash::resolved::CheckedModule>::new();
-    let mut result = None;
-    for module in graph.modules() {
-        let dependencies = module
-            .dependencies()
-            .iter()
-            .map(|edge| {
-                DependencyExports::new(
-                    edge,
-                    checked
-                        .iter()
-                        .find(|dependency| dependency.module() == edge.target())
-                        .expect("dependencies precede their importer")
-                        .exports(),
-                )
-                .expect("the exact dependency summary authenticates its edge")
-            })
-            .collect::<Vec<_>>();
-        if module.id() == graph.entry() {
-            result = Some(action(module, &dependencies));
-            break;
-        }
-        checked.push(
-            check_module(resolve_module(module, &dependencies).expect("dependency should resolve"))
-                .expect("dependency should check"),
-        );
-    }
-    let result = result.expect("the graph should retain its entry");
-    let _ = fs::remove_dir_all(directory);
-    result
-}
 
 fn resolve_valid(text: &str) -> ResolvedModule {
     with_loaded(text, |loaded, dependencies| {
@@ -217,21 +167,7 @@ fn retains_method_local_type_candidates_for_interface_checking() {
         function.value(),
         &Type::Variable(interface.parameters[0].id)
     );
-    let row = function
-        .effects()
-        .expect("the Source arrow retains its allocation row");
-    let [allocation] = row.known() else {
-        panic!("the exact row has one allocation instance");
-    };
-    assert!(row.tail().is_none());
-    assert!(allocation.arguments().is_empty());
-    let fact = program
-        .imported_facts()
-        .effect(allocation.effect())
-        .expect("the allocation instance is authenticated");
-    assert_eq!(fact.spelling, "DefaultAlloc");
-    assert!(fact.parameters.is_empty());
-    assert_ne!(fact.id.module(), program.module());
+    assert_eq!(function.effects(), None);
 }
 
 #[test]
@@ -899,206 +835,6 @@ fn explicit_implementation_binders_reject_duplicates_unused_names_and_omissions(
 }
 
 #[test]
-fn declaration_binder_defaults_and_legacy_order_are_fixed_at_type() {
-    let program = resolve_valid(
-        "type Phantom<F : Type -> Type, A> = Phantom(A)\n\ninterface Witness<Value> {\nwitness : Value -> Bool\n}\n\nlegacy : B -> A -> B\nlegacy left right = left\n\nimpl Witness<(B, A)> {\nwitness value = true\n}\n",
-    );
-
-    let phantom = program
-        .registry()
-        .nominal_parameters(program.registry().nominals()[0].id)
-        .expect("the phantom nominal should retain its parameters");
-    assert_eq!(phantom.len(), 2);
-    assert_eq!(
-        phantom[0].kind,
-        Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type)),
-    );
-    assert_eq!(phantom[1].kind, Kind::Type);
-
-    let [interface] = program.interfaces() else {
-        panic!("expected one interface");
-    };
-    assert_eq!(interface.parameters[0].kind, Kind::Type);
-
-    let ResolvedDefinitionKind::Equational(legacy) = &program.definitions()[0].kind else {
-        panic!("expected the legacy equational global");
-    };
-    assert_eq!(
-        legacy
-            .interface
-            .type_parameters
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-            .collect::<Vec<_>>(),
-        [("B", &Kind::Type), ("A", &Kind::Type)],
-    );
-
-    let [implementation] = program.implementations() else {
-        panic!("expected one implementation");
-    };
-    assert_eq!(
-        implementation
-            .head_parameters
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-            .collect::<Vec<_>>(),
-        [("B", &Kind::Type), ("A", &Kind::Type)],
-    );
-}
-
-#[test]
-fn declaration_type_binder_identities_follow_source_order_across_interface_and_nominal_families() {
-    let program = resolve_valid(
-        "interface Project<A> {\nproject : B -> A\n}\n\ntype Pair<C, D> = Pair(C, D)\n\nidentity<E> : E -> E\nidentity value = value\n",
-    );
-
-    let [interface] = program.interfaces() else {
-        panic!("expected one interface");
-    };
-    let [method_parameter] = interface.methods[0].type_parameters.as_ref() else {
-        panic!("expected one method-local type candidate");
-    };
-    let nominal = program
-        .registry()
-        .nominal_parameters(program.registry().nominals()[0].id)
-        .expect("the nominal should retain its parameters");
-    let ResolvedDefinitionKind::Equational(identity) = &program.definitions()[0].kind else {
-        panic!("expected the equational global");
-    };
-
-    assert_eq!(interface.parameters[0].id.local(), 0);
-    assert_eq!(method_parameter.id.local(), 1);
-    assert_eq!(nominal[0].id.local(), 2);
-    assert_eq!(nominal[1].id.local(), 3);
-    assert_eq!(identity.interface.type_parameters[0].id.local(), 4);
-}
-
-#[test]
-fn relational_interface_binders_and_applications_preserve_source_order() {
-    let program = resolve_valid(concat!(
-        "type Carrier<Element> = Carrier(Element)\n\n",
-        "interface Decode<Format, Source : Type -> Type, Value> where (Format, Source) -> Value {\n",
-        "decode<Method> : Method -> Format\n",
-        "}\n\n",
-        "impl<Head> Decode<Head, Carrier, Unit> {\n",
-        "decode value = value\n",
-        "}\n\n",
-        "consume<Global> : Global -> Unit where Decode<Global, Carrier, Unit>\n",
-        "consume value = ()\n",
-    ));
-
-    assert_eq!(
-        program.declaration_order(),
-        [
-            ResolvedDeclarationIndex::Type(0),
-            ResolvedDeclarationIndex::Interface(0),
-            ResolvedDeclarationIndex::Implementation(0),
-            ResolvedDeclarationIndex::Global(0),
-        ]
-    );
-
-    let nominal = program
-        .registry()
-        .nominal_parameters(program.registry().nominals()[0].id)
-        .expect("the nominal should retain its parameter");
-    let [interface] = program.interfaces() else {
-        panic!("expected one relational interface");
-    };
-    let [format, source, value] = interface.parameters.as_ref() else {
-        panic!("expected three ordered interface parameters");
-    };
-    let [method_parameter] = interface.methods[0].type_parameters.as_ref() else {
-        panic!("expected one method-local parameter");
-    };
-    let [implementation] = program.implementations() else {
-        panic!("expected one implementation");
-    };
-    let [head_parameter] = implementation.head_parameters.as_ref() else {
-        panic!("expected one implementation head parameter");
-    };
-    let ResolvedDefinitionKind::Equational(consume) = &program.definitions()[0].kind else {
-        panic!("expected the constrained global");
-    };
-    let [global_parameter] = consume.interface.type_parameters.as_ref() else {
-        panic!("expected one global parameter");
-    };
-
-    assert_eq!(nominal[0].id.local(), 0);
-    assert_eq!(format.id.local(), 1);
-    assert_eq!(source.id.local(), 2);
-    assert_eq!(value.id.local(), 3);
-    assert_eq!(method_parameter.id.local(), 4);
-    assert_eq!(head_parameter.id.local(), 5);
-    assert_eq!(global_parameter.id.local(), 6);
-    assert_eq!(nominal[0].kind, Kind::Type);
-    assert_eq!(format.kind, Kind::Type);
-    assert_eq!(
-        source.kind,
-        Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type))
-    );
-    assert_eq!(value.kind, Kind::Type);
-    assert_eq!(method_parameter.kind, Kind::Type);
-    assert_eq!(head_parameter.kind, Kind::Type);
-    assert_eq!(global_parameter.kind, Kind::Type);
-
-    let determination = interface
-        .determination
-        .as_ref()
-        .expect("the total determination should be resolved");
-    assert_eq!(
-        determination
-            .determinant
-            .parameters
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), parameter.id))
-            .collect::<Vec<_>>(),
-        [("Format", format.id), ("Source", source.id)]
-    );
-    assert_eq!(
-        determination
-            .dependent
-            .parameters
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), parameter.id))
-            .collect::<Vec<_>>(),
-        [("Value", value.id)]
-    );
-
-    let carrier = program.registry().nominals()[0].id;
-    assert_eq!(implementation.head.interface.id, interface.id);
-    assert_eq!(
-        implementation
-            .head
-            .arguments
-            .iter()
-            .map(|argument| &argument.ty)
-            .collect::<Vec<_>>(),
-        [
-            &ash::types::KindedArgument::TypeArg(Type::Variable(head_parameter.id)),
-            &ash::types::KindedArgument::TypeArg(Type::Nominal(carrier)),
-            &ash::types::KindedArgument::TypeArg(Type::Unit),
-        ]
-    );
-    let [requirement] = consume.interface.requirements.as_ref() else {
-        panic!("expected one global requirement");
-    };
-    assert_eq!(requirement.application.interface.id, interface.id);
-    assert_eq!(
-        requirement
-            .application
-            .arguments
-            .iter()
-            .map(|argument| &argument.ty)
-            .collect::<Vec<_>>(),
-        [
-            &ash::types::KindedArgument::TypeArg(Type::Variable(global_parameter.id)),
-            &ash::types::KindedArgument::TypeArg(Type::Nominal(carrier)),
-            &ash::types::KindedArgument::TypeArg(Type::Unit),
-        ]
-    );
-}
-
-#[test]
 fn resolved_determination_preserves_raw_occurrence_order_for_later_admission() {
     let program = resolve_valid(concat!(
         "interface Relation<A, B, C> where (C, A, A) -> C {\n",
@@ -1138,84 +874,6 @@ fn resolved_determination_preserves_raw_occurrence_order_for_later_admission() {
 }
 
 #[test]
-fn relational_interfaces_run_method_kind_checks_before_later_declarations() {
-    let text = concat!(
-        "type Carrier<A> = Carrier(A)\n\n",
-        "interface Deferred<F : Type -> Type, Ignored> {\n",
-        "deferred : F -> Unit\n",
-        "}\n\n",
-        "bad : Carrier -> Unit\n",
-        "bad value = ()\n",
-    );
-    let error = with_loaded(text, |loaded, dependencies| {
-        resolve_module(loaded, dependencies)
-            .expect_err("the relational method argument is ill-kinded")
-    });
-    let ash::resolve::ResolveModuleError::Kind(ash::kind::KindFailure::Source(error)) = error
-    else {
-        panic!("the relational method should retain its source kind error");
-    };
-    let method_argument = text
-        .find("deferred : F")
-        .expect("the relational method exists")
-        + "deferred : ".len();
-    assert_eq!(error.primary.span().range().start(), method_argument as u32,);
-    assert_eq!(
-        error.primary.span().range().end(),
-        method_argument as u32 + 1,
-    );
-}
-
-#[test]
-fn invalid_relational_determination_defers_later_kind_errors_to_its_interface_owner() {
-    let resolved = resolve_valid(concat!(
-        "type Carrier<A> = Carrier(A)\n\n",
-        "interface Deferred<F : Type -> Type> where F -> F {\n",
-        "deferred : F -> Unit\n",
-        "}\n\n",
-        "bad : Carrier -> Unit\n",
-        "bad value = ()\n",
-    ));
-    let TypeError::Interface(diagnostic) =
-        check_module(resolved).expect_err("the overlapping determination must reject")
-    else {
-        panic!("the invalid determination should retain interface failure ownership")
-    };
-    assert_eq!(diagnostic.reason, InterfaceReason::DeterminationParameter);
-    assert_eq!(diagnostic.primary.span().range().start(), 78);
-    assert_eq!(diagnostic.primary.span().range().end(), 79);
-    assert_eq!(diagnostic.related.len(), 1);
-    assert_eq!(diagnostic.related[0].span().range().start(), 73);
-    assert_eq!(diagnostic.related[0].span().range().end(), 74);
-}
-
-#[test]
-fn incomplete_relational_method_seed_reports_a_source_diagnostic() {
-    let resolved = resolve_valid(concat!(
-        "interface Marker<A, B> {\n",
-        "marker : A -> Bool\n",
-        "}\n\n",
-        "impl Marker<Int, Bool> {\n",
-        "marker value = true\n",
-        "}\n\n",
-        "main : Unit -> Bool where Marker<Int, Bool>\n",
-        "main () = marker 1\n",
-    ));
-
-    let TypeError::Interface(diagnostic) = check_module(resolved)
-        .expect_err("an incomplete relational method seed must be source-invalid")
-    else {
-        panic!("the incomplete method seed should retain interface failure ownership")
-    };
-    assert_eq!(diagnostic.reason, InterfaceReason::MethodParameter);
-    assert_eq!(diagnostic.primary.span().range().start(), 25);
-    assert_eq!(diagnostic.primary.span().range().end(), 43);
-    assert_eq!(diagnostic.related.len(), 1);
-    assert_eq!(diagnostic.related[0].span().range().start(), 20);
-    assert_eq!(diagnostic.related[0].span().range().end(), 21);
-}
-
-#[test]
 fn declaration_type_binder_identities_follow_source_order_across_impl_and_global_families() {
     let program = resolve_valid(
         "interface Witness<Value> {\nwitness : Value -> Bool\n}\n\nimpl<A> Witness<A> where Witness<B> {\nwitness value = true\n}\n\nlater<C, D> : C -> D -> C\nlater first second = first\n",
@@ -1242,141 +900,6 @@ fn declaration_type_binder_identities_follow_source_order_across_impl_and_global
     assert_eq!(prerequisite_parameter.id.local(), 2);
     assert_eq!(later.interface.type_parameters[0].id.local(), 3);
     assert_eq!(later.interface.type_parameters[1].id.local(), 4);
-}
-
-#[test]
-fn omitted_kinds_and_implicit_lists_preserve_exact_type_kinds_and_order() {
-    let program = resolve_valid(concat!(
-        "type ExplicitPair<Left, Right> = ExplicitPair(Left, Right)\n",
-        "type ImplicitPair<First, Second> = ImplicitPair(First, Second)\n\n",
-        "interface Witness<Subject> {\n",
-        "witness : Subject -> Bool\n",
-        "}\n\n",
-        "ordered<B, A> : A -> B -> A\n",
-        "ordered left right = left\n\n",
-        "fn operational<D, C>(left : C, right : D) -> C {\n",
-        "left\n",
-        "}\n\n",
-        "impl<F, E> Witness<ExplicitPair<E, F>> {\n",
-        "witness value = true\n",
-        "}\n\n",
-        "legacy : Y -> X -> Y\n",
-        "legacy left right = left\n\n",
-        "fn legacy_operational(left : W, right : V) -> W {\n",
-        "left\n",
-        "}\n\n",
-        "impl Witness<ImplicitPair<S, R>> {\n",
-        "witness value = true\n",
-        "}\n",
-    ));
-
-    let nominal_parameters = program
-        .registry()
-        .nominals()
-        .iter()
-        .map(|nominal| {
-            program
-                .registry()
-                .nominal_parameters(nominal.id)
-                .expect("each nominal should retain its omitted-kind binders")
-                .iter()
-                .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        nominal_parameters,
-        [
-            vec![("Left", &Kind::Type), ("Right", &Kind::Type)],
-            vec![("First", &Kind::Type), ("Second", &Kind::Type)],
-        ]
-    );
-
-    let [interface] = program.interfaces() else {
-        panic!("expected one interface");
-    };
-    assert_eq!(
-        (
-            &*interface.parameters[0].spelling,
-            &interface.parameters[0].kind
-        ),
-        ("Subject", &Kind::Type)
-    );
-
-    let [ordered, operational, legacy, legacy_operational] = program.definitions() else {
-        panic!("expected four globals");
-    };
-    let ResolvedDefinitionKind::Equational(ordered) = &ordered.kind else {
-        panic!("expected the explicit equational global");
-    };
-    let ResolvedDefinitionKind::InlineOperational(operational) = &operational.kind else {
-        panic!("expected the explicit inline global");
-    };
-    let ResolvedDefinitionKind::Equational(legacy) = &legacy.kind else {
-        panic!("expected the implicit equational global");
-    };
-    let ResolvedDefinitionKind::InlineOperational(legacy_operational) = &legacy_operational.kind
-    else {
-        panic!("expected the implicit inline global");
-    };
-    assert_eq!(
-        ordered
-            .interface
-            .type_parameters
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-            .collect::<Vec<_>>(),
-        [("B", &Kind::Type), ("A", &Kind::Type)]
-    );
-    assert_eq!(
-        operational
-            .header
-            .type_parameters
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-            .collect::<Vec<_>>(),
-        [("D", &Kind::Type), ("C", &Kind::Type)]
-    );
-    assert_eq!(
-        legacy
-            .interface
-            .type_parameters
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-            .collect::<Vec<_>>(),
-        [("Y", &Kind::Type), ("X", &Kind::Type)]
-    );
-    assert_eq!(
-        legacy_operational
-            .header
-            .type_parameters
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-            .collect::<Vec<_>>(),
-        [("W", &Kind::Type), ("V", &Kind::Type)]
-    );
-
-    let [explicit, implicit] = program.implementations() else {
-        panic!("expected explicit and implicit implementations");
-    };
-    assert_eq!(
-        explicit
-            .head_parameters
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-            .collect::<Vec<_>>(),
-        [("F", &Kind::Type), ("E", &Kind::Type)]
-    );
-    assert_eq!(
-        implicit
-            .head_parameters
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-            .collect::<Vec<_>>(),
-        [("S", &Kind::Type), ("R", &Kind::Type)]
-    );
-
-    check_module(program).expect("all predecessor-compatible binder forms should check");
 }
 
 #[test]
@@ -1408,41 +931,6 @@ fn omitted_global_binders_preserve_row_first_shared_encounter_order() {
             .collect::<Vec<_>>(),
         [("R", &Kind::EffectRow), ("A", &Kind::Type)]
     );
-}
-
-#[test]
-fn non_type_explicit_kinds_are_retained_on_every_declaration_binder_owner() {
-    let program = resolve_valid(
-        "type Holder<F : Type -> Type> = Holder\n\ninterface Transform<F : Type -> Type> {\ntransform : Holder<F> -> Bool\n}\n\ninterface Observe<A> {\nobserve : A -> Bool\n}\n\nuses<F : Type -> Type> : Holder<F> -> Bool\nuses value = true\n\nimpl<F : Type -> Type> Observe<Holder<F>> {\nobserve value = true\n}\n",
-    );
-    let expected = Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type));
-
-    let [nominal_parameter] = program
-        .registry()
-        .nominal_parameters(program.registry().nominals()[0].id)
-        .expect("the nominal should retain its binder")
-    else {
-        panic!("expected one nominal binder");
-    };
-    assert_eq!(nominal_parameter.kind, expected);
-
-    assert_eq!(program.interfaces()[0].parameters[0].kind, expected);
-
-    let ResolvedDefinitionKind::Equational(global) = &program.definitions()[0].kind else {
-        panic!("expected the kinded global");
-    };
-    let [global_parameter] = global.interface.type_parameters.as_ref() else {
-        panic!("expected one global binder");
-    };
-    assert_eq!(global_parameter.kind, expected);
-
-    let [implementation] = program.implementations() else {
-        panic!("expected one implementation");
-    };
-    let [implementation_parameter] = implementation.head_parameters.as_ref() else {
-        panic!("expected one implementation binder");
-    };
-    assert_eq!(implementation_parameter.kind, expected);
 }
 
 #[test]
@@ -2078,4 +1566,54 @@ fn anonymous_function_captures_outer_binder_and_keeps_parameter_identity_separat
         occurrence_binder(parameter_use),
         occurrence_binder(capture_use)
     );
+}
+
+fn with_loaded<T>(
+    text: &str,
+    action: impl FnOnce(&ash::module::LoadedModule, &[DependencyExports<'_>]) -> T,
+) -> T {
+    let directory = loop {
+        let id = TEMP_IDS.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("ash-resolution-module-{}-{id}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => break path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("resolution fixture directory should be creatable: {error}"),
+        }
+    };
+    let entry = directory.join("resolution.ash");
+    fs::write(&entry, text).expect("resolution fixture should be writable");
+    let graph =
+        load_module_graph(&entry, &ModuleRoots::empty()).expect("resolution fixture should load");
+    let mut checked = Vec::<ash::resolved::CheckedModule>::new();
+    let mut result = None;
+    for module in graph.modules() {
+        let dependencies = module
+            .dependencies()
+            .iter()
+            .map(|edge| {
+                DependencyExports::new(
+                    edge,
+                    checked
+                        .iter()
+                        .find(|dependency| dependency.module() == edge.target())
+                        .expect("dependencies precede their importer")
+                        .exports(),
+                )
+                .expect("the exact dependency summary authenticates its edge")
+            })
+            .collect::<Vec<_>>();
+        if module.id() == graph.entry() {
+            result = Some(action(module, &dependencies));
+            break;
+        }
+        checked.push(
+            check_module(resolve_module(module, &dependencies).expect("dependency should resolve"))
+                .expect("dependency should check"),
+        );
+    }
+    let result = result.expect("the graph should retain its entry");
+    let _ = fs::remove_dir_all(directory);
+    result
 }

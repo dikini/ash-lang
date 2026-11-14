@@ -6,9 +6,8 @@ use std::{
 
 use ash::{
     core::{
-        EffectExprKind, EffectOperation, EffectOperationFamily, NodeId, PureComputation,
-        PureExprKind, ValidatedEffectProgram, dialect::CoreOperationFamily,
-        validate_effect_modules,
+        EffectExprKind, NodeId, Primitive, PureComputation, PureExprKind, PureValue,
+        ValidatedEffectProgram, validate_effect_modules,
     },
     driver::PipelineFailure,
     elaborate::{EffectElaborator, TypeError, TypeReason, check_module, link_modules},
@@ -151,7 +150,7 @@ fn source_closure(core: &ValidatedEffectProgram, initializer: NodeId, span: Span
             node.origin.primary_span() == span
                 && matches!(
                     node.kind,
-                    EffectExprKind::Operation(EffectOperation::RegionClosure(_))
+                    EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_)))
                 )
         })
         .collect::<Vec<_>>();
@@ -164,27 +163,6 @@ fn source_closure(core: &ValidatedEffectProgram, initializer: NodeId, span: Span
     );
     assert!(core.node(*closure).unwrap().ty.function_view().is_some());
     *closure
-}
-
-fn parameter(core: &ValidatedEffectProgram, closure: NodeId) -> ash::core::TypedBinder {
-    let mut parameters = Vec::new();
-    EffectOperationFamily::visit_operation_binders(
-        &core.node(closure).unwrap().kind,
-        &mut |parameter| parameters.push(parameter.clone()),
-    );
-    let [parameter] = parameters.as_slice() else {
-        panic!("source closure should have one parameter")
-    };
-    assert_eq!(
-        parameter.ty(),
-        core.node(closure)
-            .unwrap()
-            .ty
-            .function_view()
-            .unwrap()
-            .domain()
-    );
-    parameter.clone()
 }
 
 fn main_body(module: &ResolvedModule) -> &ResolvedExpr {
@@ -201,15 +179,6 @@ fn main_body(module: &ResolvedModule) -> &ResolvedExpr {
             _ => None,
         })
         .expect("fixture should declare equational main")
-}
-
-fn assert_check_origin(origin: &Origin, expression: Span, expected: Span) {
-    let Origin::Generated { cause, reason } = origin else {
-        panic!("successful checking should retain a generated origin")
-    };
-    assert_eq!(reason, &GeneratedReason::TypeChecking);
-    assert_eq!(cause.primary_span(), expression);
-    assert!(cause.related_spans().contains(&expected));
 }
 
 #[test]
@@ -314,7 +283,8 @@ fn successful_definition_checks_retain_the_body_and_declared_result_origins() {
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => global.interface.name.id,
             ResolvedDefinitionKind::InlineOperational(global) => global.header.name.id,
-            ResolvedDefinitionKind::ForeignCallable(_) => {
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {
                 panic!("fixture should declare an ordinary function")
             }
         };
@@ -335,7 +305,8 @@ fn successful_definition_checks_retain_the_body_and_declared_result_origins() {
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => global.equations[0].span,
             ResolvedDefinitionKind::InlineOperational(_) => program.definitions()[0].span,
-            ResolvedDefinitionKind::ForeignCallable(_) => {
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {
                 panic!("fixture should declare an ordinary function")
             }
         };
@@ -345,20 +316,21 @@ fn successful_definition_checks_retain_the_body_and_declared_result_origins() {
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => global.equations[0].body.span,
             ResolvedDefinitionKind::InlineOperational(global) => global.body.result.span,
-            ResolvedDefinitionKind::ForeignCallable(_) => {
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {
                 panic!("fixture should declare an ordinary function")
             }
         };
-        // initialize_region_buffer returns the context binding around the buffer;
-        // successful checking records its cause on that returned expression.
+        // Successful checking records its cause on the common arithmetic expression.
         let bodies = owned_nodes(&core, closure)
             .into_iter()
             .filter(|id| {
                 let node = core.node(*id).unwrap();
                 node.origin.primary_span() == body_span
                     && matches!(
-                        node.kind,
-                        EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Bind(_)))
+                        &node.kind,
+                        EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Primitive(operation)))
+                            if operation.primitive() == Primitive::Add
                     )
             })
             .collect::<Vec<_>>();
@@ -387,7 +359,8 @@ fn successful_definition_checks_retain_the_body_and_declared_result_origins() {
                 definition.body.result.span,
                 definition.header.result_type.span,
             ),
-            ResolvedDefinitionKind::ForeignCallable(_) => {
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {
                 panic!("fixture should declare an ordinary function")
             }
         }
@@ -412,7 +385,8 @@ fn both_global_presentations_retain_exact_binding_function_parameter_and_applica
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => global.interface.name.id,
             ResolvedDefinitionKind::InlineOperational(global) => global.header.name.id,
-            ResolvedDefinitionKind::ForeignCallable(_) => {
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {
                 panic!("fixture should declare an ordinary function")
             }
         };
@@ -439,7 +413,8 @@ fn both_global_presentations_retain_exact_binding_function_parameter_and_applica
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => global.equations[0].span,
             ResolvedDefinitionKind::InlineOperational(_) => program.definitions()[0].span,
-            ResolvedDefinitionKind::ForeignCallable(_) => {
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {
                 panic!("fixture should declare an ordinary function")
             }
         };
@@ -501,7 +476,8 @@ fn both_global_presentations_retain_exact_binding_function_parameter_and_applica
                         .primary_span()
                 );
             }
-            ResolvedDefinitionKind::ForeignCallable(_) => {
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {
                 panic!("fixture should declare an ordinary function")
             }
         }
@@ -638,4 +614,32 @@ fn t001_and_t004_diagnostics_keep_their_source_cause_spans() {
         diagnostic.related[0].span(),
         operational_definition.header.parameters[0].annotation.span
     );
+}
+
+fn parameter(core: &ValidatedEffectProgram, closure: NodeId) -> ash::core::TypedBinder {
+    let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) =
+        &core.node(closure).unwrap().kind
+    else {
+        panic!("source closure should be a function")
+    };
+    let parameter = function.parameter();
+    assert_eq!(
+        parameter.ty(),
+        core.node(closure)
+            .unwrap()
+            .ty
+            .function_view()
+            .unwrap()
+            .domain()
+    );
+    parameter.clone()
+}
+
+fn assert_check_origin(origin: &Origin, expression: Span, expected: Span) {
+    let Origin::Generated { cause, reason } = origin else {
+        panic!("successful checking should retain a generated origin")
+    };
+    assert_eq!(reason, &GeneratedReason::TypeChecking);
+    assert_eq!(cause.primary_span(), expression);
+    assert!(cause.related_spans().contains(&expected));
 }

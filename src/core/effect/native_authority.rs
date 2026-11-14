@@ -33,16 +33,7 @@ pub(super) fn contract_with_scope_lookup(
         EffectOperation::Request(request) => request,
         // Whole-graph admission authenticates these existing Host/boundary
         // nodes. They introduce no native-scope transition themselves.
-        EffectOperation::NativeInterpret(_)
-        | EffectOperation::Region(_)
-        | EffectOperation::RegionAllocate(_)
-        | EffectOperation::RegionValueRequest(_)
-        | EffectOperation::RegionBuffer(_)
-        | EffectOperation::RegionTuple(_)
-        | EffectOperation::RegionClosure(_)
-        | EffectOperation::Handler(_)
-        | EffectOperation::Resume(_) => return Ok(None),
-        _ => return Err(false),
+        EffectOperation::NativeInterpret(_) => return Ok(None),
     };
     instance_contract_with_scope_lookup(
         request.effect(),
@@ -71,19 +62,7 @@ pub(super) fn instance_contract_with_scope_lookup(
 ) -> Result<Option<AuthorityContract>, bool> {
     charge(3).map_err(|()| true)?;
     let Some(symbol) = registry.native_symbol(operation) else {
-        // The canonical generated allocation-context query has no native
-        // authority effect; its Unit operand and position are fenced separately.
-        return if crate::resolved::RegionApi::for_module(effect.effect().module()).is_some_and(
-            |api| {
-                effect.effect() == api.default_alloc()
-                    && effect.arguments().is_empty()
-                    && operation == crate::types::OperationId::new(api.default_alloc(), 1)
-            },
-        ) {
-            Ok(None)
-        } else {
-            Err(false)
-        };
+        return Err(false);
     };
     let declaration = registry.effect(effect.effect()).ok_or(false)?;
     if symbol.operation() != operation

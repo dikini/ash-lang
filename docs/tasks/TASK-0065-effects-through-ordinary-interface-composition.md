@@ -1,7 +1,7 @@
 # TASK-0065: Effects and Resources through Ordinary Interfaces
 
 - ID: `TASK-0065`
-- Status: active broader replacement; bounded foreign Scope summary repair implemented
+- Status: active managed-construction and wholesale legacy deletion; replacement incomplete
 - Related: [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md),
   [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md),
   [TASK-0066](TASK-0066-effects-resources-syntax-and-dx.md),
@@ -16,6 +16,14 @@
 > remains incomplete; this task does not define its missing semantics.
 
 ## Dependencies
+
+The 2026-11-14 user instruction authorizes deleting all retiring legacy
+machinery and dedicated tests. The independently challenged
+[delete-first priority](foundation-acceptance-and-legacy-removal-plan.md#delete-first-priority-2026-11-14)
+supersedes the pending Knot donor and historical six-case fixture repair work.
+Retain ordinary typing/managed ownership and native/compiler-host functionality;
+challenge every condition, test and run against those surviving contracts.
+This records implementation authority, not completed removal or new semantics.
 
 Implement the [authorized initial slice](../proposals/CP-0032-row-indexed-handler-contexts.md#authorized-initial-nominal-usage-slice)
 under the [execution plan](explicit-linear-tokens-plan.md). The rest of the
@@ -133,6 +141,1514 @@ under the named usage gap and actual retained restrictions. A nominal-wrapper
 reader, a Source refusal, or an unconsumed Core fixture is not this evidence.
 
 ## Progress
+
+### Wholesale legacy deletion, 2026-11-14
+
+The candidate removes Source effect/control/resource declarations and operations,
+builtin resources, Region/Store/Network/cleanup/hooks, their Core/runtime/image
+representations, dependent libraries and dedicated tests. Ordinary construction
+uses managed backing. Exact native calls and compiler Syntax operations retain
+their typed synchronous paths; the Effect Core operation family contains only
+`Request` and `NativeInterpret`. Existing ordinary typing, Scope/authority,
+native, macro, transform and image controls remain; no retiring fixture is a
+delivery prerequisite.
+
+The same independent reviewer checked native/Syntax admission, physical-root and
+evidence projection, and the specification delta. All-target compilation and the
+product build passed before final lint cleanup. The
+[combined gate receipt](../../target/codex-managed-construction/legacy-removal-gate/latest.json)
+records the actual frozen-input results; local acceptance requires
+`complete_gate: true` and `success: true`. Its acceptance record states the final
+review and remaining proof boundary. This checkpoint does not complete the
+broader task, commit the branch or authorize main movement.
+
+### Managed-construction continuation, 2026-11-13
+
+The user authorized continuation from the reviewed plan. The
+[bounded CP-0032 slice](../proposals/CP-0032-row-indexed-handler-contexts.md#authorized-managed-construction-slice)
+and [implementation agreement](foundation-acceptance-and-legacy-removal-plan.md#managed-construction-implementation-agreement)
+now govern the first production delivery. The same independent reviewer cleared
+the boundary before code: common Core reuse, universal ordinary-construction
+semantics, paid/fallible storage preparation, actual capture/evidence and quote
+provenance, post-return observation ownership, and both native-pair preparation
+consumers. Source region/using/custom-provider selection retires in this slice;
+handler `using store` and distinct retiring control operations remain separate.
+
+Root owns semantic/specification documents and acceptance. `verification_writer`
+owns canonical product/test edits and all Cargo/native work; `verification_reviewer` owns independent
+review. The first test must demonstrate the actual old construction-row/control
+dependency before implementation. An opaque Packet factory with a genuine capture
+and result `(42,40)` starts the connected path; all six producer groups, imported
+contracts, Core, transforms, images, runtime failure and existing actual native
+oracles remain required before accepting the slice. Evidence belongs to
+`target/codex-managed-construction/verification`.
+
+The initial conditional estimate covers all four remaining plan steps:
+40–80 working hours, an engineering judgment with assumptions and split recorded
+in the plan, not measured throughput. Revise it from connected implementation
+evidence. Adapter/quote/host representation counterexamples return to the shared
+agreement. The next full gate remains the combined summary/linker checkpoint
+before dependent deliveries advance or pre-main integration, whichever is first.
+No commit, push or main movement is included. Implementation and verification
+are outstanding; the earlier documentation checkpoint is complete only for its
+recorded documents.
+
+The initial causal test has reached the expected RED: the opaque factory/client
+executes to `(42,40)`, then rejects the actual provider arrow's retained
+`DefaultAlloc` row. The [immutable RED receipt](../../target/codex-managed-construction/verification/packet-red-2.json)
+records one selected test, exit 101, 71.93 seconds and unchanged 10,116 input
+records. The earlier attempt was a test-assembly private-API error, not semantic
+evidence. Independent review cleared the reproducer. The
+[first green checkpoint](../../target/codex-managed-construction/verification/packet-storage-green-2.json)
+passes the factory's unchanged result and exact certified scalar capture plus
+three common-storage controls: refusal before tuple operands, no heap publication
+on injected reservation refusal, and exact cumulative work/all-short/fresh retry
+at prefixes zero and seventeen. All four selected tests pass at unchanged
+10,116 inputs. Two newly unused Region helpers still warn and must leave with
+their retired consumers. This is component evidence; opaque summary/transform/
+checked-image/source-removal, observation-owner and all-six-group acceptance
+remain outstanding.
+
+The next causal controls exposed ambient retention in recursive and polymorphic
+callables, plus an unchecked environment-entry allocation. The
+[capture checkpoint](../../target/codex-managed-construction/verification/captures-green-1.json)
+now passes seven selected tests, including reachable `f -> g -> x` capture that
+excludes unrelated `h -> y`, closed recursive capture, polymorphic capture and
+the earlier storage controls. The receipt records 75.00 seconds, exit zero and
+unchanged 10,117 inputs. Independent review, nested activation, exact-work,
+deep-stack and shared-disposal checks remain pending. The representation may
+materialize a recursive callable from certified code at lookup; actual values
+and lexical snapshots must come from its original definition activation, and
+lookup cannot replay an initializer, capture operand or fresh Scope activation.
+Buffer and integer audits also found that a fallible temporary reservation does
+not establish fallible persistent backing when a later conversion allocates
+again. Those consumers remain implementation work, together with native-pair
+preparation and complete Source allocation-form retirement.
+
+The buffer/integer audit distinguishes paid temporary arithmetic from actual
+persistent backing. Independent review confirmed that the baseline already
+computes temporary integer results before preparing supplied digit storage;
+preserving that helper does not promise recovery from every host allocation
+failure. The selected repair retains that boundary and prepares actual managed
+digit backing before publication. A reserved temporary followed by a fresh
+unchecked persistent allocation does not satisfy it. The governing proposal
+and connected agreement now state that distinction explicitly.
+
+The [capture boundary controls](../../target/codex-managed-construction/verification/capture-controls-2.json)
+pass nine selected cases, including every short-work cutoff for the derived
+projection charge, nonzero prefixes, fresh retry, original activation snapshots
+and a 128-member actual external-capture chain under the unchanged work cap.
+Four existing snapshot/disposal controls and the ownership-scanner fixture also
+pass. The [original deep-recursion check](../../target/codex-managed-construction/verification/capture-deep-stress-2.json)
+passes its 8,000-member case on a 256 KiB stack. All seven commands retain the
+same unchanged 10,117-input manifest. Review found and repaired an insufficient
+charge for template sorting. Independent re-review verified all seven receipts,
+their logs and source pins, and cleared this 15-pass component boundary. These
+results do not complete nested groups, guarded-data fault cases, evidence
+adapters, explicit Scope evidence or the managed-construction slice. The next
+production check extends the Packet path through both transforms, independently
+validated checked images, source removal and observation ownership.
+
+That [connected checkpoint](../../target/codex-managed-construction/verification/managed-checkpoint-red-2.json)
+now passes the Packet's actual published empty `make`/`read` rows, opaque-client
+refusal, exact capture, cloned/consumed observation ownership, both supported
+transforms and revalidation, checked-image restoration and source removal.
+The same run records 12 passes and two intended native-pair failures, exit 101,
+71.86 seconds and unchanged 10,119 inputs. The Source failure belongs to the
+old canonical-Host entry guard in final elaboration, before independent Core;
+the runtime control separately reaches missing-owner reply preparation before
+callback entry. The earlier RED attempt failed to compile a test-only private
+field access and is not semantic evidence. The next product change removes the
+old Host topology dependencies together with real pre-C managed pair preparation;
+native symbol, ABI, Scope, phase and handler-precedence checks remain. This does not
+complete the remaining construction groups or Source allocation-form retirement.
+
+The [managed checkpoint](../../target/codex-managed-construction/verification/managed-checkpoint-green-1.json)
+now passes all 14 selected cases, including actual native interpretation without
+Host topology. The [five direct native-pair controls](../../target/codex-managed-construction/verification/native-pair-green-1.json)
+also pass: real field and heap reservation refusal before callback entry, exact
+three-unit work with prefixes and fresh retry, exact binding admission and
+nonpublication of pending fields on terminal callback failure. Both receipts
+share unchanged 10,119-path inputs, including one explicitly recorded tracked
+deletion. Independent native review verified the receipts, product pins and
+unchanged exact symbol/ABI/Scope/handler routing, and cleared this component
+(18 distinct tests across the overlapping selections). The Packet opacity refusal now
+asserts its exact reason and constructor-member span. Full-graph absence of
+Region/DefaultAlloc still waits for dependency removal, and actual native
+resource/coroutine oracles still need their connected refresh. Buffers, integers,
+adapters, quotation and remaining managed reply consumers remain implementation
+work.
+
+The Source-retirement helper delivered a pinned 19-file scratch patch, then
+preserved it and prepared v2 to remove orphaned Rust comments and assert the
+first parser diagnostic's exact retired-keyword span. Independent review found
+no Source compatibility route or lost handler/macro `using` branch. The
+[corrected Source RED](../../target/codex-managed-construction/verification/source-retirement-red-2.json)
+then passes the handler/transformer positive control and fails both retirement
+controls: old region syntax still parses and public region imports are admitted.
+The receipt records 47.21 seconds, exit 101 and unchanged 10,120 paths. Mandatory
+`main` signatures corrected earlier handwritten test wrappers; that earlier
+parser setup failure is not retirement evidence. The applied product patch now
+passes all three [Source retirement controls](../../target/codex-managed-construction/verification/source-retirement-green-1.json),
+including those positive controls, at unchanged 10,121 paths in 44.77 seconds.
+The [prepared quotation-scope control](../../target/codex-managed-construction/verification/caller-quote-scopes-1.json)
+also passes. These do not accept the remaining private Region graph dependencies
+or quotation runtime migration. The quotation helper delivered a separately
+reviewed common-construction patch; application, runtime completion and all
+builds remain with the product writer.
+
+The next causal run exposed the missing fallible final observation owner in a
+pure tuple result. Its old generated-root companion failed during fixture setup
+and is not completion evidence. The narrow owner now retains the existing heap
+vector and uses actual fallible shared ownership. Its
+[eight observation controls](../../target/codex-managed-construction/verification/observation-owner-green-2.json)
+pass, including consuming/cloned observations, cross-thread last-owner disposal,
+pure owner refusal and the existing internal completion handoff's primary and
+secondary failure behavior. Independent review verified the receipt and product
+pins. It records 1.12 seconds and unchanged 10,122 paths; two own patch backups
+were included honestly, preserved under ignored evidence and removed before the
+next Source candidate. The initial owner candidate's two fixture failures
+(cleanup-status expectation and a Source failure before a manual counter gate)
+were corrected without changing those runtime obligations.
+
+All six existing Bytes/String cases fail in Source checking's old packed
+lowering path. Cargo stops there, so a separate integer run supplies its five
+Source-lowering failures. After switching those lowerings, the
+[persistent-storage RED](../../target/codex-managed-construction/verification/persistent-storage-red-1.json)
+exposes two actual runtime faults: packed bytes and a large literal ignore
+refusal at their persistent-backing boundary. It records exit 101, 76.26 seconds
+and the same unchanged 10,122-path inputs as the owner controls. The
+[packed checkpoint](../../target/codex-managed-construction/verification/packed-managed-checkpoint-1.json)
+now passes 20 selected tests, including actual buffer/digit backing refusal and
+atomic result-envelope preparation, at unchanged 10,121 paths in 73.43 seconds.
+The [connected buffer/integer run](../../target/codex-managed-construction/verification/packed-integrations-1.json)
+passes five of six Bytes/String tests and four of five split tests. The two
+remaining cases reach method/evidence wrappers and fail on residual
+`DefaultAlloc` rows; their mathematical, byte and aliasing oracles are retained.
+Independent review also found that zero-fill followed by integer digit copying
+needs two traversal charges. The writer is replacing it with one paid append
+into the actual reserved destination before the next receipt. Buffer/integer
+acceptance remains open until those repairs and connected checks pass.
+
+The remaining Network dependency includes worker startup, not only reply
+envelopes: the entry Bytes and Worker tuple still look up the selected Host
+owner. The linked-spine and worker-body validators also demand the old Region
+root. The proposed coupled migration reuses exact authenticated Network
+Requests under common functions, retains the sealed wrapper proof and explicit
+image-unsupported boundary, and prepares both startup and reply backing through
+managed storage. Independent review cleared that coupled agreement before code,
+including exact wrapper ownership, receive/watch rollback and carrier teardown.
+Generic Request admission or a module-name permission is insufficient.
+
+The next integer checkpoint passes 16 managed storage controls and a separate
+sign/endian append control after replacing the zero-fill/copy pair with one paid
+append into the actual reserved digit destination. Independent review verified
+the matching input pins, exact/prefix/all-short/retry tariffs and every actual
+reservation ordinal with an unchanged nonempty heap prefix; its accounting
+finding is closed for this component. Evidence/method production was still
+unchanged at that checkpoint. Its first new generic-prerequisite test was accidentally
+embedded in a raw Source fixture and selected zero Rust tests; it supplies no
+evidence. The writer corrected test placement and restored that fixture before
+the next causal run.
+
+The corrected [adapter RED](../../target/codex-managed-construction/verification/managed-adapter-red-2.json)
+selects four actual tests: the two Packet checks and restored native Source
+control pass; the generic-prerequisite adapter fails during Source checking on
+`FunctionOutsideDeclared`. Both Bool and Unit method actuals must continue to
+produce `42` after the repair. The [quotation RED](../../target/codex-managed-construction/verification/managed-quote-red-1.json)
+selects one existing ordinary quotation-helper control and fails independent
+validation during transformer Source checking with `NodeType`. These share
+unchanged 10,121-path inputs. They localize producer/validator work; neither is
+runtime completion or final slice acceptance. The writer is now repairing the
+exact method/evidence row producers and their independent mirror.
+
+The first evidence repair moves the adapter through Source checking and final
+elaboration, then fails independent Core validation at node 37. The other three
+driver controls pass. The batch stops before its buffer/integer command, so it
+supplies no refreshed integration result. A separate temporary test-only
+diagnostic localizes both adapter 37 and quotation 72 to `validate_value` through
+`validate_node_types`; it does not establish an incoming-carrier defect or runtime
+completion. The temporary diagnostic must leave before acceptance.
+
+The subsequent diagnostic confirms equal function domains and a fitting body
+type; the failing predicate is body effects. Two `CoreBuilder` method-prefix
+paths still add synthetic `DefaultAlloc` at authenticated anchor publication and
+row recomputation. Independent review cleared removal of those exact additions,
+preserving anchor/slot authentication, actual child and declared latent effects,
+tails and lacks. No type-comparison relaxation is selected. The
+[buffer/integer refresh](../../target/codex-managed-construction/verification/evidence-packed-integrations-1.json)
+now passes all eleven cases (six Bytes/String and five split), in 49.13 seconds
+with unchanged 10,121-path inputs. Its candidate includes temporary diagnostics;
+final acceptance still requires the cleaned combined candidate.
+
+The cleaned row repair passes the declared-method child/latent-effect regression
+and moves the generic adapter through Source checking, final elaboration and
+independent Core. Its remaining failure is runtime `InvalidControlState`, traced
+through `read_stored_callable` and `return_type_application`. The other four
+selected driver tests pass. Quotation's three controls pass two cases and reach
+an obsolete warm Root-close-count expectation in the third; actual construction
+and reuse have progressed beyond the former NodeType refusal. The strict
+polymorphic extra-incoming-Bind refusal also passes. A mistyped host-budget filter
+selected zero tests and supplies no budget evidence; its exact existing staged
+test still needs a run.
+
+Independent review found one missed persistent String producer in compiler
+Syntax `identifier_spelling`: unlike cloning existing token backing, it creates
+a fresh unchecked copy. It belongs to this slice's managed result storage, not
+the later host phase/linkage redesign. The agreed narrow repair uses existing
+byte/heap preparation, keeps separate Syntax/runtime work ledgers and adds actual
+storage-refusal and retry controls. No new form or host permission is selected.
+
+The next actual run passes all three quotation lifecycle controls and the
+correct staged host-budget test, including first-completion cutoff, prefix
+seventeen and exact/short/fresh retry. The earlier warm Root-close expectation
+is retired with the generated root; transformer ownership checks remain. The
+adapter runtime trace confirms generic nullary `None` reaching the stored-callable
+decoder with the original ConstructorId and no payload. A separate new nullary
+test initially fails parsing and supplies no runtime evidence; its multiline
+datatype syntax is being corrected before the causal run. The new spelling
+storage control reaches the intended RED: fresh `String("name")` publishes despite
+injected backing refusal. The writer is applying the reviewed managed String
+path while independently reviewing the narrow nullary-constructor erasure.
+
+The corrected [nullary-constructor RED](../../target/codex-managed-construction/verification/nullary-constructor-red-2.json)
+passes Source, final elaboration and independent Core, then fails at the intended
+runtime owner. Independent review clears erasing type arguments only for the
+validated direct nullary Constructor with its exact returned tag and absent
+payload; other Locations keep the strict stored-callable path. The
+[spelling GREEN](../../target/codex-managed-construction/verification/identifier-spelling-green-1.json)
+passes the actual backing/heap refusal and work/retry control. The existing
+[generic Continue pair](../../target/codex-managed-construction/verification/continue-managed-red-1.json)
+still fails Source checking with `AmbiguousEffectRow` at the generated advance
+header, before Core. These three receipts share unchanged 10,121-path inputs.
+The agreed repair replaces only the generated allocation envelope/row and its
+independent validator with common construction. Quote guard transport through
+the existing transform mapping is separately reviewed; transformed images with
+nonempty guards remain required, not demonstrated by lifecycle success.
+
+The next [constructor/adapter run](../../target/codex-managed-construction/verification/managed-constructors-adapters-green-1.json)
+passes six of seven controls, including direct generic nullary construction and
+the prerequisite adapter's result `42`. Its new alias control stops in Source:
+one nongeneralized local `None` value is used at both Int and Bool. Correct that
+fixture with separately typed aliases and keep genuine polymorphic function
+forwarding; no inference extension is selected. The separate
+[nullary admission control](../../target/codex-managed-construction/verification/nullary-erasure-admission-green-1.json)
+passes its node/registry/cell and exact-work refusals, and the spelling control
+passes again. [Continue](../../target/codex-managed-construction/verification/continue-managed-green-1.json)
+now passes Source but fails independent Core `NodeType` at node 10: the generated
+generic constructor lacks its required Forall/type-application spine. Repair
+the producer without changing constructor kind validation. The receipt's
+`green` filename is not a passing result.
+
+The applied [scope-runtime migration](../../target/codex-managed-construction/verification/managed-scope-runtime-1.json)
+passes 36 of 37 retained cases. The remaining block-returned identity closure
+is reused at Int and Bool and reaches a Source argument mismatch. Same-reviewer
+classification of that fixture precedes adjustment; block-value generalization
+is not part of the managed contract. These five receipts share unchanged
+10,121-path inputs at manifest `2a8309ca`. None accepts the whole slice.
+
+The corrected [constructor/adapter run](../../target/codex-managed-construction/verification/managed-constructor-adapter-green-2.json)
+passes all seven controls. [Continue's generic pair](../../target/codex-managed-construction/verification/continue-managed-green-2.json)
+now passes Source, independent Core and ordinary runtime after reuse of the
+canonical constructor scheme and explicit type application. The strict kind,
+identity, row and authority rules are unchanged. The
+[scope-runtime suite](../../target/codex-managed-construction/verification/managed-scope-runtime-2.json)
+passes all 37 retained cases after the reviewed fixture-only correction. These
+receipts share unchanged 10,121-path inputs at manifest `fb25824f`.
+
+The new [nonempty quotation image RED](../../target/codex-managed-construction/verification/quote-image-coordinates-red-1.json)
+first admits the original image with its actual guard, then independently
+validates transformed Core and reaches `Image(InvalidRecord)` when the original
+arena identity is reused. This establishes the missing transform-to-guard
+transport frontier. The bounded private mapping interface is already agreed;
+its implementation and exact/short/fresh and source-removed image checks remain.
+
+The subsequent mapped component passes all four selected checks at unchanged
+10,121-path manifest `f2066ede`: bounded node mapping, unchanged default tariff
+plus candidate work, actual nonempty-guard images through both transforms after
+source removal, and the full staged host budget. The image control observes
+unused `42` and reached `ForeignBinding`; it does not enable a compiler host at
+runtime. Independent review verified the exact receipts and ten pinned files.
+The first attempt was compile-only because three new assertions requested error
+equality; exact-variant assertions repaired only test syntax before this run.
+Network runtime integration and global allocation-fact removal are still pending.
+
+A further actual-backing audit found five Syntax tuple sites that reserve heap
+cells but allocate their field buffers unchecked. They serve Identifier captures,
+repeated capture lists and syntax node/group results. Independent review confirmed
+that host metadata reservations do not prepare these persistent fields. Include
+their backing repair in this slice, retaining the existing paid Syntax ledger
+and field/handle order. No phase redesign or whole-host rollback is selected;
+the new storage refusal controls and connected host-budget refresh remain work.
+
+The integrated [Network-focused run](../../target/codex-managed-construction/verification/network-managed-focus-1.json)
+passes 25 of 27 selected cases. One failure is an obsolete RegionClosure finder;
+the combined native/Network/cleanup driver reaches genuine independent Core
+`RetainedRelease` at node 1526. The separate
+[worker run](../../target/codex-managed-construction/verification/network-workers-focus-1.json)
+passes all 18 cases, including distinct startup/incoming bytes, no main replay,
+actual managed refusals, FIFO restoration and watch/send behavior. A focused
+Continue mutation test separately stops at its obsolete RegionClosure finder;
+retaining the common Function's same Match and ports/row mutations is the narrow
+fixture correction. These results share unchanged manifest `48e88c63` and do not
+accept the combined driver failure.
+
+Independent review localizes `RetainedRelease` to focused Store replay: normal
+Resource exit sets unsafe release when its drain work is not Empty. Both capture
+models already transport generic Constructor type applications. Trace the actual
+Pending/Unknown drain transition before changing code; no Some/None exemption or
+weaker release guard is justified.
+
+The [Packet full-graph RED](../../target/codex-managed-construction/verification/packet-fullgraph-red-1.json)
+fails at the actual compiler Region namespace dependency, proving that the new
+assertion detects the retained graph. The writer has now removed that private
+injection and its packed/control/Network edges, plus Cleanup's saved-allocation
+association only. Real callback/body rows, capture, execution and compiler Syntax
+dependency activation remain. The connected post-removal checks are pending.
+
+The post-removal driver run passes all seven managed controls, including the
+full Packet graph and summary absence assertions. The exact Continue
+ports/rows/transform mutation control also passes. At unchanged manifest
+`c0fdf1d3`, the broader Network and worker selections pass 24/27 and 15/18:
+five direct Effect-elaborator fixtures now expose `InternalCoreInvalidPayload`
+while transferring Pure checked fragments into Effect Core. They supply no
+runtime/protocol evidence. The public file driver selects Effect checking and
+assembly explicitly; removing the allocation dependency does not change that
+policy. Both dialects retain the same common construction contract.
+
+The combined driver's genuine retained-release failure persists. A temporary
+test-only observation confirms Pending drain work, empty facts and progress one
+at the focused exit. Find the actual state transition; remove the observation
+before acceptance. The writer is separately localizing the fragment-copy build
+owner, without fallback or coercion. The new Syntax tests are now applied
+without the production field-buffer patch for their causal RED. Final connected
+verification, specification application and slice acceptance remain outstanding.
+
+The three new Syntax tests reach their intended field-buffer RED: the old code
+skips field reservation and reaches heap-cell refusal instead. At unchanged
+manifest `841a4780`, the direct fragment diagnostic identifies the actual build
+owner: `relocate_completed_module_group<Pure>` rejects ordinary Pure nodes through
+the old compiler-foreign whitelist left for Region lowering. Independent review
+confirms that the existing exhaustive common-node remap already preserves
+children, arena/bounds, identities, types, latent/evaluation rows and work.
+Remove only that obsolete gate and retain strict independent Effect validation;
+no fallback or new profile is selected. Syntax's separate production patch also
+has static review, preserving its existing work and publication boundaries.
+Both repairs still require their actual refreshed results. The focused Store
+trace remains Pending/empty-facts/progress-one, so its separate failure is open.
+
+The next frozen batch, unchanged manifest `c3e1b6aa`, closes both component
+repairs: the three Syntax field/heap tests pass, and all five Pure-fragment
+promotion failures disappear. Network passes 26 of 27 selected tests and all
+18 worker tests pass. The private Syntax suite passes 45 of 49; its four failures
+expect the removed generated allocator's close event. Independent review clears
+changing only those expectations to zero, preserving actual host authority,
+causal refusals and other lifecycle counts. See the
+[Syntax storage receipt](../../target/codex-managed-construction/verification/syntax-tuple-fields-green-1.json),
+[Syntax suite receipt](../../target/codex-managed-construction/verification/syntax-host-managed-regression-1.json),
+[Network receipt](../../target/codex-managed-construction/verification/network-managed-focus-3.json)
+and [worker receipt](../../target/codex-managed-construction/verification/network-workers-focus-3.json).
+
+The remaining combined failure now has a measured cause: common payload Call
+`Waiting(key)` at Source bytes 1131–1143 returns through the Clause without a
+case fact. The later Step match therefore explores `Done` and returns zero with
+Pending drain work. The
+[focused trace](../../target/codex-managed-construction/verification/managed-drain-owner-3.json)
+and independent review confirm that this is missing structural constructor
+recognition, not a missing Probe rule. The plan records the agreed exact
+constructor/tag/payload boundary before implementation. Repair and actual
+negative/refusal checks remain pending; no release guard is weakened. Remove
+all temporary diagnostics before final acceptance. Final connected verification,
+specification application and slice acceptance remain outstanding.
+
+Final fixture auditing identifies three retained-drain files whose outer
+Region/allocation `using` wrappers serve storage only. The plan records their
+test-only scratch migration and exact consuming text-matchers before edits.
+Actual Store association, captured authority, fresh post-checkpoint construction,
+cleanup/drain, outer discard and unfinished-release refusals remain. Only the
+fresh-answer allocator-identity differential and two Source Region-placement
+tests retire. The shared-aggregate-origin validator test moves to actual common
+Tuple/Bind coordinates while retaining both release refusals. These changes
+have no production-model or native-oracle scope; actual verification remains
+with the product writer.
+
+The repaired constructor projection now passes the original combined
+native/Network/cleanup driver. At unchanged manifest `3527e6b2`, its two direct
+constructor controls, all 49 private Syntax tests, the unknown-result origin
+refusal and the Packet transformed/revalidated/checked-image/source-removal
+test also pass. The Packet receipt exercises the public file pipeline's actual
+Effect route with common nodes throughout; it is not a separate Pure-route
+receipt. The
+[combined result](../../target/codex-managed-construction/verification/managed-drain-green-1.json),
+[constructor controls](../../target/codex-managed-construction/verification/constructor-case-focus-2.json),
+[shape control](../../target/codex-managed-construction/verification/constructor-shape-focus-1.json),
+[Syntax suite](../../target/codex-managed-construction/verification/syntax-host-managed-regression-2.json),
+[unknown-result refusal](../../target/codex-managed-construction/verification/retained-origin-unknown-focus-1.json)
+and [Packet image](../../target/codex-managed-construction/verification/packet-image-managed-graph-1.json)
+retain actual unchanged input/log pins. Independent review cleared the repaired
+constructor structure and confirmed removal of temporary diagnostics. These
+passes close the measured impossible-branch failure; final slice acceptance
+still requires the remaining producer and integration checks.
+
+The recursive-backing audit identifies two further preparation seams: a mixed
+recursive group's pending initializer list and a filtered projection's retained
+member list reserve for the full group but can contain fewer elements before
+`Vec::into_boxed_slice`. That conversion can shrink, so exact-size tuple backing
+arguments do not transfer. The proposed minimal repair retains each already
+prepared Vec in its private owner. It changes no Core form, capture order,
+lexical snapshot or work contract. Independent review and true nested-group and
+guarded-data refusal controls remain pending; same-group/two-activation evidence
+does not establish those cases. Native oracles, affected regressions and final
+specification application remain outstanding.
+
+Independent review clears retaining the two prepared recursive Vecs in their
+existing private owners, without changing order, tariffs or publication. The
+product writer owns that repair and the true nested maker-2/maker-7 control:
+outer `f -> g -> x`, distinct inner `h -> outer f`, actual call results `(2,7)`,
+certified captures, absent dormant values and distinct lexical snapshots.
+A separate scratch helper may change only
+`recursive_data_initializers_store_each_slot_before_entering_the_next`: retain
+its initialized heap prefix and actual two-Data slot/store sequencing, add one
+`keep` function capturing the first Data, and check its exact projected capture
+through `lookup_with_work` and supported Evaluation ownership. The mixed group
+has three members and two pending initializers. Preserve work prefix 25,
+all-short/fresh retries and four actual Vec reservation fault points; do not
+claim that this hook intercepts standard Box or Arc allocation. The writer alone
+applies the pinned test patch and runs the combined checks. This agreement
+precedes scratch edits and adds no production API or fixture framework.
+
+The seven normative and eighteen related documentation updates are now applied
+to this uncommitted candidate after fresh independent review. The
+[application record](../../target/codex-managed-construction/documentation-staging/application.json)
+pins all 25 exact before/after contents. Canonical Markdown lint, 1,024 relative
+link checks and `git diff --check` pass. These are documentation checks, not
+product acceptance or a new proof run. The earlier temporary drafts were lost
+between environment sessions; this reconstruction was reviewed again rather
+than transferring their old review.
+
+The frozen [workspace diagnostic](../../target/codex-managed-construction/verification/managed-workspace-diagnostic-2.json)
+now covers all targets and features with `--no-fail-fast` and one test thread.
+It exits 101 after 827.22 seconds with unchanged inputs: manifest `0a699ad6`,
+10,121 paths and five tracked deletions. The
+[target ledger](../../target/codex-managed-construction/verification/managed-workspace-diagnostic-2-target-ledger.json)
+records 4,498 passes and 292 failures across 147 target processes; 32 targets
+fail. Ten nested child summaries are excluded from those totals. The library
+contributes 2,348 passes and 122 failures. These counts describe the diagnostic,
+not completed acceptance or the seven-stage gate.
+
+The three transformed, source-removed native controls pass with their original
+oracles `21`, `(231,20,true)` and `(151,140,160,135,true)`. The new nested capture
+and mixed recursive-data controls pass, as do the migrated cleanup-callback
+substitution and shared-aggregate-origin refusals. Remaining failures still need
+classification and repair. Confirmed stale premises include generated
+DefaultAlloc rows, Region construction finders, provider fixtures, generated
+allocator-close counts and exact work costs for removed structure. The
+architecture failure reports changed type-field inventory entries; its other
+46 controls pass.
+
+The deep-cleanup failure is repaired at Source family selection. Its measured
+producer was the ModuleCheck/Pure operation placeholder: a cleanup-only module
+selected Pure after implicit allocation facts disappeared, leaving Unit typed
+Int. The existing paid control-syntax scanner now selects Effect before that
+placeholder can be retained. Independent validation remains unchanged. The
+[original 24-cleanup/256 KiB control](../../target/codex-managed-construction/verification/cleanup-structural-green-1.json)
+passes again, including its actual cleanup-capacity refusal.
+
+Pure method capture publication now uses completed authenticated method roots
+after transfer. The
+[original regression](../../target/codex-managed-construction/verification/pure-method-capture-green-1.json),
+[imported implementation/private-helper consumer](../../target/codex-managed-construction/verification/imported-pure-method-capture-green-1.json)
+and [exact global-demand budget](../../target/codex-managed-construction/verification/pure-capture-demand-budget-green-1.json)
+all pass at unchanged manifest `6d5c2d92`. The imported consumer independently
+validates Core and executes `42`.
+
+Three further focused checks pass at unchanged manifest `ca7613fe`: the
+[Pure newtype metadata repair and linked execution](../../target/codex-managed-construction/verification/pure-newtype-metadata-green-1.json),
+[control-selection exact/short scan](../../target/codex-managed-construction/verification/source-control-selection-green-5.json)
+and [continuous constraint-owner control](../../target/codex-managed-construction/verification/continuous-constraint-owner-green-1.json).
+The newtype repair applies the existing paid Pure projection after strict
+zonk/support normalization and before unchanged builder admission; Source
+schemes and Effect metadata remain full. The scan's actual resolved callback
+wrapper gives costs Pure `1`, direct `4`, nested local `7`, implementation `5`.
+The shared constraint prefix consumes `286203`, evidence adds `18012`, and
+cut `304214` refuses cumulatively while a fresh exact evidence budget succeeds.
+Original wide/stack controls retain their limits.
+
+The [sixteen-target integration run](../../target/codex-managed-construction/verification/affected-managed-targets-2.json)
+executes 580 passing tests and one failure with the same unchanged inputs.
+Fifteen targets pass completely, including all twelve real native storage cases.
+Readonly Bytes preserves its actual C checks and trace `b`; the other eleven
+traces are empty, all executables return `42`, and split checks exact quotient
+`2^248` and remainder zero. The remaining provenance test reaches an old
+allocation-Bind arithmetic finder after its common Function checks now succeed.
+Its exact checking/codomain origins must move onto the actual common Add node.
+
+The [whole module-newtype target](../../target/codex-managed-construction/verification/module-newtypes-managed-refresh-1.json)
+passes 21 tests, including the original five-case constructor matrix, and fails
+two old allocation-row negatives. Preserve their exact pure Source inputs as
+positives. Separate genuinely effectful constructor wrappers must still fail at
+the original callback/return annotation boundaries with exact Source-owned
+reasons and spans. The reviewed plan records that tests-only migration.
+
+The [subsequent newtype/provenance run](../../target/codex-managed-construction/verification/annotated-newtype-provenance-green-1.json)
+passes all 23 module-newtype tests and all four provenance tests in 52.79 seconds
+at unchanged manifest `ab24164a`. The two explicit Tick negatives retain strict
+Argument/DefinitionResult reasons and actual occurrence spans; the original
+pure constructor inputs succeed. The arithmetic provenance finder now selects
+the unique actual common Add at the Source body span and retains the original
+checking and declared-codomain causes.
+
+The [five-test capture-model run](../../target/codex-managed-construction/verification/network-capture-model-green-1.json)
+passes three controls but fails both Network fixtures before graph construction:
+their empty globals input legitimately yields no graph after implicit Region
+removal. The reviewed correction supplies the real linked `start` binder and
+its unique Core initializer through the existing globals argument. Source,
+canonical Request selection and all static event paths remain required. The
+subsequent run below reaches and passes those checks.
+
+The reviewed resolver, scoped-evidence and nine source-inventory migrations are
+applied, together with the Network root-input correction and both split
+terminal-consumer ports. Split retains
+all-short work cuts at prefixes zero and `17`, fresh retries and all three real
+reservation cuts; the actual consumer tariff is `137`. Root completion still
+needs an admitted internal Region.entry fixture; no teardown-only companion
+replaces its authentication checks. The next four scratch migrations address
+the common tuple's exact operand order and public observed packed content.
+
+At unchanged manifest `a043d408`, the
+[capture-model run](../../target/codex-managed-construction/verification/network-capture-model-green-2.json)
+passes all five controls in 81.71 seconds,
+[split terminal-consumer run](../../target/codex-managed-construction/verification/managed-integer-split-consumer-green-1.json)
+passes both in 1.30 seconds, and
+[resolver query run](../../target/codex-managed-construction/verification/resolver-explicit-effect-query-green-1.json)
+passes both in 1.48 seconds. The actual Network paths, split exact/all-short/
+reservation consumers and explicit Demand query/staging owners are reached.
+The [four integration targets](../../target/codex-managed-construction/verification/scoped-evidence-source-inventory-green-1.json)
+pass all 41 tests in 54.93 seconds: diagnostic rendering five, library imports
+seventeen, resource-module inventories seventeen and scoped evidence two.
+Root independently read back the logs and their input/log hashes. These results
+do not update the earlier workspace totals or establish Step 1 acceptance.
+
+The reviewer cleared the next tuple/packed and exact interface-group count
+patches. The plan also records the two polymorphism migrations, three scheduling
+storage-wrapper removals and six evaluator behavior-test ports before code.
+Eight internal evaluator consumer obligations remain open pending authentic
+fixtures; the two formerly passing empty-environment scans are not capture proof.
+
+The internal root fixture now has a reviewed construction recipe: exact
+canonical defining facts and a genuine entry Region pass unchanged independent
+Core admission before the original runtime records are installed. Admission is
+not yet demonstrated. Review corrected the recipe's budget claim: direct
+preparation remains four Cleanup units, while full observation needs one more
+Evaluation unit on the same meter. Keep the original zero/three cuts, add the
+connected four-unit observation refusal with owned completion, and require five
+for full success/fresh retries. No runtime charge changes. Three other internal
+fixture gaps remain. The reviewed Source Region-exclusive three-test/eleven-
+fixture retirement is separate; all general native and macro obligations remain.
+All 1,159 current relative file links across changed documentation resolve.
+
+The [eight-target managed-value/control run](../../target/codex-managed-construction/verification/managed-value-control-targets-1.json)
+passes all 234 tests in 206.02 seconds at unchanged manifest `08bd1157`:
+data/ADT 32, native pointer pair three, interface validation two, macro host 43,
+packed Core nine, polymorphism 44, scheduling twelve and surface macros 89.
+This includes the original 10,000-member cyclic small-stack check and actual
+native execution after source removal. The reviewed three-test/eleven-fixture
+Source Region retirement is applied; other retained native and macro tests pass.
+
+The [ordinary evaluator run](../../target/codex-managed-construction/verification/managed-eval-behavior-green-2.json)
+passes five of six tests in 88.62 seconds with the same inputs. Deferred evidence
+fails at its adapter-anchor finder before evaluation; the reviewed correction
+joins exact catalogue index, expectation and occurrence while retaining
+role/node identity and all timing assertions. The earlier compile-only attempt
+exposed two test namespace paths and ran no tests. Root independently checked
+both logs and their input/log hashes; no new workspace totals are inferred.
+
+The [existing-binary calibration measurement](../../target/codex-managed-construction/verification/calibration-endpoint-measurement-1.json)
+completes in 2.03 seconds without another build. Both normal/diagnostic limits
+and observed/unobserved runs preserve outputs `7` and `42`. The six work
+endpoints are `[72,516,0,0,190,484]` for precedence and
+`[699,7650,30,0,959,4019]` for the effect fixture. The reviewed test correction
+requires exact zero only for pure module-linking and both linked-interface
+endpoints; all other work remains positive and all capacity/timing/parity/
+once-only checks remain. The [whole observer target](../../target/codex-managed-construction/verification/measured-calibration-observer-green-1.json)
+now passes all three tests in 49.86 seconds at unchanged manifest `8bedf832`.
+
+At those same inputs, the [twelve selected library tests](../../target/codex-managed-construction/verification/managed-root-evidence-library-1.json)
+record eleven passes and one failure before evaluation in 77.07 seconds. All
+five authentic raw-root cases pass unchanged strict Core admission, including
+four-unit preparation, observation refusal on that exhausted meter and fresh
+five-unit completion/retries. The actual observation-owner refusal companion
+also passes. Three other internal consumer fixture gaps remain. The deferred
+anchor correction passes; the next assertion incorrectly expects a second
+type abstraction. Independent producer review confirms one outer abstraction
+over head `A` then method `X`, followed by the prerequisite evidence Function
+and direct Source Function. Correct only that expectation, requiring the actual
+owner, head/source parameter counts, ordered kinds and complete Forall scheme;
+keep all runtime once-only, ordering, discard and body-unentered assertions.
+Runtime timing for that test is not yet demonstrated. Root independently
+verified both receipts and input/log hashes.
+
+The 33-test host audit distinguishes removed root observations/fault premises
+from genuine macro authority, disposal, publication and budget contracts. The
+reviewed narrow ports are recorded before code in the plan. No surviving
+disposal defect or typed-host replacement is inferred. Next checks cover the
+deferred execution and the host test migration. After those ports are coherent,
+run one all-library discovery to identify remaining first failures; refresh the
+architecture field inventory separately. This is not a whole-workspace gate.
+
+The [all-library discovery](../../target/codex-managed-construction/verification/managed-library-discovery-1.json)
+records 2,400 passes and 73 failures in 262.24 seconds at unchanged manifest
+`8dd997c3`. Its [first-owner list](../../target/codex-managed-construction/verification/managed-library-discovery-1-first-owners.json)
+matches all 73 final failure names; six nested child summaries are not added to
+the library total. The [complete architecture target](../../target/codex-managed-construction/verification/managed-architecture-refresh-1.json)
+passes all 47 tests in 103.68 seconds at the same inputs. Root independently
+verified both logs and input hashes. These are current library and architecture
+results, not new whole-workspace totals or Step 1 acceptance.
+
+Of the exact 33 migrated host tests, 31 pass, including both cumulative-budget
+cases with remainder three and the four-module census. Two retained trace/
+failure assertions still assume the removed allocation host. Require no active
+canonical-default capture and zero allocation events in the step-local trace,
+retaining its two local calls, handler/operation identity, live guard, interval,
+capture/resume and balance checks. The repeated genuine transfer refusal keeps
+its exact plain ResourceCapacity primary; remove only Report-only projections
+that depended on the retired secondary fault. This does not observe a separate
+CleanupStatus record. Independent review cleared both producer-based changes.
+
+The deferred case now executes to `42`, enters each selected node once and
+records outer-call/adapter/evidence/source-Function/argument positions
+`7/9/13/16/17`. The outer Apply Enter precedes evaluating its callee; correct
+only that old ordering premise. Keep evidence before argument, one discard and
+no source-body entry. All five raw-root tests pass again. Three resolver
+duplicate-route tests also need their actual canonical empty-row assertion and
+exact removal of one former DefaultAlloc comparison unit: global `26 -> 25`,
+both implementation paths `29 -> 28` and interface `32 -> 31`. Preserve all
+closure/support identities, capture-work meters, snapshots and short/exact/
+retry checks. The same reviewer checked the actual comparison tariff before
+scratch code. Next run these six consumers together; do not repeat broad checks
+until a new change or unresolved concern requires them.
+
+The remaining failure list spans Core validation/capture/transforms, evaluator
+consumers, Source elaboration, driver/native discovery and summary/evidence
+accounting. First owners alone do not establish production defects. Keep the
+three authentic internal evaluator fixture gaps and internal Region validation
+obligations open. The [four-transform audit](../../target/codex-managed-construction/transform-four-triage-20261114/verdict.md)
+separates obsolete Source construction/folding premises from exact remapping
+budgets and still-required internal producer coverage; no new work total is
+guessed. These dispositions and actual checks remain required before acceptance.
+
+The [six-consumer retry](../../target/codex-managed-construction/verification/managed-six-consumer-green-2.json)
+passes all six in 85.48 seconds at unchanged manifest `3a35053d`. Deferred
+evidence now passes the full `42`, once-only, ordering, discard and body-unentered
+checks. Both host consumers and all three exact resolver route checks pass.
+The earlier attempt stopped at a test accessor dereference compile error and
+ran no tests; the exact cause remains ResourceCapacity. Root and the same
+reviewer independently verified the successful receipt and hashes. This does
+not recompute the all-library failure count.
+
+Next, preserve four runtime consumers while porting their actual accounting:
+cleanup and registration acquisition precharge three/four units for the
+one-entry environment, followed by one Capture lookup unit. Exact totals are
+four/five. A one-short refusal belongs to Capture with requested one, available
+zero and no frame, key, event or counter publication; earlier cuts remain
+Acquisition failures. Keep zero/nonzero prefixes, fresh retry and capacity
+reuse. Sequential Ask continuations contain two actual frames after allocation
+context removal: handler plus pending Bind or PrimitiveLeft. Keep one-frame
+refusal, exact two-frame success/reuse, two genuine Requests and two Resumes or
+Discards. No production charge, cap or source fixture changes. Independent
+review confirmed these paths before code.
+
+The [ten elaboration dispositions](../../target/codex-managed-construction/elaborate-ten-triage-20261114/verdict.md)
+are independently cleared for test-only scratch. Preserve the original native
+Request/chi/Scope contract behind the common Function, all six callback sources
+and actual row/support identities, exact selection scan depth/stack and the
+three-module width-eight authorization graph. The private ordinary Pure graph
+honestly has no capture-publication demand; retain separate actual Effect
+consumers. Real Cell operation discharge, initializer and control checks remain.
+Source-derived local tariff candidates are match `17`, tuple `4`, relational
+interface `12` and resolved type copy `4`; none has fresh execution credit yet.
+
+Two internal nonentry Region consumers will reuse the authenticated raw
+fixture's canonical facts. Add a distinct first source-owned Type parameter
+projected from an ordinary `keep<R>` header, with its actual name span, module
+and resolved identity. It supplies raw Core kind metadata; it is not a claim
+that `keep` elaborates into a Region. Keep the generated outer entry and build
+a genuine nested nonentry scope with its distinct registered owner, fresh
+access, actual preceding outer view, matching System provider and Unit body.
+Retain the source/relation and valid containment spans through unchanged strict
+admission, then select the unique nonentry node. A generated access does not
+establish structural-region header classification; use the source module's
+first parameter ordering directly. Keep both runtime payload/refusal tails
+unchanged. Any first admission failure returns for review, without a validator
+exception. The callable-slot fixture remains separate. Root prepares this
+ignored scratch, the helper prepares only the ten elaboration tests, and the
+writer owns canonical application, the four runtime tests and all execution.
+
+The [combined runtime/elaboration/raw-fixture retry](../../target/codex-managed-construction/verification/managed-runtime-elab-raw-2.json)
+passes all 21 selected tests in 80.65 seconds at unchanged manifest `32f0c293`.
+Both nonentry fixtures pass unchanged strict admission and their original
+runtime disposal/refusal tails. The five entry-root regressions, four runtime
+accounting/quota controls and ten elaboration consumers pass together. Local
+tariffs `17/4/12/4` now have actual exact/short execution evidence. The first
+attempt was a compile-only failure from two private-field accesses in tests;
+using their existing public getters fixes the assembly without changing the
+contracts. Root and the same reviewer checked receipts/hashes; the reviewer
+also matched every recorded input. No new all-library total is inferred.
+
+Next port four ordinary evaluator consumers. Sequential tuples retain counts
+`8/32/128`, result `42` and maximum frame bound `24`, with the exact authored
+common Tuples, ordered `1/2` operands and once-only entries. Lists retain
+`16/64/256`, exact sums and the same bound, tying Cons to its actual List nominal,
+`(Int,List)` payload and ordered `n,acc` construction with one entry per element.
+Both require empty effect traces and zero in every legacy allocation-frame
+observation. The split control retains both original Sources: exact Read request,
+canonical IntegerSplit256 call and operand order; its exact Parts arm body runs
+only after the genuine Resume and never after Discard, preserving true/false
+results and mutually exclusive single Resume/Discard. Newtype erasure keeps
+both original Sources, `42`, equal heap-cell counts and complete empty effect
+traces. Keep all actual frame/operand/control checks while retiring only removed
+context/allocation premises. The same reviewer checked these consumers before
+code. Remove the newly orphaned test-only active_region_api helper and its sole
+test-only RegionApi import; leave other code untouched.
+
+The effect-coordinate summary test needs a real second Source owner after its
+implicit dependency disappeared. Add a dedicated ordinary donor module with a
+public Other effect and import it by namespace from its otherwise unchanged
+entry fixture. Keep the entire test, invoke body, First/Second captures,
+wrong-owner/source-Arc/module/coordinate mutations, measured short/exact/fresh
+checks and final Source/record expiry unchanged. Independent review confirmed
+the donor's separately checked record and that local defining-source order
+remains first. This supplies no privileged resource API.
+
+One transform consumer ports its unchanged `1 + 2` Source from legacy buffers
+to the actual common Add and unique folded Int `3`, retaining ordered operands,
+full Int/empty-row facts, exact issuing Source origin and ConstantFolding cause.
+Keep registry Arc identity, the complete global type-parameter row for
+`F : Type -> Type`, fresh arenas and
+both independent validations. The other three transform obligations stay open.
+Root prepares ignored donor/transform patches; the writer owns canonical
+application and the next focused six checks. A broader run remains separate.
+
+The [ordinary/donor/transform run](../../target/codex-managed-construction/verification/managed-ordinary-donor-transform-1.json)
+passes all six in 82.53 seconds, with no warnings, at unchanged manifest
+`9f8b4150` (10,122 inputs and 16 tracked deletions). The reviewer checked every
+input and root matched the receipt/log pins and exact six results. These are
+focused results, not a replacement library count or Step 1 acceptance.
+
+The next shared test producer moves the authenticated raw Region assembly once
+from evaluator tests into Core validation test helpers. Its three explicit modes
+are RootUnit, NestedUnit and CapturedFunction. It returns the strictly validated
+program together with the same actual Sources and module relations used for
+admission. Existing root/nonentry graphs and runtime tails remain unchanged.
+The capturing mode retains the original ordinary closure Source as provenance,
+but builds an internal RegionClosure explicitly; it does not claim ordinary
+Source still lowers that way. One captured Int plus code requires two slots,
+with a direct RegionAllocate returning StorageView, the actual access context
+and exact nonempty DefaultAlloc creation row. RegionFromBacking has a different
+contract and cannot supply that storage. The stored-callable test then keeps its
+existing record mutation `42` to `43`, heap/completion transfer and actual
+callable execution through the supplied slots.
+
+Three Core tests port obsolete universal Effect-dialect bans to positive
+independent admission of common functions, raw buffer leaves and constructors
+in both dialects. Preserve the existing reachability, types, empty construction
+rows and registry/provenance checks. Add a separate negative that first admits
+the genuine internal RegionClosure, asserts its nonempty creation row, then
+erases that row and requires NodeType rejection at that closure. A common
+Function positive does not replace this internal obligation. The same reviewer
+cleared this boundary before code; root owns ignored shared-producer/slot
+scratch, a helper owns ignored Core-test scratch, and the writer alone applies
+reviewed hunks and runs checks.
+
+The writer also ports three ordinary closure/restoration consumers. Imported
+opaque evidence must retain exactly its actual receiver and selected-method
+captures, tied to the first runtime program, exact Function and certificate.
+The delayed-adapter restoration test is renamed around branch ordering; empty
+ordinary environments do not establish allocator or environment discrimination.
+The Continue carrier keeps its actual sole Store boundary, reservation/key
+atomicity, three captured frames, live cleanup, Checkpoint/Continue ports,
+branch-once result Some77, missing-key None and final cleanup. Retire only
+Region/default-handler premises and require no Region invocation. These exact
+claims were reviewed before implementation; internal raw-closure coverage stays
+separate. No production API, validator exception or bounds change is authorized
+by these fixture migrations.
+
+The [connected closure/Core run](../../target/codex-managed-construction/verification/managed-ordinary-core-raw-1.json)
+passes all 16 in 81.66 seconds without warnings, at unchanged manifest
+`f442425f` (10,122 inputs and 16 tracked deletions). The actual CapturedFunction
+fixture passes strict admission; the original stored-slot tail executes `43`,
+and erasing the actual nonempty closure creation row rejects at that exact node.
+All three common-node admissions, three ordinary closure/restoration cases,
+five root controls, observation-owner refusal and two nonentry runtime controls
+pass together. Before execution, review corrected an opaque Data receiver
+assertion to inspect its actual Location and same-heap Hidden constructor with
+payload `21`; it is not an erased newtype. Root matched receipt/log pins and the
+exact 16 results. The same independent reviewer matched all recorded inputs.
+Focused success does not update all-library totals or accept Step 1.
+
+The next driver boundary has separate pre-code review: five tests, excluding
+the relational and wide exact-ledger repairs. The exclusive cfg(test) native
+fixture rotates its existing NativeInterpret under the actual common
+RecursiveBind, preserving every node, member, initializer, type, origin and
+symbol/interpretation owner. Derive the interpreter's outward row from the
+original group body; retain empty initializer creation rows and recompute the
+group row from them and the new body. Keep the interpreter last, strict linked
+revalidation, every-short scan cost equal to node count, missing-binding refusal,
+exact supplied ABI/callback once and execution after Source removal. Root owns
+ignored helper scratch. The helper's next ignored driver-test patch removes only
+the accidental third entry-owned ABI collision and obsolete Region initializer
+query observations. Keep the two genuine defining-module collisions/aliases,
+final destination equalities, physical diamond graph, Cell control, summaries
+once, all three body counts `(1,0)` and results `42`. The writer owns canonical
+integration/execution and the same reviewer checks patches and receipts. Current
+closure/Core checks remain first; no genuine consumer is replaced by this port.
+
+The [driver run](../../target/codex-managed-construction/verification/managed-driver-five-1.json)
+passes all five in 81.90 seconds at unchanged `a90f4177` (10,122 inputs and
+16 tracked deletions). Root matched receipt/log hashes and exact results; the
+reviewer matched all inputs. Native relocation passes linked revalidation,
+source-removed execution, missing-binding refusal and every-short discovery.
+The two actual ABI/body consumers also pass. Three new warnings identify
+exclusive cfg(test) orphans after their final callers were removed. Remove only
+InitializerRootObservation with its TLS/recording block and sole
+`global_initializer_source` helper, plus `owns_generated_variable`; preserve all
+production query collection, charging and analysis. Independent review confirmed
+that scope. The five-test run itself is not warning-free.
+
+Next repair two Core transform assertions that still demand RegionBuffer
+arithmetic. Keep their five original stateful Sources/results and complete Cell
+relation, both transforms, strict admission, acquisition/handle correspondence
+and swapped-method refusal. Check the actual common Add's ordered literals,
+Int type and empty creation row: `90 + 9` in the Tick handler and `40 + 1` in the
+Cell initializer. Identity retains that Add and origin; folding produces `99`
+and `41` with ConstantFolding caused by the exact original Add origin. No source,
+helper fixture, product transform, bounds or stateful behavior changes. The
+writer owns these two tests and orphan cleanup after exact scope review; root
+records the plan and the same reviewer checks the patch. Then run one fresh
+all-library discovery with frozen inputs and a complete failure-name inventory.
+This updates remaining work and checks the changed consumers together; it is
+not the separately scheduled seven-stage acceptance gate.
+
+A separate private-constructor probe precedes that discovery. Common Constructor
+validation excludes closed Resource/Store/Network representations, while the
+retained RegionTuple path also excludes Region representations. Use the existing
+strictly admitted RootUnit fixture and its real Sources/relations, graft only
+an exact HiddenRegionView common Constructor into a reachable typed Bind before
+the original Unit body, and require Registry rejection at that constructor.
+This tests admission, not a runtime safety exploit. Root prepares ignored test
+scratch; the writer first runs it with the two literal-transform ports. If it
+is accepted, preserve that causal failure before changing production admission,
+and have the same reviewer confirm the existing private-representation contract
+and smallest guard. No Source Region syntax, fabricated API or validator waiver
+is permitted. A rejection for another earlier cause returns for producer review.
+Only then apply a justified repair and run the frozen library discovery.
+
+The [causal three-test run](../../target/codex-managed-construction/verification/managed-core-fold-private-probe-1.json)
+reports two passes and one failure in 78.34 seconds at unchanged `d22cc87a`
+(10,122 inputs, 16 tracked deletions), with no warnings. Both transform consumers
+pass, including all original stateful answers and malformed-provider refusal.
+The private-constructor probe fails because validation returns a checked program,
+not because of an earlier owner: canonical HiddenRegionView common Constructor
+node `6` is reachable through Bind `7` under the genuine Region root. Root
+matched the exact receipt/log hashes and results. The reviewer checks the full
+input record and existing contract before production repair. Restore the same
+closed Region constructor restriction already enforced for RegionTuple in the
+common Constructor guard only if that review confirms the contract; do not
+alter the expected negative or claim a runtime exploit. The preceding warning
+owners are gone. Follow the repair with the planned full library discovery;
+Step 1 and milestone-wide acceptance remain open.
+
+Independent review confirmed the private-constructor repair restores the
+existing closed runtime contract across common construction. The exact
+production change adds only the RegionApi namespace exclusion to the common
+Constructor guard; the causal negative is unchanged. The
+[second library discovery](../../target/codex-managed-construction/verification/managed-library-discovery-2.json)
+now reports **2,444 passes and 31 failures**, no ignored/filtered tests and no
+warnings, in 270.41 seconds at unchanged `d909f137` (10,122 inputs and 16 tracked
+deletions). Root matched receipt/log/inventory hashes and exact final results;
+the same reviewer matched every input and all 31 final failure names, sections
+and [first-owner records](../../target/codex-managed-construction/verification/managed-library-discovery-2-first-owners.json).
+Six nested subprocess summaries are excluded from that outer count. The new
+private-constructor negative, both transform cases and all 16 preceding
+connected controls pass together. There are no new failing names against the
+previous 73-failure scan. This is a fresh diagnostic baseline, not a full gate
+or Step 1 acceptance.
+
+The remaining 31 divide into one capture, three transform, sixteen Core
+validation, two driver, five evidence-validation and four resolution cases.
+Retain genuine internal capture/layout/row/authentication checks until their
+product paths leave; retire Source allocation-selection scenarios only by their
+explicit dispositions. Avoid building a general legacy successor fixture merely
+to keep removed Source policy alive. Static audits retain the producer/consumer
+and tariff questions; their prospective outcomes are not test passes.
+
+Next the writer ports exactly four tests after independent pre-code review.
+Arrow row matching retains `relay<F,A>`: R=2, K=4, S=1 and L=0, so
+`2R+K+S+L=9`. Owner/scalar matching retains `first<A,B>`/`second<C>`: R=3, K=3,
+S=2, L=0, so the same equation is `11`; linked collection pays exactly two
+immediate abstraction-owner insertions beyond its same-graph direct baseline.
+The parameterized-newtype fixture admits only its entry Source: reserved scan
+`1`, with its genuine two-parameter conversion counter still `4P+1=9`.
+Keep original Source text, canonical kinds/identities/row equality, continuous
+meters, limits and exact/short/prefix/fresh/ownership checks. The complete manual
+Pure ledger is a separate open test: derived Source `221`, registry `4` and
+execution metadata `45` do not establish its remaining subtotals.
+
+The fourth port reuses RootUnit for `value_usage_region_source_pin_rejects_changed_bytes`,
+keeping its actual Sources/relations and obtaining an unchecked identity copy.
+Preserve both canonical-byte and added-newline trials, replacement Source-ID
+rewiring, Validator::new_modules and the direct reserved-source authenticator:
+success versus Registry. Do not full-revalidate the deliberately replaced
+Source IDs or attribute adjacent linear-usage/Scope judgments to this byte test.
+No new fixture mode, production accounting or bounds change is included. The
+same reviewer checks the exact four-test patch; the writer runs those focused
+consumers without repeating the library discovery at this boundary.
+
+The [four-test follow-up](../../target/codex-managed-construction/verification/managed-core-ledger-source-pin-four-1.json)
+passes all four without warnings in 76.93 seconds at unchanged `7d89ea78`
+(10,122 inputs, 16 tracked deletions). Root matched receipt/log pins and exact
+results; the reviewer matched every input, the exact four-body patch and its
+unchanged remainder. Matching `9`/`11`, the two owner insertions, newtype scan
+`1`/parameter fee `9`, and both direct canonical-source byte trials now execute.
+The last complete library baseline remains 2,444/31; these focused results repair
+four named cases from that inventory and do not constitute a new full scan.
+The complete manual Pure ledger, other internal producers and remaining exact
+cross-stage cases still need their own checks. Step 1 is open, followed by typed
+primitive/compiler-host integration, final legacy deletion and retaining
+specification/verification acceptance under the ordered plan. No commit or
+main movement is included.
+
+The remaining complete-ledger test now has a pinned
+[static derivation](../../target/codex-managed-construction/core-validation-complete-tariff-v2-20261114/verdict.md)
+with seventeen expected phase fields totaling `704`, including the final identity
+query after an admitted prefix of `703`. This is proposed test accounting,
+not an executed total or accepted proof. The audit records exact consumer-body
+equality across the reviewed disjoint file changes. Independent arithmetic
+review remains with the same reviewer; only after that review and a recorded
+implementation boundary may the writer update the complete-ledger test and
+exercise its unchanged `983040` cap, exact/short/fresh, Arc and row controls.
+No code for that test changed in this batch.
+
+Independent review now confirms the complete static ledger's seventeen fields
+sum to `704`: ordinary registry `4`, Source work `221`, method authority `35`,
+node types `132`, type scopes `63`, usage `100` and execution metadata `45`
+include every retained consumer. The final identity query costs `1` after prefix
+`703`. The next authorized patch changes only the existing complete-ledger test:
+admitted Source census `2`, no obsolete builtin-byte assertions, public-header
+count `1`, independently lexed Source sum `221`, and both Function (`8` each)
+and TypeAbstraction (`11` each) capture projections in metadata. Keep all
+seventeen phase comparisons and assert their independently derived total `704`.
+The seven-node donor, Source literals, helper and production charging code stay
+unchanged, as do cap `983040`, exact/short precharges `982336`/`982337`, refusal
+prefix, Arc/row equality and fresh retry. The writer owns this one-test patch,
+the same reviewer checks exact bytes and the writer runs its focused consumer.
+No implementation or passing outcome is inferred from static arithmetic alone.
+
+The [focused complete-ledger run](../../target/codex-managed-construction/verification/managed-complete-ledger-one-1.json)
+now passes its one test without warnings in 82.86 seconds at unchanged
+`c03519a6` (10,122 inputs, 16 tracked deletions). Root matched the actual receipt,
+log and selection; both writer and reviewer verified every input. The exact
+patch and actual receipt passed independent review. All seventeen
+phase comparisons, total `704`, exact/short/fresh and Arc/row controls execute.
+This focused result does not update the last complete library baseline.
+
+The [common-control two-test boundary](../../target/codex-managed-construction/common-control-two-boundary-20261114/verdict.md)
+has passed independent planning review. Keep both Source fixtures, the shared
+producer and budgets unchanged. Port Continue's Some/None checks to the actual
+common Apply/TypeApplication/Constructor paths, retain both transforms and erase
+the actual `Drive(owner)` for the missing-requirement negative. The wrong
+constructor's full rejection belongs to its leaf; call the existing private
+adapter checker separately for the exact Continue refusal. Keep the Some-as-None
+full rejection and a direct malformed-None check, without claiming the earlier
+graph rejection proves answer scope. The focused pure-descriptor row must equal
+the nonempty singleton Drive with empty operand/arm rows. The unchanged neighbor
+retains descriptor-latent-row and port negatives.
+
+For the ordinary adapter test, select the actual Adapter anchor/catalogue row
+and its direct TypeAbstraction/Apply/TypeApplication/implementation-Variable
+chain with its same-occurrence prerequisite edge. Full clean validation already
+authenticates schemes and catalogue ownership; do not duplicate that machinery.
+Keep the real declared Other-row forgery and exact body EffectRow cause.
+Explicitly retire only the ordinary stored-wrapper bypass and allocation-only
+row erasure, which are now canonical and a no-op respectively. Rename the two
+tests to describe their retained required-row checks. The distinct authentic
+Adapter-coded internal RegionClosure witness stays open until separately
+supplied or retired with its actual branch. The writer integrates only these
+two test bodies after exact review; common success does not cover that internal
+obligation or establish Step 1 acceptance.
+
+The next internal capture-layout boundary reuses the authenticated raw Region
+producer with one test-only two-Int-capture mode. It supplies the existing
+seven-case closure-layout consumer; it does not restore ordinary Source Region
+lowering. Keep the existing root, nested and single-capture modes unchanged.
+The new mode has outer `left = 20` and `right = 22` bindings, a Function-coded
+closure whose Add operands are those same Variable nodes, request extent `3`,
+the identical allocation/closure context and the retained creation row. Sharing
+the Variable nodes keeps both reachable when a capture is removed. Independent
+review derives the actual certified order as right then left from the current
+LIFO traversal; assert those identities rather than changing the traversal.
+The binder corruption changes only a capture entry to the other operand, keeping
+the code unchanged; order, missing/extra, type, extent and context corruptions
+remain distinct. Select and authenticate the rebuilt closure instead of assuming
+identity traversal preserves its index. The writer owns integration and focused
+execution after exact review. No result is claimed for this proposed fixture.
+
+Independent review also clears retirement of exactly
+`region_parameter_live_target_survives_core_reconstruction` and
+`stored_adapter_capture_owner_is_checked_independently`. The first observes
+only an explicit selected RegionView parameter driving allocation inside an
+inner Region; the second replaces a selected outer allocation view with the
+inner access. Both depend entirely on the Source region/allocation-selection
+policy removed by this authorized slice. Delete those two functions without a
+replacement policy or an unrelated common positive. Keep all general capture,
+evidence, q/support and explicit Scope controls. Internal RegionView target-flow
+and selected-owner analysis still lack their distinct authentic witnesses;
+those obligations remain named until supplied or removed with their actual
+branches in Step 3. Removing these Source tests neither proves those internal
+checks nor waives their later disposition. The writer owns the exact deletions
+and the reviewer checks their boundaries with the connected test patch.
+
+One additional transform test has an independently cleared narrow boundary:
+`row_bearing_construction_and_identity_have_exact_independent_type_work` must
+admit its common Pure graph against the complete fold/main Source registry.
+Replace only the obsolete implicit-allocation Registry rejection with positive
+independent validation, exact same complete registry Arc/global-row shape and
+seven nodes; drop that result before the isolated-registry measurements. Keep
+construction `29`, identity `61`, all short/exact/fresh and Arc-owner controls,
+deep origin, 256 KiB worker, Source/helper and remaining body unchanged. This
+does not change admission of actual effect-bearing types. The writer owns this
+one-test patch and the same reviewer checks its exact bytes. The connected
+focused set now has ten tests: the three changed Continue/adapter/capture tests,
+this transform test, the single-capture row and stored-slot checks, one root
+and one nested raw-producer consumer, and both unchanged Continue companions.
+No full library repetition is needed for this bounded integration.
+
+The [connected ten-test run](../../target/codex-managed-construction/verification/managed-pair-common-ten-1.json)
+passes all ten without warnings in 81.33 seconds at unchanged `8681425f`
+(10,122 inputs, 16 tracked deletions). Root matched actual receipt/log pins and
+all ten result names; writer and reviewer read every input. Independent review
+also reconstructed the exact combined patches. The new pair fixture passes
+strict admission and all seven exact refusal owners. Continue's full/direct
+checks, real Drive requirement and pure-descriptor row, and the adapter's real
+Other-row cause execute successfully. Original single-capture creation-row and
+slot `43`, root/nested completion, latent-row/port controls and transform work
+`29`/`61` on the 256 KiB worker also pass. The two precisely retired Source
+selection functions are removed; no product tariff, cap or validation rule
+changed in this batch. The last complete library result remains 2,444/31;
+focused repairs and explicit retirements do not supply a new complete count.
+
+Step 1 remains open. The [linked-method transform derivation](../../target/codex-managed-construction/transform-anchor-tariff-20261114/verdict.md)
+has now passed independent arithmetic/provenance review: the authenticated
+33-node graph's type cells sum to `184`; reconstruction costs `542`, payload
+carriers `20`, anchors `184`, constructor records `24`, finish `4`, sidecar `4`
+and embedded producer remap `1`. The actual five candidate visits belong within
+anchor work, so the direct total is `754 + 20 + 5 = 779` for both transforms.
+The reviewed patch changes only that existing test: replace the obsolete
+residual and historical scan subtractions with these current phases. Retain
+the actual payload/candidate loops and assert census `33`/`20`/`5` and total
+`779`. Keep Source/helper bytes, four anchors/single Edge, cap `327680`, exact
+one-short/fresh validation, registry/catalogue identity and final weak-Arc
+expiry controls. The writer implemented it and the same reviewer checked exact
+bytes; the focused result below verifies actual `778` refusal and `779`
+admission together with the two reviewed summary tests.
+Other exact cross-stage ledgers and admitted internal Region witnesses remain
+unresolved, followed by typed primitive/compiler-host integration, legacy
+deletion and final specification/verification acceptance. No new full gate,
+commit or main movement is included.
+
+The [determined-summary two-test boundary](../../target/codex-managed-construction/determined-summary-two-triage-20261114/verdict.md)
+is independently clear before code. Correct only the removed implicit builtin
+and allocation-row premises: method-seed graph `4` to `2`, defining Sources
+`3` to `1`, relationship graph `3` to `1`, and the original ordinary method
+arrows to strict absent effect rows. Preserve complete ModuleId/SourceId pair
+correspondence, all ordered binders/Kinds, determinant positions, substitution,
+method schemes and Source/helper bytes. Keep both tests' original same-summary
+Type/Constraint authentication measurements, positive work, exact refusal
+reasons/prefixes and two fresh exact retries unchanged. No new measured constant,
+budget or production rule is selected. The writer owns exactly these two test
+bodies and the obsolete canonical-services comment; the same reviewer inspects
+the patch before focused execution. Actual authentication execution is recorded
+below.
+
+The broader [evidence/resolver triage](../../target/codex-managed-construction/evidence-resolve-nine-triage-20261114/verdict.md)
+is read-only preparation, not authority for more edits. It separates seven
+remaining cases into ordinary census corrections, direct retention/probe fees,
+deep-constructor lifecycle and continuous link/validation ledgers. Two link
+equations still contain an actual charged HashMap capacity; parameter count or
+a copied observed total cannot replace that term. The pure recursive scheduler
+also lost its only implicit row-context stimulus. Its no-scope fast path cannot
+prove nonempty recursive annotation-scope retention; an authentic explicit-row
+donor or precise coverage disposition remains necessary. Preserve these gaps
+for the next independently agreed patch, alongside the unchanged work limits,
+continuous owners and refusal/no-publication controls. No numeric candidates
+from that report are approved or executed by this record.
+
+The [focused summary/transform run](../../target/codex-managed-construction/verification/managed-summary-transform-three-1.json)
+passes all three without warnings in 77.08 seconds at unchanged `d244bf36`
+(10,122 inputs, 16 tracked deletions). Root matched actual receipt/log pins,
+fifteen source pins and the exact three final results; writer and reviewer
+verified every input and all four component pins. Both identity and folding
+refuse `778` and admit `779`, freshly validate and release their registry/catalogue
+owners. Both summaries execute their original Type/Constraint authentication,
+short/exact and two fresh retries with actual authored Source inventories and
+pure method types.
+
+Cross-checking the last complete 31-case failure inventory against the focused
+receipts now accounts for twenty-three repaired cases and two explicit retirements.
+Six still need disposition: five Core validation/capture/metadata cases and
+the relational driver cross-stage ledger. This is an
+inventory partition, not a new test run or current failure count. The last
+complete library baseline remains 2,444/31. The selected ordinary
+census/direct-route cases have the focused result below. Keep map-capacity
+equations, the recursive annotation-scope positive and the
+admitted internal witnesses explicit. Step 1 and the later typed-host,
+legacy-deletion and retaining verification steps remain open. No commit,
+merge, main movement or full-gate acceptance is included.
+
+The next selected three-test boundary has independent planning clearance. For
+`linked_registry_rows_have_exact_constraint_work`, correct only the authored
+census: two groups, four distinct canonical Type variables, three schemes,
+two parameter rows/four parameters and no nominal/constructor/effect services.
+Keep the actual pair/second owners and original measured exact validation
+ledgers; do not invent a new fixed total or one-short claim. For
+`hidden_interface_import_route_uses_its_exact_constraint_budget`, direct
+retention derives Constraint `18` and Type `7`; Constraint `17` refuses before
+Type work/publication, and Type `6` refuses with Constraint `18` before shared
+retention. Preserve original defining owner, middle route and import span.
+For `implementation_selector_index_probes_use_exact_constraint_budgets`, the
+one real dependency route plus unchanged probes `3`/`4`/`7` gives exact totals
+`4`/`5`/`8`, with short cuts `3`/`4`/`7` and original semantic outcomes. Change
+only those three test bodies/constants/comments. Source/helper/production,
+work limits, refusal owners and other audit cases stay outside this scope.
+The writer owns implementation and the same reviewer checks exact bytes.
+
+The [focused census/direct-route run](../../target/codex-managed-construction/verification/managed-census-direct-route-three-1.json)
+passes all three without warnings in 73.99 seconds at unchanged `e482f518`
+(10,122 inputs, 16 tracked deletions). Root and the same reviewer independently
+matched all input bytes, modes, links and deletions, the nine canonical pins,
+two component pins and exact selected results. The registry test checks exactly
+two ordered parameters for each authored owner before executing its unchanged
+validation ledgers. Hidden retention executes Constraint `18`/Type `7`, both
+short refusal paths and no publication. All three selector cases execute their
+short resource refusals and exact semantic outcomes at `4`/`5`/`8`. This closes
+these three inventory cases; it is not Step 1 or full-gate acceptance. The next
+evidence boundary needs independent agreement on actual map capacity and an
+explicit recursive row-context positive before code. The internal String and
+integer fixture work remains read-only preparation.
+
+The remaining four evidence cases now have independent planning clearance.
+Keep the deep constructor's original Sources, depth `16384`, single payload
+mutation, complete layer walk, zero-Type physical comparison, checker bounds
+and 256 KiB teardown worker. Replace only the implicit imported-effect demand
+with an empty inventory and checked count `2`. Direct link work is
+`7 + 9 + 0 + 2 + 3 = 21`; limit `20` refuses the atomic final lookup at used
+`18`. Report any newly reached failure before changing another expectation.
+
+For both link ledgers, add one test-only crate-private getter for the defining
+registry's actual type-variable map capacity. Read and sum capacities on every
+fresh checked module vector before moving that same vector into linking; do
+not assume capacity `3` or reuse a measured meter total. Continuous link work
+is `13 + C`, then validation adds `22` on the same owner for `35 + C`.
+Independent linking costs Constraint `14 + C2`, with registry prefix `12 + C2`,
+and Type `14`: atomic storage `6`, owner `5`, signature `3`. Preserve actual
+identities, ordered binders/Kinds and inventories, exact reasons, independent
+short cuts and fresh retries. Constraint one-short spends `12 + C2`; Type
+limits `5` and `13` refuse at the registry prefix with used `0` and `13`.
+No production API, tariff or budget changes.
+
+Retain the scheduler's original pure Source verbatim: both header settings
+cost Constraint `8`/Type `0` with no scopes. Add a second authentic Source
+stimulus declaring local `Probe` with `probe : Unit -> Unit` and explicit closed `Probe` rows on both
+recursive annotations. Its unscoped path remains `8`/`0`; scoped headers cost
+`18`/`10` and retain exactly two original annotation pointers with ordered
+heads, parents and exact closed singleton effect identity. Limit `17` refuses
+the final head resize with three pending expressions, two scopes and three
+heads; pure/unscoped limit `7` refuses atomically after scan work `4`.
+Keep two fresh exact attempts. Scope is the existing four test consumers,
+deep helper, one test-only capacity getter and this explicit Source stimulus.
+The writer owns code and the same reviewer checks it before one focused run.
+These equations and planning agreement do not establish execution outcomes.
+
+The [focused evidence-four run](../../target/codex-managed-construction/verification/managed-evidence-four-1.json)
+passes all four without warnings in 74.05 seconds at unchanged `194a8702`
+(10,122 inputs, 16 tracked deletions). Root and the same reviewer independently
+recomputed every input byte, mode, link and deletion, all six canonical pins,
+three components and exact selected results. Deep constructor checking,
+physical import comparison, link `21`, short refusal at `18` and small-stack
+teardown execute. Both actual-capacity ledgers execute their continuous and
+independent early/late refusal boundaries. The scheduler executes pure `8`/`0`
+and closed-Probe `18`/`10` cases, ordered original annotation scopes, distinct
+partial/atomic refusals and fresh exact retries. No new owner was exposed.
+All four evidence inventory cases now have focused passes. Ten historical cases
+remain unresolved, while the complete library baseline stays 2,444/31.
+Step 1 and later acceptance remain open; the next code owner is the writer for
+the reviewed two-buffer fixture boundary below.
+
+The [two-buffer producer boundary](../../target/codex-managed-construction/buffer-two-producer-boundary-20261114/verdict.md)
+also has independent planning clearance, queued after the four evidence tests.
+Extend only the existing raw factory with `StringBuffer` and
+`IntegerArithmeticBuffer`. New modes alone obtain the two original checked
+Source seeds; retain every actual Source/relation, original entry identity,
+origins and ordered operands. Rebuild children in the new arena. Preserve all
+four existing modes' graphs, order, Sources and lazy branches. String mode
+completes Region support first, then composes those completed four nominal/four
+constructor records with the real checked Bytes two nominal/four constructor
+records and actual parameter rows. Preserve full payload/support/origin fields,
+flattened order and Storage's `R`; attach DefaultAlloc once. Do not rerun support
+completion over appended Bytes with empty provenance or introduce a merge API.
+Each complete donor must pass strict independent validation before mutation;
+report any new baseline owner without changing a guard.
+
+Keep the String test's six actual buffer mutations and exact outcomes: row,
+context, UTF-8 and layout reject as NodeType; wrong String intrinsic module and
+swapped Bytes constructor ordinals reject as Registry, all at the buffer.
+Rename the integer test to
+`integer_common_producers_and_internal_buffer_rows_are_checked_independently`.
+Its first three common-node grafts become positive independent admissions,
+preserving the original `20 + 22`, ordered operands, Pure large-literal checks
+and raw/saved/Bind reachability. Its fourth case uses the separately admitted
+internal arithmetic buffer and erases its genuine creation row, requiring
+NodeType at that buffer. No ordinary allocation row returns.
+
+The writer owns only the enum, exclusive factory branches and two test bodies;
+the same reviewer checks the patch before execution. The focused run selects
+these two plus thirteen actual existing raw-mode consumers: the nine evaluator
+Region controls in the earlier raw receipt, `common_constructor_rejects_the_private_region_view`,
+`raw_region_closure_requires_its_nonempty_creation_row`,
+`region_closure_capture_layout_is_checked_independently` and
+`value_usage_region_source_pin_rejects_changed_bytes`. This covers every old
+mode without unrelated ordinary-constructor tests. No Source compatibility,
+production API, rule, tariff, cap or broader gate is included. The new donor
+composition and all fifteen results remain unexecuted.
+
+The [wide-driver tariff](../../target/codex-managed-construction/driver-two-stage-tariff-20261114/verdict.md)
+has independent arithmetic and provenance clearance for one existing test body.
+Keep `WIDTH = 3990`, reference `327680`, both Sources, the shared generator and
+the neighboring 4500-interface control unchanged. Read actual defining-map
+capacity `C` from the exact checked vector consumed by linking. The six current
+cumulative boundaries are `0`, `40W + 1`, `49W + 2`, `60W + 18`,
+`62W + 35 + C` and `66W + 47 + C`. Direct stage debits are `0`, `40W + 1`,
+`9W + 1`, `11W + 16`, `2W + 17 + C` and `4W + 12`. Preserve imported interface
+counts, empty monomorphic authority discovery, the full stage flow and link
+comparison below the same reference. Precisely retire the obsolete requirement
+that validation cross that reference; assert the derived final total is below
+it. This test owns no short/fresh or evaluation controls; the separate unchanged
+4500-interface test retains those actual obligations.
+
+The writer may add only this wide test's accounting/comments/final premise to
+the pending buffer-two delivery. The same reviewer checks both components and
+their combined pins before one focused sixteen-test run: fifteen buffer/raw
+controls plus this wide ledger. No cap, fixture width, helper, neighboring test,
+production tariff or relational constant changes. The relational ledger still
+needs its actual retained capture/nominal-route and publication census; its
+observed vector is not an approved tariff. Both new components remain
+unexecuted at this planning record.
+
+The [combined buffer/wide run](../../target/codex-managed-construction/verification/managed-buffer-wide-sixteen-1.json)
+passes all sixteen without warnings in 82.15 seconds at unchanged `7214757d`
+(10,122 inputs, 16 tracked deletions). Root and the same reviewer independently
+recomputed the complete path set, bytes, modes, links and deletions, all
+twenty-three canonical pins, nested component artifacts and exact results.
+Both new buffer donors pass strict independent validation before mutation.
+All six String cases reject at their actual buffer with the required four
+NodeType/two Registry reasons. All three ordinary integer grafts admit, while
+the genuine internal arithmetic creation-row erasure rejects at its buffer.
+All thirteen old raw-mode controls pass, including actual completion, refusal,
+disposal, supplied capture slots, private constructor ingress and Source pins.
+The wide driver's six actual-capacity stages and both unchanged-reference
+comparisons pass. No new owner was exposed.
+
+The historical 31-case inventory now partitions into twenty-two focused repairs,
+two explicit retirements and seven unresolved cases: exact Region-context query,
+opaque Region metadata remapping, cleanup bridge/replay, private nominal
+constructors, the two recursive-payload cases and the relational driver ledger.
+The renamed integer test is mapped to its original inventory case; thirteen
+regression passes are not additional inventory repairs. This is not a new full
+run: the complete baseline remains 2,444/31. Internal Adapter/RegionView/Tuple
+witness gaps already named above remain open until supplied or their actual
+consumers are deleted. Step 1 and subsequent integration/typed-host/removal/
+specification verification remain open. No commit, merge or main movement.
+
+Independent review rejected the nominal migration proposed in the
+[Core query/Knot audit](../../target/codex-managed-construction/core-three-query-knot-boundary-20261114/verdict.md).
+An injected Bind callee fails `callable_initializer` immediately, including for
+a harmless Bind. The original forgery passes callable/RegionTuple recognition
+and reaches `guarded_constructor_function`'s `parameter_references` check of
+the formal payload in storage. Equal `RecursiveDataRoot` reasons do not make
+those verification consumers equivalent. No nominal patch or inventory repair
+is authorized from that proposal. Its authentic internal wrapper/storage witness
+remains required until supplied or the actual branch is deleted. The two
+internal Tuple context/storage controls likewise cannot be replaced by the
+separate common forcing negative. The query donor seam is independently under
+review against the now-passing arithmetic buffer; no Core-three code is included
+in the completed sixteen-test result.
+
+The same reviewer clears only the query test for immediate implementation.
+Reuse the actual admitted `IntegerArithmeticBuffer`, its Sources/relations and
+paired root. In an identity copy, tie the unique Add buffer's context Variable
+to that root's RegionView access binder and its actual distinct, reachable Unit
+preceding node. Replace only the context node's kind with canonical DefaultAlloc
+operation `1` Request on that Unit and its empty row with the actual singleton.
+Preserve ID, type, origin, all nodes, buffer operands/row and root metadata.
+Require fresh full independent validation of the changed graph before taking
+its Request as the positive `region_view_query` input. This is an internal Core
+donor, not ordinary Source lowering or selected-target authority. Unexpected
+admission failure returns to its actual owner without changing a guard.
+
+Keep the four existing local predicate negatives: wrong result, allocate
+operation `0`, extra effect argument and unauthenticated effect/module. They
+remain malformed descriptor checks, not four whole-program refusal claims.
+Scope is only `retained_region_context_fact_requires_the_exact_query`; the raw
+factory, shared retained-context helper, Sources, production logic and other
+tests remain exact. The writer seals this one-body patch, the same reviewer
+checks it, and one exact focused test follows. Both nominal and full Tuple
+inventory cases remain unresolved; the common forcing component cannot retire
+its two internal administrative-child trials.
+
+The [first query run](../../target/codex-managed-construction/verification/managed-region-query-one-1.json)
+stopped at compilation with E0599 after 47.43 seconds: the test called `root()`
+on `UnvalidatedCoreProgram`, whose existing API is the crate-visible `root`
+field. No test or fresh query admission executed. Inputs remained unchanged
+at `a9900b24` (10,122 inputs, 16 deletions). Root matched the failed receipt,
+log, complete manifest and candidate pins. Repair only this field access,
+reseal the one-body candidate and obtain the same reviewer's readback before
+one focused retry. The failure supplies no semantic admission/refusal evidence
+and changes no production API or guard.
+
+The [query retry](../../target/codex-managed-construction/verification/managed-region-query-one-2.json)
+passes the exact test without warnings in 80.28 seconds at unchanged `527f0a67`
+(10,122 inputs, 16 tracked deletions). Root and the same reviewer independently
+matched the complete input path set, bytes, modes, links and deletions, ten
+canonical pins, four components and exact result. The grafted context Request
+passes fresh full independent validation before the same-ID/type/origin
+positive and all four unchanged local predicate negatives. The first run
+remains compile-only evidence; the sole field-access correction supplies no
+new authority. The historical inventory is now twenty-three focused repairs,
+two explicit retirements and six unresolved cases: opaque metadata remapping,
+cleanup bridge/replay, nominal unfinished-payload wrapper, private nominal
+constructors, recursive Tuple payload and the relational driver ledger.
+The full library baseline remains 2,444/31. Nominal/Tuple witness gaps and all
+later integration/acceptance obligations remain open. Cargo is idle; no other
+product patch, commit or merge is included.
+
+The [authentic recursive Knot donor study](../../target/codex-managed-construction/recursive-knot-raw-producer-boundary-20261114/verdict.md)
+was superseded by the 2026-11-14 delete-first instruction. Its unexecuted
+fixture plan and the historical six-case repair target are cancelled; delete
+the retiring consumers and dedicated tests instead. The following records its
+earlier planning boundary, not an active implementation prerequisite. The study
+is read-only planning, not code authority. It proposes one paired-Region graph
+with a common Function/query/constructor-RegionTuple wrapper and a separate
+nonconstructor RegionTuple holding the actual recursive member. Both requests
+have two fields: payload plus constructor tag, or two tuple fields. The nominal
+negative must demonstrate that every earlier recognition step still succeeds
+and only the original formal-to-storage dependency changes. The two direct
+Tuple trials must preserve their actual context/storage reachability checks.
+Potential transform reuse remains a separate consumer, not automatic coverage.
+
+Source transport/local-binder extraction, the proposed outer transport binding's
+scope/capture reconstruction, completed recursive metadata composition and
+strict whole-graph admission remain open prerequisites. Do not silently replace
+source identities, accept an earlier refusal or broaden the factory into a
+legacy corpus. The same reviewer must challenge this producer boundary before
+the writer receives a new mode/test assignment. Relational stage accounting
+also still needs actual capture/nominal-route and publication inputs; its
+observed vector remains unapproved. Six inventory cases and the separate named
+internal witness gaps remain open.
+
+The earlier external certificate-access compile failure is repaired without a
+new API. Returned-closure assertions use their actual runtime Core owner with
+root/node/provenance ties. The integer-result call trace uses a structural
+free-binder witness, not a claim of public certificate access. All original
+runtime, capture, span, nominal and ordering checks remain. These focused and
+targeted results do not update the earlier workspace totals or establish slice
+acceptance; remaining library and integration failure dispositions stay open.
+
+The next owners remain the product writer and the same independent reviewer.
+They repair actual production failures first, apply reviewed tests-only
+migrations against exact pins, then rerun affected connected checks. Root owns
+documentation and acceptance; scratch helpers cannot edit canonical product
+files or run Cargo. The summary/linker checkpoint and final removal retain their
+separately scheduled full gates. Managed-construction acceptance remains open.
+
+Independent review also confirmed that internal Region validators, image records
+and evaluator paths still admit their checked representations. Their payloads
+and builders are crate-private, and canonical module/namespace checks remain;
+this is not a registry-donor bypass. This slice requires removal of ordinary Source
+allocation selection and switching every ordinary producer. It does not promise
+that all old internal Region programs/images are already unrepresentable.
+Those records remain explicit later-removal work. Specification drafts now state
+that boundary, rather than implying stronger ingress rejection without code or
+tests. No additional compatibility profile or Source provider is selected.
+
+The Network static and runtime migrations, Scope-runtime controls, retained
+fixtures and reviewed documentation are applied to the local candidate. The
+workspace diagnostic preserves their actual results above; it does not convert
+component review into whole-slice acceptance. The native storage suite's twelve
+retained managed cases have the passing consumer evidence above. The remaining
+evaluator tests still need named dispositions. In particular, split helper
+checks do not replace terminal Intrinsic-consumer refusal, and observation-owner
+teardown does not replace internal root entry/pair/extent authentication.
+Preserve and port those obligations rather than treating removed Source fixture
+setup as removal of their guarantees.
+
+### Foundation acceptance and removal planning, 2026-11-13
+
+After the retained foreign Scope repair at `a25d8653`, the user authorized the
+foundation acceptance/legacy-removal checkpoint. Root owns the
+[proposed semantic delta](../proposals/CP-0032-row-indexed-handler-contexts.md#foundation-acceptance-and-wholesale-removal-checkpoint)
+and [connected plan](foundation-acceptance-and-legacy-removal-plan.md).
+This is a planning delivery; it does not remove product forms or accept the
+whole foundation. Current specification and the previous bounded acceptance
+receipts retain their scope.
+
+The plan maps the retained F01–F23 obligations to typing producers, published
+witnesses, actual consumers and positive/refusal evidence. Concrete L/A/U
+capture, lexical Scope/support/Names, early close, fixed-U capture, sequential
+entry/replay and actual settlement are demonstrated within their recorded
+restrictions. Full calculus substitution, preservation/progress, inference
+soundness and compiler/native correspondence remain proof obligations; broader
+q/chi polymorphism and abnormal/concurrent control remain extensions.
+
+The proposed removal contract gives three shared consumers explicit treatment:
+
+- Ordinary value construction becomes implementation-managed storage, preserving
+  actual field dependencies and backing through supported result observation.
+  This replaces the Ash-visible DefaultAlloc/selected-region requirement without
+  a successor resource builtin.
+- General foreign invocation retains exact symbol/binding/Scope/phase and ABI
+  authentication, without a captured caller remainder or Source handler override.
+- Compiler Syntax operations retain an authenticated host-only path and existing
+  macro functionality. Actual phase separation is implementation work; a
+  module-name whitelist is insufficient. Broader macro DX remains TASK-0066.
+
+Source effects/implicit control, hook/register, all builtin resource families,
+cleanup and Store are explicit retirement targets. Their old behavior is not
+claimed equivalent to ordinary functions. Legacy scheduling/network API consumers
+are removed or deliberately rewritten; independent network data/codec and
+unrelated macros survive. The live consumer audit and ordered work are in the
+plan, including transformed/source-removed native acceptance and removed-feature
+refusals through Core/images.
+
+Independent audit found no live untrusted consumer relying solely on the
+incomplete private summary-header correspondence helper. Repair remains due at
+the combined summary/linker checkpoint, earlier if a new consumer relies on
+that fact. There is no demonstrated Source/Core/image/runtime bypass.
+
+Delivered: proposal-level removal dispositions, foundation witness/evidence map,
+producer/consumer chain and named owners. Remaining: concrete lowering/host
+implementation agreements and complete-chain sizing, implementation, library/spec
+changes, focused connected checks, independent review and fresh checkpoints.
+The last full gate remains `5d27791c`; `a25d8653` has focused verification only.
+Root owns planning/integration acceptance, the product writer owns subsequent
+code/builds, and the same reviewer owns independent review. All broad acceptance
+criteria below remain open.
+
+Planning review is clear. It resolved the temporary-construction-policy ambiguity
+and made initial complete-chain sizing a prerequisite to implementation dispatch.
+Markdown lint, local links/anchors, fence balance and authority review pass;
+`git diff --check` passes. The
+[planning receipt](../../target/codex-foundation-removal-plan/verification/planning-acceptance.json)
+pins the reviewed documents. No product or Lean build ran for this checkpoint.
 
 ### Foreign Scope summary repair, 2026-11-13
 

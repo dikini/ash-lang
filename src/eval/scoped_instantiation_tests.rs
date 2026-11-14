@@ -129,13 +129,17 @@ fn runtime_erasure_keeps_native_scope_identity_in_known_and_lacks_rows() {
     assert!(computation.authority().is_identity());
     assert_eq!(computation.effects().known()[0].effect(), event);
     assert_eq!(
-        Instantiation::activation(&computation.effects().known()[0]),
-        Some(ActivationKey(23))
+        computation.effects().known()[0].arguments(),
+        &[crate::types::KindedArgument::TypeArg(Type::Inference(
+            InferenceVariableId::new(23)
+        ))]
     );
     let lacks = computation.effects().tail().unwrap().lacks();
     assert_eq!(
-        Instantiation::activation(&lacks[0]),
-        Some(ActivationKey(23))
+        lacks[0].arguments(),
+        &[crate::types::KindedArgument::TypeArg(Type::Inference(
+            InferenceVariableId::new(23)
+        ))]
     );
     assert!(matches!(
         &*source,

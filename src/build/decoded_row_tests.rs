@@ -62,6 +62,7 @@ fn fixture(depth: usize) -> (PureImage, u32) {
     );
     (image, root)
 }
+
 fn decoder<'a>(
     image: &'a PureImage,
     work: &'a mut TypeWorkBudget,

@@ -78,157 +78,6 @@ fn count_nodes(tree: &ash::parser::ConcreteTree, expected: NodeKind) -> usize {
 }
 
 #[test]
-fn projects_contextual_kinds_and_explicit_binders() {
-    let text = "type Wrapped<F : Type -> Type, A> = Wrapped(F<A>)\n\
-interface Functor<F : Type -> Type> {\n\
-map : (Int -> Int, F<Int>) -> F<Int>\n\
-}\n\
-keep<F : Type -> Type, A> : F<A> -> F<A>\n\
-keep value = value\n\
-impl<F : Type -> Type> Functor<Wrapped<F>> {\n\
-map (function, Wrapped(value)) = Wrapped(function(value))\n\
-}\n\
-fn keep_operational<F : Type -> Type, A>(value : F<A>) -> F<A> {\n\
-value\n\
-}\n\
-type Grouped<F : (Type -> Type) -> Type> = Grouped\n\
-type Right<F : Type -> Type -> Type> = Right\n\
-type Explicit<A : Type, B> = Explicit\n\
-type Type = Type\n";
-    let source = SourceFile::new("kinds-syntax.ash", text).expect("syntax source should fit");
-    let lexed = lex(&source).expect("syntax source should lex");
-    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
-
-    let tree = parse(lexed);
-    assert!(
-        tree.parse_diagnostics().is_empty(),
-        "unexpected parse diagnostics: {:?}",
-        tree.parse_diagnostics()
-    );
-    let module = project_module(&source, &tree).expect("kind and binder syntax should project");
-
-    assert_eq!(module.type_declarations[0].name.text, "Wrapped");
-    let [wrapped_f, wrapped_a] = module.type_declarations[0].parameters.as_slice() else {
-        panic!("expected both nominal parameters");
-    };
-    assert_eq!(wrapped_f.name.text, "F");
-    assert_eq!(spanned_text(&source, wrapped_f.name.span), "F");
-    assert_eq!(spanned_text(&source, wrapped_f.span), "F : Type -> Type");
-    assert_type_to_type(wrapped_f.kind.as_ref().expect("F should retain its kind"));
-    assert_eq!(wrapped_a.name.text, "A");
-    assert_eq!(wrapped_a.kind, None);
-
-    let [interface] = module.interfaces.as_slice() else {
-        panic!("expected one interface");
-    };
-    assert_eq!(interface.parameters[0].name.text, "F");
-    assert_eq!(
-        spanned_text(&source, interface.parameters[0].span),
-        "F : Type -> Type"
-    );
-    assert_type_to_type(
-        interface.parameters[0]
-            .kind
-            .as_ref()
-            .expect("the interface parameter should retain its kind"),
-    );
-
-    let SurfaceDefinitionKind::Equational(keep) = &module.definitions[0].kind else {
-        panic!("expected the equational keep definition");
-    };
-    let keep_parameters = keep
-        .interface
-        .type_parameters
-        .as_ref()
-        .expect("the explicit equational list must remain present");
-    let [keep_f, keep_a] = keep_parameters.as_slice() else {
-        panic!("expected the ordered F, A equational binders");
-    };
-    assert_parameter(&source, keep_f, "F", "F : Type -> Type", true);
-    assert_parameter(&source, keep_a, "A", "A", false);
-
-    let SurfaceDefinitionKind::InlineOperational(operational) = &module.definitions[1].kind else {
-        panic!("expected the inline operational definition");
-    };
-    let [operational_f, operational_a] = operational
-        .header
-        .type_parameters
-        .as_ref()
-        .expect("the explicit operational list must remain present")
-        .as_slice()
-    else {
-        panic!("expected the ordered F, A operational binders");
-    };
-    assert_parameter(&source, operational_f, "F", "F : Type -> Type", true);
-    assert_parameter(&source, operational_a, "A", "A", false);
-
-    let [implementation] = module.implementations.as_slice() else {
-        panic!("expected one implementation");
-    };
-    let [impl_f] = implementation
-        .type_parameters
-        .as_ref()
-        .expect("the explicit implementation list must remain present")
-        .as_slice()
-    else {
-        panic!("expected one implementation parameter");
-    };
-    assert_type_to_type(impl_f.kind.as_ref().expect("F should retain its kind"));
-
-    let grouped = &module.type_declarations[1].parameters[0];
-    let SurfaceKindKind::Function { domain, codomain } = &grouped
-        .kind
-        .as_ref()
-        .expect("grouped F should retain its kind")
-        .kind
-    else {
-        panic!("expected the outer grouped function kind");
-    };
-    assert_eq!(spanned_text(&source, domain.span), "(Type -> Type)");
-    assert_type_to_type(domain);
-    assert_eq!(codomain.kind, SurfaceKindKind::Type);
-
-    let right = module.type_declarations[2].parameters[0]
-        .kind
-        .as_ref()
-        .expect("right-associated F should retain its kind");
-    let SurfaceKindKind::Function { domain, codomain } = &right.kind else {
-        panic!("expected the outer function kind");
-    };
-    assert_eq!(domain.kind, SurfaceKindKind::Type);
-    assert_type_to_type(codomain);
-
-    let [explicit_a, explicit_b] = module.type_declarations[3].parameters.as_slice() else {
-        panic!("expected explicit A and omitted B parameters");
-    };
-    assert_eq!(explicit_a.name.text, "A");
-    assert_eq!(spanned_text(&source, explicit_a.name.span), "A");
-    assert_eq!(spanned_text(&source, explicit_a.span), "A : Type");
-    let explicit_a_kind = explicit_a
-        .kind
-        .as_ref()
-        .expect("A : Type must remain an explicit annotation");
-    assert_eq!(explicit_a_kind.kind, SurfaceKindKind::Type);
-    assert_eq!(spanned_text(&source, explicit_a_kind.span), "Type");
-    assert_eq!(explicit_b.name.text, "B");
-    assert_eq!(spanned_text(&source, explicit_b.name.span), "B");
-    assert_eq!(spanned_text(&source, explicit_b.span), "B");
-    assert_eq!(explicit_b.kind, None);
-
-    assert_eq!(module.type_declarations[4].name.text, "Type");
-    assert!(matches!(
-        module.type_declarations[4].constructors[0]
-            .fields
-            .as_slice(),
-        []
-    ));
-    assert!(matches!(
-        module.type_declarations[0].constructors[0].fields[0].kind,
-        SurfaceTypeKind::Application { .. }
-    ));
-}
-
-#[test]
 fn malformed_kind_and_binder_headers_recover_without_projection() {
     let cases = [
         (
@@ -962,74 +811,6 @@ fn interface_parameter_recovery_owns_kind_list_and_body_boundaries() {
 }
 
 #[test]
-fn missing_type_parameter_terminator_names_and_owns_the_header_boundary() {
-    let cases = [
-        (
-            "nominal",
-            "type Bad<F junk = Bad\ntype Next = Next\n",
-            SynchronizationBoundary::TypeDeclarationEqual,
-            "=",
-            "parsing resumes at this nominal declaration equals sign",
-        ),
-        (
-            "equational global",
-            "keep<F junk : F -> F\nkeep value = value\ntype Next = Next\n",
-            SynchronizationBoundary::EquationalGlobalColon,
-            ":",
-            "parsing resumes at this equational global colon",
-        ),
-        (
-            "operational global",
-            "fn keep<F junk(value : F) -> F {\nvalue\n}\ntype Next = Next\n",
-            SynchronizationBoundary::OperationalParameterOpeningParen,
-            "(",
-            "parsing resumes at this operational parameter opening parenthesis",
-        ),
-        (
-            "implementation",
-            "impl<F junk Functor<F> {\n}\ntype Next = Next\n",
-            SynchronizationBoundary::ImplementationInterfaceHead,
-            "Functor",
-            "parsing resumes at this implementation interface head",
-        ),
-    ];
-
-    for (label, text, expected_boundary, synchronization, related_message) in cases {
-        let source = SourceFile::new(format!("missing-{label}-terminator.ash"), text)
-            .expect("missing terminator source should fit");
-        let tree = parse(lex(&source).expect("missing terminator source should lex"));
-
-        assert_complete_balanced_events(&tree);
-        let [diagnostic] = tree.parse_diagnostics() else {
-            panic!(
-                "{label}: expected one missing-terminator diagnostic: {:?}",
-                tree.parse_diagnostics()
-            );
-        };
-        assert_eq!(diagnostic.reason, ParseReason::ExpectedForm, "{label}");
-        assert_eq!(diagnostic.expected.as_deref(), Some(">"), "{label}");
-        assert_eq!(
-            spanned_text(&source, diagnostic.primary.span()),
-            "junk",
-            "{label}"
-        );
-        let [ParseContext::Synchronization { boundary, span }] = diagnostic.context.as_slice()
-        else {
-            panic!("{label}: the missing terminator must retain its owning boundary");
-        };
-        assert_eq!(*boundary, expected_boundary, "{label}");
-        assert_eq!(spanned_text(&source, *span), synchronization, "{label}");
-        assert_eq!(diagnostic.related.len(), 1, "{label}");
-        assert_eq!(diagnostic.related[0].message(), related_message, "{label}");
-        assert_eq!(
-            project_module(&source, &tree),
-            Err(ProjectionError::RecoveryNodesPresent),
-            "{label}"
-        );
-    }
-}
-
-#[test]
 fn legacy_headers_remain_distinct_from_present_explicit_lists() {
     let text = "type Box<A> = Box(A)\n\
 interface Read<A> {\n\
@@ -1096,4 +877,223 @@ fn kind_arrows_share_the_structural_depth_budget() {
         })
     );
     assert_complete_balanced_events(&over);
+}
+
+#[test]
+fn projects_contextual_kinds_and_explicit_binders() {
+    let text = "type Wrapped<F : Type -> Type, A> = Wrapped(F<A>)\n\
+interface Functor<F : Type -> Type> {\n\
+map : (Int -> Int, F<Int>) -> F<Int>\n\
+}\n\
+keep<F : Type -> Type, A> : F<A> -> F<A>\n\
+keep value = value\n\
+impl<F : Type -> Type> Functor<Wrapped<F>> {\n\
+map (function, Wrapped(value)) = Wrapped(function(value))\n\
+}\n\
+fn keep_operational<F : Type -> Type, A>(value : F<A>) -> F<A> {\n\
+value\n\
+}\n\
+type Grouped<F : (Type -> Type) -> Type> = Grouped\n\
+type Right<F : Type -> Type -> Type> = Right\n\
+type Explicit<A : Type, B> = Explicit\n\
+type Type = Type\n";
+    let source = SourceFile::new("kinds-syntax.ash", text).expect("syntax source should fit");
+    let lexed = lex(&source).expect("syntax source should lex");
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+
+    let tree = parse(lexed);
+    assert!(
+        tree.parse_diagnostics().is_empty(),
+        "unexpected parse diagnostics: {:?}",
+        tree.parse_diagnostics()
+    );
+    let module = project_module(&source, &tree).expect("kind and binder syntax should project");
+
+    assert_eq!(module.type_declarations[0].name.text, "Wrapped");
+    let [wrapped_f, wrapped_a] = module.type_declarations[0].parameters.as_slice() else {
+        panic!("expected both nominal parameters");
+    };
+    assert_eq!(wrapped_f.name.text, "F");
+    assert_eq!(spanned_text(&source, wrapped_f.name.span), "F");
+    assert_eq!(spanned_text(&source, wrapped_f.span), "F : Type -> Type");
+    assert_type_to_type(wrapped_f.kind.as_ref().expect("F should retain its kind"));
+    assert_eq!(wrapped_a.name.text, "A");
+    assert_eq!(wrapped_a.kind, None);
+
+    let [interface] = module.interfaces.as_slice() else {
+        panic!("expected one interface");
+    };
+    assert_eq!(interface.parameters[0].name.text, "F");
+    assert_eq!(
+        spanned_text(&source, interface.parameters[0].span),
+        "F : Type -> Type"
+    );
+    assert_type_to_type(
+        interface.parameters[0]
+            .kind
+            .as_ref()
+            .expect("the interface parameter should retain its kind"),
+    );
+
+    let SurfaceDefinitionKind::Equational(keep) = &module.definitions[0].kind else {
+        panic!("expected the equational keep definition");
+    };
+    let keep_parameters = keep
+        .interface
+        .type_parameters
+        .as_ref()
+        .expect("the explicit equational list must remain present");
+    let [keep_f, keep_a] = keep_parameters.as_slice() else {
+        panic!("expected the ordered F, A equational binders");
+    };
+    assert_parameter(&source, keep_f, "F", "F : Type -> Type", true);
+    assert_parameter(&source, keep_a, "A", "A", false);
+
+    let SurfaceDefinitionKind::InlineOperational(operational) = &module.definitions[1].kind else {
+        panic!("expected the inline operational definition");
+    };
+    let [operational_f, operational_a] = operational
+        .header
+        .type_parameters
+        .as_ref()
+        .expect("the explicit operational list must remain present")
+        .as_slice()
+    else {
+        panic!("expected the ordered F, A operational binders");
+    };
+    assert_parameter(&source, operational_f, "F", "F : Type -> Type", true);
+    assert_parameter(&source, operational_a, "A", "A", false);
+
+    let [implementation] = module.implementations.as_slice() else {
+        panic!("expected one implementation");
+    };
+    let [impl_f] = implementation
+        .type_parameters
+        .as_ref()
+        .expect("the explicit implementation list must remain present")
+        .as_slice()
+    else {
+        panic!("expected one implementation parameter");
+    };
+    assert_type_to_type(impl_f.kind.as_ref().expect("F should retain its kind"));
+
+    let grouped = &module.type_declarations[1].parameters[0];
+    let SurfaceKindKind::Function { domain, codomain } = &grouped
+        .kind
+        .as_ref()
+        .expect("grouped F should retain its kind")
+        .kind
+    else {
+        panic!("expected the outer grouped function kind");
+    };
+    assert_eq!(spanned_text(&source, domain.span), "(Type -> Type)");
+    assert_type_to_type(domain);
+    assert_eq!(codomain.kind, SurfaceKindKind::Type);
+
+    let right = module.type_declarations[2].parameters[0]
+        .kind
+        .as_ref()
+        .expect("right-associated F should retain its kind");
+    let SurfaceKindKind::Function { domain, codomain } = &right.kind else {
+        panic!("expected the outer function kind");
+    };
+    assert_eq!(domain.kind, SurfaceKindKind::Type);
+    assert_type_to_type(codomain);
+
+    let [explicit_a, explicit_b] = module.type_declarations[3].parameters.as_slice() else {
+        panic!("expected explicit A and omitted B parameters");
+    };
+    assert_eq!(explicit_a.name.text, "A");
+    assert_eq!(spanned_text(&source, explicit_a.name.span), "A");
+    assert_eq!(spanned_text(&source, explicit_a.span), "A : Type");
+    let explicit_a_kind = explicit_a
+        .kind
+        .as_ref()
+        .expect("A : Type must remain an explicit annotation");
+    assert_eq!(explicit_a_kind.kind, SurfaceKindKind::Type);
+    assert_eq!(spanned_text(&source, explicit_a_kind.span), "Type");
+    assert_eq!(explicit_b.name.text, "B");
+    assert_eq!(spanned_text(&source, explicit_b.name.span), "B");
+    assert_eq!(spanned_text(&source, explicit_b.span), "B");
+    assert_eq!(explicit_b.kind, None);
+
+    assert_eq!(module.type_declarations[4].name.text, "Type");
+    assert!(matches!(
+        module.type_declarations[4].constructors[0]
+            .fields
+            .as_slice(),
+        []
+    ));
+    assert!(matches!(
+        module.type_declarations[0].constructors[0].fields[0].kind,
+        SurfaceTypeKind::Application { .. }
+    ));
+}
+
+#[test]
+fn missing_type_parameter_terminator_names_and_owns_the_header_boundary() {
+    let cases = [
+        (
+            "nominal",
+            "type Bad<F junk = Bad\ntype Next = Next\n",
+            SynchronizationBoundary::TypeDeclarationEqual,
+            "=",
+            "parsing resumes at this nominal declaration equals sign",
+        ),
+        (
+            "equational global",
+            "keep<F junk : F -> F\nkeep value = value\ntype Next = Next\n",
+            SynchronizationBoundary::EquationalGlobalColon,
+            ":",
+            "parsing resumes at this equational global colon",
+        ),
+        (
+            "operational global",
+            "fn keep<F junk(value : F) -> F {\nvalue\n}\ntype Next = Next\n",
+            SynchronizationBoundary::OperationalParameterOpeningParen,
+            "(",
+            "parsing resumes at this operational parameter opening parenthesis",
+        ),
+        (
+            "implementation",
+            "impl<F junk Functor<F> {\n}\ntype Next = Next\n",
+            SynchronizationBoundary::ImplementationInterfaceHead,
+            "Functor",
+            "parsing resumes at this implementation interface head",
+        ),
+    ];
+
+    for (label, text, expected_boundary, synchronization, related_message) in cases {
+        let source = SourceFile::new(format!("missing-{label}-terminator.ash"), text)
+            .expect("missing terminator source should fit");
+        let tree = parse(lex(&source).expect("missing terminator source should lex"));
+
+        assert_complete_balanced_events(&tree);
+        let [diagnostic] = tree.parse_diagnostics() else {
+            panic!(
+                "{label}: expected one missing-terminator diagnostic: {:?}",
+                tree.parse_diagnostics()
+            );
+        };
+        assert_eq!(diagnostic.reason, ParseReason::ExpectedForm, "{label}");
+        assert_eq!(diagnostic.expected.as_deref(), Some(">"), "{label}");
+        assert_eq!(
+            spanned_text(&source, diagnostic.primary.span()),
+            "junk",
+            "{label}"
+        );
+        let [ParseContext::Synchronization { boundary, span }] = diagnostic.context.as_slice()
+        else {
+            panic!("{label}: the missing terminator must retain its owning boundary");
+        };
+        assert_eq!(*boundary, expected_boundary, "{label}");
+        assert_eq!(spanned_text(&source, *span), synchronization, "{label}");
+        assert_eq!(diagnostic.related.len(), 1, "{label}");
+        assert_eq!(diagnostic.related[0].message(), related_message, "{label}");
+        assert_eq!(
+            project_module(&source, &tree),
+            Err(ProjectionError::RecoveryNodesPresent),
+            "{label}"
+        );
+    }
 }

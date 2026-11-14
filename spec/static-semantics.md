@@ -203,12 +203,6 @@ implementation matching, summary authentication, and validation use this
 structural and injective form. Both the function and argument are immediate
 strict subterms of an application.
 
-Resource-family checking facts retain their complete ordered Type/Row vectors.
-Their original declaration identities determine argument kinds and arity. These
-metadata facts do not authorize nonbuiltin provider instantiation or native
-lifecycle execution, and add no Row argument to ordinary nominal, interface or
-effect declarations.
-
 Constructor payloads, global and method value types, pattern and term-binder
 types, source expression types, entry results, and ordinary Core value
 annotations use `K-Value-Type`. Requirements, method obligations,
@@ -323,13 +317,9 @@ restricted recursive values are not admitted; functions may accept and return
 restricted values explicitly. Local nominal declarations remain unrestricted,
 and generated restricted nominal declarations are not admitted.
 
-A checking graph containing restricted nominal or actual qualified/Scope facts uses the bounded
-control subset: ordinary code plus authenticated compiler-generated default
-host construction. It rejects source handlers, legacy implicit capture,
-resource primitives, pinned worker networks and custom region providers,
-including in delayed or imported helper bodies. The default host exception
-requires the canonical provider and exact generated allocation forwarding
-adapter, not a row label or a written empty row.
+A checking graph containing restricted nominal or actual qualified/Scope facts
+uses the bounded ordinary-control subset. Managed construction preserves actual
+fields and captures checked by that judgment.
 
 Local declaration, binder, capture and instantiation checks complete before
 module-summary publication. The complete graph's control admission is checked
@@ -339,8 +329,7 @@ An opaque importer does not reconstruct dependency source bodies to perform
 its local checks. These are value-use rules: transferring a value
 does not establish eventual callback invocation, physical release, allocation
 freshness or native ownership. The qualified judgment below additionally checks
-lexical support and authority. Existing resource rules below continue to govern
-programs admitted by their own boundary.
+lexical support and authority.
 
 ### Qualified values and lexical authority
 
@@ -462,12 +451,9 @@ unpacks and invokes the callable before reconstructing a ready-to-close value.
 A phantom state label or omission of that invocation does not establish this
 completion protocol. No wrapper name receives special typing or execution rules.
 
-This bounded judgment admits ordinary sequential functions and the authenticated
-default Host allocation route. It also admits exact authenticated native
-boundaries whose Scope arguments and contracts remain in the ordinary types.
-Source handlers, legacy implicit capture and resource primitives, custom region
-providers and pinned worker networks remain refused when the new judgment is
-active. Unsupported restricted captures in type abstractions, recursive closures
+This bounded judgment admits ordinary sequential functions, managed construction
+and exact authenticated native boundaries whose Scope arguments and contracts
+remain in the ordinary types. Unsupported restricted captures in type abstractions, recursive closures
 or evidence remain refused. These rules establish normal-path use and validity;
 they do not establish exception, cancellation, abort or suspension cleanup,
 concurrent replay, owning stack cloning or rollback.
@@ -479,7 +465,7 @@ type arguments. Its arguments must match the declaration's arity and positional
 kinds. Two instances are equal only when their identities and all zonked
 arguments are structurally equal. An effect row is an unordered idempotent set
 of exact instances with at most one open tail. Source order does not affect row
-equality or handler order. Rendering orders known members canonically by exact
+equality or operation order. Rendering orders known members canonically by exact
 identity and structural arguments; that presentation order has no semantic
 effect.
 
@@ -561,29 +547,11 @@ an effect by spelling or API shape. Rows have no semantic order or
 multiplicity, effect subtyping or masking, or implicit removal. Weakening is a
 checking relation; it does not change a synthesized least row.
 
-Hook scopes use the distinct partial relation `scope_discharge(epsilon, H)`.
-It removes `H` when explicitly present. If `H` is absent from the known members,
-it leaves a closed row unchanged, or leaves an open row unchanged only when its
-tail already lacks `H`. Otherwise discharge is ambiguous. This relation adds
-no lacks fact and does not relax ordinary handler admission or exact removal.
-
-Let `delta` denote the exact canonical private `DefaultAlloc` instance.
-Every ordinary Source value-function arrow expands its codomain row by idempotent union
-with `{delta}`, including nested arrows. Thus omitted rows and written `! {}`
-include allocation, and written `! {E}` includes allocation and E. A written row
-still attaches only to its own computation codomain. For example,
-`A -> B -> C ! {E}` has allocation at both calls and E at the second call;
-`A -> (B -> C) ! {E}` has E at the first call and allocation at both.
-
-The outer pure arrow of an effect operation declaration remains its required
-operation shape. Value-function types nested in its domain or result receive
-ordinary expansion. Host/control leaves retain their actual complete rows.
-The canonical `Bytes.length`, `Bytes.equal`, `String.byte_length` and
-`String.equal` callable arrows are non-allocating builtin exceptions: their
-outer rows remain empty in exported schemes. Client-written arrows retain the
-ordinary expansion even when a builtin supplies the function value.
-This expansion infers no unrelated omitted effects and hides no observable
-provider effect. Core has no implicit defaults.
+Source value-function arrows introduce no implicit allocation requirement.
+Each computation codomain retains its written or inferred row, including nested
+arrows. A written row attaches only to its own codomain. Ordinary construction
+adds no requirement. Primitive operations retain their actual complete
+rows; Core has no implicit defaults.
 
 The executable tests
 `closed_rows_are_unordered_idempotent_exact_instance_sets`,
@@ -671,18 +639,14 @@ main () = ()
 ### Row lifting for existing expression rules
 
 The expression rules below use one row-lifting convention where they retain a
-predecessor judgment without an explicit row. A variable lookup, code-only
-constructor/intrinsic value, or known immediate literal has row `{}`. Persistent
-construction adds the canonical allocation requirement to its strict-child rows;
-this includes tuples, nominal records, buffers, large integers and materialized
-ordinary function records. Potentially large arithmetic carries that requirement
-even when a particular result is immediate. The canonical integer split call
-adds that same allocation requirement for its arithmetic and result construction.
-Erased newtype conversions add no
-allocation. Generated wrappers allocate only when lowered to ordinary Function.
-An ordinary strict form with evaluated expression children `e_1` through `e_n`
-otherwise has the partial union of their rows, accumulated in the existing
-left-to-right checking order.
+predecessor judgment without an explicit row. Variable lookup, code-only
+constructor and intrinsic values, literals and ordinary storage construction add
+no computation requirement. Tuples, nominal values, buffers, unbounded integers
+and function environments retain the partial union of their evaluated children's
+rows. Arithmetic and the canonical integer split add no allocation requirement.
+Erased newtype conversions add no storage wrapper. Strict-child rows accumulate
+in the existing left-to-right checking order.
+
 A match has the scrutinee row unioned with every arm-body row. A block has every
 initializer row unioned with its remainder row. A checking judgment also
 requires the synthesized row to weaken to the expected row. The value-type,
@@ -691,7 +655,7 @@ pattern, coverage, and interface-obligation premises remain unchanged.
 Thus every later displayed `GAMMA |- e ⇒ A` abbreviates
 `GAMMA |- e ⇒ A ! effects(e)`, and every `GAMMA |- e ⇐ A` abbreviates checking
 against the computation expected at that site. The convention does not apply to
-application, operation request, handler, or resume; their row equations are
+application or primitive operation request; their row equations are
 stated explicitly. Partial union failure is
 `effect.row-union-ambiguous`. Union records requirements and does not license
 evaluation reordering.
@@ -789,13 +753,11 @@ follows `T-Apply`; it does not have a special call rule.
 ## Functions and application
 
 An anonymous function checks only when an expected function type supplies its
-parameter and computation result. Evaluating the function creates its record
-and actual captures once in the selected region, adding `{delta}`. The body row
-remains latent; calling the stored function uses the caller's allocation
-selection for fresh body construction. Lookup, copying and type instantiation
-do not recreate or relocate the record. Application first
-synthesizes the function, then checks the argument against its domain, and
-unions both strict-child rows with that latent row.
+parameter and computation result. Evaluating the function retains its actual
+captures in implementation-managed storage. The body row remains latent.
+Lookup, copying and type instantiation do not reconstruct captured state.
+Application first synthesizes the function, then checks the argument against
+its domain, and unions both strict-child rows with that latent row.
 
 ```sequent
 family function-typing:
@@ -805,7 +767,7 @@ family function-typing:
     GAMMA, bindings |- body ⇐ codomain ! body_effects
     ===>
     GAMMA |- fn(pattern) { body }
-      ⇐ Function(domain, codomain ! body_effects) ! {delta}
+      ⇐ Function(domain, codomain ! body_effects) ! {}
 
   T-Effectful-Apply :=
     GAMMA |- function
@@ -1278,7 +1240,7 @@ Ordinary import, opacity and nominal identity rules apply. The builtin functions
 ordering, arithmetic, dereference or memory-management operation is provided.
 Pointer equality proves neither validity nor allocation identity. Raw Address
 values have no resource dependency, ownership witness or escape restriction.
-Ordinary modules may encapsulate them with existing data, handlers and cleanup.
+Ordinary modules may encapsulate them with ordinary data and functions.
 
 The native mapping is fixed by the whole source domain and result. An
 Address-like slot is the canonical Address or a saturated foreign-abstract
@@ -1337,8 +1299,6 @@ library's visibility, bound to that exact original operation. Its requirements
 and phase contract survive instantiation, opaque
 imports and first-class use. The authenticated native boundary discharges its
 exact locally instantiated requirement without capturing an Ash continuation.
-It does not authorize an ordinary source handler when qualified control
-admission forbids one.
 
 Source signatures and native maps retain the original operation and ordered
 Scope formal correspondence. Erasure does not equate Scope actuals, supply live
@@ -1352,11 +1312,9 @@ the admitted pair result is materialized as an ordinary Ash tuple.
 Each symbol supplies one ordinary effect instance with operation
 `call : Domain -> Result`, retaining its declared phase contract. A request
 retains that symbol in the ordinary effect row, including when Result is Unit.
-Outside the activated qualified fragment, ordinary exact handlers may implement
-admitted symbols using the usual clause, continuation and row rules. For a native program entry,
-the generated linked host interprets the remaining required admitted symbol
-effects; only those exact instances are subtracted from the entry row. Residual
-ordinary effects and open rows reject under the existing entry rules. Compilation
+The generated linked host interprets only the exact required admitted native
+symbol instances; those instances are subtracted from the entry row. Open or
+unsupported requirements reject. Compilation
 supplies no executable binding. Separately supplied callback entries are checked
 against original symbols before Ash runs; a generated host sets up its
 compiler-established bridge associations. A selected native invocation requires
@@ -1365,671 +1323,41 @@ its exact entry. These associations do not establish table completeness.
 A source signature and link name assert an `extern "C"` signature and behavior;
 the compiler does not establish the native assertion. Module-authored functions
 supply null tests, length checks, errors, lifetime interpretation and cleanup.
-Existing resource, handler and cleanup rules remain in force for their admitted
-programs; qualified programs additionally satisfy the support and authority
-judgments above. Existing work and depth limits remain in force. Nonbuiltin provider instantiation is unsupported; no source
-native-State resource declaration or compiler-interpreted foreign lifecycle is
-introduced by this boundary.
-
-## Effects
-
-An ordinary effect declaration has a possibly empty ordered parameter vector
-and a nonempty ordered operation vector. Its parameters have the ordinary fixed
-kinds already admitted for nominal declarations; none has kind `EffectRow`.
-Operation spellings are unique within the declaration. Each operation type has
-exactly one outer pure function arrow `P -> Q`, where `P` and `Q` are value
-types formed under the effect's parameters. An operation has no local
-parameters, requirements, body, or independently selectable visibility. A
-public effect exports the whole authenticated API; a private effect remains
-local.
-
-Resolution assigns one stable `EffectId` from the defining module and
-declaration order, and one stable `OperationId` from its owner and operation
-order. Static checking authenticates those identities and the ordered
-parameters and operation types in `PHI`. Equal spellings or signatures in two
-modules remain distinct identities.
-
-For an operation request, substituting the target effect instance's arguments
-into the declared operation type produces its value domain and result. The
-operand is evaluated first, and the request adds that exact instance to its
-row.
-
-```sequent
-T-Perform :=
-  operation_type(E<arguments>.op) = parameter -> result
-  GAMMA |- operand ⇐ parameter ! operand_effects
-  request_effects = operand_effects union { E<arguments> }
-  ===>
-  GAMMA |- perform E<arguments>.op operand ⇒ result ! request_effects
-```
-
-`T-Perform` neither selects a handler nor names a provider. If an open operand
-row does not already exclude the requested instance, inferred union is
-ambiguous; checking may use a lacks fact already present in its expected row.
-
-An ordinary handler targets one exact well-kinded instance and contains exactly
-one clause for every operation of that effect, in any source order. Each clause
-pattern checks against the substituted operation domain and must be
-irrefutable. Handling removes the target from the body row. Requirements of
-other identities remain, while requirements introduced by clause evaluation,
-including a same-instance request made directly by a clause, enter the output
-row.
-
-For an operation `op_i : P_i -> Q_i`, the clause receives bindings from a
-`P_i` pattern and a fresh structural resume capability
-`resume(Q_i, A, epsilon_out)`. Every clause checks against the handler's value
-type and shared output row.
-
-```sequent
-T-Handle :=
-  GAMMA |- body ⇒ A ! ({ E<arguments> } union rho)
-  clauses cover each operation of E exactly once
-  for each op_i : P_i -> Q_i,
-    GAMMA, bindings(pattern_i : P_i);
-      resume(Q_i, A, epsilon_out)
-      |- clause_i ⇐ A ! epsilon_out, consumes-capability-once
-  rho subset-of epsilon_out
-  ===>
-  GAMMA |- handle body with E<arguments> { clauses }
-    ⇒ A ! epsilon_out
-
-T-Resume :=
-  active-resume = resume(Q, A, epsilon_out)
-  GAMMA |- value ⇐ Q ! value_effects
-  value_effects subset-of epsilon_out
-  ===>
-  GAMMA; active-resume |- resume value
-    ⇒ A ! epsilon_out, consumes-resume
-
-T-Discard :=
-  active-resume = resume(Q, A, epsilon_out)
-  active-resume is available
-  active-resume is not associated with a private Store root
-  owned closure includes the selected capture and its contained live captures
-  closing that closure preserves every outside and running completion owner
-  each action is compatible with its surviving interpreter context
-  epsilon_close is the least residual row of owned close execution
-  ===>
-  GAMMA; active-resume |- discard ⇒ Unit ! epsilon_close, consumes-resume
-```
-
-`T-Handle` chooses the least `epsilon_out` satisfying the body remainder and
-every direct clause requirement. Effect weakening lets a clause with fewer
-requirements check against that shared row. Ordinary completion of the handled
-body passes its `A` value through; there is no source return clause.
-`T-Resume` checks the resumed value against the selected operation result,
-consumes the capability, and gives the resumed computation the handler's result
-contract.
-`T-Discard` consumes the same capability without resuming its captured
-computation. Its result is `Unit`, not the handler's result type; subsequent
-clause work still checks against the handler contract. Its inferred
-`epsilon_close` includes the effects of actions invoked by closing the owned
-capture after action-local and still-enclosing retained builtin cell
-interpretation. It does not export a captured cell's local identity merely
-because an action uses that cell before release. Surviving source handlers,
-including clause-local handlers around discard, check and discharge residual
-effects at their own boundaries. Discard is not universally pure.
-
-This complete handler discharges `Cell`, leaving only the default allocation
-requirement in main's computation codomain, and evaluates to `42`:
-
-```ash
-effect Cell {
-    read : Unit -> Int
-    write : Int -> Unit
-}
-
-main : Unit -> Int
-main () = handle (perform Cell.read ()) with Cell {
-    read ignored => resume 42
-    write value => resume ()
-}
-```
-
-Capability consumption is a structural dataflow judgment with states `available`
-and `consumed`. A clause starts in `available` and every normally completing
-path must finish in `consumed`. Sequential evaluation passes the outgoing state
-to the next expression. A match checks its scrutinee first, gives each arm the
-same resulting state, and requires equal outgoing states from all arms. A
-form with no completion occurrence otherwise preserves its incoming state. A
-`resume` first checks its value expression under the incoming state, then
-requires that result to remain `available` and changes it to `consumed`.
-`discard` requires `available` and changes it directly to `consumed`. In a
-private Store-associated clause, `retain` also consumes the available owner;
-that clause may use `resume` or `retain` but not `discard`. Match arms may
-choose different permitted completion forms if their outgoing states agree.
-Use in `consumed` is `effect.resume-already-consumed`. A normally completing
-clause left in `available` is `effect.resume-not-consumed`. Divergence before a
-syntactic completion remains ordinary divergence; this structural judgment does
-not claim termination or convert divergence into discard.
-
-Anonymous-function bodies, recursive members, supplied local evidence methods,
-and nested handler clauses are
-barriers for an enclosing resume capability. An occurrence beyond one of those
-barriers is `effect.resume-capture`; a nested handler clause receives only its
-own capability. Resolution rejects `resume` or `discard` outside an operation
-clause as `effect.resume-outside-clause` and restricts `retain` to the nearest
-private clause. A capability has no source type or binder and cannot be placed
-in a tuple, constructor, argument, result, local binding, scheme, or stored
-function body. The checked Store operation moves its owned control without
-exposing that capability as a value.
-
-Discard permission is distinct from duplication permission. Ordinary values
-and their stored closure captures are duplicable, subject to the resource
-lifetime rules below. The hidden continuation
-capability is nonduplicable and nonescaping. Discard closes exactly the selected
-owned capture. Each live clause boundary inside it contributes its owned
-capture recursively at that boundary's structural position, and is consumed
-once. A consumed capability adds no further capture. Non-owning registration
-or handle associations do not authorize taking an enclosing owner. Required
-completion outside the owned closure must remain reachable in untouched control.
-
-Capture inference distinguishes stored values from latent requests. A helper
-can store only ordinary values yet request an operation while its caller or an
-internal clause has a live owner. For each possible request, inference follows
-control through the nearest matching exact handler, including caller
-continuations. A handler removes requests from its body, but its clauses bypass
-that handler. A handler installed inside a live clause does not capture the
-outer owner for requests confined to its own body. Resuming restores the
-selected captured segment and its handlers; it does not replay the prefix
-before capture. Discard must also preserve completion of owners outside the
-abandoned segment whose scheduled work it skips.
-
-Known functions, aliases, closures, recursive groups and imported functions
-retain inferred control summaries. Possible paths join conservatively, without
-merging unrelated exact effect identities. Generic type parameters may later
-coincide; a proof cannot assume they remain distinct. Handler matching after
-specialization must retain that possibility. Recursive analysis must finish
-before publishing a permission. An unknown higher-order callee or open row
-rejects discard when the relevant request's obligations cannot be proved
-safely closable; this uncertainty alone does not reject resource-free resume-only code. There are no
-source capture annotations or capture-polymorphic function types.
-
-An unsafe or unproved discard has type-phase reason `effect.discard-unsafe`,
-with its primary label on `discard` and causal request/call and live-owner
-labels where known. Ordinary syntax, resolution, typing and structural usage
-errors precede this capture check.
-
-The executable test `public_effect_identity_survives_facade_reexport` checks
-effect declaration and summary identity. The tests
-`closed_handler_discharges_exact_effect_and_keeps_main_pure`,
-`strict_children_and_branches_union_rows_before_exact_discharge`, and
-`handlers_forward_other_instances_remove_exactly_and_reintroduce_direct_requests`
-check request, strict union, forwarding, exact removal, and clause
-reintroduction. `resume_usage_accepts_exactly_once_in_every_match_branch` and
-`resume_usage_rejects_zero_double_branch_and_capture` check structural
-consumption and barriers. `written_duplicate_effect_row_has_exact_reason_code`
-checks `effect.duplicate`, while
-`effect_examples_have_exact_observations_and_reasons` checks the complete
-handled example plus `entry.main-effects` and `effect.resume-not-consumed`.
-
-## Pinned worker networks
-
-The canonical `@builtin.network` module provides opaque `Pair<N>`, `Worker<N>`
-and `Registration<N>`, sealed `IO<N>` and `Join<N>` effects, and ordinary
-result sums for its operations. Direct source `perform`, `handle`, `hook` or
-`register` of those effects is rejected. Calls to the module's functions use
-the network owner and worker interpreters instead.
-
-A network acquisition has the form
-`resource Network.Pair<N> pair = (capacity, start_a, start_b, input_a, input_b) { body }`.
-`N` is a fresh scoped identity. The initializer is checked in the preceding
-scope; its capacity is an `Int`, its inputs are `Bytes`, and each entry is an
-unconstrained named top-level function polymorphic in the worker identity, with
-type `(Worker<N>, Bytes) -> Unit`. Its effect row and the linked initializer
-rows are closed and contain only the worker's `IO<N>`, canonical default
-allocation and admitted native-symbol effects. Entry admission checks the
-linked definition, dependencies and captures; it
-does not transport a caller-owned closure, Store, cell, region or provider.
-The owner supplies `Join<N>` in the body, and each worker supplies its own
-`IO<N>`. The identity, handle and dependent effects cannot escape their owner.
-The ordinary resource, effect, capture and retained-control rules continue to
-apply to each worker and its local Store.
-
-The module's `try_send`, `send_control`, `try_receive`, `finish_send`,
-`finish_receive`, `watch`, `cancel_watch`, `poll_wake` and `settle` functions
-return ordinary result values. Application code implements any Work/Ack protocol
-and handles its errors; neither a parsed message nor a result constructor
-establishes that processing or cleanup happened. The
-[execution rules](dynamic-semantics.md#pinned-network-execution) distinguish
-transport endpoint state from worker and backing settlement.
-
-## Scoped retained control
-
-The canonical `@builtin.retained_control` API supplies opaque `Store<N,D>` and
-`Key<N>`, ordinary `Option<A>` alternatives `None` and `Some(A)`, effects
-`Drive<N>` and `Probe<N>`, and the callables `advance` and
-`advance_with_drive`. The source-visible key is a duplicable, non-owning
-locator; copying it grants no additional ownership or lifetime. These roles
-depend on authenticated defining identities, not matching spellings or types.
-
-In `resource Control.Store<N,D> store = initializer { body }`, the initializer
-checks as `Unit` in the preceding scope. N is a fresh rigid kind-`Type` identity
-for this scope and D checks as a function computation `Unit -> A ! rho` in
-N's scope. A may mention N, including in `Key<N>`. The body sees
-`store : Store<N,D>`. Its value type is the expression's type, and its outward
-row combines the initializer row with the body row after discharging the exact
-`Drive<N>` and `Probe<N>` instances supplied by this Store. The result, outward
-row, escaping schemes and retained dependencies cannot expose N or its owner.
-Other identities and effects retain their existing rules.
-
-`handle body with E<arguments> using store { clauses }` evaluates and checks
-the Store operand as well as the ordinary handler. The actual operand fixes N,
-A and `rho`; the handler's answer must be A and retained control must satisfy
-that descriptor. Each selected private clause may consume its available owner
-by `resume` or `retain`, not `discard`. A clause using `retain` must have a
-`Unit` operation reply. At the nearest such clause, `retain` produces
-`Key<N> ! {Drive<N>}` and consumes that clause's hidden owner. An intervening
-clause, nested function or other capability barrier cannot reach an older owner.
-The Store association is administrative and non-owning; it is not a general
-exception for capturing the Store as an ordinary value.
-
-Admission checks the actual callable, evidence and value captures, dependencies,
-effects and completion control. The Store boundary itself cannot move into its
-own slot. Every required external dependency, provider, region backing and
-interpreter outside the owned capture must structurally enclose N and remain
-valid through its last use and completion. Actual selected handler identity and
-activation, lexical instantiation, precedence and relevant provider context
-must agree at admission and again at restoration. A same-typed or same-instance
-outer handler does not establish that agreement. Handlers owned inside the
-captured segment move with it in their existing order.
-
-For a row variable E, `advance` accepts `Store<N,(Unit -> A ! {| E})>` when
-the existing row contract establishes that E lacks `Drive<N>`.
-`advance_with_drive` accepts `Store<N,(Unit -> A ! {Drive<N> | E})>`. Each
-takes the matching `Key<N>` and returns `Option<A> ! {Drive<N> | E}`. The
-ordinary source value-function allocation defaults also apply to the descriptor
-and result rows. Actual
-operand and result-adapter effects are combined under the existing partial row
-union and lacks rules; an ambiguous open tail is not made admissible by these
-callables. They lower to structural continuation control, not an overridable
-request. The canonical `Drive<N>` may be named in rows but cannot be performed
-or handled directly.
-
-Fresh roots, continue and probe are driver operations outside every active root
-for the same N. A branch may checkpoint through its private root but may not
-drive that Store, even through a helper or an intercepting handler. A selected
-private clause remains part of its branch invocation until its actual suffix
-returns; removal of its handler during clause execution does not grant driver
-authority. Ordinary duplicable access to a still-live outer cell or region may
-be shared sequentially by the driver and branches without transferring its
-owner.
-
-For release, the work of N comprises retained captures, active admitted branch
-control and unfinished branch cleanup or close work. A root starts an
-obligation; only its actual completion after required suffixes and cleanup
-retires it. A later retain transfers that obligation into the new capture.
-Constructing an answer or losing a ready-queue entry neither creates nor
-removes work. `Probe<N>.quiescent : Unit -> Bool` is an ordinary request: only
-the selected authenticated Store interpreter relates `true` to empty work and
-`false` to pending work. An intercepted or stale Boolean alone grants no
-release fact. A normal Store close requires empty work on every reachable normal
-predecessor after actual handler and cleanup suffixes. An outer discard that
-owns the Store must establish the same fact at its structural close; it cannot
-abandon retained work or running completion.
-
-Checking relates the possible normal returns and observable result cases to
-their input and output work states. Recursive call groups use a finite
-ascending least fixed point; an empty initial relation is not permission, and
-absence of a finite return is not a termination claim. Unknown calls and joins
-include their possible returns and changes. A genuine observation may be
-forwarded only while intervening control preserves the relevant Store state;
-a possible change invalidates that fact. Completion, interpreter or work
-requirements that cannot be proved reject the relevant transfer or close.
-Exhaustion publishes no partial release permission. Independent linked Core
-validation reconstructs these relationships after compiler-side transforms,
-before execution or packaging. A compiler-generated executable reconstructs
-the verified representation without repeating that proof. Source summaries, same-typed
-callbacks and claimed producer facts do not grant permission.
-
-## Synchronous typed hooks
-
-A hook API is an ordinary effect declaration with exactly one operation named
-`publish`, whose domain and result are structurally equal under the
-declaration's own parameters. Qualification precedes use-site substitution:
-`Convert<A, B>` declaring `publish : A -> B` does not qualify even at
-`Convert<Int, Int>`. Equal newtype representations do not establish equal
-payload types. Hook APIs retain ordinary effect identities, parameter kinds
-and visibility; their parameters cannot have kind `EffectRow`.
-
-For an exact qualifying instance `H`, let `P` be its instantiated payload type.
-`hook H { body }` supplies an identity handler for `H`.
-`register H transformer { body }` checks an ordinary transformer from `P` to
-`P`, evaluates that expression before acquisition, and retains it for the
-scope. The body's result type `A` is independent of `P`.
-
-The following rules use the scope-discharge relation above and existing partial
-row union. `epsilon_init` describes evaluating the transformer expression;
-`epsilon_callback` describes calling its resulting function. Their union is
-subject to the existing least-row and expected-row constraints, not a new
-row-union mechanism.
-
-```sequent
-family hook-scope-typing:
-  T-Hook :=
-    H is a well-kinded exact hook instance with payload P
-    GAMMA |- body ⇒ A ! epsilon_body
-    epsilon_out = scope_discharge(epsilon_body, H)
-    stored dependencies and control completion are safe across the scope
-    ===>
-    GAMMA |- hook H { body } ⇒ A ! epsilon_out
-
-  T-Register :=
-    H is a well-kinded exact hook instance with payload P
-    GAMMA |- transformer ⇐ (P -> P ! epsilon_callback) ! epsilon_init
-    GAMMA |- body ⇒ A ! epsilon_body
-    rho = scope_discharge(epsilon_body, H)
-    epsilon_out = epsilon_init union rho union epsilon_callback union { H }
-    stored dependencies and control completion are safe across the registration
-    ===>
-    GAMMA |- register H transformer { body } ⇒ A ! epsilon_out
-```
-
-The registration's generated clause forwards `H`, calls the transformer on the
-forwarded result, and resumes with the transformed result. Its forwarded and
-latent requirements remain in the outward row even if the body never
-publishes. An unused callback does not execute. A root removes only its target,
-not subscriber effects or another exact instance. Closed absent-target bodies
-and open tails already known to lack the target are admitted; an unconstrained
-tail remains ambiguous. Ordinary `handle` still requires an explicitly present
-target in its body's least row.
-
-The generated handler runs inside a registration completion owner. Selecting
-its clause captures that handler and publisher-side frames, not its own owner.
-Callback requests therefore use handlers surrounding the registration, not
-handlers installed only around publication in its body. The callback's saved
-ordinary values and lexical type/row instantiation retain their usual meaning.
-Creating an ordinary closure under a handler does not store that handler.
-
-Registration owners require completion even for pure callbacks and unused
-bodies. Capture and resume preserve that obligation. Checked discard can close
-a registration inside its owned abandoned control without invoking its
-transformer or remaining publication callbacks. Subscriber-local discard must
-preserve required completion outside that owned closure. Skipping an outside
-owner or its scheduled resume remains `effect.discard-unsafe`.
-Subscribers receive no surrounding resume capability.
-
-Stored-dependency inference follows actual callback results, not merely their
-types. A transformer can return a function with a new cell dependency while
-retaining type `P -> P`; that result is permitted while its resource owner
-surrounds the restored recipient, but cannot escape it. Callback captures,
-tuples, selected evidence and imported factories obey the same rules as other
-stored values. Forwarding checks the original payload against every crossed
-owner before later transformers run. A later transformer that erases a
-dependency cannot authorize an earlier unsafe transfer, including through an
-empty identity root.
-
-Generic target parameters may become equal after specialization. A scope must
-therefore remain present even when its unspecialized body row appears to omit
-its target. Dependency and completion inference preserve that possibility;
-generic parameters are not fresh acquisition brands. An ordinary closure that
-requests a static hook identity does not retain the active chain, but actual
-stored resource dependencies remain subject to escape checking.
-
-Malformed syntax and unknown targets retain their earlier-phase diagnostics.
-Kind, ordinary type/row and structural continuation errors precede hook API
-qualification. An otherwise well-formed non-hook target reports `type.hook-api`
-at the target. Callback mismatches use ordinary type errors identifying the
-registration's payload contract. Escape remains `type.resource-escape`; unsafe
-discard retains its registration or pending-owner labels. Inference and
-independent validation charge the existing owning work ledgers for added
-relationships and scans.
-
-## Scoped cleanup actions
-
-In a cleanup expression, the action checks as `Unit -> Unit ! epsilon_cleanup`.
-An anonymous function receives the `Unit` domain and result context while its
-latent effects are inferred. Ordinary callback values, imported factories and
-generic functions use the same type and row rules; cleanup does not require a
-pure action or a universally closed row.
-
-The scope has its body's value type. Its least outward row includes the
-initializer's effects, the body's effects and the action's latent effects.
-A handler installed only inside the body does not discharge the later action's
-effects. A handler installed inside the action handles requests normally.
-Callback shape errors use ordinary type diagnostics; missing outward effects
-use ordinary row diagnostics.
-
-The scope owns one invocation obligation independently of ordinary copies of
-the callback. Completion analysis follows the actual callback, including its
-imported and generic relationships. Starting the action consumes its eligibility
-for another invocation but retains a required completion until it returns.
-A discard may invoke an armed action in its owned closure. Skipping a running
-action or unfinished close operation is `effect.discard-unsafe`; an
-action-local discard may complete when the action, close operation and outside
-owners still complete. Outward requests may capture and resume running cleanup.
-The [retained-control rules](#scoped-retained-control) also admit a checked move
-of that running state, with its saved body result and unfinished completion.
-
-Interpreter compatibility is checked at each action's structural closing
-position. Lookup includes the action's own handlers, still-enclosing captured
-boundaries and the surviving discard context, with exact lexical instantiation
-and precedence. Body-local handlers already passed before that closing position
-are excluded. Captured source and generated hook handlers are candidates for
-this proof only; cleanup does not restore or execute them.
-
-If the nearest matching candidate for an actual transitive action request is
-a removed source or generated handler, abandonment reports
-`effect.cleanup-context`, with discard, action and handler labels. An outer
-same-instance handler or builtin cell interpreter cannot replace that candidate.
-Action-local handlers, surviving outer handlers and still-live unshadowed
-builtin cells remain usable. Unknown necessary interpreter requirements reject
-the relevant abandonment, not every use of an ordinary callback. Imports,
-generic coincidence and open rows retain their existing lexical authority;
-neither guessed row exclusions nor a universal closed-row restriction applies.
-
-Cleanup effects and interpreter requirements survive summaries even when a
-captured handler discharged them from the original body's outward row.
-Independent linked Core validation reconstructs the actual callback and closing
-relationships, not a source permission or an empty discard annotation.
-
-Stored-dependency checks apply to the saved body result, the action's captures
-and its operation payloads. An action may access an enclosing cell while that
-cell remains live, but cleanup does not authorize exporting its dependencies.
-An escaping dependency remains `type.resource-escape`.
-
-## Generic cell foundation
-
-`@builtin.generic_cell` supplies the separate opaque `Cell<R,T>` family, sealed
-`Provider<R,T>` relation and exact `Ops<R,T>` effect. Its methods have rank-1
-schemes `Cell<R,T> -> T ! {Ops<R,T>}` and
-`(Cell<R,T>, T) -> Unit ! {Ops<R,T>}`, both requiring `Provider<R,T>`.
-The legacy integer API below retains its independent identities and behavior.
-
-Named acquisition checks its initializer against the fixed monomorphic `T` in
-the preceding scope. The body receives a fresh rigid kind-`Type` owner, access
-`Cell<R,T>` and exact provider evidence. Ordinary checking computes the union
-of initializer effects with body effects minus exactly `Ops<R,T>`. Other
-instances remain outward. Reads are applications and do not generalize their
-results. Existing ordinary kind, type, row, sealed-evidence and continuation
-restrictions apply before dependency admission. An Address payload gains no
-resource dependency merely by containing a native pointer.
-
-`R` identifies the cell's logical owner, not an allocation region. The cell's
-lifetime is exactly its resource scope. Longer-lived backing storage cannot
-extend access, return a live-reader closure beyond that scope or defer its
-required completion.
-
-Dependency admission tracks the current contents of each possible activation
-separately from its access values and previous read results. Initialization and
-actual builtin replacements require every retained resource owner to strictly
-enclose the target activation. Self-retention, indirect resource cycles and
-younger or incomparable retention reject, including hidden captures, selected
-evidence and indexed operation metadata. A later clearing replacement cannot
-repair an earlier invalid retention. Ordinary immutable cycles remain subject
-to the existing data rules.
-
-A read snapshot retains the dependencies of the value returned at that point;
-later replacements do not change it. A closure capturing live access retains
-that owner. A closure capturing only an independent earlier snapshot may escape.
-These relationships survive aliases, selected fields, imported helper summaries,
-Type/Row instantiation, joins and recursive calls. Every possible target and
-payload must satisfy the relation. Recursive activations of one lexical site
-remain distinct; an enclosing activation's capture may initialize its child.
-
-Exact source handlers retain ordinary precedence. An intercepted request uses
-its actual reply dependencies and contributes no builtin replacement itself.
-Writes from clauses, other handlers and resumed computations update contents
-in control order. Capturing and resuming preserves established acquisition
-relations; placing a younger scope outside a restored frame does not make it
-an enclosing owner of that older activation. Existing payload crossing, scoped
-escape and structural completion checks continue to apply.
-
-Ordinary errors retain precedence. Unproved retention or escape reports
-`type.resource-escape` at the initializer, replacement or escaping expression,
-with acquisition and known capture/call causes. No module, helper summary or
-linked Core permission is published without the dependency proof. Canonical
-metadata imports and conditional helpers remain admissible. Execution requires
-this source/Core proof and the separate runtime operation, complete type and
-activation checks described in the dynamic semantics.
-
-## Lexical regions and construction dependencies
-
-A region's complete provider type is the ordinary monomorphic pair
-`(Request -> Storage<R> ! ea, Unit -> Unit ! er)` after instantiation. Check its
-evaluation under the preceding selection, with fresh prospective R but no live
-term access. The same activation becomes live only after complete preparation.
-R may occur in the provider result only through the retained member contracts,
-not in provider-evaluation outward requirements. Setup cannot request its
-not-yet-live prospective region. The pair fixes allocate, release and their
-shared implementation/state for that activation. Region access permits selection/allocation, never release ownership.
-Omission selects the host-backed default provider with the same lifecycle.
-
-`using access { body }` requires live access. It changes only the selected
-allocation context for new construction and called helpers, restoring the
-preceding selection on return. Ordinary blocks/calls create no region, and
-aliases and explicit captured access keep their original residency/identity.
-
-Constructed values retain actual residency and field/capture dependencies.
-Initialization requires fresh compatible supplied storage and completed children;
-only initialized access is published. Existing lifetime and actual-dependency
-checking rejects stale access, younger escapes, owner cycles and invalid
-backpatches. Immutable data cycles remain distinct from owner cycles; recursive
-guardedness is unchanged. Pending group state retains completed construction
-through capture/resume without replay or a whole-group rollback transaction.
-
-A region's outward row includes provider evaluation and both callback rows.
-Default-service discharge requires the actual protecting owner/control proof;
-additional observable provider effects remain visible. Requests carry independent
-layout requirements, while younger fields/captures stay local. Required cleanup
-and dependent uses finish with backing live before the original paired release;
-copied access owns no close. Removed interpreters and running-completion barriers
-retain their existing cleanup/discard rules.
-
-`Int` remains mathematical and unbounded. Its type alone proves no independence.
-Known immediate literals and intrinsically bounded leaves are independent only
-when their complete persistent representation is immediate. Large literals
-retain digit-backing residency. Unknown results, potentially large addition and
-multiplication conservatively retain selected residency even for a small runtime
-result. The quotient of `@builtin.integer.split_base256` also retains selected
-residency even if immediate; its byte-valued remainder is independent. Its tuple
-and nominal result retain their actual field dependencies and their own selected
-residency. Aliases, projections, calls and Cell reads preserve actual facts. Thus
-literal `42` may leave an inner region, while `20 + 22` cannot acquire independence
-from its numeric result. Selecting an outer region before arithmetic can make
-that result survive an inner close without relocation. No range propagation or
-implicit copying is added. Immediate representation covers byte values and
-checked request-size/alignment metadata; its exact range is not a public Int
-bound.
-
-## Scoped cells and resource dependencies
-
-The compiler-owned `@builtin.cell` module supplies one sealed API. The import
-alias is chosen by the program; the following names denote the defining
-identities, not privileged source spellings.
-
-| Name | Contract |
-| --- | --- |
-| `Handle<R>` | Opaque type constructor of kind `Type -> Type`; cell access, with no source constructor. |
-| `Provider<R>` | Exact sealed interface relation introduced only by acquisition. |
-| `Ops<R>` | Effect with `read : Handle<R> -> Int` and `write : (Handle<R>, Int) -> Unit`. |
-| `read` | Method `Handle<R> -> Int ! {Ops<R>}` requiring `Provider<R>`. |
-| `write` | Method `(Handle<R>, Int) -> Unit ! {Ops<R>}` requiring `Provider<R>`. |
-
-In `resource cell<R> c = initializer { body }`, the initializer checks as `Int`
-in the preceding scope. Its effects remain outward. The body checks with a
-fresh rigid kind-`Type` identity `R`, ordinary value `c : Handle<R>`, exact
-`Provider<R>` evidence and a local interpreter for `Ops<R>`. The resource
-expression has the body's value type. Its outward row is the union of the
-initializer row and the body row after removing exactly `Ops<R>`; other
-instances remain outward. Ordinary kind, type, row and structural continuation
-checks precede resource dependency checking.
-
-The identity cannot unify with an enclosing abstract parameter or another
-acquisition's identity. The result type, outward row, escaping schemes and
-retained evidence must not expose it. Source `impl` and `with` cannot supply
-the sealed provider relation, but ordinary generic requirements may require
-and forward it. Its generated methods request the exact cell effect; ordinary
-exact source handlers retain lexical precedence without acquiring authority
-to construct a handle or introduce provider evidence.
-
-The scope owns release. A handle is duplicable access, not a separate release
-owner. Aliases, aggregate fields, constructor transport, ordinary and imported
-helpers, and repeated calls of capturing closures are permitted while their
-owner remains live. Reading copies an `Int`; writing changes the cell and
-returns `Unit`. Neither operation transfers ownership.
-
-Inference tracks stored resource dependencies separately from request-carried
-continuation obligations. These dependencies include actual retained handles,
-callable captures, selected evidence methods and resource-indexed operation
-metadata. They propagate through aliases, patterns, aggregate projections,
-helpers, factories, recursive groups and polymorphic type and row
-instantiation. An identity-free function result type does not erase a stored
-dependency. An unused implementation environment entry does not by itself
-make a constant closure resource-dependent.
-
-A normally returning resource body must produce a value with no dependency on
-the closing acquisition. An inner scope may return a dependency on a still-live
-outer acquisition. Copied integers and closures retaining only those copies
-may escape. Dependencies follow selected fields and actual calls; unrelated
-fields and uncalled methods do not become dependencies merely because their
-types match. Strict expressions publish a result only if their required
-children complete normally.
-
-The same rule covers operation operands. A source handler outside an
-acquisition cannot receive a value dependent on that acquisition, even if the
-resource body's eventual result is dependency-free. This applies to hidden
-closure and evidence dependencies as well as explicit handles. Each owner is
-checked separately: an outer-dependent payload may cross an unrelated inner
-scope to a handler still inside its owner. The trusted interpreter at its own
-resource boundary is an admitted recipient. Resource-free payloads may cross
-to outer handlers, which may resume the captured scope.
-
-Capture retains the resource scope's completion obligation. Checked discard
-can release the scope when it belongs to the owned abandoned closure; skipping
-required completion outside that closure remains unsafe. Discard confined
-inside a resource scope remains permitted when outside completion obligations
-are preserved. Normal and abandoned completion release inner scopes before
-outer scopes, so an inner cleanup action can still use an enclosing cell.
-Divergence remains divergence; checking does not prove eventual release.
-
-Resource analysis runs even without a discard expression. It is finite and
-conservative: unknown relevant higher-order behavior rejects escape or
-abandonment when absence of a dependency cannot be proved. Known helper,
-closure, import and row abstractions retain their inferred relationships;
-they are not rejected merely for crossing an abstraction boundary. There are
-no source lifetime, borrow or capture-polymorphism annotations.
-
-A resource escape reports `type.resource-escape` at the escaping expression,
-with acquisition and causal capture/call labels where known. Unsafe discard
-keeps `effect.discard-unsafe` and relates the live resource obligation.
-Ordinary syntax, resolution, kind, type and row failures retain precedence.
-Invalid retained origin, identity, owner or provider facts are internal
-validation failures, not alternative source authority.
-
-Resource binder retention, inferred value and control relationships, exact
-row contexts, summary admission and escape queries charge their existing
-owning syntax, module, constraint, type, Core-construction and Core-validation
-ledgers. Every proportional scan and retained collection charges before its
-work or retention, including nullary effect instances and row lacks facts.
-Exhaustion publishes no partial checked module or permission; ownership and
-failure disposal are iterative, and a fresh sufficient budget permits retry.
-
-Cell acquisition adds no general resource declarations, manual release,
-general acquisition/destructor declarations, ownership transfer, existential package,
-general foreign API, abort, exception, cancellation, suspension or general
-cleanup. Local `newtype` keeps its separate erasure and escape rules; it does
-not acquire a resource or its sealed authority.
+Qualified programs satisfy the support and authority judgments above. Existing
+work and depth limits remain in force. No compiler-interpreted foreign lifecycle
+is introduced by this boundary.
+
+## Managed construction and dependencies
+
+Ordinary tuples, nominal values, callable and evidence environments, Bytes,
+String and unbounded integers use implementation-managed storage. Construction
+cannot invoke an Ash allocator, dispatch to a handler or expose a release
+capability. Source region acquisition, allocation selection and their public
+provider API are not admitted. There is no source-selectable storage profile.
+
+Construction preserves operand evaluation order, complete initialization before
+publication and actual field and capture dependencies. Recursive guardedness
+and rejection of unfinished recursive data are unchanged. Capturing or resuming
+control preserves completed construction and pending progress without replaying
+operands or creating a whole-group rollback transaction.
+
+Managed backing introduces no lexical Scope identity. Actual qualified types,
+permissions, lexical support, Names, phase contracts and native authority remain
+checked. An aggregate or closure cannot erase a younger field's or capture's
+support. Explicit Scope-indexed foreign values still obey lexical exit, held
+frame and early-close checks. A nominal wrapper around an unrestricted Address
+establishes no native validity, fresh allocation or release contract.
+
+`Int` remains mathematical and unbounded. Immediate and backed representations
+have the same meaning; representation size adds no source lifetime dependency.
+Arithmetic and `@builtin.integer.split_base256` preserve their actual value and
+computation contracts without a selected allocator. Aliases, projections, calls
+preserve actual dependencies of their values.
+
+Managed backing remains valid while the supported evaluation or observation
+owner retains the result. Returning from evaluation does not release backing
+needed for later observation. This grants no source release capability or
+source finalizer, and adds no API for invoking an extracted Rust function value.
 
 ## Interfaces and constrained schemes
 
@@ -2430,11 +1758,7 @@ contextual checking, and closed effect-row rules apply unchanged.
 Bodies see the preceding term and evidence scopes and retain the enclosing
 definition's abstract and exact-current contexts. The new source is unavailable
 in every supplied body, so it grants no implicit self or sibling selection.
-Preceding ordinary values and recursive functions may be captured. Each method
-is a resume barrier: an enclosing clause's capability cannot be captured
-(`effect.resume-capture`), while a handler inside the method owns its own
-capability. With no enclosing clause, `effect.resume-outside-clause` still owns
-the failure. Admit the source only after every supplied method checks.
+Preceding ordinary values and recursive functions may be captured. Admit the source only after every supplied method checks.
 
 The source is available in the following block remainder, including bodies
 defined there. Each pending occurrence retains that original lexical scope
@@ -2723,8 +2047,8 @@ main () = measure(Some(1))
 
 A procedural syntax transformer is an unconstrained, monomorphic global of its
 defining module. Its domain and result are the canonical syntax `Input` and
-`MacroResult`; its closed latent row contains only default allocation and
-optionally the canonical syntax `Ops` effect. Admission checks the actual
+`MacroResult`; its closed latent row contains only the optional canonical
+syntax `Ops` effect. Admission checks the actual
 function type and does not add effect subtyping. A template's substituted
 output and a transformer's admitted output receive the ordinary checks in
 this chapter. The compile-time boundary is described in
@@ -2830,14 +2154,14 @@ recompute a defining kind or effect identity.
 
 After resolution allocates all nominal and parameter identities, kind
 checking derives and freezes every module-level nominal constructor kind and every
-canonical local effect and interface parameter vector and interface determinant
-record. Imported effect facts and the pre-frozen local effect headers supply
+canonical interface parameter vector and interface determinant
+record. Imported primitive facts and authenticated local native signatures supply
 the identity and parameter authority needed while checking computation rows in
 module-level constructor payloads and `newtype` representations. Those checks
 include nested effect-instance arity, positional argument kinds, and row
 formation in combined cross-declaration source and structural type order. Only
 after all those types are kind-correct does checking construct and traverse the
-module-level newtype-only representation graph. It then completes local effect-declaration,
+module-level newtype-only representation graph. It then completes
 global-signature, interface, implementation-head, and prerequisite checks in
 deterministic dependency, declaration, binder, and type traversal order. No
 body or public summary can observe a partially admitted kind or effect registry
@@ -2859,7 +2183,7 @@ family module-and-program-typing:
     imported kinded facts come from checked direct dependency summaries
     allocate all local nominal and declaration-parameter identities
     XI = imported nominal kinds plus derived local nominal kinds
-    PHI = checked imported effects plus pre-frozen local effect headers
+    PHI = checked imported primitive requirements plus authenticated local native signatures
     IOTA = imported interface parameter vectors and determinant positions
       plus pre-frozen local interface parameter vectors and determinant positions
     for each module-level constructor payload and newtype representation in combined order,
@@ -2867,7 +2191,6 @@ family module-and-program-typing:
     the module-level newtype-only representation graph is acyclic
     local-newtype representations pass resolved body-annotation kind checks in lexical scope
     GAMMA_D = checked kinded schemes imported from direct dependency summaries
-    each local effect completes the declaration checks above
     for each local interface, |-interface interface ok
     admitted_impls = admitted local implementation headers
     selected_impls = explicitly selected implementation facts from dependency summaries
@@ -2895,7 +2218,7 @@ family module-and-program-typing:
     checked_program = checked_modules in dependency order
     main is a local checked scheme in entry
     main is monomorphic Function(Unit, result_type ! effects) with no requirements
-    effects is a closed row containing only the private default allocation instance and admitted native symbol instances
+    effects is a closed row containing only admitted native symbol instances
     closed(result_type)
     ===>
     |-program checked_program, entry ⇒ result_type
@@ -2912,7 +2235,7 @@ publishes all fields together. It publishes none if any retained inference
 variable or relationship is invalid.
 
 `freeze_module_and_public` completes the lowered module graph, selected
-evidence and anchors, closure layouts, cleanup rows and capture contracts from
+evidence and anchors, closure layouts and capture contracts from
 `checked_definitions`. It constructs the returned checked module and its
 source-body-free checked summary in one atomic publication after the complete
 module succeeds. Any failure publishes neither result. Public local
@@ -2960,10 +2283,9 @@ obligations, and the newly assembled Core receives independent validation.
 declare exactly one local `main`; an imported `main` cannot satisfy the
 premise. Its checked scheme must have no type parameters, domain `Unit`, a
 closed result and no requirements. Its latent effect row is closed and contains
-only the canonical default allocation requirement and admitted native symbol
-instances. The generated host-backed root encloses all module construction and
-the main application, discharging allocation with its protecting owner. Explicit
-native interpretation discharges required admitted symbols. The final outer
+only admitted native symbol instances. Ordinary module construction uses
+managed storage; explicit native interpretation discharges required admitted
+symbols. The final outer
 expression has an empty row; the raw main application retains its complete row. Entry failures have this
 order: missing local `main`, polymorphic scheme, wrong domain, inadmissible effect
 row, open result, then constrained scheme. An ordinary outward effect, unresolved
@@ -3024,7 +2346,7 @@ local-key admission. A missing active local nominal in the key is
 then complete method membership, then method bodies. A missing method is
 `evidence.missing-method`, a repeated group is `evidence.duplicate-method`, and
 an unrelated group is `evidence.extra-method`. Existing type, pattern, coverage,
-improvement, and resume failures keep their owners.
+and improvement failures keep their owners.
 
 Missing-key diagnostics label the new header. Duplicate and conflicting sources
 label that header and relate the earlier header. Missing methods label the
@@ -3033,12 +2355,9 @@ repeated name and relate the earlier group name; extra groups label that name
 and relate the interface declaration. Forged checked source or selection facts
 are internal validation failures, not source diagnostics.
 
-Lexing owns the reserved effect keywords. Parsing owns malformed effect
-declarations, rows, requests, handlers, clauses, and completion forms.
-Resolution owns unknown effects or operations, namespace and visibility
-failures, stable identity assignment, row-tail scope, and `resume` or `discard`
-outside a clause. Resolution also owns `effect.retain-outside-root` and the
-sealed Drive identity restriction before retained-control checking.
+Parsing owns malformed computation rows. Resolution owns unknown primitive
+requirements or operations, namespace and visibility failures, stable identity
+assignment and row-tail scope.
 Effect instance arity precedes positional kind checking. Kind checking owns
 an invalid effect argument, row tail, or forbidden use of `EffectRow`.
 Within a written type, an arity-invalid effect instance reports
@@ -3047,11 +2366,7 @@ application and its original effect parameter declaration. A malformed
 authenticated retained carrier remains a compiler failure.
 Row formation owns a duplicate written member and an unsatisfied lacks fact.
 Ordinary expression typing owns operation operand and latent-row failures.
-Handler checking owns target membership, clause coverage and patterns,
-the shared result and output rows, and capability consumption and barriers.
-Capture checking owns unsafe
-or unproved discard after ordinary checking succeeds. Entry checking owns a
-nonempty linked entry row.
+Entry checking owns unsupported or open linked entry requirements.
 
 Implementation requirement pairs, visibility, head, prerequisite, coverage,
 orphan, and termination failures belong to header admission. Effective-
@@ -3082,15 +2397,14 @@ by static checking.
 
 Within one source unit, causal precedence is:
 
-1. parsing and recovery, including `newtype` and effect forms;
-2. name resolution, including nominal and effect identities, row-tail scope,
-   and resume scope;
-3. local effect-header formation, then module-level constructor-payload and
+1. parsing and recovery;
+2. name resolution, including nominal and primitive identities and row-tail scope;
+3. module-level constructor-payload and
    `newtype`-representation kinds in combined declaration and structural type
    order, including effect-instance arity, positional argument kinds, and row
    formation encountered within those types;
 4. the module-level newtype-only representation-cycle pass;
-5. remaining effect declarations and complete applications, with arity before
+5. complete primitive requirement applications, with arity before
    positional argument kinds and effect-row formation;
 6. determination partition admission;
 7. method-binder and method-kind checks, then method seed and function shape;
@@ -3099,8 +2413,7 @@ Within one source unit, causal precedence is:
    determination coverage, orphan, decrease, and privacy;
 9. effective-environment pair coherence;
 10. implementation method membership and bodies;
-11. per-occurrence ordinary and row unification, effect expression and handler
-    checking, unresolved-key ambiguity, atomic improvement and dependent
+11. per-occurrence ordinary and row unification, unresolved-key ambiguity, atomic improvement and dependent
     conflict, remaining dependent ambiguity, full-application selection,
     active-goal cycle detection, and unsatisfied evidence; and
 12. whole-module inference closure, method ambiguity, capture checking, and
@@ -3205,5 +2518,5 @@ representations retain the narrower acyclic rule above. Recursive
 global visibility does not cross a module boundary. The interface evidence
 family is not effect-handler or provider authority, proof or proposition
 evidence, common universal evidence, or an existential package. An effect row
-is a computation requirement, and a lexical handler interprets only its exact
-effect instance; neither is inferred from interface determination.
+is a computation requirement; primitive interpretation is authenticated
+separately and is not inferred from interface determination.

@@ -177,64 +177,49 @@ fn fixed_i14_category_reports_retained_matcher_origins() {
 fn declaration_duplicates_and_newtype_preserve_input_and_expansion_labels() {
     let root =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/design/macros/fixtures/declarations");
-    for (entry, reason, primary, first, definition) in [
-        (
-            "duplicate_operations.ash",
-            "resolve.duplicate-global",
-            ("duplicate_name", 82, 85),
-            ("first_declaration", 71, 74),
-            (764, 952),
-        ),
-        (
-            "mismatched_newtype.ash",
-            "resolve.newtype-constructor-name",
-            ("incorrect_name", 79, 83),
-            ("required_name_declaration", 63, 66),
-            (156, 291),
-        ),
-    ] {
-        let human = run_declaration(&root.join(entry), false, "en");
-        assert!(human.contains(reason), "{human}");
-        assert!(human.contains("The syntax was invoked here"), "{human}");
-        assert!(human.contains("The syntax was defined here"), "{human}");
-        let json: serde_json::Value =
-            serde_json::from_str(&run_declaration(&root.join(entry), true, "en")).unwrap();
-        assert_eq!(json["reason"], reason);
-        assert_eq!(json["responsibility"], "source");
-        assert_span(label(&json, primary.0), entry, primary.1, primary.2);
-        assert_span(label(&json, first.0), entry, first.1, first.2);
-        let invocation = if entry == "duplicate_operations.ash" {
-            (45, 85)
-        } else {
-            (46, 83)
-        };
-        assert_span(
-            label(&json, "syntax_invocation"),
-            entry,
-            invocation.0,
-            invocation.1,
-        );
-        assert_span(
-            label(&json, "syntax_definition"),
-            "extra_forms.ash",
-            definition.0,
-            definition.1,
-        );
+    let (entry, reason, primary, first, definition) = (
+        "mismatched_newtype.ash",
+        "resolve.newtype-constructor-name",
+        ("incorrect_name", 79, 83),
+        ("required_name_declaration", 63, 66),
+        (156, 291),
+    );
+    let human = run_declaration(&root.join(entry), false, "en");
+    assert!(human.contains(reason), "{human}");
+    assert!(human.contains("The syntax was invoked here"), "{human}");
+    assert!(human.contains("The syntax was defined here"), "{human}");
+    let json: serde_json::Value =
+        serde_json::from_str(&run_declaration(&root.join(entry), true, "en")).unwrap();
+    assert_eq!(json["reason"], reason);
+    assert_eq!(json["responsibility"], "source");
+    assert_span(label(&json, primary.0), entry, primary.1, primary.2);
+    assert_span(label(&json, first.0), entry, first.1, first.2);
+    let invocation = (46, 83);
+    assert_span(
+        label(&json, "syntax_invocation"),
+        entry,
+        invocation.0,
+        invocation.1,
+    );
+    assert_span(
+        label(&json, "syntax_definition"),
+        "extra_forms.ash",
+        definition.0,
+        definition.1,
+    );
 
-        let control = format!("control_{entry}");
-        let ordinary: serde_json::Value =
-            serde_json::from_str(&run_declaration(&root.join(&control), true, "en")).unwrap();
-        assert_eq!(ordinary["reason"], reason);
-        assert!(
-            ordinary["labels"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|label| label["relationship"] != "syntax_invocation"
-                    && label["relationship"] != "syntax_definition")
-        );
-    }
-
+    let control = format!("control_{entry}");
+    let ordinary: serde_json::Value =
+        serde_json::from_str(&run_declaration(&root.join(&control), true, "en")).unwrap();
+    assert_eq!(ordinary["reason"], reason);
+    assert!(
+        ordinary["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|label| label["relationship"] != "syntax_invocation"
+                && label["relationship"] != "syntax_definition")
+    );
     for entry in ["duplicate_methods.ash", "duplicate_constructors.ash"] {
         let json: serde_json::Value =
             serde_json::from_str(&run_declaration(&root.join(entry), true, "en")).unwrap();
@@ -318,14 +303,14 @@ fn foreign_profile_causes_present_in_both_catalogues_with_real_locations() {
             "missing-supported-profile",
             "One supported foreign profile is required.",
             "Необходим е един поддържан профил за външната библиотека.",
-            785,
+            658,
         ),
         (
             true,
             "unsupported-member",
             "This foreign library member is not supported.",
             "Този член на външната библиотека не се поддържа.",
-            871,
+            744,
         ),
     ] {
         let fixture = Fixture::new();
@@ -371,7 +356,7 @@ fn foreign_profile_causes_present_in_both_catalogues_with_real_locations() {
                     assert_span(
                         label(&json, "syntax_definition"),
                         "forms.ash",
-                        618,
+                        491,
                         definition_end,
                     );
                 } else {

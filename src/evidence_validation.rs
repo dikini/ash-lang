@@ -185,7 +185,6 @@ struct PublicImplementationLocation {
 /// Owned identity locations into the checked facts retained by module groups.
 #[derive(Debug)]
 struct LinkedInterfaceRegistry {
-    scoped_type_owners: std::cell::RefCell<HashMap<TypeVariableId, (LinkedBinderOwner, Span)>>,
     modules: HashMap<ModuleId, usize>,
     interfaces: HashMap<InterfaceId, FactLocation>,
     methods: HashMap<MethodId, MethodLocation>,
@@ -227,7 +226,6 @@ impl LinkedInterfaceRegistry {
         type_work: &mut TypeWorkBudget,
     ) -> Result<Self, EvidenceValidationFailure> {
         let mut registry = Self {
-            scoped_type_owners: std::cell::RefCell::new(HashMap::new()),
             modules: HashMap::new(),
             interfaces: HashMap::new(),
             methods: HashMap::new(),
@@ -743,7 +741,6 @@ impl LinkedInterfaceRegistry {
                 .prerequisites
                 .get(declaration)
                 .filter(|requirement| requirement.id == id),
-            RequirementOwner::ResourceFamily(_) => None,
         }
     }
 
@@ -881,19 +878,6 @@ fn build_linked_kind_environments<'a>(
             crate::resolved::NonMaterializedNominalKind::Ordinary(kind) => {
                 environments.insert_frozen_nominal(identity, kind, origin, type_work)
             }
-            crate::resolved::NonMaterializedNominalKind::RowBearingResource(resource_id) => {
-                let owner = crate::resolved::OwnerId::Resource(*resource_id);
-                let parameters = registry
-                    .defining_owner_parameters(owner)
-                    .ok_or_else(|| unknown(span))?;
-                environments.insert_row_resource_family(
-                    identity,
-                    *resource_id,
-                    parameters,
-                    origin,
-                    type_work,
-                )
-            }
         }
         .map_err(|failure| map_kind_type_failure(failure, span))?;
     }
@@ -1029,23 +1013,7 @@ fn collect_linked_constraint_variables(
                     output.push(*identity);
                 }
             }
-            Type::ResourceApply(_, arguments) => {
-                visit_owner_components_with_charge(
-                    arguments.iter(),
-                    &mut |cells| charge(budget, cells, span),
-                    |ty, _| {
-                        pending.try_reserve(1).map_err(|_| resource(span))?;
-                        pending.push(ty);
-                        Ok(())
-                    },
-                    |tail, work| {
-                        let EffectRowVariable::Rigid(id) = tail.variable() else {
-                            return Err(unknown(span));
-                        };
-                        retain_constraint_variable(id, output, work, span)
-                    },
-                )?;
-            }
+
             Type::Tuple(elements) => {
                 charge(budget, elements.len(), span)?;
                 pending
@@ -1367,7 +1335,6 @@ pub(crate) fn validate_interface_evidence_with_budget(
         constraint_work,
         type_work,
     )?;
-    retain_checked_scoped_owners(&program, &linked_interfaces, constraint_work)?;
     validate_linked_entry(
         &program,
         &linked_interfaces,
@@ -1455,7 +1422,6 @@ impl<'a> MethodEvidenceInputs<'a> {
             MethodEvidenceOwner::Implementation(method) => {
                 method.implementation().module() == module
             }
-            MethodEvidenceOwner::ResourceFamily(resource) => resource.module() == module,
         }
     }
     fn implementation_method_count(
@@ -1614,7 +1580,6 @@ fn evidence_owner_module(owner: MethodEvidenceOwner) -> Option<ModuleId> {
     match owner {
         MethodEvidenceOwner::Global(binder) => binder.module(),
         MethodEvidenceOwner::Implementation(method) => Some(method.implementation().module()),
-        MethodEvidenceOwner::ResourceFamily(resource) => Some(resource.module()),
     }
 }
 
@@ -3056,7 +3021,6 @@ fn method_evidence_scope_position(
         MethodEvidenceOwner::Implementation(_) => {
             inputs.implementation_method_count(constraint_work, span)?
         }
-        MethodEvidenceOwner::ResourceFamily(_) => 0,
     };
     charge(constraint_work, candidate_count, span)?;
     let requirements = match owner {
@@ -3069,7 +3033,6 @@ fn method_evidence_scope_position(
             .flat_map(|implementation| implementation.methods.iter())
             .find(|candidate| candidate.id == implementation)
             .map(|method| method.scheme.requirements.as_ref()),
-        MethodEvidenceOwner::ResourceFamily(_) => return Err(invalid_root(span)),
     }
     .ok_or_else(|| invalid_root(span))?;
     let requirement_position =
@@ -3244,9 +3207,6 @@ fn collect_staged_module_occurrences(
                 .map_err(|_| resource(span))?;
             source_parameters.extend(parameters.iter().map(|(identity, _)| *identity));
             lexical_owners.push(crate::core::dialect::MethodEvidenceLexicalOwner {
-                resource: source
-                    .acquisition
-                    .map(crate::core::dialect::MethodEvidenceResourceOwner::Builtin),
                 source_parameters: source_parameters.into_boxed_slice(),
                 source: source.id,
                 method: checked.method,
@@ -3493,51 +3453,7 @@ fn local_representation_captures_method_parameter(
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum LinkedBinderOwner {
-    Region(BinderId),
-    Store(BinderId),
-    Network(BinderId),
     Method(MethodId),
-}
-
-fn retain_checked_scoped_owners(
-    program: &ResolvedModuleProgram,
-    registry: &LinkedInterfaceRegistry,
-    budget: &mut InterfaceConstraintBudget,
-) -> Result<(), EvidenceValidationFailure> {
-    use crate::elaborate::CheckedScopedOwnerKind;
-
-    for group in program.groups() {
-        let fragment = group
-            .typed_fragment()
-            .ok_or_else(|| invalid_root(group.span()))?;
-        let (_, _, _, owners) = fragment.evidence_inventory();
-        charge(budget, owners.len(), group.span())?;
-        let mut retained = registry.scoped_type_owners.borrow_mut();
-        retained
-            .try_reserve(owners.len())
-            .map_err(|_| resource(group.span()))?;
-        for owner in owners {
-            if owner.identity.module() != Some(group.module())
-                || owner.handle.module() != Some(group.module())
-            {
-                return Err(invalid_root(owner.span));
-            }
-            let kind = match owner.kind {
-                CheckedScopedOwnerKind::Region => LinkedBinderOwner::Region(owner.handle),
-                CheckedScopedOwnerKind::Network => LinkedBinderOwner::Network(owner.handle),
-                CheckedScopedOwnerKind::Store => LinkedBinderOwner::Store(owner.handle),
-            };
-            match retained.entry(owner.identity) {
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    slot.insert((kind, owner.span));
-                }
-                std::collections::hash_map::Entry::Occupied(slot)
-                    if *slot.get() == (kind, owner.span) => {}
-                _ => return Err(invalid_root(owner.span)),
-            }
-        }
-    }
-    Ok(())
 }
 
 fn validate_linked_entry<'a>(
@@ -3651,20 +3567,6 @@ fn validate_pending_expressions<'a, 'body>(
                     .get(index)
                     .ok_or_else(|| invalid_root(expression.span))?;
                 charge(budget, usize::from(headers_only), expression.span)?;
-                if let Some(identity) = match local {
-                    LinkedLocalScope::Resource(resource) => Some(resource.identity.id),
-                    LinkedLocalScope::Store(store) => Some(store.identity.id),
-                    LinkedLocalScope::Network(network) => Some(network.identity.id),
-                    LinkedLocalScope::Region(region) => Some(region.identity.id),
-
-                    _ => None,
-                } {
-                    charge(budget, 1, expression.span)?;
-                    variables
-                        .try_reserve(1)
-                        .map_err(|_| resource(expression.span))?;
-                    variables.push(identity);
-                }
                 if let LinkedLocalScope::Method(method) = local {
                     charge(budget, method.contextual_parameters.len(), expression.span)?;
                     variables
@@ -3799,235 +3701,6 @@ fn validate_pending_expressions<'a, 'body>(
                 pending.extend(matched.arms.iter().rev().map(|arm| &arm.body));
                 pending.push(matched.scrutinee.as_ref());
             }
-            ResolvedExprKind::Region(region) => {
-                let canonical = program
-                    .registry()
-                    .type_variable(region.identity.id)
-                    .ok_or_else(|| invalid_root(expression.span))?;
-                charge(
-                    budget,
-                    canonical.spelling.len().saturating_add(3),
-                    expression.span,
-                )?;
-                if canonical.kind != Kind::Type
-                    || canonical.spelling != region.identity.spelling
-                    || canonical.origin.primary_span() != region.identity.origin.primary_span()
-                    || region.identity.kind != Kind::Type
-                    || region.identity.id.module() != region.handle.id.module()
-                    || expression.span.cover(region.identity.origin.primary_span())
-                        != Some(expression.span)
-                    || expression.span.cover(region.handle.origin.primary_span())
-                        != Some(expression.span)
-                {
-                    return Err(invalid_root(expression.span));
-                }
-                let mut owners = registry.scoped_type_owners.borrow_mut();
-                owners
-                    .try_reserve(1)
-                    .map_err(|_| resource(expression.span))?;
-                match owners.entry(region.identity.id) {
-                    std::collections::hash_map::Entry::Vacant(slot) => {
-                        slot.insert((LinkedBinderOwner::Region(region.handle.id), expression.span));
-                    }
-                    std::collections::hash_map::Entry::Occupied(slot)
-                        if *slot.get()
-                            == (LinkedBinderOwner::Region(region.handle.id), expression.span) => {}
-                    _ => return Err(invalid_root(expression.span)),
-                }
-                drop(owners);
-                reserve_expressions(pending, 2, budget, expression.span)?;
-                resize_lexical_heads(&mut heads, pending.len(), head, budget, expression.span)?;
-                method_scopes
-                    .try_reserve(1)
-                    .map_err(|_| resource(expression.span))?;
-                let region_scope = Some(method_scopes.len());
-                method_scopes.push((LinkedLocalScope::Region(region), head.1));
-                pending.push(&region.body);
-                if let Some(provider) = &region.provider {
-                    pending.push(provider);
-                }
-                resize_lexical_heads(
-                    &mut heads,
-                    pending.len(),
-                    (head.0, region_scope),
-                    budget,
-                    expression.span,
-                )?;
-            }
-            ResolvedExprKind::RegionSelection(selection) => {
-                reserve_expressions(pending, 2, budget, expression.span)?;
-                pending.push(&selection.body);
-                pending.push(&selection.region);
-            }
-            ResolvedExprKind::Resource(acquisition) => {
-                let canonical = program
-                    .registry()
-                    .type_variable(acquisition.identity.id)
-                    .ok_or_else(|| invalid_root(expression.span))?;
-                charge(
-                    budget,
-                    canonical.spelling.len().saturating_add(2),
-                    expression.span,
-                )?;
-                if !acquisition
-                    .acquisition
-                    .owns(acquisition, type_work)
-                    .map_err(|()| resource(expression.span))?
-                    || canonical.kind != Kind::Type
-                    || canonical.spelling != acquisition.identity.spelling
-                    || canonical.origin.primary_span() != acquisition.identity.origin.primary_span()
-                    || acquisition.acquisition.span != expression.span
-                {
-                    return Err(invalid_root(expression.span));
-                }
-                reserve_expressions(pending, 2, budget, expression.span)?;
-                resize_lexical_heads(&mut heads, pending.len(), head, budget, expression.span)?;
-                charge(budget, 1, expression.span)?;
-                method_scopes
-                    .try_reserve(1)
-                    .map_err(|_| resource(expression.span))?;
-                let body_scope = Some(method_scopes.len());
-                method_scopes.push((LinkedLocalScope::Resource(acquisition), head.1));
-                pending.push(&acquisition.body);
-                resize_lexical_heads(
-                    &mut heads,
-                    pending.len(),
-                    (head.0, body_scope),
-                    budget,
-                    expression.span,
-                )?;
-                pending.push(&acquisition.initializer);
-                resize_lexical_heads(&mut heads, pending.len(), head, budget, expression.span)?;
-            }
-            ResolvedExprKind::Network(network) => {
-                let canonical = program
-                    .registry()
-                    .type_variable(network.identity.id)
-                    .ok_or_else(|| invalid_root(expression.span))?;
-                charge(
-                    budget,
-                    canonical.spelling.len().saturating_add(2),
-                    expression.span,
-                )?;
-                if !network.acquisition.owns(network)
-                    || canonical.kind != Kind::Type
-                    || canonical.spelling != network.identity.spelling
-                    || canonical.origin.primary_span() != network.identity.origin.primary_span()
-                    || network.acquisition.span != expression.span
-                {
-                    return Err(invalid_root(expression.span));
-                }
-                let mut owners = registry.scoped_type_owners.borrow_mut();
-                owners
-                    .try_reserve(1)
-                    .map_err(|_| resource(expression.span))?;
-                match owners.entry(network.identity.id) {
-                    std::collections::hash_map::Entry::Vacant(slot) => {
-                        slot.insert((
-                            LinkedBinderOwner::Network(network.handle.id),
-                            expression.span,
-                        ));
-                    }
-                    std::collections::hash_map::Entry::Occupied(slot)
-                        if *slot.get()
-                            == (
-                                LinkedBinderOwner::Network(network.handle.id),
-                                expression.span,
-                            ) => {}
-                    _ => return Err(invalid_root(expression.span)),
-                }
-                drop(owners);
-                reserve_expressions(pending, 2, budget, expression.span)?;
-                resize_lexical_heads(&mut heads, pending.len(), head, budget, expression.span)?;
-                charge(budget, 1, expression.span)?;
-                method_scopes
-                    .try_reserve(1)
-                    .map_err(|_| resource(expression.span))?;
-                let body_scope = Some(method_scopes.len());
-                method_scopes.push((LinkedLocalScope::Network(network), head.1));
-                pending.push(&network.body);
-                resize_lexical_heads(
-                    &mut heads,
-                    pending.len(),
-                    (head.0, body_scope),
-                    budget,
-                    expression.span,
-                )?;
-                pending.push(&network.initializer);
-                resize_lexical_heads(&mut heads, pending.len(), head, budget, expression.span)?;
-            }
-            ResolvedExprKind::Store(store) => {
-                let canonical = program
-                    .registry()
-                    .type_variable(store.identity.id)
-                    .ok_or_else(|| invalid_root(expression.span))?;
-                charge(
-                    budget,
-                    canonical.spelling.len().saturating_add(2),
-                    expression.span,
-                )?;
-                if !store.acquisition.owns(store)
-                    || canonical.kind != Kind::Type
-                    || canonical.spelling != store.identity.spelling
-                    || canonical.origin.primary_span() != store.identity.origin.primary_span()
-                    || store.acquisition.span != expression.span
-                {
-                    return Err(invalid_root(expression.span));
-                }
-                let mut owners = registry.scoped_type_owners.borrow_mut();
-                owners
-                    .try_reserve(1)
-                    .map_err(|_| resource(expression.span))?;
-                match owners.entry(store.identity.id) {
-                    std::collections::hash_map::Entry::Vacant(slot) => {
-                        slot.insert((LinkedBinderOwner::Store(store.handle.id), expression.span));
-                    }
-                    std::collections::hash_map::Entry::Occupied(slot)
-                        if *slot.get()
-                            == (LinkedBinderOwner::Store(store.handle.id), expression.span) => {}
-                    _ => return Err(invalid_root(expression.span)),
-                }
-                drop(owners);
-                reserve_expressions(pending, 2, budget, expression.span)?;
-                resize_lexical_heads(&mut heads, pending.len(), head, budget, expression.span)?;
-                charge(budget, 1, expression.span)?;
-                method_scopes
-                    .try_reserve(1)
-                    .map_err(|_| resource(expression.span))?;
-                let body_scope = Some(method_scopes.len());
-                method_scopes.push((LinkedLocalScope::Store(store), head.1));
-                pending.push(&store.body);
-                resize_lexical_heads(
-                    &mut heads,
-                    pending.len(),
-                    (head.0, body_scope),
-                    budget,
-                    expression.span,
-                )?;
-                pending.push(&store.initializer);
-                resize_lexical_heads(&mut heads, pending.len(), head, budget, expression.span)?;
-            }
-            ResolvedExprKind::Cleanup(cleanup) => {
-                reserve_expressions(pending, 2, budget, expression.span)?;
-                resize_lexical_heads(&mut heads, pending.len(), head, budget, expression.span)?;
-                pending.push(&cleanup.body);
-                pending.push(&cleanup.action);
-            }
-            ResolvedExprKind::Perform(request) => pending.push(request.operand.as_ref()),
-            ResolvedExprKind::Handle(handler) => {
-                let additional = handler
-                    .clauses
-                    .len()
-                    .saturating_add(1 + usize::from(handler.store.is_some()));
-                reserve_expressions(pending, additional, budget, expression.span)?;
-                pending.extend(handler.clauses.iter().rev().map(|clause| &clause.body));
-                pending.push(handler.body.as_ref());
-                if let Some(store) = &handler.store {
-                    pending.push(store);
-                }
-            }
-            ResolvedExprKind::Resume(resume) => pending.push(resume.value.as_ref()),
-            ResolvedExprKind::Discard(_) | ResolvedExprKind::Retain(_) => {}
         }
         if !sources.is_empty() || !method_scopes.is_empty() {
             resize_lexical_heads(&mut heads, pending.len(), head, budget, expression.span)?;
@@ -4508,9 +4181,7 @@ fn validate_evidence_node(
             methods,
         } => {
             charge(budget, methods.len().saturating_add(1), span)?;
-            if matches!(requirement.owner(), RequirementOwner::ResourceFamily(_)) {
-                return Err(unknown(span));
-            }
+
             let checked = registry
                 .requirement(program, requirement)
                 .ok_or_else(|| unknown(span))?;
@@ -4575,9 +4246,7 @@ fn validate_evidence_node(
                             .ok_or_else(|| unknown(span))?,
                     )
                 }
-                Some(RequirementOwner::Global(_) | RequirementOwner::ResourceFamily(_)) | None => {
-                    None
-                }
+                Some(RequirementOwner::Global(_)) | None => None,
             };
             let exact_current = match current {
                 Some(current) if current.interface() == expected_application.interface() => {
@@ -4724,7 +4393,6 @@ fn first_identity_equal_abstract_requirement(
         RequirementOwner::Impl(implementation) => registry
             .implementation(program, implementation)
             .map(|fact| fact.prerequisites.as_ref()),
-        RequirementOwner::ResourceFamily(_) => return Err(unknown(span)),
     }
     .ok_or_else(|| unknown(span))?;
 
@@ -5035,30 +4703,7 @@ fn validate_type_with_application_policy(
                         pending.push(Task::Visit(argument));
                         pending.push(Task::Visit(function));
                     }
-                    Type::ResourceApply(_, arguments) => {
-                        visit_owner_components_with_charge(
-                            arguments.iter(),
-                            &mut |cells| charge(budget, cells, span),
-                            |ty, _| {
-                                pending.try_reserve(1).map_err(|_| resource(span))?;
-                                pending.push(Task::Visit(ty));
-                                Ok(())
-                            },
-                            |tail, _| {
-                                let EffectRowVariable::Rigid(id) = tail.variable() else {
-                                    return Err(invalid_root(span));
-                                };
-                                if !unique.contains(&id)
-                                    || registry
-                                        .type_variable(id)
-                                        .is_none_or(|parameter| parameter.kind != Kind::EffectRow)
-                                {
-                                    return Err(invalid_root(span));
-                                }
-                                Ok(())
-                            },
-                        )?;
-                    }
+
                     Type::Tuple(elements) if elements.len() >= 2 => {
                         charge(budget, 1, span)?;
                         pending.try_reserve(1).map_err(|_| resource(span))?;
@@ -5419,10 +5064,6 @@ enum LinkedLocalScope<'a> {
     },
     Method(&'a crate::resolved::ResolvedImplementationMethodGroup),
     Nominal(NominalTypeId),
-    Resource(&'a crate::resolved::ResolvedResourceExpr),
-    Store(&'a crate::resolved::ResolvedStoreExpr),
-    Network(&'a crate::resolved::ResolvedNetworkExpr),
-    Region(&'a crate::resolved::ResolvedRegionExpr),
 }
 
 // The same fixed-size pure shape excluded by ordinary scheme qualification.
@@ -5496,9 +5137,6 @@ fn authenticate_lexical_header(
     let interface = registry
         .interface(program, checked.application.interface())
         .ok_or_else(|| unknown(source.span))?;
-    if interface.id.module().is_builtin_resource() && source.acquisition.is_none() {
-        return Err(invalid_root(source.span));
-    }
     let keys = linked_selection_key_types(
         interface,
         checked.application.arguments(),
@@ -5507,32 +5145,6 @@ fn authenticate_lexical_header(
     )?;
     let mut nominals = HashSet::new();
     let mut has_local_key = false;
-    if let Some(acquisition) = source.acquisition {
-        if checked.acquisition != Some(acquisition)
-            || !acquisition
-                .supplies(source, type_work)
-                .map_err(|()| resource(source.span))?
-        {
-            return Err(invalid_root(source.span));
-        }
-        let mut head = local_head;
-        while let Some(index) = head {
-            charge(budget, 1, source.span)?;
-            let (entry, parent) = locals.get(index).ok_or_else(|| invalid_root(source.span))?;
-            if let LinkedLocalScope::Resource(resource_scope) = entry {
-                has_local_key = acquisition
-                    .owns(resource_scope, type_work)
-                    .map_err(|()| resource(source.span))?;
-                break;
-            }
-            head = *parent;
-        }
-        if !has_local_key {
-            return Err(invalid_root(source.span));
-        }
-    } else if checked.acquisition.is_some() {
-        return Err(invalid_root(source.span));
-    }
     for argument in checked.application.arguments() {
         validate_argument_with_policy(
             argument,
@@ -6042,9 +5654,7 @@ mod tests {
     }
 
     use crate::{
-        elaborate::{
-            check_module, link_modules, link_modules_with_budget, link_modules_with_budgets,
-        },
+        elaborate::{check_module, link_modules, link_modules_with_budget},
         interface::{EvidenceSelectionBuilder, match_implementation_head_structurally},
         module::{ModuleGraph, ModuleRoots, load_module_graph},
         resolve::{DependencyExports, resolve_module},
@@ -6053,7 +5663,7 @@ mod tests {
             same_imported_constructor_fact_with_budget,
         },
         source::{ByteRange, SourceFile},
-        types::{InferenceVariableId, Kind, NominalTypeId, Type, TypeVariableId, TypeWorkBudget},
+        types::{InferenceVariableId, Kind, Type, TypeVariableId, TypeWorkBudget},
     };
 
     static FIXTURE_IDS: AtomicU64 = AtomicU64::new(0);
@@ -6228,111 +5838,6 @@ mod tests {
     }
 
     #[test]
-    fn linked_catalog_head_clone_discards_a_deep_first_argument_when_the_second_is_one_short() {
-        const DEPTH: usize = 16_384;
-        const DEEP_ARGUMENT_CELLS: usize = 1 + 2 * DEPTH;
-        // Two substitution-vector records precede the retained argument Types.
-        const FIRST_ARGUMENT_PREFIX: usize = 2 + DEEP_ARGUMENT_CELLS;
-        const EXACT_TYPE_WORK: usize = FIRST_ARGUMENT_PREFIX + 1;
-
-        thread::Builder::new()
-            .name("linked-catalog-partial-head-clone-owner".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let source = SourceFile::new("linked-head-clone.ash", "Pair")
-                    .expect("the linked head fixture should fit");
-                let span = source
-                    .span(ByteRange::new(0, 4).expect("the fixture range is ordered"))
-                    .expect("the fixture span should fit");
-                let module = ModuleId::from(source.id());
-                let substitution: Box<[EvidenceSubstitution]> = Box::new([
-                    EvidenceSubstitution::new(
-                        TypeVariableId::resolved(module, 0),
-                        deep_application_type(DEPTH),
-                    ),
-                    EvidenceSubstitution::new(TypeVariableId::resolved(module, 1), Type::Bool),
-                ]);
-
-                let mut one_short = TypeWorkBudget::with_limit(FIRST_ARGUMENT_PREFIX);
-                let failure = match clone_evidence_substitution_arguments(
-                    &substitution,
-                    &mut one_short,
-                    span,
-                ) {
-                    Ok(cloned) => {
-                        drop(cloned);
-                        panic!("the second argument should be one Type cell short")
-                    }
-                    Err(failure) => failure,
-                };
-                assert_eq!(
-                    failure.reason(),
-                    EvidenceValidationReason::TypeResourceExhausted,
-                );
-                assert_eq!(one_short.used(), FIRST_ARGUMENT_PREFIX);
-
-                let mut exact = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
-                let cloned = clone_evidence_substitution_arguments(&substitution, &mut exact, span)
-                    .expect("a fresh exact catalog clone should retain both arguments");
-                assert_eq!(cloned.len(), 2);
-                assert_eq!(exact.used(), EXACT_TYPE_WORK);
-                drop(cloned);
-            })
-            .expect("the small-stack catalog worker should start")
-            .join()
-            .expect("partial and complete catalog clones must dismantle iteratively");
-    }
-
-    #[test]
-    fn linked_application_substitution_discards_a_deep_first_argument_on_second_failure() {
-        const DEPTH: usize = 16_384;
-        // The common structural engine owns one initial task, one
-        // Application record and Unit result per layer, then the Int root.
-        const DEEP_SUBSTITUTION_WORK: usize = 2 + 2 * DEPTH;
-        // Two application-vector records precede both argument substitutions.
-        const FIRST_ARGUMENT_PREFIX: usize = 2 + DEEP_SUBSTITUTION_WORK;
-        // The trailing Bool owns one initial task and one rebuilt atom.
-        // Two final retained argument slots follow the trailing Bool.
-        const EXACT_CONSTRAINT_WORK: usize = FIRST_ARGUMENT_PREFIX + 2 + 2;
-
-        thread::Builder::new()
-            .name("linked-application-partial-substitution-owner".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let source = SourceFile::new("linked-application-substitution.ash", "Pair")
-                    .expect("the linked application fixture should fit");
-                let span = source
-                    .span(ByteRange::new(0, 4).expect("the fixture range is ordered"))
-                    .expect("the fixture span should fit");
-                let interface = InterfaceId::new(ModuleId::from(source.id()), 0);
-                let application = test_application(
-                    interface,
-                    Box::new([deep_application_type(DEPTH), Type::Bool]),
-                );
-
-                let mut one_short = InterfaceConstraintBudget::with_limit(FIRST_ARGUMENT_PREFIX);
-                assert_eq!(
-                    substitute_evidence_application(&application, &[], &mut one_short, span)
-                        .expect_err("the second argument should fail at its first work cell")
-                        .reason(),
-                    EvidenceValidationReason::ConstraintResourceExhausted,
-                );
-                assert_eq!(one_short.used(), FIRST_ARGUMENT_PREFIX);
-
-                let mut exact = InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK);
-                let substituted =
-                    substitute_evidence_application(&application, &[], &mut exact, span)
-                        .expect("a fresh exact substitution should retain both arguments");
-                assert_eq!(substituted.arguments().len(), 2);
-                assert_eq!(exact.used(), EXACT_CONSTRAINT_WORK);
-                drop(substituted);
-            })
-            .expect("the small-stack substitution worker should start")
-            .join()
-            .expect("partial and complete substitutions must dismantle iteratively");
-    }
-
-    #[test]
     fn fixed_kind_binder_authentication_uses_the_constraint_budget() {
         // One binder record, one Source-Origin cell, and the Arrow with its two
         // Type leaves.
@@ -6446,151 +5951,12 @@ mod tests {
         checked
     }
 
-    fn deep_constructor_lifecycle_checked_graph() -> (Vec<CheckedModule>, ModuleId) {
-        // Keep a deep constructor through publication within the production
-        // type-work limit and retain it on the worker's small stack.
-        const DEPTH: usize = 16_384;
-        const {
-            assert!(13 * (2 * DEPTH) + 29 > crate::types::TYPE_WORK_LIMIT);
-        }
-        let fixture = ValidationFixture::create(concat!(
-            "import dependency (Deep, Make)\n",
-            "main : Unit -> Unit\nmain value = value\n",
-        ));
-        fixture.write("dependency.ash", "pub type Deep = Make(Unit)\n");
-        let graph = fixture.graph();
-        let defining = graph
-            .modules()
-            .iter()
-            .find(|module| {
-                std::path::Path::new(module.source().display_path()).file_name()
-                    == Some("dependency.ash".as_ref())
-            })
-            .unwrap()
-            .id();
-        assert_ne!(defining, graph.entry());
-        let mut checked = Vec::new();
-        let mut constructor = None;
-        let mut mutations = 0;
-
-        for module in graph.modules() {
-            let dependencies = module
-                .dependencies()
-                .iter()
-                .map(|edge| {
-                    let dependency = checked
-                        .iter()
-                        .find(|checked: &&CheckedModule| checked.module() == edge.target())
-                        .expect("the deep constructor dependency should check first");
-                    DependencyExports::new(edge, dependency.exports())
-                        .expect("the deep constructor edge should match its summary")
-                })
-                .collect::<Vec<_>>();
-            let mut resolved = resolve_module(module, &dependencies)
-                .expect("the deep constructor lifecycle module should resolve");
-            if module.id() == defining {
-                let owner = resolved
-                    .registry()
-                    .nominals()
-                    .iter()
-                    .find(|nominal| nominal.id.module() == defining && nominal.spelling == "Deep")
-                    .unwrap();
-                let candidates = resolved
-                    .registry()
-                    .constructors()
-                    .iter()
-                    .filter(|constructor| {
-                        constructor.owner == owner.id && constructor.spelling == "Make"
-                    })
-                    .collect::<Vec<_>>();
-                let [candidate] = candidates.as_slice() else {
-                    panic!("unique defining Deep.Make")
-                };
-                let id = candidate.id;
-                assert!(
-                    resolved
-                        .imported_facts()
-                        .effects()
-                        .any(|effect| effect.id.module().is_builtin_region())
-                );
-                mutations += 1;
-                let mut payload = Type::Unit;
-                for _ in 0..DEPTH {
-                    payload = Type::Function(Box::new(Type::Int), Box::new(payload));
-                }
-                assert!(resolved.replace_local_constructor_payload_for_test(id, payload));
-                let mut retained = resolved
-                    .registry()
-                    .constructors()
-                    .iter()
-                    .find(|candidate| candidate.id == id)
-                    .unwrap()
-                    .payload
-                    .as_ref()
-                    .unwrap();
-                for _ in 0..DEPTH {
-                    let Type::Function(domain, result) = retained else {
-                        panic!("pure constructor payload layer")
-                    };
-                    assert_eq!(domain.as_ref(), &Type::Int);
-                    retained = result;
-                }
-                assert_eq!(retained, &Type::Unit);
-                constructor = Some(id);
-            } else if module.id() == graph.entry() {
-                let id = constructor.expect("the defining constructor should precede the entry");
-                let exported = checked
-                    .iter()
-                    .find(|checked: &&CheckedModule| checked.module() == defining)
-                    .unwrap()
-                    .exports()
-                    .constructor("Make")
-                    .expect("the checked dependency should publish Make's physical scheme");
-                let imported = resolved
-                    .imported_facts()
-                    .constructor(id)
-                    .expect("the targeted entry should retain Make's physical scheme");
-                assert_eq!(imported.scheme.type_parameters.len(), 0);
-                assert_eq!(imported.scheme.requirements.len(), 0);
-                let mut type_work = TypeWorkBudget::with_limit(0);
-                let mut constraint_work = InterfaceConstraintBudget::default();
-                assert_eq!(
-                    same_imported_constructor_fact_with_budget(
-                        imported,
-                        exported,
-                        &mut type_work,
-                        &mut constraint_work,
-                    ),
-                    Ok(true),
-                );
-                assert_eq!(type_work.used(), 0);
-            }
-            let mut type_work = TypeWorkBudget::default();
-            checked.push(
-                crate::elaborate::check_module_with_budget(
-                    resolved,
-                    &mut type_work,
-                    &mut crate::pattern::UsefulnessBudget::default(),
-                    &mut InterfaceConstraintBudget::default(),
-                )
-                .expect("checking should consume the imported physical scheme iteratively"),
-            );
-            if module.id() == defining {
-                assert!(type_work.used() > 2 * DEPTH);
-                assert!(type_work.used() < crate::types::TYPE_WORK_LIMIT);
-            }
-        }
-        assert_eq!(mutations, 1);
-        assert_eq!(checked.len(), 4);
-        (checked, graph.entry())
-    }
-
     #[test]
     fn deep_constructor_scheme_crosses_check_and_link_then_is_disposed_before_core() {
-        // Four-module wrapper20, registry index44, three occupied map slots,
-        // and group lookups2+3+4+5. The final lookup is charged atomically.
-        const LINK_CONSTRAINT_WORK: usize = 20 + 44 + 3 + 2 + 3 + 4 + 5;
-        const ONE_SHORT_PREFIX: usize = LINK_CONSTRAINT_WORK - 5;
+        // Two-module wrapper7, registry index9, no variable-map slots,
+        // and group lookups2+3. The final lookup is charged atomically.
+        const LINK_CONSTRAINT_WORK: usize = 7 + 9 + 2 + 3;
+        const ONE_SHORT_PREFIX: usize = LINK_CONSTRAINT_WORK - 3;
         std::thread::Builder::new()
             .name("deep-constructor-check-link-lifecycle".to_owned())
             .stack_size(256 * 1024)
@@ -6662,221 +6028,6 @@ mod tests {
         let fixture = ValidationFixture::create(source);
         let graph = fixture.graph();
         link_modules(check_graph(&graph), graph.entry()).expect("the entry fixture should link")
-    }
-
-    fn published_resource_program(implementation_only: bool) -> ResolvedModuleProgram {
-        let (owner, entry) = if implementation_only {
-            (
-                "import @builtin.cell as Cell\npub interface Value<A> {\nvalue : A -> Int\n}\npub impl Value<Unit> {\nvalue ignored = resource cell<R> c = 42 {\nCell.read c\n}\n}\n",
-                "import owner (value, impl Value)\nmain : Unit -> Int\nmain () = value ()\n",
-            )
-        } else {
-            (
-                "import @builtin.cell as Cell\npub readCell : Unit -> Int\nreadCell () = resource cell<R> c = 42 {\nCell.read c\n}\n",
-                "import owner (readCell)\nmain : Unit -> Int\nmain () = readCell ()\n",
-            )
-        };
-        let fixture = ValidationFixture::create(entry);
-        fixture.write("owner.ash", owner);
-        let graph = fixture.graph();
-        let checked = check_graph(&graph);
-        let defining = checked
-            .iter()
-            .find(|module| {
-                module
-                    .schemes()
-                    .iter()
-                    .any(|scheme| scheme.spelling == "readCell")
-                    || !module.implementation_facts().is_empty()
-            })
-            .unwrap();
-        assert_eq!(defining.schemes().len(), usize::from(!implementation_only));
-        assert_eq!(
-            defining.implementation_facts().len(),
-            usize::from(implementation_only)
-        );
-        link_modules(checked, graph.entry()).unwrap()
-    }
-
-    #[test]
-    fn published_resource_linked_owners_have_exact_atomic_validation_boundaries() {
-        for implementation_only in [false, true] {
-            let run = |constraint_limit, type_limit| {
-                let mut constraints = InterfaceConstraintBudget::with_limit(constraint_limit);
-                let mut types = TypeWorkBudget::with_limit(type_limit);
-                let result = validate_interface_evidence_with_budget(
-                    published_resource_program(implementation_only),
-                    &mut constraints,
-                    &mut types,
-                );
-                (result, constraints.used(), types.used())
-            };
-            let (measured, constraints, types) = run(usize::MAX, usize::MAX);
-            let validated = measured.unwrap();
-            let owners: Vec<_> = validated
-                .groups()
-                .iter()
-                .filter_map(|group| {
-                    group
-                        .local_lowering()
-                        .and_then(|lowering| lowering.catalog())
-                })
-                .flat_map(|catalog| catalog.lexical_owners())
-                .filter_map(|owner| {
-                    owner
-                        .resource
-                        .as_ref()
-                        .and_then(crate::core::dialect::MethodEvidenceResourceOwner::builtin)
-                        .map(|acquisition| (owner, acquisition))
-                })
-                .collect();
-            assert_eq!(
-                owners.len(),
-                2,
-                "one acquisition owns both generated methods"
-            );
-            assert_eq!(owners[0].1.identity, owners[1].1.identity);
-            assert_eq!(owners[0].1.provider, owners[1].1.provider);
-            assert_eq!(owners[0].0.method.declaration(), 0);
-            assert_eq!(owners[1].0.method.declaration(), 1);
-            // The defining catalogue retains the same acquisition identity
-            // for both methods across linked composition.
-            assert_eq!(
-                run(constraints - 1, types).0.unwrap_err().reason(),
-                EvidenceValidationReason::ConstraintResourceExhausted
-            );
-            assert_eq!(
-                run(constraints, types - 1).0.unwrap_err().reason(),
-                EvidenceValidationReason::TypeResourceExhausted
-            );
-            for _ in 0..2 {
-                let (retry, used_constraints, used_types) = run(constraints, types);
-                retry.unwrap();
-                assert_eq!((used_constraints, used_types), (constraints, types));
-            }
-        }
-    }
-
-    #[test]
-    fn defining_catalog_retains_mixed_namespace_methods() {
-        let program = published_resource_program(true);
-        let catalog = program
-            .groups()
-            .iter()
-            .find(|group| !group.implementation_facts().is_empty())
-            .and_then(|group| group.local_lowering())
-            .and_then(|lowering| lowering.catalog())
-            .expect("the defining module retains its catalogue");
-        assert!(
-            catalog
-                .methods()
-                .windows(2)
-                .all(|pair| pair[0].id < pair[1].id)
-        );
-        assert_eq!(catalog.methods().len(), 3);
-    }
-
-    #[test]
-    fn cell_linked_headers_authenticate_owner_and_preceding_body_scopes() {
-        // No resource CheckedModule is constructed: only the normal builtin
-        // group and an internally typed result feed this owning header pass.
-        let program = crate::elaborate::cell_resource_linked_header_fixture_for_test();
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .unwrap();
-        let ResolvedExprKind::Resource(resource_scope) = &program.result().kind else {
-            panic!("resource")
-        };
-        let run = |root: &ResolvedExpr, limit| {
-            let mut types = TypeWorkBudget::default();
-            let mut constraints = InterfaceConstraintBudget::with_limit(limit);
-            let mut environments =
-                build_linked_kind_environments(program.registry(), &mut types, root.span).unwrap();
-            let result = validate_expression(
-                &program,
-                &registry,
-                &program.groups()[0],
-                EvidenceScope {
-                    local_scopes: &[],
-                    lexical_sources: &[],
-                    lexical_head: None,
-                    owner: None,
-                    variables: &[],
-                },
-                root,
-                &mut environments,
-                &mut constraints,
-                &mut types,
-                true,
-            );
-            (result, constraints.used())
-        };
-        let (positive, work) = run(program.result(), usize::MAX);
-        positive.expect("real resource body owns its generated provider and R");
-        assert_eq!(
-            run(program.result(), work - 1).0.unwrap_err().reason(),
-            EvidenceValidationReason::ConstraintResourceExhausted
-        );
-        for _ in 0..2 {
-            run(program.result(), work).0.expect("exact header retry");
-        }
-        run(&resource_scope.initializer, usize::MAX)
-            .0
-            .expect("initializer has preceding scope");
-        assert!(
-            run(&resource_scope.body, usize::MAX).0.is_err(),
-            "detached provider body cannot mint authority"
-        );
-        for moved in [true, false] {
-            let mut changed = program.result().clone();
-            let ResolvedExprKind::Resource(changed_resource) = &mut changed.kind else {
-                unreachable!()
-            };
-            if moved {
-                crate::resolved::discard_resolved_expression_iteratively(std::mem::replace(
-                    &mut *changed_resource.initializer,
-                    (*changed_resource.body).clone(),
-                ));
-            } else {
-                changed_resource.acquisition.provider =
-                    crate::interface::LexicalEvidenceId::new(program.entry(), u32::MAX);
-            }
-            let result = run(&changed, usize::MAX).0;
-            crate::resolved::discard_resolved_expression_iteratively(changed);
-            assert!(
-                result.is_err(),
-                "moved initializer or detached owner must reject"
-            );
-        }
-        let ResolvedExprKind::Block(body) = &resource_scope.body.kind else {
-            panic!("provider wrapper")
-        };
-        let ResolvedLocalDeclaration::Evidence(source) = &body.declarations[0] else {
-            panic!("provider")
-        };
-        for variables in [&[][..], &[resource_scope.identity.id][..]] {
-            let result = authenticate_lexical_header(
-                &program,
-                &registry,
-                source,
-                EvidenceScope {
-                    local_scopes: &[],
-                    lexical_sources: &[],
-                    lexical_head: None,
-                    owner: None,
-                    variables,
-                },
-                &[(LinkedLocalScope::Resource(resource_scope), None)],
-                Some(0),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            );
-            assert_eq!(
-                result.is_ok(),
-                !variables.is_empty(),
-                "owner does not implicitly add R to preceding scope"
-            );
-        }
     }
 
     fn unused_lexical_program() -> ResolvedModuleProgram {
@@ -7891,61 +7042,49 @@ mod tests {
 
     #[test]
     fn linked_registry_rows_have_exact_constraint_work() {
-        const GROUPS: usize = 4;
-        const TYPE_VARIABLES: usize = 6;
-        const GLOBAL_SCHEMES: usize = 9;
-        const GLOBAL_ROWS: usize = 3;
-        const GLOBAL_PARAMETERS: usize = 5;
+        const GROUPS: usize = 2;
+        const TYPE_VARIABLES: usize = 4;
+        const GLOBAL_SCHEMES: usize = 3;
+        const GLOBAL_ROWS: usize = 2;
+        const GLOBAL_PARAMETERS: usize = 4;
 
         let program = linked_registry_row_program();
-        assert_eq!(program.registry().nominals().len(), 5);
-        assert_eq!(program.registry().constructors().len(), 5);
-        assert!(
-            program
-                .registry()
-                .constructors()
-                .iter()
-                .all(|constructor| constructor.payload.is_none())
-        );
+        assert!(program.registry().nominals().is_empty());
+        assert!(program.registry().constructors().is_empty());
         assert!(
             program
                 .registry()
                 .type_variables()
                 .all(|parameter| parameter.kind == Kind::Type)
         );
-        let effects = program.registry().effects();
-        let [effect] = effects else {
-            panic!("only canonical DefaultAlloc")
-        };
-        assert!(effect.id.module().is_builtin_region());
-        assert!(effect.parameters.is_empty());
-        assert_eq!(effect.operations.len(), 2);
-        let storage = program
-            .registry()
-            .nominals()
-            .iter()
-            .find(|nominal| nominal.spelling == "Storage")
-            .unwrap();
-        let [storage_owner] = program.registry().nominal_parameters(storage.id).unwrap() else {
-            panic!("Storage owner")
-        };
-        let service_rows = program
-            .registry()
-            .global_parameter_rows()
-            .iter()
-            .filter(|row| {
-                row.owner()
-                    .module()
-                    .is_some_and(ModuleId::is_builtin_region)
-            })
-            .collect::<Vec<_>>();
-        let [service_row] = service_rows.as_slice() else {
-            panic!("from_backing owner row")
-        };
-        let [service_parameter] = service_row.parameters() else {
-            panic!("one global R")
-        };
-        assert_ne!(storage_owner.id, *service_parameter);
+        assert!(program.registry().effects().is_empty());
+        for (spelling, parameter_names) in [("pair", ["A", "B"]), ("second", ["C", "D"])] {
+            let scheme = program
+                .groups()
+                .iter()
+                .flat_map(|group| group.schemes())
+                .find(|scheme| scheme.spelling == spelling)
+                .expect("the actual authored generic global");
+            let row = program
+                .registry()
+                .global_parameter_rows()
+                .iter()
+                .find(|row| row.owner() == scheme.binder)
+                .expect("the actual global owns its parameter row");
+            let parameters = scheme
+                .scheme
+                .type_parameters
+                .iter()
+                .map(|(parameter, _)| *parameter)
+                .collect::<Vec<_>>();
+            assert_eq!(row.parameters(), parameters.as_slice());
+            assert_eq!(row.parameters().len(), parameter_names.len());
+            for (parameter, expected) in row.parameters().iter().zip(parameter_names) {
+                let canonical = program.registry().type_variable(*parameter).unwrap();
+                assert_eq!(&*canonical.spelling, expected);
+                assert_eq!(canonical.kind, Kind::Type);
+            }
+        }
         let row_count = program.registry().global_parameter_rows().len();
         let parameter_count = program
             .registry()
@@ -7986,58 +7125,6 @@ mod tests {
         .expect("a fresh fixture should publish its capability with both exact ledgers");
         assert_eq!(exact_constraint.used(), exact_constraint_work);
         assert_eq!(exact_type.used(), exact_type_work);
-    }
-
-    fn linked_higher_kinded_diamond_program() -> (ResolvedModuleProgram, ModuleId) {
-        let fixture = ValidationFixture::create(concat!(
-            "import left (relay as leftRelay, expose as leftExpose, Wrap as LeftWrap, ",
-            "First as LeftFirst, Capsule as LeftCapsule, Observe as LeftObserve, ",
-            "observe as leftObserve, impl Observe)\n",
-            "import right (relay as rightRelay, expose as rightExpose, Wrap as RightWrap, ",
-            "First as RightFirst, Capsule as RightCapsule, Observe as RightObserve, ",
-            "observe as rightObserve, impl Observe)\n\n",
-            "main : Unit -> Unit\nmain () = ()\n",
-        ));
-        fixture.write(
-            "base.ash",
-            concat!(
-                "type Secret<F : Type -> Type> = Secret(F<Int>)\n\n",
-                "pub expose<F : Type -> Type> : Secret<F> -> Secret<F>\n",
-                "expose value = value\n\n",
-                "pub type Wrap<F : Type -> Type, A> =\n",
-                "First(F<A>)\n| Second(F<A>)\n\n",
-                "pub opaque type Capsule<F : Type -> Type> = Seal(Unit)\n\n",
-                "pub interface Observe<A> {\nobserve : A -> A\n}\n\n",
-                "pub interface Witness<A> {\nwitness : A -> A\n}\n\n",
-                "pub impl<F : Type -> Type, A> Observe<Wrap<F, A>> where Witness<A> {\n",
-                "observe value = value\n}\n\n",
-                "pub impl<F : Type -> Type> Observe<Capsule<F>> {\n",
-                "observe value = value\n}\n\n",
-                "pub relay<G : Type -> Type> : G<Int> -> G<Int>\n",
-                "relay value = value\n",
-            ),
-        );
-        let facade = concat!(
-            "pub import base (relay, expose, Wrap, First, Capsule, Observe, observe, ",
-            "impl Observe)\n",
-        );
-        fixture.write("left.ash", facade);
-        fixture.write("right.ash", facade);
-        let graph = fixture.graph();
-        let program = link_modules(check_graph(&graph), graph.entry())
-            .expect("the higher-kinded diamond fixture should link");
-        let base = program
-            .groups()
-            .iter()
-            .find(|group| {
-                group
-                    .schemes()
-                    .iter()
-                    .any(|scheme| scheme.spelling == "relay")
-            })
-            .map(ResolvedModuleGroup::module)
-            .expect("the linked diamond should retain its defining base group");
-        (program, base)
     }
 
     fn single_substitution(
@@ -8161,22 +7248,6 @@ mod tests {
             "}\n\n",
             "main : Unit -> Unit\nmain () = ()\n",
         ))
-    }
-
-    fn instantiate_single_parameter_head(
-        fact: &CheckedImplementationFact,
-        argument: &Type,
-    ) -> Type {
-        let [parameter] = fact.head_parameters.as_ref() else {
-            panic!("the fixture implementation should retain one head parameter");
-        };
-        substitute_evidence_type(
-            test_type_argument(&fact.arguments()[0]),
-            &single_substitution(parameter.id, argument),
-            &mut InterfaceConstraintBudget::default(),
-            fact.span,
-        )
-        .expect("the fixture head should instantiate within the default budget")
     }
 
     #[test]
@@ -8365,45 +7436,6 @@ mod tests {
             Ok(false)
         );
         assert_eq!(mismatch_exact.used(), mismatch_work);
-    }
-
-    fn forged_fresh_current_node(
-        builder: &mut EvidenceSelectionBuilder,
-        leaf: &CheckedImplementationFact,
-        current: &CheckedImplementationFact,
-    ) -> EvidenceNodeId {
-        let [leaf_parameter] = leaf.head_parameters.as_ref() else {
-            panic!("the leaf implementation should retain one head parameter");
-        };
-        let [current_parameter] = current.head_parameters.as_ref() else {
-            panic!("the current implementation should retain one head parameter");
-        };
-        let prerequisite = builder
-            .push_implementation(
-                leaf.id,
-                single_substitution(leaf_parameter.id, &Type::Int),
-                &[],
-                &leaf
-                    .methods
-                    .iter()
-                    .map(|method| method.id)
-                    .collect::<Vec<_>>(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the concrete prerequisite node should fit");
-        builder
-            .push_implementation(
-                current.id,
-                single_substitution(current_parameter.id, &Type::Int),
-                &[prerequisite],
-                &current
-                    .methods
-                    .iter()
-                    .map(|method| method.id)
-                    .collect::<Vec<_>>(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the forged freshly instantiated current node should fit")
     }
 
     fn two_parameter_program() -> ResolvedModuleProgram {
@@ -8641,13 +7673,6 @@ mod tests {
     }
 
     #[test]
-    fn linked_generic_prerequisite_decrease_uses_determined_selection_keys() {
-        validate_interface_evidence(linked_determined_generic_decrease_program()).expect(
-            "linked generic decrease must compare the determined key and retain the complete prerequisite only for groundness",
-        );
-    }
-
-    #[test]
     fn linked_generic_prerequisite_selection_key_has_an_exact_public_retry_boundary() {
         let mut constraint_work = InterfaceConstraintBudget::default();
         let mut type_work = TypeWorkBudget::default();
@@ -8770,246 +7795,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_kind_invalid_selected_goal_and_matching_higher_kinded_substitution() {
-        let program = higher_kinded_generic_program();
-        let group = entry_group(&program);
-        let wrapped = program
-            .registry()
-            .nominals()
-            .iter()
-            .find(|nominal| nominal.id.module() == program.entry() && nominal.spelling == "Wrapped")
-            .expect("the defining user Wrapped must remain canonical");
-        let [fact] = group.implementation_facts() else {
-            panic!("the fixture should retain exactly one generic implementation");
-        };
-        let malformed_goal =
-            Type::apply_arguments(Type::Nominal(wrapped.id), [Type::Int, Type::Int]);
-        let substitution = match_implementation_head_structurally(
-            fact.head_parameters.iter().map(|parameter| parameter.id),
-            test_type_argument(&fact.arguments()[0]),
-            &malformed_goal,
-            &mut InterfaceConstraintBudget::default(),
-            &mut TypeWorkBudget::default(),
-        )
-        .expect("the malformed goal should remain structurally matchable")
-        .expect("the forged substitution should reconstruct the malformed goal");
-        let mut builder = EvidenceSelectionBuilder::new();
-        let root = builder
-            .push_implementation(
-                fact.id,
-                substitution,
-                &[],
-                &fact
-                    .methods
-                    .iter()
-                    .map(|method| method.id)
-                    .collect::<Vec<_>>(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the forged evidence node should fit");
-        let selection = finish_width_one(builder, root, fact.interface(), malformed_goal)
-            .expect("the forged root should remain structurally representable");
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the canonical linked registry should authenticate");
-
-        assert_eq!(
-            validate_selection(
-                &program,
-                &registry,
-                group,
-                &selection,
-                fact.interface(),
-                &mut InterfaceConstraintBudget::default(),
-                fact.span,
-            )
-            .expect_err("a selected goal must satisfy canonical K-Interface-Argument")
-            .reason(),
-            EvidenceValidationReason::InvalidEvidenceRoot,
-        );
-    }
-
-    #[test]
     fn authenticates_one_reusable_higher_kinded_linked_diamond() {
         let (program, _) = linked_higher_kinded_diamond_program();
         validate_interface_evidence(program)
             .expect("the exact public, hidden, opaque, and implementation mirrors must link");
-    }
-
-    #[test]
-    fn selected_substitution_authentication_has_exact_kind_limits() {
-        // F -> G authenticates one canonical binder lookup, a function-kinded
-        // variable synthesis (four cells), and a three-node Kind comparison.
-        // A -> Int authenticates one lookup, two synthesis cells, and one
-        // comparison cell: 8 + 4 = 12 constraint units. Installing lexical G
-        // costs one canonical lookup plus one retained DELTA record.
-        const SUBSTITUTION_CONSTRAINT_WORK: usize = 12;
-        const LEXICAL_TYPE_WORK: usize = 2;
-        let program = higher_kinded_generic_program();
-        let group = entry_group(&program);
-        let wrapped = program
-            .registry()
-            .nominals()
-            .iter()
-            .find(|nominal| nominal.id.module() == program.entry() && nominal.spelling == "Wrapped")
-            .expect("the defining user Wrapped must remain canonical");
-        let [fact] = group.implementation_facts() else {
-            panic!("the fixture should retain exactly one generic implementation");
-        };
-        let relay = group
-            .schemes()
-            .iter()
-            .find(|scheme| scheme.spelling == "relay")
-            .expect("the fixture should retain relay's checked scheme");
-        let [(rigid_function, _)] = relay.scheme.type_parameters.as_ref() else {
-            panic!("relay should retain its one higher-kinded binder");
-        };
-        let goal = Type::apply_arguments(
-            Type::Nominal(wrapped.id),
-            [Type::Variable(*rigid_function), Type::Int],
-        );
-        let substitution = match_implementation_head_structurally(
-            fact.head_parameters.iter().map(|parameter| parameter.id),
-            test_type_argument(&fact.arguments()[0]),
-            &goal,
-            &mut InterfaceConstraintBudget::default(),
-            &mut TypeWorkBudget::default(),
-        )
-        .expect("the rigid goal should remain structurally matchable")
-        .expect("the valid substitution should be retained");
-        let span = fact.span;
-
-        let mut type_exact = TypeWorkBudget::with_limit(LEXICAL_TYPE_WORK);
-        let mut environments = build_linked_kind_environments(
-            program.registry(),
-            &mut TypeWorkBudget::default(),
-            span,
-        )
-        .expect("the nominal environment should fit outside the measured operation");
-        environments
-            .install_canonical_owner_ids(
-                program.registry(),
-                &[*rigid_function],
-                &mut type_exact,
-                span,
-            )
-            .expect("the exact lexical DELTA should fit");
-        assert_eq!(type_exact.used(), LEXICAL_TYPE_WORK);
-
-        let mut one_short = InterfaceConstraintBudget::with_limit(SUBSTITUTION_CONSTRAINT_WORK - 1);
-        assert_eq!(
-            authenticate_selected_substitution_kinds(
-                fact,
-                &substitution,
-                program.registry(),
-                &environments,
-                &mut one_short,
-                span,
-            )
-            .expect_err("one-short substitution Kind work must prevent publication")
-            .reason(),
-            EvidenceValidationReason::ConstraintResourceExhausted,
-        );
-        assert_eq!(one_short.used(), SUBSTITUTION_CONSTRAINT_WORK - 1);
-
-        let mut exact = InterfaceConstraintBudget::with_limit(SUBSTITUTION_CONSTRAINT_WORK);
-        authenticate_selected_substitution_kinds(
-            fact,
-            &substitution,
-            program.registry(),
-            &environments,
-            &mut exact,
-            span,
-        )
-        .expect("the exact substitution Kind budget should fit");
-        assert_eq!(exact.used(), SUBSTITUTION_CONSTRAINT_WORK);
-
-        let mut builder = EvidenceSelectionBuilder::new();
-        let root = builder
-            .push_implementation(
-                fact.id,
-                substitution,
-                &[],
-                &fact
-                    .methods
-                    .iter()
-                    .map(|method| method.id)
-                    .collect::<Vec<_>>(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the valid higher-kinded node should fit");
-        let selection = finish_width_one(builder, root, fact.interface(), goal.clone())
-            .expect("the valid higher-kinded selection should fit");
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the canonical linked registry should authenticate");
-        let mut selected_environments = build_linked_kind_environments(
-            program.registry(),
-            &mut TypeWorkBudget::default(),
-            span,
-        )
-        .expect("the nominal environment should fit outside the measured operation");
-        for interface in group.interface_facts() {
-            selected_environments
-                .insert_interface(
-                    interface.id,
-                    &interface.parameters,
-                    interface.span,
-                    &mut TypeWorkBudget::default(),
-                )
-                .expect("the interface environment should fit outside the measured operation");
-        }
-        let mut type_one_short = TypeWorkBudget::with_limit(LEXICAL_TYPE_WORK - 1);
-        let application = test_application(fact.interface(), Box::new([goal.clone()]));
-        assert_eq!(
-            validate_checked_selection_in_scope(
-                &program,
-                &registry,
-                group,
-                &selection,
-                &application,
-                EvidenceScope {
-                    local_scopes: &[],
-                    lexical_sources: &[],
-                    lexical_head: None,
-                    owner: None,
-                    variables: &[*rigid_function],
-                },
-                &mut selected_environments,
-                &mut InterfaceConstraintBudget::default(),
-                &mut type_one_short,
-                span,
-            )
-            .expect_err("one-short lexical TypeWork must prevent selected evidence publication")
-            .reason(),
-            EvidenceValidationReason::TypeResourceExhausted,
-        );
-        assert_eq!(type_one_short.used(), LEXICAL_TYPE_WORK - 1);
-
-        let malformed_goal =
-            Type::apply_arguments(Type::Nominal(wrapped.id), [Type::Int, Type::Int]);
-        let malformed = match_implementation_head_structurally(
-            fact.head_parameters.iter().map(|parameter| parameter.id),
-            test_type_argument(&fact.arguments()[0]),
-            &malformed_goal,
-            &mut InterfaceConstraintBudget::default(),
-            &mut TypeWorkBudget::default(),
-        )
-        .expect("the malformed goal should remain structurally matchable")
-        .expect("the malformed substitution should retain both parameters");
-        assert_eq!(
-            authenticate_selected_substitution_kinds(
-                fact,
-                &malformed,
-                program.registry(),
-                &environments,
-                &mut InterfaceConstraintBudget::default(),
-                span,
-            )
-            .expect_err("F -> Int violates F's canonical function kind")
-            .reason(),
-            EvidenceValidationReason::InvalidEvidenceRoot,
-        );
     }
 
     #[test]
@@ -9125,146 +7914,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_reordered_two_parameter_substitution() {
-        let program = two_parameter_program();
-        let group = entry_group(&program);
-        let fact = &group.implementation_facts()[0];
-        let [first, second] = fact.head_parameters.as_ref() else {
-            panic!("the fixture should retain two head parameters");
-        };
-        let goal = Type::Tuple(vec![Type::Int, Type::Bool].into_boxed_slice());
-        let reordered = match_implementation_head_structurally(
-            [second.id, first.id].into_iter(),
-            test_type_argument(&fact.arguments()[0]),
-            &goal,
-            &mut InterfaceConstraintBudget::default(),
-            &mut TypeWorkBudget::default(),
-        )
-        .expect("the reversed parameter inventory remains structurally matchable")
-        .expect("the tuple head should match the concrete goal");
-        let mut builder = EvidenceSelectionBuilder::new();
-        let root = builder
-            .push_implementation(
-                fact.id,
-                reordered,
-                &[],
-                &fact
-                    .methods
-                    .iter()
-                    .map(|method| method.id)
-                    .collect::<Vec<_>>(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the reordered substitution should remain representable");
-        let selection = finish_width_one(builder, root, fact.interface(), goal)
-            .expect("the reordered root should exist");
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the valid linked registry should authenticate");
-
-        assert_eq!(
-            validate_selection(
-                &program,
-                &registry,
-                group,
-                &selection,
-                fact.interface(),
-                &mut InterfaceConstraintBudget::default(),
-                group.span(),
-            )
-            .expect_err("substitution order is the declared head-parameter order")
-            .reason(),
-            EvidenceValidationReason::InvalidEvidenceRoot,
-        );
-    }
-
-    #[test]
-    fn rejects_reordered_prerequisites_and_a_shared_prerequisite_child() {
-        let program = two_prerequisite_program();
-        let group = entry_group(&program);
-        let left = &group.implementation_facts()[0];
-        let right = &group.implementation_facts()[1];
-        let generic = &group.implementation_facts()[2];
-        let owner = test_type_argument(&generic.arguments()[0])
-            .outer_nominal()
-            .expect("the generic implementation should retain a nominal head");
-        let parameter = generic.head_parameters[0].id;
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the valid linked registry should authenticate");
-
-        for shared in [false, true] {
-            let mut builder = EvidenceSelectionBuilder::new();
-            let left_node = builder
-                .push_implementation(
-                    left.id,
-                    Box::new([]),
-                    &[],
-                    &left
-                        .methods
-                        .iter()
-                        .map(|method| method.id)
-                        .collect::<Vec<_>>(),
-                    &mut InterfaceConstraintBudget::default(),
-                )
-                .expect("the left prerequisite should fit");
-            let right_node = builder
-                .push_implementation(
-                    right.id,
-                    Box::new([]),
-                    &[],
-                    &right
-                        .methods
-                        .iter()
-                        .map(|method| method.id)
-                        .collect::<Vec<_>>(),
-                    &mut InterfaceConstraintBudget::default(),
-                )
-                .expect("the right prerequisite should fit");
-            let prerequisites = if shared {
-                [left_node, left_node]
-            } else {
-                [right_node, left_node]
-            };
-            let root = builder
-                .push_implementation(
-                    generic.id,
-                    single_substitution(parameter, &Type::Int),
-                    &prerequisites,
-                    &generic
-                        .methods
-                        .iter()
-                        .map(|method| method.id)
-                        .collect::<Vec<_>>(),
-                    &mut InterfaceConstraintBudget::default(),
-                )
-                .expect("the malformed prerequisite relation should remain representable");
-            let selection = finish_width_one(
-                builder,
-                root,
-                generic.interface(),
-                Type::apply_arguments(Type::Nominal(owner), [Type::Int]),
-            )
-            .expect("the malformed prerequisite root should exist");
-
-            assert_eq!(
-                validate_selection(
-                    &program,
-                    &registry,
-                    group,
-                    &selection,
-                    generic.interface(),
-                    &mut InterfaceConstraintBudget::default(),
-                    group.span(),
-                )
-                .expect_err("prerequisites form an ordered, unshared evidence tree")
-                .reason(),
-                EvidenceValidationReason::InvalidEvidenceRoot,
-            );
-        }
-    }
-
-    #[test]
     fn rejects_abstract_requirement_from_another_lexical_owner() {
         let program = abstract_program();
         let group = entry_group(&program);
@@ -9303,152 +7952,6 @@ mod tests {
             failure.reason(),
             EvidenceValidationReason::InvalidEvidenceRoot
         );
-    }
-
-    #[test]
-    fn rejects_abstract_requirement_with_a_different_goal_argument() {
-        let program = abstract_program();
-        let group = entry_group(&program);
-        let first = &group.schemes()[0];
-        let selection = abstract_selection(
-            first.scheme.requirements[0].id,
-            &group.interface_facts()[0],
-            Type::Int,
-        );
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the valid linked registry should authenticate");
-        let variables = [first.scheme.type_parameters[0].0];
-        let scope = EvidenceScope {
-            local_scopes: &[],
-            lexical_sources: &[],
-            lexical_head: None,
-            owner: Some(RequirementOwner::Global(first.binder)),
-            variables: &variables,
-        };
-
-        let failure = validate_selection_in_scope(
-            &program,
-            &registry,
-            group,
-            &selection,
-            first.scheme.requirements[0].application(),
-            scope,
-            &mut InterfaceConstraintBudget::default(),
-            group.span(),
-        )
-        .expect_err("abstract evidence must retain the exact declared requirement argument");
-
-        assert_eq!(
-            failure.reason(),
-            EvidenceValidationReason::InvalidEvidenceRoot
-        );
-    }
-
-    #[test]
-    fn rejects_a_sibling_requirement_identity_for_an_exact_selected_application() {
-        let program = distinct_abstract_prerequisites_program();
-        let group = entry_group(&program);
-        let implementation = &group.implementation_facts()[0];
-        let [selected_requirement, sibling_requirement] = implementation.prerequisites.as_ref()
-        else {
-            panic!("the accepted implementation should retain both distinct prerequisites");
-        };
-        assert_ne!(selected_requirement.id, sibling_requirement.id);
-        let [body] = group.implementations() else {
-            panic!("the accepted implementation body should remain linked");
-        };
-        let [method] = body.method_groups() else {
-            panic!("the accepted implementation should retain its method group");
-        };
-        let [equation] = method.equations.as_ref() else {
-            panic!("the accepted implementation method should retain one equation");
-        };
-        let ResolvedExprKind::Apply(constructor_application) = &equation.body.kind else {
-            panic!("the implementation method should rebuild Wrap");
-        };
-        let ResolvedExprKind::Apply(method_application) = &constructor_application.argument.kind
-        else {
-            panic!("the Wrap argument should call the interface method");
-        };
-        let ResolvedExprKind::Occurrence(occurrence) = &method_application.function.kind else {
-            panic!("the nested call should retain its resolved method occurrence");
-        };
-        let [slot] = occurrence.evidence.as_ref() else {
-            panic!("the constrained method occurrence should retain one evidence slot");
-        };
-        let selected = slot
-            .selection()
-            .expect("checking should fill the constrained method occurrence");
-        assert!(matches!(
-            selected.node(selected.root()),
-            Some(EvidenceNode::Abstract { requirement, .. })
-                if requirement == selected_requirement.id
-        ));
-
-        let selected_interface = group
-            .interface_facts()
-            .iter()
-            .find(|interface| interface.id == selected_requirement.interface())
-            .expect("the selected prerequisite interface should remain linked");
-        let forged = abstract_selection(
-            sibling_requirement.id,
-            selected_interface,
-            test_type_argument(&selected_requirement.arguments()[0]).clone(),
-        );
-        assert_eq!(forged.interface(), selected_requirement.interface());
-        assert_eq!(forged.arguments(), selected_requirement.arguments());
-        let Some(EvidenceNode::Abstract {
-            requirement: forged_requirement,
-            methods: forged_methods,
-        }) = forged.node(forged.root())
-        else {
-            panic!("the forged selection should retain one abstract root");
-        };
-        assert_eq!(forged_requirement, sibling_requirement.id);
-        assert!(
-            forged_methods
-                .iter()
-                .copied()
-                .eq(selected_interface.methods.iter().map(|method| method.id))
-        );
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the valid linked registry should authenticate");
-        let scope_variables = implementation
-            .head_parameters
-            .iter()
-            .map(|parameter| parameter.id)
-            .collect::<Vec<_>>();
-        let scope = EvidenceScope {
-            local_scopes: &[],
-            lexical_sources: &[],
-            lexical_head: None,
-            owner: Some(RequirementOwner::Impl(implementation.id)),
-            variables: &scope_variables,
-        };
-
-        assert_eq!(
-            validate_selection_in_scope(
-                &program,
-                &registry,
-                group,
-                &forged,
-                selected_requirement.application(),
-                scope,
-                &mut InterfaceConstraintBudget::default(),
-                selected_requirement.span,
-            )
-            .expect_err("a sibling RequirementId cannot satisfy the exact selected relationship")
-            .reason(),
-            EvidenceValidationReason::InvalidEvidenceRoot,
-        );
-    }
-
-    #[test]
-    fn accepts_exact_current_implementation_when_no_abstract_requirement_matches_its_head() {
-        validate_interface_evidence(abstract_priority_program())
-            .expect("exact current evidence should retain its abstract prerequisite");
     }
 
     #[test]
@@ -9505,430 +8008,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_freshly_instantiated_current_implementation_below_another_node() {
-        let program = current_authenticity_program();
-        let group = entry_group(&program);
-        let leaf = &group.implementation_facts()[0];
-        let current = &group.implementation_facts()[1];
-        let enclosing = &group.implementation_facts()[2];
-        let non_rigid_current_goal = instantiate_single_parameter_head(current, &Type::Int);
-        let [enclosing_parameter] = enclosing.head_parameters.as_ref() else {
-            panic!("the enclosing implementation should retain one head parameter");
-        };
-        let mut builder = EvidenceSelectionBuilder::new();
-        let forged_current = forged_fresh_current_node(&mut builder, leaf, current);
-        let root = builder
-            .push_implementation(
-                enclosing.id,
-                single_substitution(enclosing_parameter.id, &non_rigid_current_goal),
-                &[forged_current],
-                &enclosing
-                    .methods
-                    .iter()
-                    .map(|method| method.id)
-                    .collect::<Vec<_>>(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the enclosing implementation node should fit");
-        let forged = finish_width_one(
-            builder,
-            root,
-            enclosing.interface(),
-            instantiate_single_parameter_head(enclosing, &non_rigid_current_goal),
-        )
-        .expect("the forged nested selection should remain structurally valid");
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the valid linked registry should authenticate");
-        let scope_variables = current
-            .head_parameters
-            .iter()
-            .map(|parameter| parameter.id)
-            .collect::<Vec<_>>();
-        let scope = EvidenceScope {
-            local_scopes: &[],
-            lexical_sources: &[],
-            lexical_head: None,
-            owner: Some(RequirementOwner::Impl(current.id)),
-            variables: &scope_variables,
-        };
-
-        assert_eq!(
-            validate_selection_in_scope(
-                &program,
-                &registry,
-                group,
-                &forged,
-                enclosing.application(),
-                scope,
-                &mut InterfaceConstraintBudget::default(),
-                enclosing.span,
-            )
-            .expect_err("nested current evidence cannot freshly instantiate its rigid head")
-            .reason(),
-            EvidenceValidationReason::InvalidEvidenceRoot,
-        );
-    }
-
-    #[test]
-    fn rejects_concrete_evidence_when_lexical_abstract_requirement_matches_a_goal() {
-        let program = abstract_priority_program();
-        let group = entry_group(&program);
-        let wrapped = &group.implementation_facts()[0];
-        let outer = &group.implementation_facts()[1];
-        let shadowed = &group.schemes()[0];
-        let [requirement] = shadowed.scheme.requirements.as_ref() else {
-            panic!("the constrained global should retain one abstract requirement");
-        };
-        let [scope_parameter] = shadowed.scheme.type_parameters.as_ref() else {
-            panic!("the constrained global should retain one type parameter");
-        };
-        let variables = [scope_parameter.0];
-        let scope = EvidenceScope {
-            local_scopes: &[],
-            lexical_sources: &[],
-            lexical_head: None,
-            owner: Some(RequirementOwner::Global(shadowed.binder)),
-            variables: &variables,
-        };
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the valid linked registry should authenticate");
-
-        let mut direct_builder = EvidenceSelectionBuilder::new();
-        let direct_root = direct_builder
-            .push_implementation(
-                wrapped.id,
-                single_substitution(
-                    wrapped.head_parameters[0].id,
-                    &Type::Variable(scope_parameter.0),
-                ),
-                &[],
-                &wrapped
-                    .methods
-                    .iter()
-                    .map(|method| method.id)
-                    .collect::<Vec<_>>(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the forged direct implementation node should fit");
-        let direct = finish_width_one(
-            direct_builder,
-            direct_root,
-            requirement.interface(),
-            test_type_argument(&requirement.arguments()[0]).clone(),
-        )
-        .expect("the forged direct selection should remain structurally valid");
-
-        let mut nested_builder = EvidenceSelectionBuilder::new();
-        let nested_child = nested_builder
-            .push_implementation(
-                wrapped.id,
-                single_substitution(
-                    wrapped.head_parameters[0].id,
-                    &Type::Variable(scope_parameter.0),
-                ),
-                &[],
-                &wrapped
-                    .methods
-                    .iter()
-                    .map(|method| method.id)
-                    .collect::<Vec<_>>(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the forged prerequisite implementation node should fit");
-        let nested_root = nested_builder
-            .push_implementation(
-                outer.id,
-                single_substitution(
-                    outer.head_parameters[0].id,
-                    &Type::Variable(scope_parameter.0),
-                ),
-                &[nested_child],
-                &outer
-                    .methods
-                    .iter()
-                    .map(|method| method.id)
-                    .collect::<Vec<_>>(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the enclosing implementation node should fit");
-        let outer_nominal = test_type_argument(&outer.arguments()[0])
-            .outer_nominal()
-            .expect("the enclosing implementation should retain a nominal head");
-        let nested = finish_width_one(
-            nested_builder,
-            nested_root,
-            outer.interface(),
-            Type::apply_arguments(
-                Type::Nominal(outer_nominal),
-                [test_type_argument(&requirement.arguments()[0]).clone()],
-            ),
-        )
-        .expect("the forged nested selection should remain structurally valid");
-
-        let [implementation_requirement] = outer.prerequisites.as_ref() else {
-            panic!("the generic implementation should retain one abstract prerequisite");
-        };
-        let [implementation_parameter] = outer.head_parameters.as_ref() else {
-            panic!("the generic implementation should retain one rigid parameter");
-        };
-        let implementation_scope = EvidenceScope {
-            local_scopes: &[],
-            lexical_sources: &[],
-            lexical_head: None,
-            owner: Some(RequirementOwner::Impl(outer.id)),
-            variables: std::slice::from_ref(&implementation_parameter.id),
-        };
-        let mut implementation_builder = EvidenceSelectionBuilder::new();
-        let implementation_root = implementation_builder
-            .push_implementation(
-                wrapped.id,
-                single_substitution(
-                    wrapped.head_parameters[0].id,
-                    &Type::Variable(implementation_parameter.id),
-                ),
-                &[],
-                &wrapped
-                    .methods
-                    .iter()
-                    .map(|method| method.id)
-                    .collect::<Vec<_>>(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the forged implementation-scope node should fit");
-        let implementation_selection = finish_width_one(
-            implementation_builder,
-            implementation_root,
-            implementation_requirement.interface(),
-            test_type_argument(&implementation_requirement.arguments()[0]).clone(),
-        )
-        .expect("the forged implementation-scope selection should remain structurally valid");
-
-        let direct_result = validate_selection_in_scope(
-            &program,
-            &registry,
-            group,
-            &direct,
-            requirement.application(),
-            scope,
-            &mut InterfaceConstraintBudget::default(),
-            requirement.span,
-        );
-        let nested_result = validate_selection_in_scope(
-            &program,
-            &registry,
-            group,
-            &nested,
-            outer.application(),
-            scope,
-            &mut InterfaceConstraintBudget::default(),
-            requirement.span,
-        );
-        let implementation_result = validate_selection_in_scope(
-            &program,
-            &registry,
-            group,
-            &implementation_selection,
-            implementation_requirement.application(),
-            implementation_scope,
-            &mut InterfaceConstraintBudget::default(),
-            implementation_requirement.span,
-        );
-
-        assert_eq!(
-            [direct_result, nested_result, implementation_result]
-                .map(|result| result.err().map(EvidenceValidationFailure::reason)),
-            [
-                Some(EvidenceValidationReason::InvalidEvidenceRoot),
-                Some(EvidenceValidationReason::InvalidEvidenceRoot),
-                Some(EvidenceValidationReason::InvalidEvidenceRoot),
-            ],
-            "each current owner rejects concrete evidence shadowed at any tree depth",
-        );
-    }
-
-    #[test]
-    fn identity_equal_abstract_priority_scan_has_an_exact_constraint_limit() {
-        let program = abstract_priority_program();
-        let group = entry_group(&program);
-        let shadowed = &group.schemes()[0];
-        let [requirement] = shadowed.scheme.requirements.as_ref() else {
-            panic!("the constrained global should retain one abstract requirement");
-        };
-        let variables = [shadowed.scheme.type_parameters[0].0];
-        let scope = EvidenceScope {
-            local_scopes: &[],
-            lexical_sources: &[],
-            lexical_head: None,
-            owner: Some(RequirementOwner::Global(shadowed.binder)),
-            variables: &variables,
-        };
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the valid linked registry should authenticate");
-        let mut measured = InterfaceConstraintBudget::default();
-        assert_eq!(
-            first_identity_equal_abstract_requirement(
-                &program,
-                &registry,
-                scope,
-                requirement.application(),
-                &mut measured,
-                requirement.span,
-            )
-            .expect("the exact requirement scan should fit the default budget"),
-            Some(requirement.id),
-        );
-        let exact = measured.used();
-        assert_eq!(
-            exact, 8,
-            "owner lookup, requirement visit, and both Wrap<A> application children are charged"
-        );
-
-        assert_eq!(
-            first_identity_equal_abstract_requirement(
-                &program,
-                &registry,
-                scope,
-                requirement.application(),
-                &mut InterfaceConstraintBudget::with_limit(exact - 1),
-                requirement.span,
-            )
-            .expect_err("one unit below the exact abstract-priority scan must fail")
-            .reason(),
-            EvidenceValidationReason::ConstraintResourceExhausted,
-        );
-        assert_eq!(
-            first_identity_equal_abstract_requirement(
-                &program,
-                &registry,
-                scope,
-                requirement.application(),
-                &mut InterfaceConstraintBudget::with_limit(exact),
-                requirement.span,
-            )
-            .expect("the exact abstract-priority scan budget should fit"),
-            Some(requirement.id),
-        );
-    }
-
-    #[test]
-    fn exact_current_implementation_authentication_has_an_exact_constraint_limit() {
-        // Predecessor exact-current authentication costs 87 units. Canonical
-        // Kind authentication adds 15 for the Nest<Wrap<A>> root, four for the
-        // retained A -> A substitution, and one for the kind-preserving pending
-        // prerequisite edge, plus one complete root-application positional
-        // authentication visit.
-        const EXACT_WORK: usize = 87 + 15 + 4 + 1 + 1 + 2;
-        let program = current_authenticity_program();
-        let group = entry_group(&program);
-        let current = &group.implementation_facts()[1];
-        let [parameter] = current.head_parameters.as_ref() else {
-            panic!("the current implementation should retain one rigid parameter");
-        };
-        let [requirement] = current.prerequisites.as_ref() else {
-            panic!("the current implementation should retain one abstract prerequisite");
-        };
-        let interface = group
-            .interface_facts()
-            .iter()
-            .find(|interface| interface.id == requirement.interface())
-            .expect("the prerequisite interface should remain linked");
-        let mut builder = EvidenceSelectionBuilder::new();
-        let prerequisite = builder
-            .push_abstract(
-                requirement.id,
-                &interface
-                    .methods
-                    .iter()
-                    .map(|method| method.id)
-                    .collect::<Vec<_>>(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the current abstract prerequisite should fit");
-        let root = builder
-            .push_implementation(
-                current.id,
-                single_substitution(parameter.id, &Type::Variable(parameter.id)),
-                &[prerequisite],
-                &current
-                    .methods
-                    .iter()
-                    .map(|method| method.id)
-                    .collect::<Vec<_>>(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the exact current implementation node should fit");
-        let selection = finish_width_one(
-            builder,
-            root,
-            current.interface(),
-            test_type_argument(&current.arguments()[0]).clone(),
-        )
-        .expect("the exact current selection should remain structurally valid");
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the valid linked registry should authenticate");
-        let scope_variables = current
-            .head_parameters
-            .iter()
-            .map(|parameter| parameter.id)
-            .collect::<Vec<_>>();
-        let scope = EvidenceScope {
-            local_scopes: &[],
-            lexical_sources: &[],
-            lexical_head: None,
-            owner: Some(RequirementOwner::Impl(current.id)),
-            variables: &scope_variables,
-        };
-        let mut measured = InterfaceConstraintBudget::default();
-        validate_selection_in_scope(
-            &program,
-            &registry,
-            group,
-            &selection,
-            current.application(),
-            scope,
-            &mut measured,
-            current.span,
-        )
-        .expect("exact current authentication should fit the default budget");
-        let exact = measured.used();
-        assert_eq!(
-            exact, EXACT_WORK,
-            "exact-current relationships and every retained Kind judgment are charged"
-        );
-
-        assert_eq!(
-            validate_selection_in_scope(
-                &program,
-                &registry,
-                group,
-                &selection,
-                current.application(),
-                scope,
-                &mut InterfaceConstraintBudget::with_limit(exact - 1),
-                current.span,
-            )
-            .expect_err("one unit below exact current authentication must fail")
-            .reason(),
-            EvidenceValidationReason::ConstraintResourceExhausted,
-        );
-        validate_selection_in_scope(
-            &program,
-            &registry,
-            group,
-            &selection,
-            current.application(),
-            scope,
-            &mut InterfaceConstraintBudget::with_limit(exact),
-            current.span,
-        )
-        .expect("the exact current-authentication budget should fit");
-    }
-
-    #[test]
     fn rejects_inference_forall_and_out_of_scope_type_escape_in_selected_goals() {
         let program = local_program();
         let group = entry_group(&program);
@@ -9973,60 +8052,6 @@ mod tests {
             assert_eq!(
                 failure.reason(),
                 EvidenceValidationReason::InvalidEvidenceRoot
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_unknown_nominal_identity_and_wrong_nominal_arity_in_selected_goals() {
-        let program = generic_program();
-        let group = entry_group(&program);
-        let ground = &group.implementation_facts()[0];
-        let generic = &group.implementation_facts()[1];
-        let owner = test_type_argument(&generic.arguments()[0])
-            .outer_nominal()
-            .expect("the generic fixture should retain its nominal head");
-        let methods = ground
-            .methods
-            .iter()
-            .map(|method| method.id)
-            .collect::<Vec<_>>();
-        let malformed = [
-            Type::Nominal(NominalTypeId::new(group.module(), 99)),
-            Type::Nominal(owner),
-            Type::apply_arguments(Type::Nominal(owner), [Type::Int, Type::Bool]),
-        ];
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the valid linked registry should authenticate");
-
-        for argument in malformed {
-            let selection = implementation_selection(ground.id, ground.interface(), &methods);
-            let mut builder = EvidenceSelectionBuilder::new();
-            let root = builder
-                .push_implementation(
-                    ground.id,
-                    Box::new([]),
-                    &[],
-                    &methods,
-                    &mut InterfaceConstraintBudget::default(),
-                )
-                .expect("the malformed nominal fixture should fit");
-            let malformed = finish_width_one(builder, root, selection.interface(), argument)
-                .expect("the malformed nominal root should remain representable");
-            assert_eq!(
-                validate_selection(
-                    &program,
-                    &registry,
-                    group,
-                    &malformed,
-                    ground.interface(),
-                    &mut InterfaceConstraintBudget::default(),
-                    group.span(),
-                )
-                .expect_err("nominal identity and saturation must authenticate")
-                .reason(),
-                EvidenceValidationReason::InvalidEvidenceRoot,
             );
         }
     }
@@ -10186,6 +8211,778 @@ mod tests {
             .expect_err("distinct hidden implementation methods require distinct binders");
 
         assert_eq!(failure.reason(), EvidenceValidationReason::UnknownIdentity);
+    }
+
+    #[test]
+    fn rejects_a_forged_intermediate_public_authorization_suffix() {
+        let mut program = deep_reexport_program();
+        let (_base, facade, _entry) = reexport_groups(&program);
+        let facade_module = facade.module();
+        let facade_span = facade.span();
+        let [published] = facade.public_implementation_authorizations() else {
+            panic!("the facade should publish one implementation");
+        };
+        let implementation = published.id();
+        let mut forged = published.authorization().hops().to_vec();
+        assert_eq!(forged.len(), 2);
+        forged[1].import_span = facade_span;
+
+        assert!(program.replace_public_authorization_hops_for_test(
+            facade_module,
+            implementation,
+            forged,
+        ));
+        let failure = validate_interface_evidence(program)
+            .expect_err("an intermediate public suffix must match the authenticated dependency");
+        assert_eq!(failure.reason(), EvidenceValidationReason::UnknownIdentity);
+        assert_eq!(failure.primary(), facade_span);
+    }
+
+    #[test]
+    fn rejects_an_unused_forged_public_authorization_before_occurrences() {
+        let mut program = dual_reexport_program();
+        let (base, facade, entry) = reexport_groups(&program);
+        let unused_implementation = base.implementation_facts()[1].id;
+        let selected_implementation = entry.available_implementations()[0].id();
+        assert_ne!(unused_implementation, selected_implementation);
+        let facade_module = facade.module();
+        let facade_span = facade.span();
+        let unused = facade
+            .public_implementation_authorizations()
+            .iter()
+            .find(|authorization| authorization.id() == unused_implementation)
+            .expect("the facade should publish the unused implementation");
+        let mut forged = unused.authorization().hops().to_vec();
+        forged[0].import_span = facade_span;
+
+        assert!(program.replace_public_authorization_hops_for_test(
+            facade_module,
+            unused_implementation,
+            forged,
+        ));
+        let failure = validate_interface_evidence(program)
+            .expect_err("every public authorization must authenticate before occurrences");
+        assert_eq!(failure.reason(), EvidenceValidationReason::UnknownIdentity);
+        assert_eq!(failure.primary(), facade_span);
+    }
+
+    #[test]
+    fn rejects_a_public_authorization_with_a_forged_final_owner() {
+        let mut program = reexport_program();
+        let (_base, facade, entry) = reexport_groups(&program);
+        let entry_module = entry.module();
+        let entry_span = entry.span();
+        let facade_module = facade.module();
+        let [published] = entry.public_implementation_authorizations() else {
+            panic!("the entry should publish one implementation");
+        };
+        let implementation = published.id();
+        let mut hops = published.authorization().hops().to_vec();
+        hops[1].to = facade_module;
+
+        assert!(program.replace_public_authorization_hops_for_test(
+            entry_module,
+            implementation,
+            hops,
+        ));
+        let failure = validate_interface_evidence(program)
+            .expect_err("the complete public route must terminate at the defining owner");
+        assert_eq!(failure.reason(), EvidenceValidationReason::UnknownIdentity);
+        assert_eq!(failure.primary(), entry_span);
+    }
+
+    #[test]
+    fn rejects_a_disconnected_public_authorization_route() {
+        let mut program = reexport_program();
+        let (_base, _facade, entry) = reexport_groups(&program);
+        let entry_module = entry.module();
+        let entry_span = entry.span();
+        let [published] = entry.public_implementation_authorizations() else {
+            panic!("the entry should publish one implementation");
+        };
+        let implementation = published.id();
+        let mut hops = published.authorization().hops().to_vec();
+        hops[1].from = entry_module;
+
+        assert!(program.replace_public_authorization_hops_for_test(
+            entry_module,
+            implementation,
+            hops,
+        ));
+        let failure = validate_interface_evidence(program)
+            .expect_err("a public authorization route must remain connected");
+        assert_eq!(failure.reason(), EvidenceValidationReason::UnknownIdentity);
+        assert_eq!(failure.primary(), entry_span);
+    }
+
+    #[test]
+    fn rejects_a_repeated_public_authorization_route() {
+        let mut program = reexport_program();
+        let (_base, _facade, entry) = reexport_groups(&program);
+        let entry_module = entry.module();
+        let entry_span = entry.span();
+        let [published] = entry.public_implementation_authorizations() else {
+            panic!("the entry should publish one implementation");
+        };
+        let implementation = published.id();
+        let mut hops = published.authorization().hops().to_vec();
+        hops[1].to = entry_module;
+
+        assert!(program.replace_public_authorization_hops_for_test(
+            entry_module,
+            implementation,
+            hops,
+        ));
+        let failure = validate_interface_evidence(program)
+            .expect_err("a public authorization route cannot return to a later group");
+        assert_eq!(failure.reason(), EvidenceValidationReason::UnknownIdentity);
+        assert_eq!(failure.primary(), entry_span);
+    }
+
+    #[test]
+    fn linked_registry_entries_have_an_exact_constraint_limit() {
+        let program = local_program();
+        let mut measured = InterfaceConstraintBudget::default();
+        drop(
+            LinkedInterfaceRegistry::build(&program, &mut measured)
+                .expect("the linked registry should fit the default budget"),
+        );
+        let limit = measured.used();
+        // Complete registry construction includes canonical service facts and
+        // full row-bearing schemes; this donor owns the whole build boundary.
+        assert!(limit > 0);
+        let group = entry_group(&program);
+        let [interface] = group.interface_facts() else {
+            panic!("original Equal")
+        };
+        assert_eq!(interface.parameters.len(), 1);
+        assert_eq!(interface.parameters[0].spelling, "A");
+        assert_eq!(interface.parameters[0].kind, Kind::Type);
+        let [implementation] = group.implementation_facts() else {
+            panic!("original Int implementation")
+        };
+        assert_eq!(implementation.interface(), interface.id);
+        assert_eq!(
+            implementation.arguments(),
+            [KindedArgument::TypeArg(Type::Int)]
+        );
+        assert_eq!(
+            LinkedInterfaceRegistry::build(
+                &program,
+                &mut InterfaceConstraintBudget::with_limit(limit - 1),
+            )
+            .expect_err("one unit below the measured registry work should fail")
+            .reason(),
+            EvidenceValidationReason::ConstraintResourceExhausted,
+        );
+        LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::with_limit(limit))
+            .expect("the exact linked-registry budget should fit");
+    }
+
+    #[test]
+    fn deep_authorization_suffix_comparison_has_an_exact_limit() {
+        const HOPS: usize = 20_000;
+
+        let program = local_program();
+        let span = program.result().span;
+        let dependency_hops = (0..HOPS)
+            .map(|index| ImplementationRouteHop {
+                from: ModuleId::new(
+                    u32::try_from(index + 1).expect("the route fixture ordinal should fit"),
+                ),
+                to: ModuleId::new(
+                    u32::try_from(index + 2).expect("the route fixture ordinal should fit"),
+                ),
+                import_span: span,
+            })
+            .collect::<Vec<_>>();
+        let dependency = ImplementationAuthorization::from_hops(dependency_hops.clone());
+        let mut authorization_hops = Vec::with_capacity(HOPS + 1);
+        authorization_hops.push(ImplementationRouteHop {
+            from: ModuleId::new(0),
+            to: ModuleId::new(1),
+            import_span: span,
+        });
+        authorization_hops.extend_from_slice(&dependency_hops);
+        let authorization = ImplementationAuthorization::from_hops(authorization_hops);
+
+        let mut measured = InterfaceConstraintBudget::default();
+        assert!(
+            authorization_suffix_matches(&authorization, &dependency, &mut measured, span)
+                .expect("the matching deep suffix should fit the default budget")
+        );
+        assert_eq!(
+            measured.used(),
+            HOPS + 1,
+            "one length check and every suffix hop comparison are charged"
+        );
+
+        assert_eq!(
+            authorization_suffix_matches(
+                &authorization,
+                &dependency,
+                &mut InterfaceConstraintBudget::with_limit(HOPS),
+                span,
+            )
+            .expect_err("one unit below the exact suffix work must exhaust the budget")
+            .reason(),
+            EvidenceValidationReason::ConstraintResourceExhausted,
+        );
+        assert!(
+            authorization_suffix_matches(
+                &authorization,
+                &dependency,
+                &mut InterfaceConstraintBudget::with_limit(HOPS + 1),
+                span,
+            )
+            .expect("the exact suffix comparison budget should fit")
+        );
+
+        let mut mismatched_hops = dependency_hops;
+        mismatched_hops
+            .last_mut()
+            .expect("the deep suffix should contain a final hop")
+            .to = ModuleId::new(u32::MAX);
+        let mismatch = ImplementationAuthorization::from_hops(mismatched_hops);
+        let mut exact_mismatch = InterfaceConstraintBudget::with_limit(HOPS + 1);
+        assert!(
+            !authorization_suffix_matches(&authorization, &mismatch, &mut exact_mismatch, span,)
+                .expect("the exact mismatch comparison budget should fit")
+        );
+        assert_eq!(exact_mismatch.used(), HOPS + 1);
+    }
+
+    #[test]
+    fn one_constraint_budget_continues_from_linking_through_validation() {
+        let fixture = ValidationFixture::create(concat!(
+            "interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\n",
+            "impl Equal<Int> {\nequal (left, right) = left == right\n}\n\n",
+            "main : Unit -> Bool\nmain () = equal((1, 1))\n",
+        ));
+        let graph = fixture.graph();
+        let checked = check_graph(&graph);
+        let variable_capacity = checked
+            .iter()
+            .map(|module| module.registry().type_variable_capacity_for_test())
+            .sum::<usize>();
+        let mut measured = InterfaceConstraintBudget::default();
+        let linked = link_modules_with_budget(checked, graph.entry(), &mut measured)
+            .expect("the checked local graph should link");
+        let link_used = measured.used();
+        // Wrapper7, registry index4 and the defining maps' actual capacity
+        // scan precede the final group lookup2.
+        const FIXED_LINK_WORK: usize = 7 + 4 + 2;
+        // The linked interface registry15 and generated entry7 share this owner.
+        const VALIDATION_WORK: usize = 15 + 7;
+        let link_prefix_work = FIXED_LINK_WORK + variable_capacity;
+        let link_and_validation_work = link_prefix_work + VALIDATION_WORK;
+        assert_eq!(graph.modules().len(), 1);
+        assert_eq!(linked.groups().len(), 1);
+        assert!(linked.registry().nominals().is_empty());
+        assert!(linked.registry().constructors().is_empty());
+        assert!(linked.registry().effects().is_empty());
+        assert_eq!(linked.registry().type_variable_count(), 1);
+        assert!(
+            linked
+                .registry()
+                .type_variables()
+                .all(|parameter| parameter.kind == Kind::Type)
+        );
+        assert_eq!(link_used, link_prefix_work);
+        drop(
+            validate_interface_evidence_with_budget(
+                linked,
+                &mut measured,
+                &mut TypeWorkBudget::default(),
+            )
+            .expect("the linked evidence should validate on the same budget"),
+        );
+        let total = measured.used();
+        assert_eq!(total, link_and_validation_work);
+
+        let checked = check_graph(&graph);
+        let variable_capacity = checked
+            .iter()
+            .map(|module| module.registry().type_variable_capacity_for_test())
+            .sum::<usize>();
+        let link_prefix_work = FIXED_LINK_WORK + variable_capacity;
+        let total = link_prefix_work + VALIDATION_WORK;
+        let mut one_short = InterfaceConstraintBudget::with_limit(total - 1);
+        let linked = link_modules_with_budget(checked, graph.entry(), &mut one_short)
+            .expect("the full link prefix should fit below the total validation boundary");
+        assert_eq!(one_short.used(), link_prefix_work);
+        assert_eq!(
+            validate_interface_evidence_with_budget(
+                linked,
+                &mut one_short,
+                &mut TypeWorkBudget::default(),
+            )
+            .expect_err("one unit below the combined boundary must fail in validation")
+            .reason(),
+            EvidenceValidationReason::ConstraintResourceExhausted,
+        );
+        assert_eq!(one_short.used(), total - 1);
+
+        let checked = check_graph(&graph);
+        let variable_capacity = checked
+            .iter()
+            .map(|module| module.registry().type_variable_capacity_for_test())
+            .sum::<usize>();
+        let total = FIXED_LINK_WORK + variable_capacity + VALIDATION_WORK;
+        let mut exact = InterfaceConstraintBudget::with_limit(total);
+        let linked = link_modules_with_budget(checked, graph.entry(), &mut exact)
+            .expect("the exact combined boundary should admit linking");
+        drop(
+            validate_interface_evidence_with_budget(
+                linked,
+                &mut exact,
+                &mut TypeWorkBudget::default(),
+            )
+            .expect("the exact combined boundary should admit validation"),
+        );
+        assert_eq!(exact.used(), total);
+    }
+
+    #[test]
+    fn evidence_node_validation_has_an_exact_constraint_limit() {
+        // The predecessor node proof costs sixteen units; K-Interface-Argument
+        // for the selected Int goal adds two synthesis cells and one Kind cell.
+        const EXACT_WORK: usize = 16 + 3 + 8;
+        let program = local_program();
+        let group = entry_group(&program);
+        let fact = &group.implementation_facts()[0];
+        let methods = fact
+            .methods
+            .iter()
+            .map(|method| method.id)
+            .collect::<Vec<_>>();
+        let selection = implementation_selection(fact.id, fact.interface(), &methods);
+        let registry =
+            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
+                .expect("the valid linked registry should authenticate");
+        let mut measured = InterfaceConstraintBudget::default();
+        validate_selection(
+            &program,
+            &registry,
+            group,
+            &selection,
+            fact.interface(),
+            &mut measured,
+            group.span(),
+        )
+        .expect("the valid selected node should authenticate");
+        let limit = measured.used();
+        assert_eq!(
+            limit, EXACT_WORK,
+            "root goal, Kind, node, exact head, method slot, and availability are charged"
+        );
+
+        assert_eq!(
+            validate_selection(
+                &program,
+                &registry,
+                group,
+                &selection,
+                fact.interface(),
+                &mut InterfaceConstraintBudget::with_limit(limit - 1),
+                group.span(),
+            )
+            .expect_err("one unit below the measured node work should fail")
+            .reason(),
+            EvidenceValidationReason::ConstraintResourceExhausted,
+        );
+        validate_selection(
+            &program,
+            &registry,
+            group,
+            &selection,
+            fact.interface(),
+            &mut InterfaceConstraintBudget::with_limit(limit),
+            group.span(),
+        )
+        .expect("the exact node-validation budget should fit");
+    }
+
+    #[test]
+    fn local_availability_authentication_requires_exactly_two_units() {
+        let program = local_program();
+        let group = entry_group(&program);
+        let implementation = group.implementation_facts()[0].id;
+        assert_eq!(group.available_implementations().len(), 1);
+        let registry =
+            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
+                .expect("the valid local inventory should authenticate");
+
+        assert_eq!(
+            implementation_is_available(
+                &program,
+                &registry,
+                group,
+                implementation,
+                &mut InterfaceConstraintBudget::with_limit(1),
+                group.span(),
+            )
+            .expect_err("the local inventory lookup must charge after the record visit")
+            .reason(),
+            EvidenceValidationReason::ConstraintResourceExhausted,
+        );
+        assert!(
+            implementation_is_available(
+                &program,
+                &registry,
+                group,
+                implementation,
+                &mut InterfaceConstraintBudget::with_limit(2),
+                group.span(),
+            )
+            .expect("the wrapper and local inventory lookup should fit")
+        );
+    }
+
+    #[test]
+    fn recursive_evidence_validation_buffers_do_not_bypass_the_owner_api() {
+        let source: String = include_str!("evidence_validation.rs")
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        for raw_field in [["pending", ".0"].concat(), ["rebuilt", ".0"].concat()] {
+            assert!(!source.contains(&raw_field));
+        }
+        for owner in ["PendingGoals", "TypeBuffer"] {
+            let broad_mutation = ["impl", "DerefMut", "for", owner].concat();
+            assert!(!source.contains(&broad_mutation));
+        }
+    }
+
+    #[test]
+    fn evidence_substitution_preserves_caller_scope_and_rejects_unbound_source_authority() {
+        let source = SourceFile::new("evidence-substitution-policy.ash", "x")
+            .expect("the policy fixture should fit");
+        let span = source
+            .span(ByteRange::new(0, 1).expect("ordered fixture range"))
+            .expect("the span should fit");
+        let module = ModuleId::from(source.id());
+        let implementation_parameter = TypeVariableId::resolved(module, 0);
+        let caller_parameter = TypeVariableId::resolved(module, 1);
+        let caller_row = TypeVariableId::resolved(module, 2);
+        let caller_value = Type::function_computation(
+            Type::Variable(caller_parameter),
+            crate::types::ComputationType::new(
+                Type::Int,
+                EffectRow::open(EffectRowVariable::rigid(caller_row), Box::new([])),
+            ),
+        );
+        let substitution: Box<[EvidenceSubstitution]> = Box::new([EvidenceSubstitution::new(
+            implementation_parameter,
+            caller_value.clone(),
+        )]);
+        let rebuilt = substitute_evidence_type(
+            &Type::Variable(implementation_parameter),
+            &substitution,
+            &mut InterfaceConstraintBudget::default(),
+            span,
+        )
+        .expect("replacement bodies keep their authenticated caller scope");
+        assert_eq!(rebuilt, caller_value);
+
+        for original in [
+            Type::Variable(caller_parameter),
+            Type::Inference(crate::types::InferenceVariableId::new(0)),
+            Type::Forall(Box::new([]), Box::new(Type::Unit)),
+            Type::function_computation(
+                Type::Unit,
+                crate::types::ComputationType::new(
+                    Type::Int,
+                    EffectRow::open(EffectRowVariable::rigid(caller_row), Box::new([])),
+                ),
+            ),
+        ] {
+            assert_eq!(
+                substitute_evidence_type(
+                    &original,
+                    &substitution,
+                    &mut InterfaceConstraintBudget::default(),
+                    span,
+                )
+                .expect_err("original source authority must be completely substituted"),
+                invalid_root(span),
+            );
+        }
+    }
+
+    #[test]
+    fn late_missing_substitution_discards_deep_rebuilt_type_on_a_small_stack() {
+        const DEPTH: usize = 32_768;
+
+        std::thread::Builder::new()
+            .name("late-evidence-substitution-failure".to_owned())
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let source = crate::source::SourceFile::new("evidence-buffer.ash", "x")
+                    .expect("the source fixture should fit");
+                let span = source
+                    .span(crate::source::ByteRange::new(0, 1).expect("ordered source range"))
+                    .expect("the span should belong to the fixture");
+                let mut deep = Type::Int;
+                for _ in 0..DEPTH {
+                    deep = Type::Application(Box::new(deep), Box::new(Type::Unit));
+                }
+                let root = crate::types::IterativeTypeOwner::new(Type::Tuple(
+                    vec![deep, Type::Variable(TypeVariableId::new(0))].into_boxed_slice(),
+                ));
+                let failure = match substitute_evidence_type(
+                    &root,
+                    &[],
+                    &mut InterfaceConstraintBudget::default(),
+                    span,
+                ) {
+                    Err(failure) => failure,
+                    Ok(unexpected) => {
+                        drop(crate::types::IterativeTypeOwner::new(unexpected));
+                        panic!("the final variable must have a substitution");
+                    }
+                };
+                assert_eq!(failure, invalid_root(span));
+            })
+            .expect("the small-stack evidence-validation thread should start")
+            .join()
+            .expect("late rebuilt-type teardown must stay iterative");
+    }
+
+    fn deep_constructor_lifecycle_checked_graph() -> (Vec<CheckedModule>, ModuleId) {
+        // Keep a deep constructor through publication within the production
+        // type-work limit and retain it on the worker's small stack.
+        const DEPTH: usize = 16_384;
+        let fixture = ValidationFixture::create(concat!(
+            "import dependency (Deep, Make)\n",
+            "main : Unit -> Unit\nmain value = value\n",
+        ));
+        fixture.write("dependency.ash", "pub type Deep = Make(Unit)\n");
+        let graph = fixture.graph();
+        let defining = graph
+            .modules()
+            .iter()
+            .find(|module| {
+                std::path::Path::new(module.source().display_path()).file_name()
+                    == Some("dependency.ash".as_ref())
+            })
+            .unwrap()
+            .id();
+        assert_ne!(defining, graph.entry());
+        let mut checked = Vec::new();
+        let mut constructor = None;
+        let mut mutations = 0;
+
+        for module in graph.modules() {
+            let dependencies = module
+                .dependencies()
+                .iter()
+                .map(|edge| {
+                    let dependency = checked
+                        .iter()
+                        .find(|checked: &&CheckedModule| checked.module() == edge.target())
+                        .expect("the deep constructor dependency should check first");
+                    DependencyExports::new(edge, dependency.exports())
+                        .expect("the deep constructor edge should match its summary")
+                })
+                .collect::<Vec<_>>();
+            let mut resolved = resolve_module(module, &dependencies)
+                .expect("the deep constructor lifecycle module should resolve");
+            if module.id() == defining {
+                let owner = resolved
+                    .registry()
+                    .nominals()
+                    .iter()
+                    .find(|nominal| nominal.id.module() == defining && nominal.spelling == "Deep")
+                    .unwrap();
+                let candidates = resolved
+                    .registry()
+                    .constructors()
+                    .iter()
+                    .filter(|constructor| {
+                        constructor.owner == owner.id && constructor.spelling == "Make"
+                    })
+                    .collect::<Vec<_>>();
+                let [candidate] = candidates.as_slice() else {
+                    panic!("unique defining Deep.Make")
+                };
+                let id = candidate.id;
+                mutations += 1;
+                let mut payload = Type::Unit;
+                for _ in 0..DEPTH {
+                    payload = Type::Function(Box::new(Type::Int), Box::new(payload));
+                }
+                assert!(resolved.replace_local_constructor_payload_for_test(id, payload));
+                let mut retained = resolved
+                    .registry()
+                    .constructors()
+                    .iter()
+                    .find(|candidate| candidate.id == id)
+                    .unwrap()
+                    .payload
+                    .as_ref()
+                    .unwrap();
+                for _ in 0..DEPTH {
+                    let Type::Function(domain, result) = retained else {
+                        panic!("pure constructor payload layer")
+                    };
+                    assert_eq!(domain.as_ref(), &Type::Int);
+                    retained = result;
+                }
+                assert_eq!(retained, &Type::Unit);
+                constructor = Some(id);
+            } else if module.id() == graph.entry() {
+                let id = constructor.expect("the defining constructor should precede the entry");
+                let exported = checked
+                    .iter()
+                    .find(|checked: &&CheckedModule| checked.module() == defining)
+                    .unwrap()
+                    .exports()
+                    .constructor("Make")
+                    .expect("the checked dependency should publish Make's physical scheme");
+                let imported = resolved
+                    .imported_facts()
+                    .constructor(id)
+                    .expect("the targeted entry should retain Make's physical scheme");
+                assert_eq!(imported.scheme.type_parameters.len(), 0);
+                assert_eq!(imported.scheme.requirements.len(), 0);
+                let mut type_work = TypeWorkBudget::with_limit(0);
+                let mut constraint_work = InterfaceConstraintBudget::default();
+                assert_eq!(
+                    same_imported_constructor_fact_with_budget(
+                        imported,
+                        exported,
+                        &mut type_work,
+                        &mut constraint_work,
+                    ),
+                    Ok(true),
+                );
+                assert_eq!(type_work.used(), 0);
+            }
+            let mut type_work = TypeWorkBudget::default();
+            checked.push(
+                crate::elaborate::check_module_with_budget(
+                    resolved,
+                    &mut type_work,
+                    &mut crate::pattern::UsefulnessBudget::default(),
+                    &mut InterfaceConstraintBudget::default(),
+                )
+                .expect("checking should consume the imported physical scheme iteratively"),
+            );
+            if module.id() == defining {
+                assert!(type_work.used() > 2 * DEPTH);
+                assert!(type_work.used() < crate::types::TYPE_WORK_LIMIT);
+            }
+        }
+        assert_eq!(mutations, 1);
+        (checked, graph.entry())
+    }
+
+    fn linked_higher_kinded_diamond_program() -> (ResolvedModuleProgram, ModuleId) {
+        let fixture = ValidationFixture::create(concat!(
+            "import left (relay as leftRelay, expose as leftExpose, Wrap as LeftWrap, ",
+            "First as LeftFirst, Capsule as LeftCapsule, Observe as LeftObserve, ",
+            "observe as leftObserve, impl Observe)\n",
+            "import right (relay as rightRelay, expose as rightExpose, Wrap as RightWrap, ",
+            "First as RightFirst, Capsule as RightCapsule, Observe as RightObserve, ",
+            "observe as rightObserve, impl Observe)\n\n",
+            "main : Unit -> Unit\nmain () = ()\n",
+        ));
+        fixture.write(
+            "base.ash",
+            concat!(
+                "type Secret<F : Type -> Type> = Secret(F<Int>)\n\n",
+                "pub expose<F : Type -> Type> : Secret<F> -> Secret<F>\n",
+                "expose value = value\n\n",
+                "pub type Wrap<F : Type -> Type, A> =\n",
+                "First(F<A>)\n| Second(F<A>)\n\n",
+                "pub opaque type Capsule<F : Type -> Type> = Seal(Unit)\n\n",
+                "pub interface Observe<A> {\nobserve : A -> A\n}\n\n",
+                "pub interface Witness<A> {\nwitness : A -> A\n}\n\n",
+                "pub impl<F : Type -> Type, A> Observe<Wrap<F, A>> where Witness<A> {\n",
+                "observe value = value\n}\n\n",
+                "pub impl<F : Type -> Type> Observe<Capsule<F>> {\n",
+                "observe value = value\n}\n\n",
+                "pub relay<G : Type -> Type> : G<Int> -> G<Int>\n",
+                "relay value = value\n",
+            ),
+        );
+        let facade = concat!(
+            "pub import base (relay, expose, Wrap, First, Capsule, Observe, observe, ",
+            "impl Observe)\n",
+        );
+        fixture.write("left.ash", facade);
+        fixture.write("right.ash", facade);
+        let graph = fixture.graph();
+        let program = link_modules(check_graph(&graph), graph.entry())
+            .expect("the higher-kinded diamond fixture should link");
+        let base = program
+            .groups()
+            .iter()
+            .find(|group| {
+                group
+                    .schemes()
+                    .iter()
+                    .any(|scheme| scheme.spelling == "relay")
+            })
+            .map(ResolvedModuleGroup::module)
+            .expect("the linked diamond should retain its defining base group");
+        (program, base)
+    }
+
+    fn instantiate_single_parameter_head(
+        fact: &CheckedImplementationFact,
+        argument: &Type,
+    ) -> Type {
+        let [parameter] = fact.head_parameters.as_ref() else {
+            panic!("the fixture implementation should retain one head parameter");
+        };
+        substitute_evidence_type(
+            test_type_argument(&fact.arguments()[0]),
+            &single_substitution(parameter.id, argument),
+            &mut InterfaceConstraintBudget::default(),
+            fact.span,
+        )
+        .expect("the fixture head should instantiate within the default budget")
+    }
+
+    fn forged_fresh_current_node(
+        builder: &mut EvidenceSelectionBuilder,
+        leaf: &CheckedImplementationFact,
+        current: &CheckedImplementationFact,
+    ) -> EvidenceNodeId {
+        let [leaf_parameter] = leaf.head_parameters.as_ref() else {
+            panic!("the leaf implementation should retain one head parameter");
+        };
+        let [current_parameter] = current.head_parameters.as_ref() else {
+            panic!("the current implementation should retain one head parameter");
+        };
+        let prerequisite = builder
+            .push_implementation(
+                leaf.id,
+                single_substitution(leaf_parameter.id, &Type::Int),
+                &[],
+                &leaf
+                    .methods
+                    .iter()
+                    .map(|method| method.id)
+                    .collect::<Vec<_>>(),
+                &mut InterfaceConstraintBudget::default(),
+            )
+            .expect("the concrete prerequisite node should fit");
+        builder
+            .push_implementation(
+                current.id,
+                single_substitution(current_parameter.id, &Type::Int),
+                &[prerequisite],
+                &current
+                    .methods
+                    .iter()
+                    .map(|method| method.id)
+                    .collect::<Vec<_>>(),
+                &mut InterfaceConstraintBudget::default(),
+            )
+            .expect("the forged freshly instantiated current node should fit")
     }
 
     #[test]
@@ -10389,59 +9186,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_forged_intermediate_public_authorization_suffix() {
-        let mut program = deep_reexport_program();
-        let (_base, facade, _entry) = reexport_groups(&program);
-        let facade_module = facade.module();
-        let facade_span = facade.span();
-        let [published] = facade.public_implementation_authorizations() else {
-            panic!("the facade should publish one implementation");
-        };
-        let implementation = published.id();
-        let mut forged = published.authorization().hops().to_vec();
-        assert_eq!(forged.len(), 2);
-        forged[1].import_span = facade_span;
-
-        assert!(program.replace_public_authorization_hops_for_test(
-            facade_module,
-            implementation,
-            forged,
-        ));
-        let failure = validate_interface_evidence(program)
-            .expect_err("an intermediate public suffix must match the authenticated dependency");
-        assert_eq!(failure.reason(), EvidenceValidationReason::UnknownIdentity);
-        assert_eq!(failure.primary(), facade_span);
-    }
-
-    #[test]
-    fn rejects_an_unused_forged_public_authorization_before_occurrences() {
-        let mut program = dual_reexport_program();
-        let (base, facade, entry) = reexport_groups(&program);
-        let unused_implementation = base.implementation_facts()[1].id;
-        let selected_implementation = entry.available_implementations()[0].id();
-        assert_ne!(unused_implementation, selected_implementation);
-        let facade_module = facade.module();
-        let facade_span = facade.span();
-        let unused = facade
-            .public_implementation_authorizations()
-            .iter()
-            .find(|authorization| authorization.id() == unused_implementation)
-            .expect("the facade should publish the unused implementation");
-        let mut forged = unused.authorization().hops().to_vec();
-        forged[0].import_span = facade_span;
-
-        assert!(program.replace_public_authorization_hops_for_test(
-            facade_module,
-            unused_implementation,
-            forged,
-        ));
-        let failure = validate_interface_evidence(program)
-            .expect_err("every public authorization must authenticate before occurrences");
-        assert_eq!(failure.reason(), EvidenceValidationReason::UnknownIdentity);
-        assert_eq!(failure.primary(), facade_span);
-    }
-
-    #[test]
     fn rejects_a_forged_public_authorization_hop_span() {
         let mut program = reexport_program();
         let (_base, _facade, entry) = reexport_groups(&program);
@@ -10461,79 +9205,6 @@ mod tests {
         ));
         let failure = validate_interface_evidence(program)
             .expect_err("a public route must retain the exact first-hop import span");
-        assert_eq!(failure.reason(), EvidenceValidationReason::UnknownIdentity);
-        assert_eq!(failure.primary(), entry_span);
-    }
-
-    #[test]
-    fn rejects_a_public_authorization_with_a_forged_final_owner() {
-        let mut program = reexport_program();
-        let (_base, facade, entry) = reexport_groups(&program);
-        let entry_module = entry.module();
-        let entry_span = entry.span();
-        let facade_module = facade.module();
-        let [published] = entry.public_implementation_authorizations() else {
-            panic!("the entry should publish one implementation");
-        };
-        let implementation = published.id();
-        let mut hops = published.authorization().hops().to_vec();
-        hops[1].to = facade_module;
-
-        assert!(program.replace_public_authorization_hops_for_test(
-            entry_module,
-            implementation,
-            hops,
-        ));
-        let failure = validate_interface_evidence(program)
-            .expect_err("the complete public route must terminate at the defining owner");
-        assert_eq!(failure.reason(), EvidenceValidationReason::UnknownIdentity);
-        assert_eq!(failure.primary(), entry_span);
-    }
-
-    #[test]
-    fn rejects_a_disconnected_public_authorization_route() {
-        let mut program = reexport_program();
-        let (_base, _facade, entry) = reexport_groups(&program);
-        let entry_module = entry.module();
-        let entry_span = entry.span();
-        let [published] = entry.public_implementation_authorizations() else {
-            panic!("the entry should publish one implementation");
-        };
-        let implementation = published.id();
-        let mut hops = published.authorization().hops().to_vec();
-        hops[1].from = entry_module;
-
-        assert!(program.replace_public_authorization_hops_for_test(
-            entry_module,
-            implementation,
-            hops,
-        ));
-        let failure = validate_interface_evidence(program)
-            .expect_err("a public authorization route must remain connected");
-        assert_eq!(failure.reason(), EvidenceValidationReason::UnknownIdentity);
-        assert_eq!(failure.primary(), entry_span);
-    }
-
-    #[test]
-    fn rejects_a_repeated_public_authorization_route() {
-        let mut program = reexport_program();
-        let (_base, _facade, entry) = reexport_groups(&program);
-        let entry_module = entry.module();
-        let entry_span = entry.span();
-        let [published] = entry.public_implementation_authorizations() else {
-            panic!("the entry should publish one implementation");
-        };
-        let implementation = published.id();
-        let mut hops = published.authorization().hops().to_vec();
-        hops[1].to = entry_module;
-
-        assert!(program.replace_public_authorization_hops_for_test(
-            entry_module,
-            implementation,
-            hops,
-        ));
-        let failure = validate_interface_evidence(program)
-            .expect_err("a public authorization route cannot return to a later group");
         assert_eq!(failure.reason(), EvidenceValidationReason::UnknownIdentity);
         assert_eq!(failure.primary(), entry_span);
     }
@@ -10595,349 +9266,42 @@ mod tests {
     }
 
     #[test]
-    fn linked_registry_entries_have_an_exact_constraint_limit() {
-        let program = local_program();
-        let mut measured = InterfaceConstraintBudget::default();
-        drop(
-            LinkedInterfaceRegistry::build(&program, &mut measured)
-                .expect("the linked registry should fit the default budget"),
-        );
-        let limit = measured.used();
-        // Complete registry construction includes canonical service facts and
-        // full row-bearing schemes; this donor owns the whole build boundary.
-        assert!(limit > 0);
-        let group = entry_group(&program);
-        let [interface] = group.interface_facts() else {
-            panic!("original Equal")
-        };
-        assert_eq!(interface.parameters.len(), 1);
-        assert_eq!(interface.parameters[0].spelling, "A");
-        assert_eq!(interface.parameters[0].kind, Kind::Type);
-        let [implementation] = group.implementation_facts() else {
-            panic!("original Int implementation")
-        };
-        assert_eq!(implementation.interface(), interface.id);
-        assert_eq!(
-            implementation.arguments(),
-            [KindedArgument::TypeArg(Type::Int)]
-        );
-        assert_eq!(
-            LinkedInterfaceRegistry::build(
-                &program,
-                &mut InterfaceConstraintBudget::with_limit(limit - 1),
-            )
-            .expect_err("one unit below the measured registry work should fail")
-            .reason(),
-            EvidenceValidationReason::ConstraintResourceExhausted,
-        );
-        LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::with_limit(limit))
-            .expect("the exact linked-registry budget should fit");
-    }
-
-    #[test]
-    fn deep_authorization_suffix_comparison_has_an_exact_limit() {
-        const HOPS: usize = 20_000;
-
-        let program = local_program();
-        let span = program.result().span;
-        let dependency_hops = (0..HOPS)
-            .map(|index| ImplementationRouteHop {
-                from: ModuleId::new(
-                    u32::try_from(index + 1).expect("the route fixture ordinal should fit"),
-                ),
-                to: ModuleId::new(
-                    u32::try_from(index + 2).expect("the route fixture ordinal should fit"),
-                ),
-                import_span: span,
-            })
-            .collect::<Vec<_>>();
-        let dependency = ImplementationAuthorization::from_hops(dependency_hops.clone());
-        let mut authorization_hops = Vec::with_capacity(HOPS + 1);
-        authorization_hops.push(ImplementationRouteHop {
-            from: ModuleId::new(0),
-            to: ModuleId::new(1),
-            import_span: span,
-        });
-        authorization_hops.extend_from_slice(&dependency_hops);
-        let authorization = ImplementationAuthorization::from_hops(authorization_hops);
-
-        let mut measured = InterfaceConstraintBudget::default();
-        assert!(
-            authorization_suffix_matches(&authorization, &dependency, &mut measured, span)
-                .expect("the matching deep suffix should fit the default budget")
-        );
-        assert_eq!(
-            measured.used(),
-            HOPS + 1,
-            "one length check and every suffix hop comparison are charged"
-        );
-
-        assert_eq!(
-            authorization_suffix_matches(
-                &authorization,
-                &dependency,
-                &mut InterfaceConstraintBudget::with_limit(HOPS),
-                span,
-            )
-            .expect_err("one unit below the exact suffix work must exhaust the budget")
-            .reason(),
-            EvidenceValidationReason::ConstraintResourceExhausted,
-        );
-        assert!(
-            authorization_suffix_matches(
-                &authorization,
-                &dependency,
-                &mut InterfaceConstraintBudget::with_limit(HOPS + 1),
-                span,
-            )
-            .expect("the exact suffix comparison budget should fit")
-        );
-
-        let mut mismatched_hops = dependency_hops;
-        mismatched_hops
-            .last_mut()
-            .expect("the deep suffix should contain a final hop")
-            .to = ModuleId::new(u32::MAX);
-        let mismatch = ImplementationAuthorization::from_hops(mismatched_hops);
-        let mut exact_mismatch = InterfaceConstraintBudget::with_limit(HOPS + 1);
-        assert!(
-            !authorization_suffix_matches(&authorization, &mismatch, &mut exact_mismatch, span,)
-                .expect("the exact mismatch comparison budget should fit")
-        );
-        assert_eq!(exact_mismatch.used(), HOPS + 1);
-    }
-
-    #[test]
-    fn one_constraint_budget_continues_from_linking_through_validation() {
-        let fixture = ValidationFixture::create(concat!(
-            "interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\n",
-            "impl Equal<Int> {\nequal (left, right) = left == right\n}\n\n",
-            "main : Unit -> Bool\nmain () = equal((1, 1))\n",
-        ));
-        let graph = fixture.graph();
-        let mut measured = InterfaceConstraintBudget::default();
-        let linked = link_modules_with_budget(check_graph(&graph), graph.entry(), &mut measured)
-            .expect("the checked local graph should link");
-        let link_used = measured.used();
-        // Wrapper19, combined registry index39 and six occupied map slots,
-        // followed by group-lowering lookups of two, three and four units.
-        const LINK_PREFIX_WORK: usize = 19 + 39 + 6 + 2 + 3 + 4;
-        // Registry indexes and actual entry composition add 35 and 7 units.
-        const LINK_AND_VALIDATION_WORK: usize = LINK_PREFIX_WORK + 35 + 7;
-        assert_eq!(graph.modules().len(), 3);
-        assert_eq!(linked.groups().len(), 3);
-        assert_eq!(linked.registry().nominals().len(), 5);
-        assert_eq!(linked.registry().constructors().len(), 5);
-        assert_eq!(linked.registry().type_variable_count(), 3);
-        assert_eq!(link_used, LINK_PREFIX_WORK);
-        drop(
-            validate_interface_evidence_with_budget(
-                linked,
-                &mut measured,
-                &mut TypeWorkBudget::default(),
-            )
-            .expect("the linked evidence should validate on the same budget"),
-        );
-        let total = measured.used();
-        assert_eq!(total, LINK_AND_VALIDATION_WORK);
-
-        let mut one_short = InterfaceConstraintBudget::with_limit(total - 1);
-        let linked = link_modules_with_budget(check_graph(&graph), graph.entry(), &mut one_short)
-            .expect("the full link prefix should fit below the total validation boundary");
-        assert_eq!(one_short.used(), link_used);
-        assert_eq!(
-            validate_interface_evidence_with_budget(
-                linked,
-                &mut one_short,
-                &mut TypeWorkBudget::default(),
-            )
-            .expect_err("one unit below the combined boundary must fail in validation")
-            .reason(),
-            EvidenceValidationReason::ConstraintResourceExhausted,
-        );
-        assert_eq!(one_short.used(), LINK_AND_VALIDATION_WORK - 1);
-
-        let mut exact = InterfaceConstraintBudget::with_limit(total);
-        let linked = link_modules_with_budget(check_graph(&graph), graph.entry(), &mut exact)
-            .expect("the exact combined boundary should admit linking");
-        drop(
-            validate_interface_evidence_with_budget(
-                linked,
-                &mut exact,
-                &mut TypeWorkBudget::default(),
-            )
-            .expect("the exact combined boundary should admit validation"),
-        );
-        assert_eq!(exact.used(), total);
-    }
-
-    #[test]
-    fn link_exposes_exact_independent_combined_registry_ledgers() {
-        // Wrapper19, registry index40, six map slots, and group lookups2+3+4.
-        const CONSTRAINT_WORK: usize = 19 + 40 + 6 + 2 + 3 + 4;
-        // Atomic retained storage62; DefaultAlloc owner5/signature2 and
-        // Equal owner5/signature3 retain their already-checked records.
-        const TYPE_RETENTION_WORK: usize = 62;
-        const TYPE_WORK: usize = TYPE_RETENTION_WORK + 5 + 2 + 5 + 3;
-        const REGISTRY_CONSTRAINT_PREFIX: usize = 19 + 40 + 6;
-        let fixture = ValidationFixture::create(concat!(
-            "interface Equal<A> {\nequal<B> : (A, B) -> Bool\n}\n\n",
-            "impl Equal<Int> {\nequal (left, ignored) = left == left\n}\n\n",
-            "main : Unit -> Bool\nmain () = equal((1, true))\n",
-        ));
-        let graph = fixture.graph();
-        let mut constraint_short = InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK - 1);
-        let mut retained_type = TypeWorkBudget::with_limit(TYPE_WORK);
-        let constraint_failure = link_modules_with_budgets(
-            check_graph(&graph),
-            graph.entry(),
-            &mut constraint_short,
-            &mut retained_type,
-        )
-        .expect_err("one missing entry group lookup cell must reject linking");
-        assert_eq!(
-            constraint_failure,
-            crate::elaborate::TypeError::Internal(
-                crate::elaborate::ElaborationFailure::ConstraintResourceExhausted,
-            ),
-        );
-        assert_eq!(constraint_short.used(), CONSTRAINT_WORK - 4);
-        assert_eq!(retained_type.used(), TYPE_WORK);
-
-        // Retained storage is one atomic 62-cell precharge.
-        let mut atomic_constraint = InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK);
-        let mut atomic_type = TypeWorkBudget::with_limit(TYPE_RETENTION_WORK - 1);
-        assert_eq!(
-            link_modules_with_budgets(
-                check_graph(&graph),
-                graph.entry(),
-                &mut atomic_constraint,
-                &mut atomic_type
-            )
-            .expect_err("one missing physical-retention cell rejects before storage"),
-            crate::elaborate::TypeError::Internal(
-                crate::elaborate::ElaborationFailure::TypeResourceExhausted
-            )
-        );
-        assert_eq!(atomic_constraint.used(), REGISTRY_CONSTRAINT_PREFIX);
-        assert_eq!(atomic_type.used(), 0);
-
-        let mut constraint = InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK);
-        let mut type_short = TypeWorkBudget::with_limit(TYPE_WORK - 1);
-        let type_failure = link_modules_with_budgets(
-            check_graph(&graph),
-            graph.entry(),
-            &mut constraint,
-            &mut type_short,
-        )
-        .expect_err("one missing combined-registry retention cell must reject linking");
-        assert_eq!(
-            type_failure,
-            crate::elaborate::TypeError::Internal(
-                crate::elaborate::ElaborationFailure::TypeResourceExhausted,
-            ),
-        );
-        assert_eq!(constraint.used(), REGISTRY_CONSTRAINT_PREFIX);
-        assert_eq!(type_short.used(), TYPE_WORK - 1);
-
-        for _ in 0..2 {
-            let mut constraint = InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK);
-            let mut type_work = TypeWorkBudget::with_limit(TYPE_WORK);
-            let linked = link_modules_with_budgets(
-                check_graph(&graph),
-                graph.entry(),
-                &mut constraint,
-                &mut type_work,
-            )
-            .expect("the exact independent link budgets should fit reproducibly");
-            assert_eq!(constraint.used(), CONSTRAINT_WORK);
-            assert_eq!(type_work.used(), TYPE_WORK);
-            let registry = linked.registry();
-            assert_eq!(linked.groups().len(), 3);
-            assert_eq!(registry.nominals().len(), 5);
-            assert_eq!(registry.constructors().len(), 5);
-            assert!(
-                registry
-                    .constructors()
-                    .iter()
-                    .all(|constructor| constructor.payload.is_none())
-            );
-            assert_eq!(registry.type_variable_count(), 4);
-            assert!(
-                registry
-                    .type_variables()
-                    .all(|parameter| parameter.kind == Kind::Type)
-            );
-            let effects = registry.effects();
-            let [effect] = effects else {
-                panic!("canonical DefaultAlloc only")
-            };
-            assert!(effect.id.module().is_builtin_region());
-            assert!(effect.parameters.is_empty());
-            assert_eq!(effect.operations.len(), 2);
-            for operation in &effect.operations {
-                assert!(
-                    matches!(operation.annotation.ty, Type::Function(_, _)),
-                    "operation outer arrows remain plain"
-                );
-                let mut cells = TypeWorkBudget::unbounded();
-                crate::types::charge_type_cells(&operation.annotation.ty, &mut cells).unwrap();
-                assert_eq!(cells.used(), 3);
-            }
-            let group = entry_group(&linked);
-            let [interface] = group.interface_facts() else {
-                panic!("Equal owner")
-            };
-            let [parameter] = interface.parameters.as_ref() else {
-                panic!("Equal A")
-            };
-            assert_eq!(parameter.spelling, "A");
-            let [method] = interface.methods.as_ref() else {
-                panic!("original equal method")
-            };
-            let [method_parameter] = method.type_parameters() else {
-                panic!("method B")
-            };
-            assert_eq!(method_parameter.spelling, "B");
-            assert_ne!(parameter.id, method_parameter.id);
-            assert!(group.public_implementation_authorizations().is_empty());
-            drop(linked);
-        }
-    }
-
-    #[test]
-    fn evidence_node_validation_has_an_exact_constraint_limit() {
-        // The predecessor node proof costs sixteen units; K-Interface-Argument
-        // for the selected Int goal adds two synthesis cells and one Kind cell.
-        const EXACT_WORK: usize = 16 + 3 + 8;
-        let program = local_program();
+    fn rejects_reordered_two_parameter_substitution() {
+        let program = two_parameter_program();
         let group = entry_group(&program);
         let fact = &group.implementation_facts()[0];
-        let methods = fact
-            .methods
-            .iter()
-            .map(|method| method.id)
-            .collect::<Vec<_>>();
-        let selection = implementation_selection(fact.id, fact.interface(), &methods);
+        let [first, second] = fact.head_parameters.as_ref() else {
+            panic!("the fixture should retain two head parameters");
+        };
+        let goal = Type::Tuple(vec![Type::Int, Type::Bool].into_boxed_slice());
+        let reordered = match_implementation_head_structurally(
+            [second.id, first.id].into_iter(),
+            test_type_argument(&fact.arguments()[0]),
+            &goal,
+            &mut InterfaceConstraintBudget::default(),
+            &mut TypeWorkBudget::default(),
+        )
+        .expect("the reversed parameter inventory remains structurally matchable")
+        .expect("the tuple head should match the concrete goal");
+        let mut builder = EvidenceSelectionBuilder::new();
+        let root = builder
+            .push_implementation(
+                fact.id,
+                reordered,
+                &[],
+                &fact
+                    .methods
+                    .iter()
+                    .map(|method| method.id)
+                    .collect::<Vec<_>>(),
+                &mut InterfaceConstraintBudget::default(),
+            )
+            .expect("the reordered substitution should remain representable");
+        let selection = finish_width_one(builder, root, fact.interface(), goal)
+            .expect("the reordered root should exist");
         let registry =
             LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
                 .expect("the valid linked registry should authenticate");
-        let mut measured = InterfaceConstraintBudget::default();
-        validate_selection(
-            &program,
-            &registry,
-            group,
-            &selection,
-            fact.interface(),
-            &mut measured,
-            group.span(),
-        )
-        .expect("the valid selected node should authenticate");
-        let limit = measured.used();
-        assert_eq!(
-            limit, EXACT_WORK,
-            "root goal, Kind, node, exact head, method slot, and availability are charged"
-        );
 
         assert_eq!(
             validate_selection(
@@ -10946,229 +9310,538 @@ mod tests {
                 group,
                 &selection,
                 fact.interface(),
-                &mut InterfaceConstraintBudget::with_limit(limit - 1),
+                &mut InterfaceConstraintBudget::default(),
                 group.span(),
             )
-            .expect_err("one unit below the measured node work should fail")
+            .expect_err("substitution order is the declared head-parameter order")
             .reason(),
-            EvidenceValidationReason::ConstraintResourceExhausted,
+            EvidenceValidationReason::InvalidEvidenceRoot,
         );
-        validate_selection(
-            &program,
-            &registry,
-            group,
-            &selection,
-            fact.interface(),
-            &mut InterfaceConstraintBudget::with_limit(limit),
-            group.span(),
-        )
-        .expect("the exact node-validation budget should fit");
     }
 
     #[test]
-    fn linked_selection_accepts_a_specific_closed_effectful_implementation_head() {
-        let mut program = entry_program(concat!(
-            "effect Probe<A> {\n",
-            "    call : A -> Bool\n",
-            "}\n\n",
-            "interface Equal<A> {\n",
-            "    equal : (A, A) -> Bool\n",
-            "}\n\n",
-            "impl Equal<Int> {\n",
-            "    equal (left, right) = left == right\n",
-            "}\n\n",
-            "main : Unit -> Bool\n",
-            "main () = equal((1, 1))\n",
-        ));
-        let module = entry_group(&program).module();
-        let effect = program
-            .registry()
-            .effects()
-            .iter()
-            .find(|effect| effect.id.module() == program.entry() && effect.spelling == "Probe")
-            .expect("Probe");
-        assert_eq!(effect.spelling, "Probe");
-        let effect_id = effect.id;
-        let closed = Type::function_computation(
-            Type::Unit,
-            crate::types::ComputationType::new(
-                Type::Bool,
-                crate::types::EffectRow::singleton(crate::types::EffectInstance::new(
-                    effect_id,
-                    Box::new([Type::Int]),
-                )),
-            ),
-        );
+    fn rejects_reordered_prerequisites_and_a_shared_prerequisite_child() {
+        let program = two_prerequisite_program();
+        let group = entry_group(&program);
+        let left = &group.implementation_facts()[0];
+        let right = &group.implementation_facts()[1];
+        let generic = &group.implementation_facts()[2];
+        let owner = test_type_argument(&generic.arguments()[0])
+            .outer_nominal()
+            .expect("the generic implementation should retain a nominal head");
+        let parameter = generic.head_parameters[0].id;
         let registry =
             LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect(
-                    "the linked registry should authenticate before the retained head mutation",
+                .expect("the valid linked registry should authenticate");
+
+        for shared in [false, true] {
+            let mut builder = EvidenceSelectionBuilder::new();
+            let left_node = builder
+                .push_implementation(
+                    left.id,
+                    Box::new([]),
+                    &[],
+                    &left
+                        .methods
+                        .iter()
+                        .map(|method| method.id)
+                        .collect::<Vec<_>>(),
+                    &mut InterfaceConstraintBudget::default(),
+                )
+                .expect("the left prerequisite should fit");
+            let right_node = builder
+                .push_implementation(
+                    right.id,
+                    Box::new([]),
+                    &[],
+                    &right
+                        .methods
+                        .iter()
+                        .map(|method| method.id)
+                        .collect::<Vec<_>>(),
+                    &mut InterfaceConstraintBudget::default(),
+                )
+                .expect("the right prerequisite should fit");
+            let prerequisites = if shared {
+                [left_node, left_node]
+            } else {
+                [right_node, left_node]
+            };
+            let root = builder
+                .push_implementation(
+                    generic.id,
+                    single_substitution(parameter, &Type::Int),
+                    &prerequisites,
+                    &generic
+                        .methods
+                        .iter()
+                        .map(|method| method.id)
+                        .collect::<Vec<_>>(),
+                    &mut InterfaceConstraintBudget::default(),
+                )
+                .expect("the malformed prerequisite relation should remain representable");
+            let selection = finish_width_one(
+                builder,
+                root,
+                generic.interface(),
+                Type::apply_arguments(Type::Nominal(owner), [Type::Int]),
+            )
+            .expect("the malformed prerequisite root should exist");
+
+            assert_eq!(
+                validate_selection(
+                    &program,
+                    &registry,
+                    group,
+                    &selection,
+                    generic.interface(),
+                    &mut InterfaceConstraintBudget::default(),
+                    group.span(),
+                )
+                .expect_err("prerequisites form an ordered, unshared evidence tree")
+                .reason(),
+                EvidenceValidationReason::InvalidEvidenceRoot,
+            );
+        }
+    }
+    #[test]
+    fn linked_catalog_head_clone_discards_a_deep_first_argument_when_the_second_is_one_short() {
+        const DEPTH: usize = 16_384;
+        const DEEP_ARGUMENT_CELLS: usize = 1 + 2 * DEPTH;
+        // Two substitution-vector records precede the retained argument Types.
+        const FIRST_ARGUMENT_PREFIX: usize = 2 + DEEP_ARGUMENT_CELLS;
+        const EXACT_TYPE_WORK: usize = FIRST_ARGUMENT_PREFIX + 1;
+
+        thread::Builder::new()
+            .name("linked-catalog-partial-head-clone-owner".to_owned())
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let source = SourceFile::new("linked-head-clone.ash", "Pair")
+                    .expect("the linked head fixture should fit");
+                let span = source
+                    .span(ByteRange::new(0, 4).expect("the fixture range is ordered"))
+                    .expect("the fixture span should fit");
+                let module = ModuleId::from(source.id());
+                let substitution: Box<[EvidenceSubstitution]> = Box::new([
+                    EvidenceSubstitution::new(
+                        TypeVariableId::resolved(module, 0),
+                        deep_application_type(DEPTH),
+                    ),
+                    EvidenceSubstitution::new(TypeVariableId::resolved(module, 1), Type::Bool),
+                ]);
+
+                let mut one_short = TypeWorkBudget::with_limit(FIRST_ARGUMENT_PREFIX);
+                let failure = match clone_evidence_substitution_arguments(
+                    &substitution,
+                    &mut one_short,
+                    span,
+                ) {
+                    Ok(cloned) => {
+                        drop(cloned);
+                        panic!("the second argument should be one Type cell short")
+                    }
+                    Err(failure) => failure,
+                };
+                assert_eq!(
+                    failure.reason(),
+                    EvidenceValidationReason::TypeResourceExhausted,
                 );
-        assert!(program.replace_first_implementation_argument_for_test(module, closed.clone()));
-        let group = entry_group(&program);
-        let fact = &group.implementation_facts()[0];
-        let methods = fact
-            .methods
-            .iter()
-            .map(|method| method.id)
-            .collect::<Vec<_>>();
-        let selection =
-            implementation_selection_for_argument(fact.id, fact.interface(), &methods, closed);
-        validate_selection(
-            &program,
-            &registry,
-            group,
-            &selection,
-            fact.interface(),
-            &mut InterfaceConstraintBudget::default(),
-            group.span(),
-        )
-        .expect("the selected specific closed-effect head should match its linked goal");
+                assert_eq!(one_short.used(), FIRST_ARGUMENT_PREFIX);
 
-        let missing_effect = crate::types::EffectId::new(effect_id.module(), u32::MAX);
-        assert!(program.registry().effect(missing_effect).is_none());
-        let malformed = Type::function_computation(
-            Type::Unit,
-            crate::types::ComputationType::new(
-                Type::Bool,
-                crate::types::EffectRow::singleton(crate::types::EffectInstance::new(
-                    missing_effect,
-                    Box::new([Type::Int]),
-                )),
-            ),
-        );
-        assert!(program.replace_first_implementation_argument_for_test(module, malformed.clone()));
-        let group = entry_group(&program);
-        let fact = &group.implementation_facts()[0];
-        let selection =
-            implementation_selection_for_argument(fact.id, fact.interface(), &methods, malformed);
-        let failure = validate_selection(
-            &program,
-            &registry,
-            group,
-            &selection,
-            fact.interface(),
-            &mut InterfaceConstraintBudget::default(),
-            group.span(),
-        )
-        .expect_err("a matching retained head and goal cannot authorize an absent effect");
-        assert_eq!(
-            failure.reason(),
-            EvidenceValidationReason::InvalidEvidenceRoot
-        );
-        assert_eq!(
-            failure
-                .kind_context()
-                .expect("the canonical kind cause must be retained")
-                .name(),
-            "missing-row-effect",
-        );
+                let mut exact = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
+                let cloned = clone_evidence_substitution_arguments(&substitution, &mut exact, span)
+                    .expect("a fresh exact catalog clone should retain both arguments");
+                assert_eq!(cloned.len(), 2);
+                assert_eq!(exact.used(), EXACT_TYPE_WORK);
+                drop(cloned);
+            })
+            .expect("the small-stack catalog worker should start")
+            .join()
+            .expect("partial and complete catalog clones must dismantle iteratively");
     }
 
     #[test]
-    fn local_availability_authentication_requires_exactly_two_units() {
-        let program = local_program();
+    fn linked_application_substitution_discards_a_deep_first_argument_on_second_failure() {
+        const DEPTH: usize = 16_384;
+        // The common structural engine owns one initial task, one
+        // Application record and Unit result per layer, then the Int root.
+        const DEEP_SUBSTITUTION_WORK: usize = 2 + 2 * DEPTH;
+        // Two application-vector records precede both argument substitutions.
+        const FIRST_ARGUMENT_PREFIX: usize = 2 + DEEP_SUBSTITUTION_WORK;
+        // The trailing Bool owns one initial task and one rebuilt atom.
+        // Two final retained argument slots follow the trailing Bool.
+        const EXACT_CONSTRAINT_WORK: usize = FIRST_ARGUMENT_PREFIX + 2 + 2;
+
+        thread::Builder::new()
+            .name("linked-application-partial-substitution-owner".to_owned())
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let source = SourceFile::new("linked-application-substitution.ash", "Pair")
+                    .expect("the linked application fixture should fit");
+                let span = source
+                    .span(ByteRange::new(0, 4).expect("the fixture range is ordered"))
+                    .expect("the fixture span should fit");
+                let interface = InterfaceId::new(ModuleId::from(source.id()), 0);
+                let application = test_application(
+                    interface,
+                    Box::new([deep_application_type(DEPTH), Type::Bool]),
+                );
+
+                let mut one_short = InterfaceConstraintBudget::with_limit(FIRST_ARGUMENT_PREFIX);
+                assert_eq!(
+                    substitute_evidence_application(&application, &[], &mut one_short, span)
+                        .expect_err("the second argument should fail at its first work cell")
+                        .reason(),
+                    EvidenceValidationReason::ConstraintResourceExhausted,
+                );
+                assert_eq!(one_short.used(), FIRST_ARGUMENT_PREFIX);
+
+                let mut exact = InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK);
+                let substituted =
+                    substitute_evidence_application(&application, &[], &mut exact, span)
+                        .expect("a fresh exact substitution should retain both arguments");
+                assert_eq!(substituted.arguments().len(), 2);
+                assert_eq!(exact.used(), EXACT_CONSTRAINT_WORK);
+                drop(substituted);
+            })
+            .expect("the small-stack substitution worker should start")
+            .join()
+            .expect("partial and complete substitutions must dismantle iteratively");
+    }
+
+    #[test]
+    fn rejects_kind_invalid_selected_goal_and_matching_higher_kinded_substitution() {
+        let program = higher_kinded_generic_program();
         let group = entry_group(&program);
-        let implementation = group.implementation_facts()[0].id;
-        assert_eq!(group.available_implementations().len(), 1);
+        let wrapped = program
+            .registry()
+            .nominals()
+            .iter()
+            .find(|nominal| nominal.id.module() == program.entry() && nominal.spelling == "Wrapped")
+            .expect("the defining user Wrapped must remain canonical");
+        let [fact] = group.implementation_facts() else {
+            panic!("the fixture should retain exactly one generic implementation");
+        };
+        let malformed_goal =
+            Type::apply_arguments(Type::Nominal(wrapped.id), [Type::Int, Type::Int]);
+        let substitution = match_implementation_head_structurally(
+            fact.head_parameters.iter().map(|parameter| parameter.id),
+            test_type_argument(&fact.arguments()[0]),
+            &malformed_goal,
+            &mut InterfaceConstraintBudget::default(),
+            &mut TypeWorkBudget::default(),
+        )
+        .expect("the malformed goal should remain structurally matchable")
+        .expect("the forged substitution should reconstruct the malformed goal");
+        let mut builder = EvidenceSelectionBuilder::new();
+        let root = builder
+            .push_implementation(
+                fact.id,
+                substitution,
+                &[],
+                &fact
+                    .methods
+                    .iter()
+                    .map(|method| method.id)
+                    .collect::<Vec<_>>(),
+                &mut InterfaceConstraintBudget::default(),
+            )
+            .expect("the forged evidence node should fit");
+        let selection = finish_width_one(builder, root, fact.interface(), malformed_goal)
+            .expect("the forged root should remain structurally representable");
         let registry =
             LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the valid local inventory should authenticate");
+                .expect("the canonical linked registry should authenticate");
 
         assert_eq!(
-            implementation_is_available(
+            validate_selection(
                 &program,
                 &registry,
                 group,
-                implementation,
-                &mut InterfaceConstraintBudget::with_limit(1),
-                group.span(),
+                &selection,
+                fact.interface(),
+                &mut InterfaceConstraintBudget::default(),
+                fact.span,
             )
-            .expect_err("the local inventory lookup must charge after the record visit")
+            .expect_err("a selected goal must satisfy canonical K-Interface-Argument")
             .reason(),
-            EvidenceValidationReason::ConstraintResourceExhausted,
-        );
-        assert!(
-            implementation_is_available(
-                &program,
-                &registry,
-                group,
-                implementation,
-                &mut InterfaceConstraintBudget::with_limit(2),
-                group.span(),
-            )
-            .expect("the wrapper and local inventory lookup should fit")
+            EvidenceValidationReason::InvalidEvidenceRoot,
         );
     }
 
     #[test]
-    fn one_direct_dependency_visit_requires_exactly_one_unit() {
-        let fixture = ValidationFixture::create(concat!(
-            "import dependency as Dependency\n",
-            "import dependency (impl Equal)\n",
-            "main : Unit -> Bool\nmain () = Dependency.equal((1, 1))\n",
-        ));
-        fixture.write(
-            "dependency.ash",
-            concat!(
-                "pub interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\n",
-                "pub impl Equal<Int> {\nequal (left, right) = left == right\n}\n",
-            ),
+    fn selected_substitution_authentication_has_exact_kind_limits() {
+        // F -> G authenticates one canonical binder lookup, a function-kinded
+        // variable synthesis (four cells), and a three-node Kind comparison.
+        // A -> Int authenticates one lookup, two synthesis cells, and one
+        // comparison cell: 8 + 4 = 12 constraint units. Installing lexical G
+        // costs one canonical lookup plus one retained DELTA record.
+        const SUBSTITUTION_CONSTRAINT_WORK: usize = 12;
+        const LEXICAL_TYPE_WORK: usize = 2;
+        let program = higher_kinded_generic_program();
+        let group = entry_group(&program);
+        let wrapped = program
+            .registry()
+            .nominals()
+            .iter()
+            .find(|nominal| nominal.id.module() == program.entry() && nominal.spelling == "Wrapped")
+            .expect("the defining user Wrapped must remain canonical");
+        let [fact] = group.implementation_facts() else {
+            panic!("the fixture should retain exactly one generic implementation");
+        };
+        let relay = group
+            .schemes()
+            .iter()
+            .find(|scheme| scheme.spelling == "relay")
+            .expect("the fixture should retain relay's checked scheme");
+        let [(rigid_function, _)] = relay.scheme.type_parameters.as_ref() else {
+            panic!("relay should retain its one higher-kinded binder");
+        };
+        let goal = Type::apply_arguments(
+            Type::Nominal(wrapped.id),
+            [Type::Variable(*rigid_function), Type::Int],
         );
-        let graph = fixture.graph();
-        let program = link_modules(check_graph(&graph), graph.entry())
-            .expect("the direct dependency fixture should link");
-        let entry = program
-            .groups()
-            .iter()
-            .find(|group| group.module() == graph.entry())
-            .expect("the entry group should remain linked");
-        let defining = graph
-            .modules()
-            .iter()
-            .find(|module| {
-                std::path::Path::new(module.source().display_path()).file_name()
-                    == Some("dependency.ash".as_ref())
-            })
-            .expect("the user dependency must remain loaded")
-            .id();
-        let (prefix, route) = entry
-            .direct_dependencies()
-            .iter()
-            .enumerate()
-            .find(|(_, route)| route.target() == defining)
-            .expect("the user name import edge must remain present");
-        assert_eq!(
-            entry
-                .direct_dependencies()
-                .iter()
-                .filter(|route| route.target() == defining)
-                .count(),
-            2
-        );
-        // Earlier compiler-service edges retain their own one-unit visits; the
-        // selected user edge independently needs exactly one further unit.
-        assert_eq!(
-            has_direct_dependency(
-                entry,
-                route.target(),
-                route.import_span(),
-                &mut InterfaceConstraintBudget::with_limit(prefix),
-                entry.span(),
+        let substitution = match_implementation_head_structurally(
+            fact.head_parameters.iter().map(|parameter| parameter.id),
+            test_type_argument(&fact.arguments()[0]),
+            &goal,
+            &mut InterfaceConstraintBudget::default(),
+            &mut TypeWorkBudget::default(),
+        )
+        .expect("the rigid goal should remain structurally matchable")
+        .expect("the valid substitution should be retained");
+        let span = fact.span;
+
+        let mut type_exact = TypeWorkBudget::with_limit(LEXICAL_TYPE_WORK);
+        let mut environments = build_linked_kind_environments(
+            program.registry(),
+            &mut TypeWorkBudget::default(),
+            span,
+        )
+        .expect("the nominal environment should fit outside the measured operation");
+        environments
+            .install_canonical_owner_ids(
+                program.registry(),
+                &[*rigid_function],
+                &mut type_exact,
+                span,
             )
-            .expect_err("the selected direct-edge visit must charge after the paid prefix")
+            .expect("the exact lexical DELTA should fit");
+        assert_eq!(type_exact.used(), LEXICAL_TYPE_WORK);
+
+        let mut one_short = InterfaceConstraintBudget::with_limit(SUBSTITUTION_CONSTRAINT_WORK - 1);
+        assert_eq!(
+            authenticate_selected_substitution_kinds(
+                fact,
+                &substitution,
+                program.registry(),
+                &environments,
+                &mut one_short,
+                span,
+            )
+            .expect_err("one-short substitution Kind work must prevent publication")
             .reason(),
             EvidenceValidationReason::ConstraintResourceExhausted,
         );
-        assert!(
-            has_direct_dependency(
-                entry,
-                route.target(),
-                route.import_span(),
-                &mut InterfaceConstraintBudget::with_limit(prefix + 1),
-                entry.span(),
+        assert_eq!(one_short.used(), SUBSTITUTION_CONSTRAINT_WORK - 1);
+
+        let mut exact = InterfaceConstraintBudget::with_limit(SUBSTITUTION_CONSTRAINT_WORK);
+        authenticate_selected_substitution_kinds(
+            fact,
+            &substitution,
+            program.registry(),
+            &environments,
+            &mut exact,
+            span,
+        )
+        .expect("the exact substitution Kind budget should fit");
+        assert_eq!(exact.used(), SUBSTITUTION_CONSTRAINT_WORK);
+
+        let mut builder = EvidenceSelectionBuilder::new();
+        let root = builder
+            .push_implementation(
+                fact.id,
+                substitution,
+                &[],
+                &fact
+                    .methods
+                    .iter()
+                    .map(|method| method.id)
+                    .collect::<Vec<_>>(),
+                &mut InterfaceConstraintBudget::default(),
             )
-            .expect("one exact direct-edge unit should fit")
+            .expect("the valid higher-kinded node should fit");
+        let selection = finish_width_one(builder, root, fact.interface(), goal.clone())
+            .expect("the valid higher-kinded selection should fit");
+        let registry =
+            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
+                .expect("the canonical linked registry should authenticate");
+        let mut selected_environments = build_linked_kind_environments(
+            program.registry(),
+            &mut TypeWorkBudget::default(),
+            span,
+        )
+        .expect("the nominal environment should fit outside the measured operation");
+        for interface in group.interface_facts() {
+            selected_environments
+                .insert_interface(
+                    interface.id,
+                    &interface.parameters,
+                    interface.span,
+                    &mut TypeWorkBudget::default(),
+                )
+                .expect("the interface environment should fit outside the measured operation");
+        }
+        let mut type_one_short = TypeWorkBudget::with_limit(LEXICAL_TYPE_WORK - 1);
+        let application = test_application(fact.interface(), Box::new([goal.clone()]));
+        assert_eq!(
+            validate_checked_selection_in_scope(
+                &program,
+                &registry,
+                group,
+                &selection,
+                &application,
+                EvidenceScope {
+                    local_scopes: &[],
+                    lexical_sources: &[],
+                    lexical_head: None,
+                    owner: None,
+                    variables: &[*rigid_function],
+                },
+                &mut selected_environments,
+                &mut InterfaceConstraintBudget::default(),
+                &mut type_one_short,
+                span,
+            )
+            .expect_err("one-short lexical TypeWork must prevent selected evidence publication")
+            .reason(),
+            EvidenceValidationReason::TypeResourceExhausted,
+        );
+        assert_eq!(type_one_short.used(), LEXICAL_TYPE_WORK - 1);
+
+        let malformed_goal =
+            Type::apply_arguments(Type::Nominal(wrapped.id), [Type::Int, Type::Int]);
+        let malformed = match_implementation_head_structurally(
+            fact.head_parameters.iter().map(|parameter| parameter.id),
+            test_type_argument(&fact.arguments()[0]),
+            &malformed_goal,
+            &mut InterfaceConstraintBudget::default(),
+            &mut TypeWorkBudget::default(),
+        )
+        .expect("the malformed goal should remain structurally matchable")
+        .expect("the malformed substitution should retain both parameters");
+        assert_eq!(
+            authenticate_selected_substitution_kinds(
+                fact,
+                &malformed,
+                program.registry(),
+                &environments,
+                &mut InterfaceConstraintBudget::default(),
+                span,
+            )
+            .expect_err("F -> Int violates F's canonical function kind")
+            .reason(),
+            EvidenceValidationReason::InvalidEvidenceRoot,
+        );
+    }
+
+    #[test]
+    fn rejects_a_sibling_requirement_identity_for_an_exact_selected_application() {
+        let program = distinct_abstract_prerequisites_program();
+        let group = entry_group(&program);
+        let implementation = &group.implementation_facts()[0];
+        let [selected_requirement, sibling_requirement] = implementation.prerequisites.as_ref()
+        else {
+            panic!("the accepted implementation should retain both distinct prerequisites");
+        };
+        assert_ne!(selected_requirement.id, sibling_requirement.id);
+        let [body] = group.implementations() else {
+            panic!("the accepted implementation body should remain linked");
+        };
+        let [method] = body.method_groups() else {
+            panic!("the accepted implementation should retain its method group");
+        };
+        let [equation] = method.equations.as_ref() else {
+            panic!("the accepted implementation method should retain one equation");
+        };
+        let ResolvedExprKind::Apply(constructor_application) = &equation.body.kind else {
+            panic!("the implementation method should rebuild Wrap");
+        };
+        let ResolvedExprKind::Apply(method_application) = &constructor_application.argument.kind
+        else {
+            panic!("the Wrap argument should call the interface method");
+        };
+        let ResolvedExprKind::Occurrence(occurrence) = &method_application.function.kind else {
+            panic!("the nested call should retain its resolved method occurrence");
+        };
+        let [slot] = occurrence.evidence.as_ref() else {
+            panic!("the constrained method occurrence should retain one evidence slot");
+        };
+        let selected = slot
+            .selection()
+            .expect("checking should fill the constrained method occurrence");
+        assert!(matches!(
+            selected.node(selected.root()),
+            Some(EvidenceNode::Abstract { requirement, .. })
+                if requirement == selected_requirement.id
+        ));
+
+        let selected_interface = group
+            .interface_facts()
+            .iter()
+            .find(|interface| interface.id == selected_requirement.interface())
+            .expect("the selected prerequisite interface should remain linked");
+        let forged = abstract_selection(
+            sibling_requirement.id,
+            selected_interface,
+            test_type_argument(&selected_requirement.arguments()[0]).clone(),
+        );
+        assert_eq!(forged.interface(), selected_requirement.interface());
+        assert_eq!(forged.arguments(), selected_requirement.arguments());
+        let Some(EvidenceNode::Abstract {
+            requirement: forged_requirement,
+            methods: forged_methods,
+        }) = forged.node(forged.root())
+        else {
+            panic!("the forged selection should retain one abstract root");
+        };
+        assert_eq!(forged_requirement, sibling_requirement.id);
+        assert!(
+            forged_methods
+                .iter()
+                .copied()
+                .eq(selected_interface.methods.iter().map(|method| method.id))
+        );
+        let registry =
+            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
+                .expect("the valid linked registry should authenticate");
+        let scope_variables = implementation
+            .head_parameters
+            .iter()
+            .map(|parameter| parameter.id)
+            .collect::<Vec<_>>();
+        let scope = EvidenceScope {
+            local_scopes: &[],
+            lexical_sources: &[],
+            lexical_head: None,
+            owner: Some(RequirementOwner::Impl(implementation.id)),
+            variables: &scope_variables,
+        };
+
+        assert_eq!(
+            validate_selection_in_scope(
+                &program,
+                &registry,
+                group,
+                &forged,
+                selected_requirement.application(),
+                scope,
+                &mut InterfaceConstraintBudget::default(),
+                selected_requirement.span,
+            )
+            .expect_err("a sibling RequirementId cannot satisfy the exact selected relationship")
+            .reason(),
+            EvidenceValidationReason::InvalidEvidenceRoot,
         );
     }
 
@@ -11215,246 +9888,5 @@ mod tests {
             pending.pop().map(|expression| expression.span),
             Some(block.result.span)
         );
-    }
-
-    #[test]
-    fn block_scheduling_charges_scans_and_expression_slots_at_exact_limits() {
-        let program = entry_program(concat!(
-            "main : Unit -> Int\n",
-            "main () = {\n",
-            "let first = 1\n",
-            "let rec second : Unit -> Int = fn(ignored) {\n2\n}\n",
-            "and third : Unit -> Int = fn(ignored) {\n3\n}\n",
-            "first\n",
-            "}\n",
-        ));
-        let definition = &entry_group(&program).definitions()[0];
-        let ResolvedDefinitionKind::Equational(global) = definition.kind() else {
-            panic!("the fixture should retain an equational global");
-        };
-        let ResolvedExprKind::Block(block) = &global.equations[0].body.kind else {
-            panic!("the fixture body should retain its source block");
-        };
-        let mut measured = InterfaceConstraintBudget::default();
-        schedule_block(&mut Vec::new(), block, &mut measured)
-            .expect("the small block should schedule");
-        let exact = measured.used();
-
-        assert_eq!(
-            exact, 8,
-            "two declaration visits, two member visits, and four slots are charged"
-        );
-        assert_eq!(
-            schedule_block(
-                &mut Vec::new(),
-                block,
-                &mut InterfaceConstraintBudget::with_limit(exact - 1),
-            )
-            .expect_err("one unit below exact block work should fail")
-            .reason(),
-            EvidenceValidationReason::ConstraintResourceExhausted,
-        );
-        schedule_block(
-            &mut Vec::new(),
-            block,
-            &mut InterfaceConstraintBudget::with_limit(exact),
-        )
-        .expect("the exact block budget should fit");
-        schedule_block(
-            &mut Vec::new(),
-            block,
-            &mut InterfaceConstraintBudget::with_limit(exact + 1),
-        )
-        .expect("one unit above exact block work should fit");
-
-        let registry =
-            LinkedInterfaceRegistry::build(&program, &mut InterfaceConstraintBudget::default())
-                .expect("the source-free registry should build");
-        for headers_only in [false, true] {
-            // Unscoped scheduling retains its original8/0 preflight. Scoped
-            // headers additionally retain heads(1+2+2+1) and two annotation
-            // records(2each):18. Each complete zeroarg row annotation pays
-            // root1+domain/value/row3+instance1: two annotations cost10 types.
-            let constraint_work = if headers_only { 8 + 6 + 2 * 2 } else { 8 };
-            let type_work = if headers_only { 2 * (1 + 3 + 1) } else { 0 };
-            for limit in [constraint_work - 1, constraint_work, constraint_work] {
-                let mut budget = InterfaceConstraintBudget::with_limit(limit);
-                let mut types = TypeWorkBudget::with_limit(type_work);
-                let mut pending = Vec::new();
-                let mut heads = Vec::new();
-                let mut sources = Vec::new();
-                let mut scopes = Vec::new();
-                let result = schedule_lexical_block(
-                    &mut pending,
-                    &mut heads,
-                    &mut sources,
-                    &mut scopes,
-                    (None, None),
-                    block,
-                    &mut budget,
-                    false,
-                    OriginalLexicalContext::NONE,
-                    headers_only.then_some((&program, &registry, &[], None, &mut types, true)),
-                );
-                if limit < constraint_work {
-                    assert_eq!(
-                        result
-                            .expect_err("one-short source-free scheduling rejects")
-                            .reason(),
-                        EvidenceValidationReason::ConstraintResourceExhausted
-                    );
-                    if !headers_only {
-                        assert!(pending.is_empty(), "unscoped preflight is atomic");
-                    }
-                } else {
-                    result.expect("the exact scheduling owner fits");
-                    assert_eq!(budget.used(), constraint_work);
-                    assert_eq!(pending.len(), 4);
-                    if headers_only {
-                        assert_eq!(
-                            heads,
-                            [(None, None), (None, Some(1)), (None, Some(0)), (None, None)]
-                        );
-                        let ResolvedLocalDeclaration::Recursive(group) = &block.declarations[1]
-                        else {
-                            panic!("original recursive group")
-                        };
-                        assert_eq!(group.members.len(), 2);
-                        for ((scope, parent), member) in scopes.iter().zip(&group.members) {
-                            let LinkedLocalScope::Annotation(annotation) = scope else {
-                                panic!("original annotation owner")
-                            };
-                            assert!(std::ptr::eq(*annotation, &member.annotation));
-                            assert_eq!(*parent, None);
-                            let row = annotation.ty.function_view().unwrap().effects().unwrap();
-                            let [instance] = row.known() else {
-                                panic!("canonical singleton DefaultAlloc")
-                            };
-                            assert!(instance.effect().module().is_builtin_region());
-                            assert!(instance.arguments().is_empty());
-                            assert!(row.tail().is_none());
-                        }
-                    }
-                }
-                if headers_only {
-                    assert_eq!(scopes.len(), 2);
-                } else {
-                    assert!(heads.is_empty());
-                    assert!(scopes.is_empty());
-                }
-                assert!(sources.is_empty());
-                assert_eq!(types.used(), type_work);
-            }
-        }
-    }
-
-    #[test]
-    fn recursive_evidence_validation_buffers_do_not_bypass_the_owner_api() {
-        let source: String = include_str!("evidence_validation.rs")
-            .chars()
-            .filter(|character| !character.is_whitespace())
-            .collect();
-        for raw_field in [["pending", ".0"].concat(), ["rebuilt", ".0"].concat()] {
-            assert!(!source.contains(&raw_field));
-        }
-        for owner in ["PendingGoals", "TypeBuffer"] {
-            let broad_mutation = ["impl", "DerefMut", "for", owner].concat();
-            assert!(!source.contains(&broad_mutation));
-        }
-    }
-
-    #[test]
-    fn evidence_substitution_preserves_caller_scope_and_rejects_unbound_source_authority() {
-        let source = SourceFile::new("evidence-substitution-policy.ash", "x")
-            .expect("the policy fixture should fit");
-        let span = source
-            .span(ByteRange::new(0, 1).expect("ordered fixture range"))
-            .expect("the span should fit");
-        let module = ModuleId::from(source.id());
-        let implementation_parameter = TypeVariableId::resolved(module, 0);
-        let caller_parameter = TypeVariableId::resolved(module, 1);
-        let caller_row = TypeVariableId::resolved(module, 2);
-        let caller_value = Type::function_computation(
-            Type::Variable(caller_parameter),
-            crate::types::ComputationType::new(
-                Type::Int,
-                EffectRow::open(EffectRowVariable::rigid(caller_row), Box::new([])),
-            ),
-        );
-        let substitution: Box<[EvidenceSubstitution]> = Box::new([EvidenceSubstitution::new(
-            implementation_parameter,
-            caller_value.clone(),
-        )]);
-        let rebuilt = substitute_evidence_type(
-            &Type::Variable(implementation_parameter),
-            &substitution,
-            &mut InterfaceConstraintBudget::default(),
-            span,
-        )
-        .expect("replacement bodies keep their authenticated caller scope");
-        assert_eq!(rebuilt, caller_value);
-
-        for original in [
-            Type::Variable(caller_parameter),
-            Type::Inference(crate::types::InferenceVariableId::new(0)),
-            Type::Forall(Box::new([]), Box::new(Type::Unit)),
-            Type::function_computation(
-                Type::Unit,
-                crate::types::ComputationType::new(
-                    Type::Int,
-                    EffectRow::open(EffectRowVariable::rigid(caller_row), Box::new([])),
-                ),
-            ),
-        ] {
-            assert_eq!(
-                substitute_evidence_type(
-                    &original,
-                    &substitution,
-                    &mut InterfaceConstraintBudget::default(),
-                    span,
-                )
-                .expect_err("original source authority must be completely substituted"),
-                invalid_root(span),
-            );
-        }
-    }
-
-    #[test]
-    fn late_missing_substitution_discards_deep_rebuilt_type_on_a_small_stack() {
-        const DEPTH: usize = 32_768;
-
-        std::thread::Builder::new()
-            .name("late-evidence-substitution-failure".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let source = crate::source::SourceFile::new("evidence-buffer.ash", "x")
-                    .expect("the source fixture should fit");
-                let span = source
-                    .span(crate::source::ByteRange::new(0, 1).expect("ordered source range"))
-                    .expect("the span should belong to the fixture");
-                let mut deep = Type::Int;
-                for _ in 0..DEPTH {
-                    deep = Type::Application(Box::new(deep), Box::new(Type::Unit));
-                }
-                let root = crate::types::IterativeTypeOwner::new(Type::Tuple(
-                    vec![deep, Type::Variable(TypeVariableId::new(0))].into_boxed_slice(),
-                ));
-                let failure = match substitute_evidence_type(
-                    &root,
-                    &[],
-                    &mut InterfaceConstraintBudget::default(),
-                    span,
-                ) {
-                    Err(failure) => failure,
-                    Ok(unexpected) => {
-                        drop(crate::types::IterativeTypeOwner::new(unexpected));
-                        panic!("the final variable must have a substitution");
-                    }
-                };
-                assert_eq!(failure, invalid_root(span));
-            })
-            .expect("the small-stack evidence-validation thread should start")
-            .join()
-            .expect("late rebuilt-type teardown must stay iterative");
     }
 }

@@ -8,7 +8,6 @@ use std::collections::{HashMap, HashSet};
 use super::{
     CorePattern, CorePatternKind, NodeId, PureComputation, PureExprKind, PureValue, TypedBinder,
     dialect::{CoreOperationFamily, StoredNode},
-    region::RegionClosureCode,
 };
 use crate::{
     resolved::{BinderId, ResolvedRegistry},
@@ -279,11 +278,7 @@ fn check_metadata(
                     ]);
                 }
                 Type::Forall(_, body) => pending.push(GenericMetadata::Type(body)),
-                Type::ResourceApply(_, _) => {
-                    return Err(UsageError::rule(
-                        "legacy resource types are not supported with restricted values",
-                    ));
-                }
+
                 _ => {}
             },
         }
@@ -766,31 +761,10 @@ pub(super) fn check<F: CoreOperationFamily>(
                         sequence(&mut uses, get(application.function())?, work)?;
                     }
                     _ => {
-                        if let Some(closure) = F::region_closure(&stored.kind) {
-                            let mut captured = copy_uses(get(closure.code.body())?, work)?;
-                            if let RegionClosureCode::Function(function) = &closure.code {
-                                close(registry, function.parameter(), &mut captured, work)?;
-                            }
-                            let _creation = capture_creation(
-                                registry,
-                                permissions(registry, &stored.ty, work)?,
-                                &captured,
-                                &binder_types,
-                                work,
-                            )?;
-                            for child in std::iter::once(closure.context)
-                                .chain(closure.captures.iter().copied())
-                                .chain(std::iter::once(closure.storage))
-                            {
-                                let current = get(child)?;
-                                sequence(&mut uses, current, work)?;
-                            }
-                        } else {
-                            for child in (0..F::child_count(&stored.kind))
-                                .filter_map(|i| F::child_at(&stored.kind, i))
-                            {
-                                sequence(&mut uses, get(child)?, work)?;
-                            }
+                        for child in (0..F::child_count(&stored.kind))
+                            .filter_map(|i| F::child_at(&stored.kind, i))
+                        {
+                            sequence(&mut uses, get(child)?, work)?;
                         }
                     }
                 }

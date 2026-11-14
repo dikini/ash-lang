@@ -234,15 +234,7 @@ impl ResolvedRegistry {
                                 .map_err(|()| Failure::Resource)?;
                             completed.push(IterativeTypeOwner::new(cloned));
                         }
-                        (
-                            Type::ResourceApply(_, _),
-                            ResolvedTypeProvenanceNode::Resource { .. },
-                        ) => {
-                            completed.push(IterativeTypeOwner::new(
-                                crate::types::clone_type_with_budget(ty, work)
-                                    .map_err(|()| Failure::Resource)?,
-                            ));
-                        }
+
                         _ => return Err(Failure::Invalid),
                     }
                 }
@@ -787,7 +779,7 @@ impl ResolvedRegistry {
                     | Type::Function(_, _)
                     | Type::EffectfulFunction(_, _),
                 ) => completed.push(ValueUsage::Unrestricted),
-                Task::Visit(Type::Inference(_) | Type::ResourceApply(_, _)) => {
+                Task::Visit(Type::Inference(_)) => {
                     return Err(Failure::Unsupported);
                 }
                 Task::Bound(bound) => {
@@ -989,7 +981,7 @@ impl ResolvedRegistry {
                     | Type::Function(_, _)
                     | Type::EffectfulFunction(_, _),
                 ) => completed.push(ScopeSupport::empty()),
-                Task::Visit(Type::Inference(_) | Type::ResourceApply(_, _)) => {
+                Task::Visit(Type::Inference(_)) => {
                     return Err(Failure::Unsupported);
                 }
                 Task::Bound(bound) => {
@@ -1190,7 +1182,7 @@ impl ResolvedRegistry {
                             return Err(Failure::Unsupported);
                         }
                     }
-                    Type::Forall(_, _) | Type::ResourceApply(_, _) | Type::Inference(_) => {
+                    Type::Forall(_, _) | Type::Inference(_) => {
                         return Err(Failure::Unsupported);
                     }
                     Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {}
@@ -1426,7 +1418,7 @@ impl ResolvedRegistry {
                         return Err(Failure::Unsupported);
                     }
                 }
-                Type::Forall(_, _) | Type::Inference(_) | Type::ResourceApply(_, _) => {
+                Type::Forall(_, _) | Type::Inference(_) => {
                     return Err(Failure::Unsupported);
                 }
                 Type::Bytes | Type::String | Type::Int | Type::Bool | Type::Unit => {}

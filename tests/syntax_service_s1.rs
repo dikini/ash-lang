@@ -71,13 +71,6 @@ fn migrated_and_fallback_capture_matches_preserve_expression_behavior() {
 }
 
 #[test]
-fn old_exhaustive_token_match_rejects_extended_sum() {
-    let failure = compile_path(fixture("escapes", "token_exhaustive.ash"))
-        .expect_err("the old token match omits the two new cases");
-    assert_eq!(failure.reason_code(), "coverage.non-exhaustive");
-}
-
-#[test]
 fn fixed_token_kinds_transformer_checks_exact_spelling_through_the_driver() {
     let tree = SourceTree::new();
     tree.write(

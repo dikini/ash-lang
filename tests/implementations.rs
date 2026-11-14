@@ -10,7 +10,6 @@ use ash::{
     module::{ModuleGraph, ModuleRoots, load_module_graph},
     resolve::{DependencyExports, ResolveModuleError, resolve_module},
     resolved::CheckedModule,
-    types::Kind,
 };
 
 static TEMP_IDS: AtomicU64 = AtomicU64::new(0);
@@ -114,64 +113,10 @@ fn resolve_target(
     panic!("the graph retains its requested target");
 }
 
-fn kind_reason(text: &str) -> String {
-    let fixture = ImplementationFixture::create(text, &[]);
-    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
-        .expect("the implementation kind fixture should load");
-    let loaded = graph
-        .module(graph.entry())
-        .expect("the implementation kind fixture should retain its entry");
-    match resolve_target(&graph, loaded.id())
-        .expect_err("the implementation kind fixture should fail")
-    {
-        ResolveModuleError::Kind(KindFailure::Source(error)) => error.reason.to_string(),
-        other => panic!("expected a source kind failure, found {other:?}"),
-    }
-}
-
 fn check_fixture_error(fixture: &ImplementationFixture) -> TypeError {
     let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
         .expect("the implementation fixture should load");
     check_graph(&graph).expect_err("the implementation fixture should fail checking")
-}
-
-fn public_impl_failure_does_not_publish(text: &str, expected_reason: &str) {
-    let fixture = ImplementationFixture::create(
-        "import broken as Broken\nentry : Unit -> Unit\nentry () = ()\n",
-        &[("broken.ash", text)],
-    );
-    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
-        .expect("the implementation fixture should load");
-    let broken = graph
-        .modules()
-        .iter()
-        .find(|module| module.source().display_path().ends_with("broken.ash"))
-        .expect("the fixture should retain the broken dependency");
-    let resolved =
-        resolve_target(&graph, broken.id()).expect("the broken dependency should resolve");
-
-    let published = match check_module(resolved) {
-        Ok(checked) => {
-            let _summary = checked.exports();
-            true
-        }
-        Err(error) => {
-            let actual_reason = match &error {
-                TypeError::Interface(diagnostic) => diagnostic.reason.to_string(),
-                TypeError::Source(diagnostic) => diagnostic.reason.to_string(),
-                TypeError::Mismatch(_) | TypeError::Internal(_) => {
-                    panic!("expected a categorized public implementation failure, found {error:?}")
-                }
-            };
-            assert_eq!(actual_reason, expected_reason);
-            false
-        }
-    };
-
-    assert!(
-        !published,
-        "a failed public implementation must not produce a checked export summary"
-    );
 }
 
 fn checked_valid(text: &str) -> Vec<CheckedModule> {
@@ -1061,191 +1006,6 @@ fn invalid_header_precedes_missing_method_membership() {
 }
 
 #[test]
-fn polymorphic_method_membership_uses_interface_order_and_authenticates_source_groups() {
-    let checked = checked_valid(concat!(
-        "interface Pair<A> {\nfirst<X> : (A, X) -> A\nsecond<Y> : (A, Y) -> A\n}\n\n",
-        "impl Pair<Int> {\nsecond (value, ignored) = value\nfirst (value, ignored) = value\n}\n",
-    ));
-    let module = checked
-        .last()
-        .expect("the fixture should retain its module");
-    let implementation = &module.checked_implementations()[0];
-
-    assert_eq!(implementation.source_index, 0);
-    assert_eq!(implementation.methods.len(), 2);
-    assert_eq!(implementation.methods[0].source_group, 1);
-    assert_eq!(implementation.methods[1].source_group, 0);
-    assert_eq!(
-        module.interface_facts()[0].methods[0]
-            .type_parameters()
-            .len(),
-        1
-    );
-    assert_eq!(
-        module.interface_facts()[0].methods[1]
-            .type_parameters()
-            .len(),
-        1
-    );
-    assert_eq!(
-        implementation.methods[0].id.method(),
-        implementation.methods[0].method
-    );
-    assert_eq!(
-        implementation.methods[1].id.method(),
-        implementation.methods[1].method
-    );
-}
-
-#[test]
-fn checked_impl_method_owns_substituted_constrained_scheme() {
-    let checked = checked_valid(concat!(
-        "type Option<A> =\nNone\n| Some(A)\n",
-        "interface Equal<A> {\nequal : A -> A\n}\n\n",
-        "impl Equal<Option<A>> where Equal<A> {\nequal value = value\n}\n",
-    ));
-    let module = checked
-        .last()
-        .expect("the fixture should retain its module");
-    let [implementation] = module.implementation_facts() else {
-        panic!("the module should retain one checked implementation fact");
-    };
-    let [method] = implementation.methods.as_ref() else {
-        panic!("the implementation should retain one checked method fact");
-    };
-    let [parameter] = implementation.head_parameters.as_ref() else {
-        panic!("the implementation should retain its generic head parameter");
-    };
-    let [prerequisite] = implementation.prerequisites.as_ref() else {
-        panic!("the implementation should retain its prerequisite");
-    };
-
-    let [(method_parameter, method_kind)] = method.scheme.type_parameters.as_ref() else {
-        panic!("the method scheme should retain its generic head parameter");
-    };
-    assert_eq!(*method_parameter, parameter.id);
-    assert_eq!(method_kind, &parameter.kind);
-    let [method_requirement] = method.scheme.requirements.as_ref() else {
-        panic!("the method scheme should retain its implementation prerequisite");
-    };
-    assert_eq!(method_requirement.id, prerequisite.id);
-    assert_eq!(method_requirement.interface(), prerequisite.interface());
-    assert_eq!(method_requirement.arguments(), prerequisite.arguments());
-    let function = method
-        .scheme
-        .value_type()
-        .function_view()
-        .expect("the complete substituted scheme remains callable");
-    let row = function
-        .effects()
-        .expect("the Source scheme retains its allocation row");
-    let [allocation] = row.known() else {
-        panic!("the exact row has one allocation instance");
-    };
-    assert!(row.tail().is_none());
-    assert!(allocation.arguments().is_empty());
-    let facts = checked
-        .iter()
-        .flat_map(|module| module.effects())
-        .filter(|effect| effect.spelling == "DefaultAlloc")
-        .collect::<Vec<_>>();
-    let [fact] = facts.as_slice() else {
-        panic!("one checked service defines DefaultAlloc");
-    };
-    assert_eq!(allocation.effect(), fact.id);
-    assert!(fact.parameters.is_empty());
-    let [ash::types::KindedArgument::TypeArg(head_argument)] = implementation.arguments() else {
-        panic!("the unary implementation should retain one head argument");
-    };
-    assert_eq!(function.domain(), head_argument);
-    assert_eq!(function.value(), head_argument);
-    assert_eq!(method.id.implementation(), implementation.id);
-    assert_eq!(method.id.method(), method.method);
-}
-
-#[test]
-fn checked_impl_method_scheme_retains_declared_function_kind() {
-    let checked = checked_valid(concat!(
-        "type Holder<F : Type -> Type> = Holder\n\n",
-        "interface Observe<A> {\nobserve : A -> Bool\n}\n\n",
-        "impl<F : Type -> Type> Observe<Holder<F>> {\n",
-        "observe value = true\n",
-        "}\n",
-    ));
-    let module = checked
-        .last()
-        .expect("the fixture should retain its module");
-    let [implementation] = module.implementation_facts() else {
-        panic!("the module should retain one checked implementation fact");
-    };
-    let [method] = implementation.methods.as_ref() else {
-        panic!("the implementation should retain one checked method fact");
-    };
-    let [(parameter, kind)] = method.scheme.type_parameters.as_ref() else {
-        panic!("the method scheme should retain one canonical binder");
-    };
-
-    assert_eq!(*parameter, implementation.head_parameters[0].id);
-    assert_eq!(
-        kind,
-        &Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type))
-    );
-}
-
-#[test]
-fn implementation_method_scheme_orders_head_then_method_parameters() {
-    let checked = checked_valid(concat!(
-        "type Holder<H> = Holder(H)\n\n",
-        "interface Keep<I> {\n",
-        "keep<A, F : Type -> Type> : (I, A, F<A>) -> F<A>\n",
-        "}\n\n",
-        "impl<H> Keep<Holder<H>> {\n",
-        "keep (owner, key, value) = value\n",
-        "}\n",
-    ));
-    let module = checked
-        .last()
-        .expect("the fixture should retain its module");
-    let [interface] = module.interface_facts() else {
-        panic!("the module should retain one checked interface fact");
-    };
-    let [interface_method] = interface.methods.as_ref() else {
-        panic!("the interface should retain one checked method scheme");
-    };
-    let [implementation] = module.implementation_facts() else {
-        panic!("the module should retain one checked implementation fact");
-    };
-    let [implementation_method] = implementation.methods.as_ref() else {
-        panic!("the implementation should retain one checked method fact");
-    };
-    let [head] = implementation.head_parameters.as_ref() else {
-        panic!("the implementation should retain one rigid head parameter");
-    };
-    let [method_argument, method_constructor] = interface_method.type_parameters() else {
-        panic!("the interface method should retain its two ordered local parameters");
-    };
-    let [
-        (first, first_kind),
-        (second, second_kind),
-        (third, third_kind),
-    ] = implementation_method.scheme.type_parameters.as_ref()
-    else {
-        panic!("the implementation scheme should retain head then method parameters");
-    };
-
-    assert_eq!(implementation_method.head_type_parameter_count(), 1);
-    assert_eq!((*first, first_kind), (head.id, &head.kind));
-    assert_eq!(
-        (*second, second_kind),
-        (method_argument.id, &method_argument.kind)
-    );
-    assert_eq!(
-        (*third, third_kind),
-        (method_constructor.id, &method_constructor.kind)
-    );
-}
-
-#[test]
 fn rejects_identity_equal_local_implementation_heads() {
     let error = check_error(concat!(
         "interface Equal<A> {\nequal : A -> A\n}\n\n",
@@ -1487,5 +1247,59 @@ fn failed_public_impl_stages_never_produce_a_checked_summary() {
             "pub impl Equal<Int> {\nequal value = false\n}\n",
         ),
         "type.definition-result",
+    );
+}
+
+fn kind_reason(text: &str) -> String {
+    let fixture = ImplementationFixture::create(text, &[]);
+    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
+        .expect("the implementation kind fixture should load");
+    let loaded = graph
+        .module(graph.entry())
+        .expect("the implementation kind fixture should retain its entry");
+    match resolve_target(&graph, loaded.id())
+        .expect_err("the implementation kind fixture should fail")
+    {
+        ResolveModuleError::Kind(KindFailure::Source(error)) => error.reason.to_string(),
+        other => panic!("expected a source kind failure, found {other:?}"),
+    }
+}
+
+fn public_impl_failure_does_not_publish(text: &str, expected_reason: &str) {
+    let fixture = ImplementationFixture::create(
+        "import broken as Broken\nentry : Unit -> Unit\nentry () = ()\n",
+        &[("broken.ash", text)],
+    );
+    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
+        .expect("the implementation fixture should load");
+    let broken = graph
+        .modules()
+        .iter()
+        .find(|module| module.source().display_path().ends_with("broken.ash"))
+        .expect("the fixture should retain the broken dependency");
+    let resolved =
+        resolve_target(&graph, broken.id()).expect("the broken dependency should resolve");
+
+    let published = match check_module(resolved) {
+        Ok(checked) => {
+            let _summary = checked.exports();
+            true
+        }
+        Err(error) => {
+            let actual_reason = match &error {
+                TypeError::Interface(diagnostic) => diagnostic.reason.to_string(),
+                TypeError::Source(diagnostic) => diagnostic.reason.to_string(),
+                TypeError::Mismatch(_) | TypeError::Internal(_) => {
+                    panic!("expected a categorized public implementation failure, found {error:?}")
+                }
+            };
+            assert_eq!(actual_reason, expected_reason);
+            false
+        }
+    };
+
+    assert!(
+        !published,
+        "a failed public implementation must not produce a checked export summary"
     );
 }

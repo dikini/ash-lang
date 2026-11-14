@@ -73,7 +73,7 @@ boundary, preserving nested fragments, contexts, and origins.
 Expansion is outermost first. Completed subtrees are visited in source order;
 a captured nested invocation runs only when its occurrence survives in the
 output. Each occurrence of a copied fragment is resolved separately, so its
-local binders and nominal or resource identities are distinct while its
+local binders and nominal or Scope identities are distinct while its
 internal uses remain connected. Free caller references keep their context.
 Expanding a copy does not change another copy. Runtime evaluation follows the
 resulting ordinary program; duplication does not imply single evaluation.
@@ -242,9 +242,8 @@ Names retain compiler-issued lexical and syntax contexts as well as spelling
 and diagnostic origins. The ordinary lexical scope of each binding form is
 established at its actual position in the expanded expression. A sequential
 `let` initializer precedes its binder's scope; recursive members share their
-simultaneous scope. Function parameters, match patterns, local nominals,
-resources, regions, and continuation capabilities use their ordinary scope
-rules. Captured identifiers and expressions keep their contexts. Each
+simultaneous scope. Function parameters, match patterns, local nominals and
+lexical Scope markers use their ordinary scope rules. Captured identifiers and expressions keep their contexts. Each
 expansion gives its literal introduced identifiers the selected definition
 context and one shared fresh introduction. An introduced binder does not
 capture an unrelated same-spelled caller reference. A captured identifier used
@@ -343,9 +342,9 @@ The closed `TokenKind` family and its spelling rules are listed in
 [lexical structure](lexical-structure.md#public-token-kinds). It includes
 `SyntaxKeyword` for `syntax` and `Dollar` for `$`; a dollar token carried as
 syntax data is not itself a template splice. The module's canonical `Ops`
-effect declares the following operations, and its ordinary functions of the
-same names request them. Each function has the shown latent row together with
-the current implicit default-allocation requirement.
+requirement identifies the following compiler-owned operations, whose ordinary functions of the
+same names request them. Each function has exactly the shown latent row;
+ordinary construction adds no allocation requirement.
 
 ```text
 capture : (Input, Int) -> CaptureResult ! {Ops}
@@ -404,16 +403,15 @@ foreign handle is rejected at the host boundary.
 
 A procedural transformer is an unconstrained, monomorphic global of its
 defining module. Its actual type is `Input -> MacroResult` with a closed
-latent row containing only default allocation and optionally the canonical
-`Ops` instance. The check inspects that type; it does not add effect
+latent row containing only the optional canonical `Ops` instance. The check inspects that type; it does not add effect
 subtyping. The defining module needs no source `main` for this purpose.
 
 The compiler links the already checked transformer and its helper closure into
 a compile-time entry and independently validates that new program. An
 unchanged validated entry may be reused within the compilation; a changed
 linked program is validated again. Each invocation receives fresh host input,
-captures, contexts, and service state. The host provides default allocation
-and syntax services, not native callbacks, network, filesystem, clock, target
+captures, contexts, and service state. The host provides bounded managed
+storage and syntax services, not native callbacks, network, filesystem, clock, target
 queries, or ambient compiler mutation.
 
 The complete output is transferred to compiler-owned storage before the
@@ -421,7 +419,7 @@ invocation's evaluation storage is released. Every exit disposes its owned
 machine and output storage. Rejection, evaluator or service failure, invalid
 output, or resource exhaustion publishes no partial expansion. A disposal
 refusal records incomplete teardown without replacing the primary failure;
-resource exhaustion does not guarantee execution of source cleanup. Transformer
+resource exhaustion does not guarantee further Ash execution. Transformer
 steps, service work, output size, and recursive expansion use bounded compiler
 work, storage, and depth policy; the numeric limits are not source constants.
 The generated runtime program does not require a syntax-service interpreter.

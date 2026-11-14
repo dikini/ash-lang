@@ -28,9 +28,10 @@ each library or representation?
 
 The [current dynamic semantics](../../spec/dynamic-semantics.md) define an
 evaluation heap, reusable ordinary values, closures, and guarded cyclic data.
-The [lexical region rules](../../spec/static-semantics.md#lexical-regions-and-construction-dependencies)
-provide selected construction storage and retain residency and field/capture
-dependencies. The [resource rules](../../spec/static-semantics.md#scoped-cells-and-resource-dependencies)
+Ordinary construction uses managed backing while preserving dependencies of
+actual fields and captures. The retired
+[lexical region rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#lexical-regions-and-construction-dependencies)
+remain a historical comparison for selected storage and residency. The [resource rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#scoped-cells-and-resource-dependencies)
 separate non-owning handles from scope-owned completion. These mechanisms do
 not establish general borrowing or packed typed layouts. The current
 [foreign boundary](../../spec/static-semantics.md#source-foreign-declarations)
@@ -172,9 +173,9 @@ implementations establish their obligations. Ordinary interface evidence is not
 proof of arbitrary allocator or layout laws. Preserve defining identities and
 dependencies through imports, specialization, Core validation, and execution.
 
-An explicit heap library first manages its own values. Current lexical regions
-already select storage for ordinary construction; extending that mechanism to
-new packed representations and native-backed access remains a separate question.
+An explicit heap library first manages its own values. Ordinary managed
+construction provides no Source allocation-selection API. Admitting new packed
+representations or native-backed access remains a separate design question.
 The broader runtime-service alternatives are explored in
 [DN-0044](DN-0044-no-default-runtime.md). The first storage study need not solve
 that whole transition, introduce concurrent sharing, or supply a native backend.

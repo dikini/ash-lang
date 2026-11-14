@@ -79,12 +79,14 @@ are computation requirements. It does not provide the general value annotations
 used below, associated types, or general linear or affine typing.
 
 Current resources have dedicated treatment. The
-[generic cell](../../spec/static-semantics.md#generic-cell-foundation) combines
+[generic cell](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#generic-cell-foundation) combines
 `Cell<R,T>`, sealed provider evidence, an exact operation effect, a scoped owner
-and dependency admission. [Lexical regions](../../spec/static-semantics.md#lexical-regions-and-construction-dependencies)
-already separate reusable allocation access from paired release ownership.
-They retain construction, residency and capture dependencies. Ordinary blocks
-and calls do not create regions. The
+and dependency admission. Ordinary construction now uses managed backing,
+without Source region/allocation-provider selection or implicit allocation
+rows. It preserves actual field/capture support and explicit foreign Scope obligations.
+The completed [lexical-region design](DN-0054-base-lexical-region-memory-contracts.md)
+remains historical evidence for separating allocation access from release
+ownership; its finite proof is not a proof of managed storage. The
 [resource rules under DN-0061](effects-resources/first-slice-resource-rules.md)
 map the existing obligations; they are exploratory replacements, not language
 truth.
@@ -304,10 +306,12 @@ Current Ash already distinguishes these invocation effects through nested arrow
 types. General value capability annotations and a fully typed account of scoped
 retention are the proposed extension.
 
-These examples do not show that any `Int` is lifetime-independent. In current
-Ash, large integers can retain region-backed digits; see the current
-[construction dependency rules](../../spec/static-semantics.md#lexical-regions-and-construction-dependencies).
-Absence of `Read` is not an automatic proof of absence of every dependency.
+Absence of `Read` is not an automatic proof that an opaque value or callable
+has no retained dependency. Current large integers use managed digit backing;
+the old integer-residency argument depended on the retired
+[construction dependency rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#lexical-regions-and-construction-dependencies).
+Actual fields/captures and explicit foreign Scope support still require their
+own contracts.
 
 ### Capability decomposition and access polarity
 
@@ -400,7 +404,7 @@ resumption, discard and any later transfer of control. Writing cleanup after a
 normal return is not evidence that every admitted exit runs it. The goal is to
 express those obligations through general rules and contracts, replacing the
 current dedicated mechanisms only when their guarantees are accounted for.
-Current [cleanup rules](../../spec/static-semantics.md#scoped-cleanup-actions)
+Current [cleanup rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#scoped-cleanup-actions)
 remain authoritative in the meantime.
 
 Ownership, placement and access remain separate relationships. Allocating inside

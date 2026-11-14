@@ -177,26 +177,6 @@ enum BinderIdentity {
     Generated(u32),
 }
 
-#[derive(Clone, Copy, Debug)]
-struct CellAcquisitionRecord {
-    module: u32,
-    identity: TypeVariableIdentity,
-    handle: BinderIdentity,
-    provider_module: u32,
-    provider_local: u32,
-    read: BinderIdentity,
-    write: BinderIdentity,
-    span: SpanRecord,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct StoreAcquisitionRecord {
-    module: u32,
-    identity: TypeVariableIdentity,
-    handle: BinderIdentity,
-    span: SpanRecord,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 enum TypeTag {
     Variable(TypeVariableIdentity),
@@ -214,7 +194,6 @@ enum TypeTag {
     },
     ArgumentType,
     ArgumentRow,
-    Resource(ResourceIdentity),
     Instance(EffectIdentity),
     Row {
         known: u32,
@@ -336,113 +315,6 @@ enum NodeTag {
         negative: bool,
         bytes: Slice,
     },
-    RegionBuffer {
-        api: u32,
-        context: u32,
-        operand: Option<u32>,
-        right: Option<u32>,
-        source: u8,
-        module: Option<u32>,
-        operation: u8,
-        bytes: Slice,
-    },
-    RegionValueRequest {
-        api: u32,
-        fields: u32,
-    },
-    RegionTuple {
-        constructor: Option<ConstructorIdentity>,
-        api: u32,
-        context: u32,
-        storage: u32,
-        fields: Slice,
-    },
-    RegionClosure {
-        api: u32,
-        context: u32,
-        storage: u32,
-        parameter: Option<u32>,
-        body: u32,
-        captures: Slice,
-    },
-    RegionBinding {
-        module: u32,
-        operation: u8,
-        owner: Option<TypeVariableIdentity>,
-        address_module: Option<u32>,
-    },
-    Region {
-        entry: bool,
-        api: u32,
-        identity: TypeVariableIdentity,
-        access: u32,
-        preceding: u32,
-        provider: u32,
-        body: u32,
-    },
-    RegionAllocate {
-        api: u32,
-        context: u32,
-        request: u32,
-    },
-    RegionHost {
-        module: u32,
-        owner: TypeVariableIdentity,
-        release: bool,
-    },
-    CellScope {
-        acquisition: CellAcquisitionRecord,
-        handle: u32,
-        initializer: u32,
-        body: u32,
-    },
-    StoreScope {
-        acquisition: StoreAcquisitionRecord,
-        handle: u32,
-        initializer: u32,
-        body: u32,
-    },
-    Continue {
-        store: u32,
-        key: u32,
-        answer: u32,
-        some: u32,
-        none: u32,
-    },
-    RetainedRoot {
-        store: u32,
-        handler: u32,
-    },
-    Retain {
-        handler: u32,
-        owner: u32,
-    },
-    Cleanup {
-        callback: BinderIdentity,
-        body: u32,
-        action: u32,
-        span: SpanRecord,
-        action_span: SpanRecord,
-    },
-    Registration {
-        handler: u32,
-        callback: BinderIdentity,
-        body: u32,
-        span: SpanRecord,
-    },
-    Handler(u32),
-    Resume {
-        handler: u32,
-        owner: u32,
-        available: bool,
-        value: u32,
-    },
-    Discard {
-        handler: u32,
-        owner: u32,
-        available: bool,
-    },
-
     StringIntrinsic {
         module: u32,
         operation: u8,
@@ -692,8 +564,6 @@ pub(crate) struct PureImage {
 
     template_nodes: Vec<NodeRecord>,
 
-    source_handlers: Vec<HandlerRecord>,
-    source_clauses: Vec<ClauseRecord>,
     interface_owners: Vec<InterfaceOwnerRecord>,
     scope_parameters: Vec<u32>,
     method_catalogs: Vec<MethodCatalogRecord>,
@@ -941,18 +811,6 @@ fn encode_program<'work, F: crate::core::dialect::CoreOperationFamily>(
                     ModuleRoleRecord::BuiltinCompilerSyntax
                 } else if module.is_builtin_foreign() {
                     ModuleRoleRecord::BuiltinForeign
-                } else if module.is_builtin_region_facade() {
-                    ModuleRoleRecord::BuiltinRegionFacade
-                } else if module.is_builtin_region() {
-                    ModuleRoleRecord::BuiltinRegion
-                } else if module.is_builtin_generic_cell() {
-                    ModuleRoleRecord::BuiltinGenericCell
-                } else if module.is_builtin_retained_control() {
-                    ModuleRoleRecord::BuiltinRetainedControl
-                } else if module.is_builtin_network() {
-                    ModuleRoleRecord::BuiltinNetwork
-                } else if module.is_builtin_cell() {
-                    ModuleRoleRecord::BuiltinCell
                 } else if module.is_builtin_string() {
                     ModuleRoleRecord::BuiltinString
                 } else if module.is_builtin_bytes() {
@@ -1053,41 +911,6 @@ fn encode_program<'work, F: crate::core::dialect::CoreOperationFamily>(
 }
 
 impl Encoder<'_> {
-    fn encode_store_acquisition(
-        &mut self,
-        acquisition: crate::resolved::StoreAcquisition,
-    ) -> Result<StoreAcquisitionRecord, ImageFailure> {
-        if !acquisition.builtin.is_builtin_retained_control() {
-            return Err(ImageFailure::Unsupported(Unsupported::RegistryMetadata));
-        }
-        Ok(StoreAcquisitionRecord {
-            module: self.module(acquisition.builtin)?,
-            identity: self.type_variable(acquisition.identity)?,
-            handle: self.binder_id(acquisition.handle)?,
-            span: self.span(acquisition.span)?,
-        })
-    }
-
-    fn encode_cell_acquisition(
-        &mut self,
-        acquisition: crate::resolved::ResourceAcquisition,
-    ) -> Result<CellAcquisitionRecord, ImageFailure> {
-        let crate::resolved::ResourceMethods::Cell([read, write]) = acquisition.methods;
-        if !acquisition.builtin.is_builtin_resource() {
-            return Err(ImageFailure::Unsupported(Unsupported::RegistryMetadata));
-        }
-        Ok(CellAcquisitionRecord {
-            module: self.module(acquisition.builtin)?,
-            identity: self.type_variable(acquisition.identity)?,
-            handle: self.binder_id(acquisition.handle)?,
-            provider_module: self.module(acquisition.provider.module())?,
-            provider_local: acquisition.provider.declaration(),
-            read: self.binder_id(read)?,
-            write: self.binder_id(write)?,
-            span: self.span(acquisition.span)?,
-        })
-    }
-
     fn module(&mut self, module: ModuleId) -> Result<u32, ImageFailure> {
         charge(self.work, 1)?;
         self.modules
@@ -1553,62 +1376,7 @@ impl Encoder<'_> {
                         Intrinsic::AddressEqual => Some(2),
                         _ => None,
                     };
-                    if matches!(
-                        value.operation(),
-                        Intrinsic::RegionRequestBytes
-                            | Intrinsic::RegionRequestAlignment
-                            | Intrinsic::RegionFromBacking { .. }
-                    ) {
-                        if !value.module().is_builtin_region() {
-                            return Err(ImageFailure::InvalidRecord);
-                        }
-                        let (operation, owner, address_module) = match value.operation() {
-                            Intrinsic::RegionRequestBytes => (0, None, None),
-                            Intrinsic::RegionRequestAlignment => (1, None, None),
-                            Intrinsic::RegionFromBacking {
-                                owner,
-                                address_module,
-                            } => {
-                                if !address_module.is_builtin_foreign() {
-                                    return Err(ImageFailure::InvalidRecord);
-                                }
-                                (
-                                    2,
-                                    Some(self.type_variable(owner)?),
-                                    Some(self.module(address_module)?),
-                                )
-                            }
-                            _ => return Err(ImageFailure::InvalidRecord),
-                        };
-                        NodeTag::RegionBinding {
-                            module: self.module(value.module())?,
-                            operation,
-                            owner,
-                            address_module,
-                        }
-                    } else if let Intrinsic::RegionHostAllocate {
-                        owner,
-                        configuration,
-                    }
-                    | Intrinsic::RegionHostRelease {
-                        owner,
-                        configuration,
-                    } = value.operation()
-                    {
-                        if !value.module().is_builtin_region()
-                            || configuration != crate::core::region::HostRegionConfiguration::System
-                        {
-                            return Err(ImageFailure::InvalidRecord);
-                        }
-                        NodeTag::RegionHost {
-                            module: self.module(value.module())?,
-                            owner: self.type_variable(owner)?,
-                            release: matches!(
-                                value.operation(),
-                                Intrinsic::RegionHostRelease { .. }
-                            ),
-                        }
-                    } else if let Some(operation) = address {
+                    if let Some(operation) = address {
                         if !value.module().is_builtin_foreign() {
                             return Err(ImageFailure::InvalidRecord);
                         }
@@ -2155,18 +1923,6 @@ wire_struct!(NominalId, module, local, lexical);
 wire_struct!(ConstructorIdentity, owner, local);
 wire_struct!(TypeRecord, tag, children);
 wire_struct!(BinderRecord, id, ty, origin);
-wire_struct!(
-    CellAcquisitionRecord,
-    module,
-    identity,
-    handle,
-    provider_module,
-    provider_local,
-    read,
-    write,
-    span
-);
-wire_struct!(StoreAcquisitionRecord, module, identity, handle, span);
 wire_struct!(PatternRecord, tag, children, ty, origin);
 wire_struct!(ArmRecord, pattern, body, origin);
 wire_struct!(RecursiveMemberRecord, binder, initializer);
@@ -2350,10 +2106,6 @@ impl Wire for TypeTag {
     const MINIMUM: usize = 1;
     fn write(&self, writer: &mut WireWriter<'_>) -> Result<(), ImageFailure> {
         match self {
-            Self::Resource(id) => {
-                16u8.write(writer)?;
-                id.write(writer)
-            }
             Self::Int => 0u8.write(writer),
             Self::Bool => 1u8.write(writer),
             Self::Unit => 2u8.write(writer),
@@ -2400,7 +2152,6 @@ impl Wire for TypeTag {
     }
     fn read(reader: &mut WireReader<'_>) -> Result<Self, ImageFailure> {
         Ok(match u8::read(reader)? {
-            16 => Self::Resource(Wire::read(reader)?),
             0 => Self::Int,
             1 => Self::Bool,
             2 => Self::Unit,
@@ -2472,151 +2223,10 @@ impl Wire for NodeTag {
     const MINIMUM: usize = 1;
     fn write(&self, writer: &mut WireWriter<'_>) -> Result<(), ImageFailure> {
         match self {
-            Self::StoreScope {
-                acquisition,
-                handle,
-                initializer,
-                body,
-            } => {
-                39u8.write(writer)?;
-                acquisition.write(writer)?;
-                handle.write(writer)?;
-                initializer.write(writer)?;
-                body.write(writer)
-            }
-            Self::Continue {
-                store,
-                key,
-                answer,
-                some,
-                none,
-            } => {
-                40u8.write(writer)?;
-                store.write(writer)?;
-                key.write(writer)?;
-                answer.write(writer)?;
-                some.write(writer)?;
-                none.write(writer)
-            }
-            Self::RetainedRoot { store, handler } => {
-                41u8.write(writer)?;
-                store.write(writer)?;
-                handler.write(writer)
-            }
-            Self::Retain { handler, owner } => {
-                42u8.write(writer)?;
-                handler.write(writer)?;
-                owner.write(writer)
-            }
             Self::IntegerMagnitude { negative, bytes } => {
                 37u8.write(writer)?;
                 negative.write(writer)?;
                 bytes.write(writer)
-            }
-            Self::RegionBuffer {
-                api,
-                context,
-                operand,
-                right,
-                source,
-                module,
-                operation,
-                bytes,
-            } => {
-                36u8.write(writer)?;
-                api.write(writer)?;
-                context.write(writer)?;
-                operand.write(writer)?;
-                right.write(writer)?;
-                source.write(writer)?;
-                module.write(writer)?;
-                operation.write(writer)?;
-                bytes.write(writer)
-            }
-            Self::RegionValueRequest { api, fields } => {
-                34u8.write(writer)?;
-                api.write(writer)?;
-                fields.write(writer)
-            }
-            Self::RegionClosure {
-                api,
-                context,
-                storage,
-                parameter,
-                body,
-                captures,
-            } => {
-                38u8.write(writer)?;
-                api.write(writer)?;
-                context.write(writer)?;
-                storage.write(writer)?;
-                parameter.write(writer)?;
-                body.write(writer)?;
-                captures.write(writer)
-            }
-            Self::RegionTuple {
-                constructor,
-                api,
-                context,
-                storage,
-                fields,
-            } => {
-                35u8.write(writer)?;
-                constructor.write(writer)?;
-                api.write(writer)?;
-                context.write(writer)?;
-                storage.write(writer)?;
-                fields.write(writer)
-            }
-            Self::RegionBinding {
-                module,
-                operation,
-                owner,
-                address_module,
-            } => {
-                33u8.write(writer)?;
-                module.write(writer)?;
-                operation.write(writer)?;
-                owner.write(writer)?;
-                address_module.write(writer)
-            }
-            Self::Region {
-                entry,
-                api,
-                identity,
-                access,
-                preceding,
-                provider,
-                body,
-            } => {
-                30u8.write(writer)?;
-                entry.write(writer)?;
-                api.write(writer)?;
-                identity.write(writer)?;
-                access.write(writer)?;
-                preceding.write(writer)?;
-                provider.write(writer)?;
-                body.write(writer)
-            }
-            Self::RegionAllocate {
-                api,
-                context,
-                request,
-            } => {
-                31u8.write(writer)?;
-                api.write(writer)?;
-                context.write(writer)?;
-                request.write(writer)
-            }
-            Self::RegionHost {
-                module,
-                owner,
-                release,
-            } => {
-                32u8.write(writer)?;
-                module.write(writer)?;
-                owner.write(writer)?;
-                release.write(writer)
             }
             Self::AddressIntrinsic { module, operation } => {
                 29u8.write(writer)?;
@@ -2632,70 +2242,6 @@ impl Wire for NodeTag {
                 26u8.write(writer)?;
                 module.write(writer)?;
                 operation.write(writer)
-            }
-            Self::CellScope {
-                acquisition,
-                handle,
-                initializer,
-                body,
-            } => {
-                23u8.write(writer)?;
-                acquisition.write(writer)?;
-                handle.write(writer)?;
-                initializer.write(writer)?;
-                body.write(writer)
-            }
-            Self::Cleanup {
-                callback,
-                body,
-                action,
-                span,
-                action_span,
-            } => {
-                24u8.write(writer)?;
-                callback.write(writer)?;
-                body.write(writer)?;
-                action.write(writer)?;
-                span.write(writer)?;
-                action_span.write(writer)
-            }
-            Self::Registration {
-                handler,
-                callback,
-                body,
-                span,
-            } => {
-                25u8.write(writer)?;
-                handler.write(writer)?;
-                callback.write(writer)?;
-                body.write(writer)?;
-                span.write(writer)
-            }
-            Self::Handler(slot) => {
-                17u8.write(writer)?;
-                slot.write(writer)
-            }
-            Self::Resume {
-                handler,
-                owner,
-                available,
-                value,
-            } => {
-                18u8.write(writer)?;
-                handler.write(writer)?;
-                owner.write(writer)?;
-                available.write(writer)?;
-                value.write(writer)
-            }
-            Self::Discard {
-                handler,
-                owner,
-                available,
-            } => {
-                19u8.write(writer)?;
-                handler.write(writer)?;
-                owner.write(writer)?;
-                available.write(writer)
             }
 
             Self::Request {
@@ -2809,84 +2355,9 @@ impl Wire for NodeTag {
     }
     fn read(reader: &mut WireReader<'_>) -> Result<Self, ImageFailure> {
         Ok(match u8::read(reader)? {
-            39 => Self::StoreScope {
-                acquisition: Wire::read(reader)?,
-                handle: Wire::read(reader)?,
-                initializer: Wire::read(reader)?,
-                body: Wire::read(reader)?,
-            },
-            40 => Self::Continue {
-                store: Wire::read(reader)?,
-                key: Wire::read(reader)?,
-                answer: Wire::read(reader)?,
-                some: Wire::read(reader)?,
-                none: Wire::read(reader)?,
-            },
-            41 => Self::RetainedRoot {
-                store: Wire::read(reader)?,
-                handler: Wire::read(reader)?,
-            },
-            42 => Self::Retain {
-                handler: Wire::read(reader)?,
-                owner: Wire::read(reader)?,
-            },
-            38 => Self::RegionClosure {
-                api: Wire::read(reader)?,
-                context: Wire::read(reader)?,
-                storage: Wire::read(reader)?,
-                parameter: Wire::read(reader)?,
-                body: Wire::read(reader)?,
-                captures: Wire::read(reader)?,
-            },
             37 => Self::IntegerMagnitude {
                 negative: Wire::read(reader)?,
                 bytes: Wire::read(reader)?,
-            },
-            36 => Self::RegionBuffer {
-                api: Wire::read(reader)?,
-                context: Wire::read(reader)?,
-                operand: Wire::read(reader)?,
-                right: Wire::read(reader)?,
-                source: Wire::read(reader)?,
-                module: Wire::read(reader)?,
-                operation: Wire::read(reader)?,
-                bytes: Wire::read(reader)?,
-            },
-            34 => Self::RegionValueRequest {
-                api: Wire::read(reader)?,
-                fields: Wire::read(reader)?,
-            },
-            35 => Self::RegionTuple {
-                constructor: Wire::read(reader)?,
-                api: Wire::read(reader)?,
-                context: Wire::read(reader)?,
-                storage: Wire::read(reader)?,
-                fields: Wire::read(reader)?,
-            },
-            33 => Self::RegionBinding {
-                module: Wire::read(reader)?,
-                operation: Wire::read(reader)?,
-                owner: Wire::read(reader)?,
-                address_module: Wire::read(reader)?,
-            },
-            30 => Self::Region {
-                entry: Wire::read(reader)?,
-                api: Wire::read(reader)?,
-                identity: Wire::read(reader)?,
-                access: Wire::read(reader)?,
-                preceding: Wire::read(reader)?,
-                provider: Wire::read(reader)?,
-                body: Wire::read(reader)?,
-            },
-            31 => Self::RegionAllocate {
-                api: Wire::read(reader)?,
-                context: Wire::read(reader)?,
-                request: Wire::read(reader)?,
-            },
-            32 => Self::RegionHost {
-                module: Wire::read(reader)?,
-                owner: Wire::read(reader)?,
-                release: Wire::read(reader)?,
             },
             26 => Self::StringIntrinsic {
                 module: Wire::read(reader)?,
@@ -2900,38 +2371,6 @@ impl Wire for NodeTag {
                 module: Wire::read(reader)?,
                 operation: Wire::read(reader)?,
             },
-            23 => Self::CellScope {
-                acquisition: Wire::read(reader)?,
-                handle: Wire::read(reader)?,
-                initializer: Wire::read(reader)?,
-                body: Wire::read(reader)?,
-            },
-            24 => Self::Cleanup {
-                callback: Wire::read(reader)?,
-                body: Wire::read(reader)?,
-                action: Wire::read(reader)?,
-                span: Wire::read(reader)?,
-                action_span: Wire::read(reader)?,
-            },
-            25 => Self::Registration {
-                handler: Wire::read(reader)?,
-                callback: Wire::read(reader)?,
-                body: Wire::read(reader)?,
-                span: Wire::read(reader)?,
-            },
-            17 => Self::Handler(Wire::read(reader)?),
-            18 => Self::Resume {
-                handler: Wire::read(reader)?,
-                owner: Wire::read(reader)?,
-                available: Wire::read(reader)?,
-                value: Wire::read(reader)?,
-            },
-            19 => Self::Discard {
-                handler: Wire::read(reader)?,
-                owner: Wire::read(reader)?,
-                available: Wire::read(reader)?,
-            },
-
             0 => Self::Unit,
             1 => Self::Integer(Wire::read(reader)?),
             22 => Self::UnsignedInteger(Wire::read(reader)?),
@@ -3113,8 +2552,6 @@ impl PureImage {
         writer.table(&self.prepared_libraries)?;
         writer.table(&self.native_symbols)?;
 
-        writer.table(&self.source_handlers)?;
-        writer.table(&self.source_clauses)?;
         writer.table(&self.interface_owners)?;
         writer.table(&self.scope_parameters)?;
 
@@ -3233,8 +2670,6 @@ impl PureImage {
             prepared_libraries: reader.table()?,
             native_symbols: reader.table()?,
 
-            source_handlers: reader.table()?,
-            source_clauses: reader.table()?,
             interface_owners: reader.table()?,
             scope_parameters: reader.table()?,
 
@@ -3318,8 +2753,6 @@ impl PureImage {
         let mut seen_string = false;
         let mut seen_bytes = false;
         let mut seen_integer = false;
-        let mut seen_region = false;
-        let mut seen_region_facade = false;
         let mut seen_compiler_syntax = false;
         for record in &self.sources {
             charge(decoder.work, 1)?;
@@ -3338,18 +2771,6 @@ impl PureImage {
                     }
                     crate::module::ImageModuleRole::BuiltinCompilerSyntax
                 }
-                ModuleRoleRecord::BuiltinRegionFacade => {
-                    if std::mem::replace(&mut seen_region_facade, true) {
-                        return Err(ImageFailure::InvalidRecord);
-                    }
-                    crate::module::ImageModuleRole::BuiltinRegionFacade
-                }
-                ModuleRoleRecord::BuiltinRegion => {
-                    if std::mem::replace(&mut seen_region, true) {
-                        return Err(ImageFailure::InvalidRecord);
-                    }
-                    crate::module::ImageModuleRole::BuiltinRegion
-                }
                 ModuleRoleRecord::BuiltinString => {
                     if std::mem::replace(&mut seen_string, true) {
                         return Err(ImageFailure::InvalidRecord);
@@ -3367,12 +2788,6 @@ impl PureImage {
                         return Err(ImageFailure::InvalidRecord);
                     }
                     crate::module::ImageModuleRole::BuiltinInteger
-                }
-                ModuleRoleRecord::BuiltinCell
-                | ModuleRoleRecord::BuiltinGenericCell
-                | ModuleRoleRecord::BuiltinRetainedControl
-                | ModuleRoleRecord::BuiltinNetwork => {
-                    return Err(ImageFailure::Unsupported(Unsupported::RegistryMetadata));
                 }
                 ModuleRoleRecord::BuiltinForeign => {
                     if std::mem::replace(&mut seen_common, true) {
@@ -3868,24 +3283,7 @@ impl Decoder<'_> {
         origin: OriginOwner,
     ) -> Result<NodeId, ImageFailure> {
         let node = match record {
-            NodeTag::Region { .. }
-            | NodeTag::RegionValueRequest { .. }
-            | NodeTag::RegionTuple { .. }
-            | NodeTag::RegionClosure { .. }
-            | NodeTag::RegionBuffer { .. }
-            | NodeTag::RegionAllocate { .. }
-            | NodeTag::CellScope { .. }
-            | NodeTag::StoreScope { .. }
-            | NodeTag::Continue { .. }
-            | NodeTag::RetainedRoot { .. }
-            | NodeTag::Retain { .. }
-            | NodeTag::Cleanup { .. }
-            | NodeTag::Registration { .. }
-            | NodeTag::Handler(_)
-            | NodeTag::Resume { .. }
-            | NodeTag::Discard { .. }
-            | NodeTag::Request { .. }
-            | NodeTag::NativeInterpret { .. } => {
+            NodeTag::Request { .. } | NodeTag::NativeInterpret { .. } => {
                 return Err(ImageFailure::Unsupported(Unsupported::EffectOperation));
             }
 
@@ -3894,60 +3292,7 @@ impl Decoder<'_> {
             | NodeTag::LocalNominalScope { .. } => {
                 return Err(ImageFailure::Unsupported(Unsupported::ErasedTypeOperation));
             }
-            NodeTag::RegionBinding {
-                module,
-                operation,
-                owner,
-                address_module,
-            } => {
-                let module = *get(&self.modules, module)?;
-                if !module.is_builtin_region() {
-                    return Err(ImageFailure::InvalidRecord);
-                }
-                use crate::core::packed::Intrinsic;
-                let operation = match (operation, owner, address_module) {
-                    (0, None, None) => Intrinsic::RegionRequestBytes,
-                    (1, None, None) => Intrinsic::RegionRequestAlignment,
-                    (2, Some(owner), Some(address_module)) => Intrinsic::RegionFromBacking {
-                        owner: self.type_variable(owner)?,
-                        address_module: *get(&self.modules, address_module)?,
-                    },
-                    _ => return Err(ImageFailure::InvalidRecord),
-                };
-                if matches!(operation, Intrinsic::RegionFromBacking { address_module, .. } if !address_module.is_builtin_foreign())
-                {
-                    return Err(ImageFailure::InvalidRecord);
-                }
-                builder.with_caller_type_work(self.work, |builder| {
-                    builder.intrinsic(operation, module, ty.into_inner(), origin.take())
-                })
-            }
-            NodeTag::RegionHost {
-                module,
-                owner,
-                release,
-            } => {
-                let module = *get(&self.modules, module)?;
-                if !module.is_builtin_region() {
-                    return Err(ImageFailure::InvalidRecord);
-                }
-                let owner = self.type_variable(owner)?;
-                let configuration = crate::core::region::HostRegionConfiguration::System;
-                let operation = if release {
-                    crate::core::packed::Intrinsic::RegionHostRelease {
-                        owner,
-                        configuration,
-                    }
-                } else {
-                    crate::core::packed::Intrinsic::RegionHostAllocate {
-                        owner,
-                        configuration,
-                    }
-                };
-                builder.with_caller_type_work(self.work, |builder| {
-                    builder.intrinsic(operation, module, ty.into_inner(), origin.take())
-                })
-            }
+
             NodeTag::StringIntrinsic { module, operation } => {
                 let module = *get(&self.modules, module)?;
                 if !module.is_builtin_string() {
@@ -4190,379 +3535,6 @@ mod qualified_image_admission_tests;
 mod tests {
 
     #[test]
-    fn retained_control_image_tags_keep_fields_and_reject_truncation() {
-        let cases: [(NodeTag, &[u8]); 4] = [
-            (
-                NodeTag::StoreScope {
-                    acquisition: StoreAcquisitionRecord {
-                        module: 3,
-                        identity: TypeVariableIdentity::Resolved {
-                            module: 7,
-                            local: 8,
-                        },
-                        handle: BinderIdentity::Resolved {
-                            module: 7,
-                            local: 9,
-                        },
-                        span: SpanRecord {
-                            source: 2,
-                            start: 4,
-                            end: 5,
-                        },
-                    },
-                    handle: 11,
-                    initializer: 12,
-                    body: 13,
-                },
-                &[39, 3, 0, 7, 8, 1, 7, 9, 2, 4, 5, 11, 12, 13],
-            ),
-            (
-                NodeTag::Continue {
-                    store: 21,
-                    key: 22,
-                    answer: 23,
-                    some: 24,
-                    none: 25,
-                },
-                &[40, 21, 22, 23, 24, 25],
-            ),
-            (
-                NodeTag::RetainedRoot {
-                    store: 31,
-                    handler: 32,
-                },
-                &[41, 31, 32],
-            ),
-            (
-                NodeTag::Retain {
-                    handler: 41,
-                    owner: 42,
-                },
-                &[42, 41, 42],
-            ),
-        ];
-        for (tag, expected) in cases {
-            let mut work = TypeWorkBudget::default();
-            let mut writer = WireWriter {
-                output: WireOutput::Encoded(Vec::new()),
-                work: &mut work,
-            };
-            tag.write(&mut writer).unwrap();
-            let WireOutput::Encoded(bytes) = writer.output else {
-                unreachable!()
-            };
-            assert_eq!(bytes, expected);
-            let mut work = TypeWorkBudget::default();
-            let mut reader = WireReader {
-                bytes: &bytes,
-                offset: 0,
-                work: &mut work,
-            };
-            let restored = NodeTag::read(&mut reader).unwrap();
-            assert_eq!(reader.offset, bytes.len());
-            let mut work = TypeWorkBudget::default();
-            let mut writer = WireWriter {
-                output: WireOutput::Encoded(Vec::new()),
-                work: &mut work,
-            };
-            restored.write(&mut writer).unwrap();
-            assert!(matches!(writer.output, WireOutput::Encoded(actual) if actual == bytes));
-            for end in 0..bytes.len() {
-                let mut work = TypeWorkBudget::default();
-                let mut reader = WireReader {
-                    bytes: &bytes[..end],
-                    offset: 0,
-                    work: &mut work,
-                };
-                assert!(matches!(
-                    NodeTag::read(&mut reader),
-                    Err(ImageFailure::InvalidEncoding)
-                ));
-            }
-        }
-    }
-
-    fn retained_continue_source_tree() -> SourceTree {
-        let tree = SourceTree::new();
-        tree.write(
-            "entry.ash",
-            concat!(
-                "import @builtin.retained_control as Control\n",
-                "nested<N,E : EffectRow> : ",
-                "(Control.Store<N,(Unit -> (Unit -> Int ! {| E}) ! {| E})>, Control.Key<N>) -> ",
-                "Control.Option<(Unit -> Int ! {| E})> ! {Control.Drive<N> | E}\n",
-                "nested pair = Control.advance pair\n",
-                "main : Unit -> Int\nmain () = 42\n",
-            ),
-        );
-        tree
-    }
-
-    #[test]
-    fn retained_continue_image_rebuilds_the_actual_adapter() {
-        let tree = retained_continue_source_tree();
-        let compiled = compile_path(tree.configuration()).unwrap();
-        let (program, provenance) = compiled.effect_build_input().unwrap();
-        let original_count = program
-            .nodes()
-            .iter()
-            .filter(|node| {
-                matches!(
-                    node.kind,
-                    crate::core::EffectExprKind::Operation(crate::core::EffectOperation::Continue(
-                        _
-                    ))
-                )
-            })
-            .count();
-        assert!(original_count > 0);
-        let image = encode_effect_for_build(
-            program,
-            provenance,
-            &[],
-            super::super::NATIVE_TARGET,
-            &mut TypeWorkBudget::default(),
-        )
-        .unwrap()
-        .image;
-        let index = image
-            .nodes
-            .iter()
-            .position(|node| matches!(node.tag, NodeTag::Continue { .. }))
-            .unwrap();
-        let NodeTag::Continue { some, none, .. } = image.nodes[index].tag else {
-            unreachable!()
-        };
-        assert_ne!(some, none);
-        let expected = image
-            .encode_native_expectations(&mut TypeWorkBudget::default())
-            .unwrap();
-        let bytes = image.encode_bytes(&mut TypeWorkBudget::default()).unwrap();
-        let decoded = PureImage::decode_bytes(&bytes, &mut TypeWorkBudget::default()).unwrap();
-        decoded
-            .admit_expected_native_facts(&expected, &mut TypeWorkBudget::default())
-            .unwrap();
-        let restored = decoded
-            .restore_effect(&mut TypeWorkBudget::default())
-            .unwrap();
-        assert_eq!(
-            restored
-                .program
-                .nodes()
-                .iter()
-                .filter(|node| {
-                    matches!(
-                        node.kind,
-                        crate::core::EffectExprKind::Operation(
-                            crate::core::EffectOperation::Continue(_)
-                        )
-                    )
-                })
-                .count(),
-            original_count
-        );
-        assert_eq!(
-            crate::eval::evaluate_effect(&restored.program)
-                .unwrap()
-                .value
-                .to_string(),
-            "42"
-        );
-
-        for field in 0..5 {
-            let mut changed =
-                PureImage::decode_bytes(&bytes, &mut TypeWorkBudget::default()).unwrap();
-            let NodeTag::Continue {
-                store,
-                key,
-                answer,
-                some,
-                none,
-            } = &mut changed.nodes[index].tag
-            else {
-                unreachable!()
-            };
-            *[store, key, answer, some, none][field] = u32::MAX;
-            assert!(matches!(
-                changed.restore_effect(&mut TypeWorkBudget::default()),
-                Err(ImageFailure::InvalidRecord)
-            ));
-        }
-    }
-
-    #[test]
-    fn retained_scope_image_carriers_use_actual_operands_and_ids() {
-        use crate::core::{EffectExprKind, EffectOperation};
-
-        let tree = retained_continue_source_tree();
-        let compiled = compile_path(tree.configuration()).unwrap();
-        let (program, provenance) = compiled.effect_build_input().unwrap();
-        let continuation = program
-            .nodes()
-            .iter()
-            .find_map(|node| match &node.kind {
-                EffectExprKind::Operation(EffectOperation::Continue(continuation)) => {
-                    Some(continuation)
-                }
-                _ => None,
-            })
-            .unwrap();
-        let builtin = provenance
-            .iter()
-            .find_map(|(module, _)| module.is_builtin_retained_control().then_some(*module))
-            .unwrap();
-        let answer = continuation.adapter.answer.clone();
-        let origin = answer.origin().clone();
-        let acquisition = crate::resolved::StoreAcquisition {
-            builtin,
-            identity: crate::types::TypeVariableId::resolved(builtin, 0),
-            handle: answer.id(),
-            span: origin.primary_span(),
-        };
-        // These low-level nodes exercise the codec before Store release is
-        // admitted. They are deliberately not a validated executable program.
-        let store = EffectExprKind::Operation(EffectOperation::Store(Box::new(
-            crate::core::effect::StoreScopeNode::new(
-                acquisition,
-                answer,
-                continuation.store,
-                continuation.key,
-            ),
-        )));
-        let root = EffectExprKind::Operation(EffectOperation::RetainedRoot(
-            crate::core::effect::RetainedRootNode {
-                store: continuation.store,
-                handler: continuation.key,
-            },
-        ));
-        let retain =
-            EffectExprKind::Operation(EffectOperation::Retain(crate::core::effect::RetainNode {
-                handler: crate::core::HandlerId::new(17),
-                owner: crate::resolved::ResumeId::new(23),
-            }));
-        let mut work = TypeWorkBudget::default();
-        let mut encoder = encode_program(
-            program,
-            provenance,
-            &mut work,
-            true,
-            |_| Ok(()),
-            |encoder, kind| encoder.encode_effect_node(kind),
-        )
-        .unwrap();
-        let expected_store = encoder.node(continuation.store).unwrap();
-        let expected_key = encoder.node(continuation.key).unwrap();
-        let tags = [
-            encoder.encode_effect_node(&store).unwrap(),
-            encoder.encode_effect_node(&root).unwrap(),
-            encoder.encode_effect_node(&retain).unwrap(),
-        ];
-        let NodeTag::StoreScope {
-            acquisition: stored_acquisition,
-            handle,
-            initializer,
-            body,
-        } = tags[0]
-        else {
-            panic!("Store carrier")
-        };
-        assert_eq!(initializer, expected_store);
-        assert_eq!(body, expected_key);
-        assert_eq!(
-            stored_acquisition.handle,
-            encoder.image.binders[handle as usize].id
-        );
-        assert!(matches!(
-            tags[1],
-            NodeTag::RetainedRoot { store, handler }
-                if store == expected_store && handler == expected_key
-        ));
-        assert!(matches!(
-            tags[2],
-            NodeTag::Retain {
-                handler: 17,
-                owner: 23
-            }
-        ));
-        let image = encoder.image;
-        let modules = provenance
-            .iter()
-            .map(|(module, _)| *module)
-            .collect::<Vec<_>>();
-        let sources = provenance
-            .iter()
-            .map(|(_, source)| source.as_ref().clone())
-            .collect::<Vec<_>>();
-        let mut work = TypeWorkBudget::default();
-        let mut decoder = Decoder {
-            image: &image,
-            expected_fact_prefixes: None,
-            sources: CoordinateStorage::Borrowed(&sources),
-            modules: CoordinateStorage::Borrowed(&modules),
-            source_declaration_catalogs: HashMap::new(),
-            decoded_types: HashMap::new(),
-            decoded_rows: HashMap::new(),
-            work: &mut work,
-        };
-        assert_eq!(
-            decoder.store_acquisition(stored_acquisition).unwrap(),
-            acquisition
-        );
-        let non_store_module = modules
-            .iter()
-            .position(|module| !module.is_builtin_retained_control())
-            .unwrap();
-        assert!(matches!(
-            decoder.store_acquisition(StoreAcquisitionRecord {
-                module: non_store_module as u32,
-                ..stored_acquisition
-            }),
-            Err(ImageFailure::InvalidRecord)
-        ));
-        let mut builder =
-            crate::core::EffectCoreBuilder::with_effect_registry(Arc::clone(program.registry()));
-        let binders = decoder.source_binder_reservations().unwrap();
-        builder
-            .reserve_image_binders(&binders, decoder.work)
-            .unwrap();
-        let mut children = Vec::new();
-        for _ in 0..image.nodes.len() {
-            children.push(builder.unit(Type::Unit, origin.clone()).unwrap());
-        }
-        for tag in tags {
-            decoder
-                .effect_node(
-                    &mut builder,
-                    program.registry(),
-                    &children,
-                    &[],
-                    tag,
-                    IterativeTypeOwner::new(Type::Unit),
-                    crate::types::EffectRow::empty(),
-                    OriginOwner(Some(origin.clone())),
-                )
-                .unwrap();
-        }
-        let bad_root = NodeTag::RetainedRoot {
-            store: expected_store,
-            handler: u32::MAX,
-        };
-        assert!(matches!(
-            decoder.effect_node(
-                &mut builder,
-                program.registry(),
-                &children,
-                &[],
-                bad_root,
-                IterativeTypeOwner::new(Type::Unit),
-                crate::types::EffectRow::empty(),
-                OriginOwner(Some(origin)),
-            ),
-            Err(ImageFailure::InvalidRecord)
-        ));
-    }
-
-    #[test]
     fn value_usage_image_preserves_opaque_qualifiers_without_original_files() {
         let tree = SourceTree::new();
         tree.write(
@@ -4633,198 +3605,57 @@ mod tests {
                 Box::leak(facts.into_boxed_slice()),
                 &[],
                 &[],
-                None
             )
             .is_err()
         );
     }
 
     #[test]
-    fn retained_empty_store_image_reconstructs_and_executes() {
-        assert_effect_image(
+    fn integer_managed_image_preserves_inline_width_digit_storage_and_arithmetic() {
+        assert_managed_image(
+            "main : Unit -> Int\nmain () = {\nlet wide = 18446744073709551616\nlet answer = wide * wide\nmatch answer == 340282366920938463463374607431768211456 {\ntrue => 42\nfalse => 0\n}\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn ordinary_entry_image_restores_without_original_sources() {
+        assert_managed_image(
+            "main : Unit -> Int\nmain () = {\nmatch (20, 22) {\n(a, b) => match (a + b) == 42 {\ntrue => 42\nfalse => 0\n}\n}\n}\n",
+            &[],
+        );
+    }
+
+    #[test]
+    fn nominal_managed_image_preserves_constructor_identity_and_recursive_aliases() {
+        assert_managed_image(
             concat!(
-                "import @builtin.retained_control as Control\n",
-                "main : Unit -> Int\n",
-                "main () = resource Control.Store<N,(Unit -> Int)> store = () {\n42\n}\n",
+                "type Stream = Next(Int, Stream)\nmain : Unit -> Int\nmain () = {\n",
+                "let rec ones : Stream = Next(21, ones)\nmatch ones {\n",
+                "Next(first, rest) => match rest {\nNext(second, ignored) => match (first + second) == 42 {\ntrue => 42\nfalse => 0\n}\n}\n}\n}\n",
             ),
-            &[
-                ModuleRoleRecord::BuiltinRegion,
-                ModuleRoleRecord::BuiltinRetainedControl,
-            ],
+            &[],
         );
-    }
-
-    #[test]
-    fn retained_drain_images_use_the_actual_startup_budget_and_run() {
-        for (name, source, answer) in [
-            (
-                "recursive",
-                include_str!("../../tests/fixtures/retained-drain/basic.ash"),
-                "42",
-            ),
-            (
-                "outer discard",
-                include_str!("../../tests/fixtures/retained-drain/outer-discard.ash"),
-                "7",
-            ),
-        ] {
-            let tree = SourceTree::new();
-            tree.write("entry.ash", source);
-            let compiled = compile_path(tree.configuration()).expect("the drain compiles");
-            let (program, provenance) = compiled.effect_build_input().unwrap();
-            let mut preparation =
-                super::super::gas::preparation(provenance, program.nodes().len()).unwrap();
-            let image = encode_effect_for_build(
-                program,
-                provenance,
-                &[],
-                super::super::NATIVE_TARGET,
-                &mut preparation,
-            )
-            .unwrap()
-            .image;
-            let bytes = image.encode_bytes(&mut preparation).unwrap();
-            let facts = image.encode_native_expectations(&mut preparation).unwrap();
-            let mut startup = super::super::gas::startup(bytes.len(), facts.len()).unwrap();
-            let decoded = PureImage::decode_bytes(&bytes, &mut startup).unwrap();
-            decoded
-                .admit_expected_native_facts(&facts, &mut startup)
-                .unwrap();
-            let restored = decoded.restore_effect(&mut startup).unwrap();
-            eprintln!(
-                "{name}: image startup work={}, allowance={}",
-                startup.used(),
-                startup.limit()
-            );
-            assert_eq!(
-                crate::eval::evaluate_effect(&restored.program)
-                    .unwrap()
-                    .value
-                    .to_string(),
-                answer
-            );
-            let facts: &'static [u8] = Box::leak(facts.into_boxed_slice());
-            let result = super::super::__run_private_effect_image(
-                &super::super::runtime_fingerprint(),
-                &bytes,
-                facts,
-                &[],
-                &[],
-                None,
-            )
-            .expect("the generated-host entry must reconstruct and run the image");
-            assert_eq!(result.to_string(), answer, "{name}");
-        }
-    }
-
-    #[test]
-    fn integer_region_image_preserves_inline_width_digit_storage_and_arithmetic() {
-        assert_region_image(
-            "import @builtin.regions as Region\nmain : Unit -> Int\nmain () = {\nlet wide = 18446744073709551616\nlet answer = wide * wide\nmatch answer == 340282366920938463463374607431768211456 {\ntrue => 42\nfalse => 0\n}\n}\n",
-        );
-    }
-
-    #[test]
-    fn default_region_entry_image_restores_without_original_sources() {
-        assert_region_image(concat!(
-            "import @builtin.regions as Region\n",
-            "main : Unit -> Int\nmain () = region<R> r {\nusing r {\nmatch (20, 22) {\n(a, b) => match (a + b) == 42 {\ntrue => 42\nfalse => 0\n}\n}\n}\n}\n",
-        ));
-    }
-
-    #[test]
-    fn nominal_region_image_preserves_constructor_identity_and_recursive_aliases() {
-        assert_region_image(concat!(
-            "import @builtin.regions as Region\n",
-            "type Stream = Next(Int, Stream)\nmain : Unit -> Int\nmain () = region<R> r {\n",
-            "let rec ones : Stream = Next(21, ones)\nmatch ones {\n",
-            "Next(first, rest) => match rest {\nNext(second, ignored) => match (first + second) == 42 {\ntrue => 42\nfalse => 0\n}\n}\n}\n}\n",
-        ));
     }
 
     #[test]
     fn mixed_recursive_closure_image_preserves_captures_and_guarded_cycle() {
-        assert_region_image(concat!(
-            "import @builtin.regions as Region\n",
-            "type Stream = Next(Int, Unit -> Int, Unit -> Int)\n",
-            "main : Unit -> Int\nmain () = region<R> r {\n",
-            "let rec first : Stream = Next(42, read, again)\n",
-            "and read : Unit -> Int = fn(ignored) {\nmatch first {\nNext(value, ignored, also_ignored) => value\n}\n}\n",
-            "and again : Unit -> Int = fn(ignored) {\nread ()\n}\nlet alias = first\n",
-            "match alias {\nNext(value, head, tail) => match (head ()) == 42 {\ntrue => match (tail ()) == value {\ntrue => 42\nfalse => 0\n}\nfalse => 0\n}\n}\n}\n",
-        ));
-    }
-
-    #[test]
-    fn deferred_capture_carrier_wire_preserves_all_explicit_operands() {
-        let tree = SourceTree::new();
-        tree.write("entry.ash", "main : Unit -> (Unit -> Int)\nmain () = {\nlet captured = 42\nfn(ignored) {\ncaptured\n}\n}\n");
-        let compiled = compile_path(tree.configuration()).unwrap();
-        let (program, provenance) = compiled.effect_build_input().unwrap();
-        let mut image = encode_effect_for_build(
-            program,
-            provenance,
-            &[],
-            super::super::NATIVE_TARGET,
-            &mut TypeWorkBudget::default(),
-        )
-        .unwrap()
-        .image;
-        let index = image.nodes.iter().position(|node| matches!(node.tag, NodeTag::RegionClosure { captures, .. } if captures.len > 0)).unwrap();
-        let NodeTag::RegionClosure {
-            api,
-            context,
-            storage,
-            body,
-            captures,
-            ..
-        } = image.nodes[index].tag
-        else {
-            unreachable!()
-        };
-        let expected_captures = captures.get(&image.node_children).unwrap().to_vec();
-        // Isolate the existing delayed-code carrier wire alternative. This is
-        // not an admitted Score program or a native method-catalog image.
-        image.nodes[index].tag = NodeTag::RegionClosure {
-            api,
-            context,
-            storage,
-            body,
-            captures,
-            parameter: None,
-        };
-        let bytes = image.encode_bytes(&mut TypeWorkBudget::default()).unwrap();
-        let decoded = PureImage::decode_bytes(&bytes, &mut TypeWorkBudget::default()).unwrap();
-        let NodeTag::RegionClosure {
-            api: actual_api,
-            context: actual_context,
-            storage: actual_storage,
-            body: actual_body,
-            captures: actual_captures,
-            parameter,
-        } = decoded.nodes[index].tag
-        else {
-            panic!("delayed capture carrier tag");
-        };
-        assert_eq!(
-            (
-                actual_api,
-                actual_context,
-                actual_storage,
-                actual_body,
-                parameter
+        assert_managed_image(
+            concat!(
+                "type Stream = Next(Int, Unit -> Int, Unit -> Int)\n",
+                "main : Unit -> Int\nmain () = {\n",
+                "let rec first : Stream = Next(42, read, again)\n",
+                "and read : Unit -> Int = fn(ignored) {\nmatch first {\nNext(value, ignored, also_ignored) => value\n}\n}\n",
+                "and again : Unit -> Int = fn(ignored) {\nread ()\n}\nlet alias = first\n",
+                "match alias {\nNext(value, head, tail) => match (head ()) == 42 {\ntrue => match (tail ()) == value {\ntrue => 42\nfalse => 0\n}\nfalse => 0\n}\n}\n}\n",
             ),
-            (api, context, storage, body, None)
-        );
-        assert_eq!(
-            actual_captures.get(&decoded.node_children).unwrap(),
-            expected_captures
+            &[],
         );
     }
 
     #[test]
     fn integer_split_image_preserves_canonical_identity_and_results() {
-        assert_effect_image(
+        assert_managed_image(
             "import @builtin.integer as I\nmain : Unit -> Int\nmain () = match I.split_base256 10752 {\nI.Parts((q, r)) => match r == 0 {\ntrue => q\nfalse => 0\n}\nI.Negative => 0\n}\n",
             &[ModuleRoleRecord::BuiltinInteger],
         );
@@ -4832,52 +3663,45 @@ mod tests {
 
     #[test]
     fn byte_storage_image_restores_literal_and_utf8_result_without_sources() {
-        assert_region_image(concat!(
-            "import @builtin.regions as Region\nimport @builtin.string as Text\nimport @builtin.bytes as B\n",
-            "main : Unit -> Int\nmain () = region<R> r {\n",
-            "match Text.from_utf8 (Text.to_utf8 \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\") {\n",
-            "Text.Decoded(text) => Text.byte_length text\nText.InvalidUtf8 => 0\n}\n}\n"
-        ));
-    }
-
-    fn assert_region_image(source: &str) {
-        assert_effect_image(
-            source,
-            &[
-                ModuleRoleRecord::BuiltinRegion,
-                ModuleRoleRecord::BuiltinRegionFacade,
-            ],
+        assert_managed_image(
+            concat!(
+                "import @builtin.string as Text\nimport @builtin.bytes as B\n",
+                "main : Unit -> Int\nmain () = {\n",
+                "match Text.from_utf8 (Text.to_utf8 \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\") {\n",
+                "Text.Decoded(text) => Text.byte_length text\nText.InvalidUtf8 => 0\n}\n}\n"
+            ),
+            &[],
         );
     }
 
-    fn assert_effect_image(source: &str, required_roles: &[ModuleRoleRecord]) {
+    fn assert_managed_image(source: &str, required_roles: &[ModuleRoleRecord]) {
         let tree = SourceTree::new();
         tree.write("entry.ash", source);
         let compiled = compile_path(tree.configuration()).unwrap();
-        assert!(compiled.pure_build_input().is_none());
-        let (program, provenance) = compiled
-            .effect_build_input()
-            .expect("generated root/default uses explicit Effect Core");
-        let build = encode_effect_for_build(
-            program,
-            provenance,
-            &[],
-            super::super::NATIVE_TARGET,
-            &mut TypeWorkBudget::default(),
-        )
-        .unwrap();
+        let image = if let Some((program, provenance)) = compiled.pure_build_input() {
+            encode(program, provenance, &mut TypeWorkBudget::default()).unwrap()
+        } else {
+            let (program, provenance) = compiled
+                .effect_build_input()
+                .expect("an admitted ordinary graph has Pure or Effect Core");
+            encode_effect_for_build(
+                program,
+                provenance,
+                compiled.effect_build_quote_guards().unwrap(),
+                super::super::NATIVE_TARGET,
+                &mut TypeWorkBudget::default(),
+            )
+            .unwrap()
+            .image
+        };
         for &role in required_roles {
-            assert!(build.image.sources.iter().any(|source| source.role == role));
+            assert!(image.sources.iter().any(|source| source.role == role));
         }
-        let bytes = build
-            .image
-            .encode_bytes(&mut TypeWorkBudget::default())
-            .unwrap();
-        let expected = build
-            .image
+        let bytes = image.encode_bytes(&mut TypeWorkBudget::default()).unwrap();
+        let expected = image
             .encode_native_expectations(&mut TypeWorkBudget::default())
             .unwrap();
-        drop(build);
+        drop(image);
         drop(compiled);
         drop(tree);
         let mut work = TypeWorkBudget::default();
@@ -4885,24 +3709,21 @@ mod tests {
         decoded
             .admit_expected_native_facts(&expected, &mut work)
             .unwrap();
-        let restored = decoded.restore_effect(&mut work).unwrap();
-        assert_eq!(
+        let value = if decoded.effect_dialect {
+            let restored = decoded.restore_effect(&mut work).unwrap();
             crate::eval::evaluate_effect(&restored.program)
                 .unwrap()
                 .value
-                .to_string(),
-            "42"
-        );
+                .to_string()
+        } else {
+            let restored = decoded.restore(&mut work).unwrap();
+            crate::eval::evaluate(&restored).unwrap().value.to_string()
+        };
+        assert_eq!(value, "42");
     }
 
     #[test]
     fn syntax_builtin_image_reconstructs_and_refuses_changed_or_duplicate_roles() {
-        let syntax_source = crate::module::compiler_syntax_builtin_source_text();
-        assert!(syntax_source.contains("declaration_syntax : DeclarationFragment -> Syntax"));
-        assert!(
-            syntax_source
-                .contains("declaration_syntax value = perform Ops.declaration_syntax value")
-        );
         let tree = SourceTree::new();
         for (name, source) in [
             (
@@ -5458,140 +4279,6 @@ mod tests {
                 .unwrap(),
             expected
         );
-    }
-
-    #[test]
-    fn foreign_symbol_captured_after_introduction_keeps_original_context() {
-        let tree = SourceTree::new();
-        let outer_source = "import inner (syntax inner)\npub syntax declaration: (outer) => {\n    inner Other\n}\n";
-        let entry_source = "import outer (syntax outer)\nouter\nmain : Unit -> Int\nmain () = 42\n";
-        tree.write("inner.ash", "import @builtin.foreign as F\npub syntax declaration: (inner) $S:ident => {\n    pub foreign library Fixture {\n        profile \"x86_64-unknown-linux-gnu\"\n        symbol $S : Unit -> F.Address { name \"fixture_other\" }\n    }\n}\n");
-        tree.write("outer.ash", outer_source);
-        tree.write("entry.ash", entry_source);
-        let compiled = compile_path(tree.configuration()).unwrap();
-        assert_eq!(
-            crate::driver::execute(&compiled).unwrap().value_display(),
-            "42"
-        );
-        let (program, provenance) = compiled.effect_build_input().unwrap();
-        let effect = program
-            .registry()
-            .effects()
-            .iter()
-            .find(|effect| effect.spelling == "Other")
-            .unwrap();
-        let operation = &effect.operations[0];
-        let Origin::Expansion {
-            invocation,
-            definition,
-        } = operation.origin
-        else {
-            panic!("the already-introduced captured symbol must retain its own direct expansion")
-        };
-        let location = |span: Span| {
-            let source = provenance
-                .iter()
-                .find(|(_, source)| source.id() == span.source())
-                .unwrap()
-                .1
-                .as_ref();
-            (
-                source.display_path().to_owned(),
-                span.range().start() as usize,
-                span.range().end() as usize,
-                source.text()[span.range().start() as usize..span.range().end() as usize]
-                    .to_owned(),
-            )
-        };
-        let invocation_location = location(invocation);
-        let definition_location = location(definition);
-        let invocation_start = entry_source.find("\nouter\n").unwrap() + 1;
-        let definition_start = outer_source.find("inner Other").unwrap() + "inner ".len();
-        assert!(invocation_location.0.ends_with("/entry.ash"));
-        assert_eq!(
-            (
-                invocation_location.1,
-                invocation_location.2,
-                invocation_location.3.as_str()
-            ),
-            (invocation_start, invocation_start + "outer".len(), "outer")
-        );
-        assert!(definition_location.0.ends_with("/outer.ash"));
-        assert_eq!(
-            (
-                definition_location.1,
-                definition_location.2,
-                definition_location.3.as_str()
-            ),
-            (definition_start, definition_start + "Other".len(), "Other")
-        );
-        assert_ne!(invocation.source(), definition.source());
-        assert_eq!(operation.id.owner(), effect.id);
-        assert_eq!(operation.id.operation(), 0);
-        assert_eq!(operation.spelling, "call");
-        assert!(
-            effect
-                .native_contract
-                .as_ref()
-                .unwrap()
-                .same_source_provenance(effect, &mut TypeWorkBudget::default())
-                .unwrap()
-        );
-    }
-
-    #[test]
-    fn ordinary_generated_and_handwritten_operations_keep_source_origins() {
-        for generated in [false, true] {
-            let tree = SourceTree::new();
-            tree.write(
-                "extra_forms.ash",
-                include_str!("../../docs/design/macros/fixtures/declarations/extra_forms.ash"),
-            );
-            tree.write(
-                "entry.ash",
-                if generated {
-                    include_str!("../../docs/design/macros/fixtures/declarations/operations.ash")
-                } else {
-                    include_str!(
-                        "../../docs/design/macros/fixtures/declarations/control_operations.ash"
-                    )
-                },
-            );
-            let compiled = compile_path(tree.configuration()).unwrap();
-            assert_eq!(
-                crate::driver::execute(&compiled).unwrap().value_display(),
-                "42"
-            );
-            let (program, provenance) = compiled.effect_build_input().unwrap();
-            let effect = program
-                .registry()
-                .effects()
-                .iter()
-                .find(|effect| effect.spelling == "Ask")
-                .unwrap();
-            assert!(effect.native_contract.is_none());
-            assert_eq!(effect.operations.len(), 2);
-            for (ordinal, (operation, spelling)) in
-                effect.operations.iter().zip(["left", "right"]).enumerate()
-            {
-                assert_eq!(operation.spelling, spelling);
-                assert_eq!(operation.id.owner(), effect.id);
-                assert_eq!(operation.id.operation(), ordinal as u32);
-                let Origin::Source(span) = operation.origin else {
-                    panic!("ordinary operations retain Source")
-                };
-                let source = provenance
-                    .iter()
-                    .find(|(_, source)| source.id() == span.source())
-                    .unwrap()
-                    .1
-                    .as_ref();
-                assert_eq!(
-                    &source.text()[span.range().start() as usize..span.range().end() as usize],
-                    spelling
-                );
-            }
-        }
     }
 
     // This covers the newly supported declaration metadata, without claiming
@@ -6270,48 +4957,17 @@ mod tests {
     }
 
     #[test]
-    fn generated_scope_interface_reaches_the_runtime_syntax_host_boundary() {
+    fn generated_scope_interface_compiles_and_executes() {
         let tree = SourceTree::new();
         tree.write("forms.ash", "pub syntax declaration: (emit) $name:ident => {\n    pub interface $name<S : Scope> {\n        take : (Unit @ {S}) -> Int\n    }\n}\n");
         tree.write(
             "entry.ash",
             "import forms (syntax emit)\nemit Scoped\nmain : Unit -> Int\nmain () = 42\n",
         );
-        let failure = compile_path(tree.configuration())
-            .expect_err("generated Scope header activates the checked runtime host boundary");
-        let Some(crate::driver::PipelineFailure::Typing(crate::elaborate::TypeError::Source(
-            diagnostic,
-        ))) = failure.pipeline_failure()
-        else {
-            panic!("{failure:?}")
-        };
-        assert_eq!(diagnostic.reason, crate::elaborate::TypeReason::ValueUsage);
-        let span = diagnostic.primary.span();
-        let source = failure
-            .sources()
-            .iter()
-            .find(|source| source.id() == span.source())
-            .unwrap();
-        assert_eq!(source.display_path(), "@builtin.compiler.syntax");
+        let compiled = compile_path(tree.configuration()).unwrap();
         assert_eq!(
-            &source.text()[span.range().start() as usize..span.range().end() as usize],
-            "perform Ops.capture value"
-        );
-        assert!(
-            failure
-                .compilation_work()
-                .unwrap()
-                .source_checking
-                .unwrap()
-                .completed
-        );
-        assert!(
-            !failure
-                .compilation_work()
-                .unwrap()
-                .final_elaboration
-                .unwrap()
-                .completed
+            crate::driver::execute(&compiled).unwrap().value_display(),
+            "42"
         );
     }
 
@@ -6569,235 +5225,6 @@ mod tests {
                 .restore_effect_checked(&expected, &[], &mut TypeWorkBudget::default())
                 .is_err()
         );
-    }
-
-    #[test]
-    fn generic_cell_private_image_reconstructs_and_executes() {
-        let (donor, sources, relation) =
-            crate::core::validate::generic_cell_source_fixture_for_test(
-                "import @builtin.generic_cell as Cell\nmain : Unit -> Int\nmain () = resource Cell.Cell<R, Int> c = 41 {\nCell.read c + 1\n}\n",
-                None,
-            );
-        let anchor_count = donor.method_evidence_anchors().len();
-        assert!(anchor_count > 0);
-        let provenance = relation
-            .iter()
-            .map(|(module, identity)| {
-                (
-                    *module,
-                    Arc::new(
-                        sources
-                            .iter()
-                            .find(|source| source.id() == *identity)
-                            .unwrap()
-                            .clone(),
-                    ),
-                )
-            })
-            .collect::<Vec<_>>();
-        let build = encode_effect_for_build(
-            &donor,
-            &provenance,
-            &[],
-            super::super::NATIVE_TARGET,
-            &mut TypeWorkBudget::default(),
-        )
-        .unwrap();
-        assert!(
-            build
-                .image
-                .sources
-                .iter()
-                .any(|source| matches!(source.role, ModuleRoleRecord::BuiltinGenericCell))
-        );
-        let bytes = build
-            .image
-            .encode_bytes(&mut TypeWorkBudget::default())
-            .unwrap();
-        let expected = build
-            .image
-            .encode_native_expectations(&mut TypeWorkBudget::default())
-            .unwrap();
-        drop(build);
-        drop(donor);
-        drop(sources);
-        let mut work = TypeWorkBudget::default();
-        let decoded = PureImage::decode_bytes(&bytes, &mut work).unwrap();
-        let restored = decoded
-            .restore_effect_checked(&expected, &[], &mut work)
-            .unwrap();
-        assert_eq!(
-            restored.program.method_evidence_anchors().len(),
-            anchor_count
-        );
-        assert_eq!(
-            crate::eval::evaluate_effect(&restored.program)
-                .unwrap()
-                .value
-                .to_string(),
-            "42"
-        );
-        // Compiler-side codec oracle: transformed reconstructed records must
-        // still satisfy the ordinary independent Core validator.
-        let source_refs = restored._sources.iter().collect::<Vec<_>>();
-        let module_sources = restored
-            .modules
-            .iter()
-            .copied()
-            .zip(restored._sources.iter().map(SourceFile::id))
-            .collect::<Vec<_>>();
-        for transformed in [
-            crate::core::transform::identity_effect_traversal(&restored.program).unwrap(),
-            crate::core::transform::fold_effect_literal_primitives(&restored.program).unwrap(),
-        ] {
-            let checked =
-                crate::core::validate_effect_modules(transformed, &source_refs, &module_sources)
-                    .unwrap();
-            assert_eq!(
-                crate::eval::evaluate_effect(&checked)
-                    .unwrap()
-                    .value
-                    .to_string(),
-                "42"
-            );
-        }
-    }
-
-    #[test]
-    fn generic_cell_imported_flow_images_rebuild_with_exact_short_and_retry_work() {
-        let mut case = 0;
-        for (source, helper, value) in [
-            (
-                include_str!("../../tests/fixtures/generic-cell/snapshot-entry.ash"),
-                include_str!("../../tests/fixtures/generic-cell/dependency-helper.ash"),
-                "7",
-            ),
-            (
-                include_str!("../../tests/fixtures/generic-cell/recursive-entry.ash"),
-                include_str!("../../tests/fixtures/generic-cell/recursive-helper.ash"),
-                "9",
-            ),
-            (
-                include_str!("../../tests/fixtures/generic-cell/handler-snapshot-entry.ash"),
-                include_str!("../../tests/fixtures/generic-cell/dependency-helper.ash"),
-                "7",
-            ),
-            (
-                include_str!("../../tests/fixtures/generic-cell/tick-entry.ash"),
-                "",
-                "99",
-            ),
-            (
-                include_str!("../../tests/fixtures/generic-cell/reply-mutation-entry.ash"),
-                "",
-                "(7, 42)",
-            ),
-            (
-                include_str!("../../tests/fixtures/generic-cell/intercept-entry.ash"),
-                include_str!("../../tests/fixtures/generic-cell/intercept-helper.ash"),
-                "7",
-            ),
-            (
-                include_str!("../../tests/fixtures/generic-cell/handler-read-entry.ash"),
-                "",
-                "99",
-            ),
-            (
-                include_str!("../../tests/fixtures/generic-cell/handler-write-entry.ash"),
-                "",
-                "41",
-            ),
-            (
-                include_str!("../../tests/fixtures/generic-cell/handler-forward-entry.ash"),
-                "",
-                "42",
-            ),
-        ] {
-            case += 1;
-            let (program, sources, relation) =
-                crate::core::validate::generic_cell_source_fixture_for_test(source, Some(helper));
-            let program = if source.contains("90 + 9") {
-                let refs = sources.iter().collect::<Vec<_>>();
-                let folded =
-                    crate::core::transform::fold_effect_literal_primitives(&program).unwrap();
-                crate::core::validate_effect_modules(folded, &refs, &relation).unwrap()
-            } else {
-                program
-            };
-            let provenance = relation
-                .iter()
-                .map(|(module, id)| {
-                    (
-                        *module,
-                        Arc::new(
-                            sources
-                                .iter()
-                                .find(|source| source.id() == *id)
-                                .unwrap()
-                                .clone(),
-                        ),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let build = encode_effect_for_build(
-                &program,
-                &provenance,
-                &[],
-                super::super::NATIVE_TARGET,
-                &mut TypeWorkBudget::default(),
-            )
-            .unwrap();
-            let bytes = build
-                .image
-                .encode_bytes(&mut TypeWorkBudget::default())
-                .unwrap();
-            let expected = build
-                .image
-                .encode_native_expectations(&mut TypeWorkBudget::default())
-                .unwrap();
-            drop(build);
-            drop(program);
-            drop(provenance);
-            drop(sources);
-            let restore = |work: &mut TypeWorkBudget| {
-                let image = PureImage::decode_bytes(&bytes, work)?;
-                image.admit_expected_native_facts(&expected, work)?;
-                image.restore_effect(work)
-            };
-            // Keep decoding, fact handling and reconstruction in one startup meter.
-            let mut measured = super::super::gas::startup(bytes.len(), expected.len()).unwrap();
-            let restored = restore(&mut measured).unwrap_or_else(|error| {
-                panic!(
-                    "startup image case={case} bytes={} facts={} used={}/{} error={error:?}",
-                    bytes.len(),
-                    expected.len(),
-                    measured.used(),
-                    measured.limit()
-                )
-            });
-            eprintln!(
-                "imported-flow startup case={case} bytes={} facts={} used={}/{} result={value}",
-                bytes.len(),
-                expected.len(),
-                measured.used(),
-                measured.limit()
-            );
-            assert_eq!(
-                crate::eval::evaluate_effect(&restored.program)
-                    .unwrap()
-                    .value
-                    .to_string(),
-                value
-            );
-            drop(restored);
-            let mut short = TypeWorkBudget::with_limit(measured.used() - 1);
-            assert!(restore(&mut short).is_err());
-            for _ in 0..2 {
-                let mut exact = TypeWorkBudget::with_limit(measured.used());
-                drop(restore(&mut exact).unwrap());
-                assert_eq!(exact.used(), measured.used());
-            }
-        }
     }
 
     #[test]
@@ -7151,6 +5578,352 @@ mod tests {
     }
 
     #[test]
+    fn nonempty_quote_guards_survive_transforms_checked_image_and_source_removal() {
+        let mut wires = Vec::new();
+        let source =
+            include_str!("../../tests/fixtures/surface-macros/quote-no-host/reached-helper.ash");
+        let tree = SourceTree::new();
+        tree.write("entry.ash", source);
+        let compiled = compile_path(tree.configuration()).unwrap();
+        let (original, provenance) = compiled.effect_build_input().unwrap();
+        let guards = compiled.effect_build_quote_guards().unwrap();
+        assert!(!guards.is_empty());
+        // Candidate guards must still prove the exact result spine; a
+        // coordinate in this arena is not sufficient authority.
+        use crate::core::dialect::CoreOperationFamily;
+        use crate::core::effect::EffectOperationFamily as F;
+        let mut wrong = [None; 2];
+        let mut pending = vec![original.root()];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let node = original.node(id).unwrap();
+            match F::pure(&node.kind) {
+                Some(crate::core::PureExprKind::Value(crate::core::PureValue::Constructor(_))) => {
+                    wrong[0].get_or_insert(id);
+                }
+                Some(crate::core::PureExprKind::Computation(
+                    crate::core::PureComputation::Apply(call),
+                )) if matches!(
+                    F::pure(&original.node(call.function()).unwrap().kind),
+                    Some(crate::core::PureExprKind::Variable(_))
+                ) =>
+                {
+                    wrong[1].get_or_insert(id);
+                }
+                _ => {}
+            }
+            for child in 0..F::child_count(&node.kind) {
+                pending.push(F::child_at(&node.kind, child).unwrap());
+            }
+        }
+        for (wrong, visits) in wrong.into_iter().zip([1, 2]) {
+            let mut work = TypeWorkBudget::unbounded();
+            assert!(matches!(
+                validate_quote_guard(original, wrong.unwrap(), &mut work),
+                Err(ImageFailure::InvalidRecord)
+            ));
+            assert_eq!(work.used(), visits);
+        }
+        let guard = guards[0];
+        let crate::core::EffectExprKind::Pure(crate::core::PureExprKind::Computation(
+            crate::core::PureComputation::Apply(call),
+        )) = &original.node(guard).unwrap().kind
+        else {
+            panic!("quote Apply");
+        };
+        let crate::core::EffectExprKind::Pure(crate::core::PureExprKind::Value(
+            crate::core::PureValue::Constructor(constructor),
+        )) = &original.node(call.function()).unwrap().kind
+        else {
+            panic!("quote Constructor");
+        };
+        let scan = original
+            .registry()
+            .constructors()
+            .iter()
+            .position(|fact| fact.id == constructor.constructor())
+            .unwrap()
+            + 1;
+        let exact_cost = 2 + scan; // result, constructor, actual registry prefix.
+        for prefix in [0, 17] {
+            for cut in 0..exact_cost {
+                let mut work = TypeWorkBudget::with_limit(prefix + cut);
+                work.charge(prefix).unwrap();
+                assert!(matches!(
+                    validate_quote_guard(original, guard, &mut work),
+                    Err(ImageFailure::Resource)
+                ));
+            }
+            for _ in 0..2 {
+                let mut work = TypeWorkBudget::with_limit(prefix + exact_cost);
+                work.charge(prefix).unwrap();
+                validate_quote_guard(original, guard, &mut work).unwrap();
+                assert_eq!(work.used(), prefix + exact_cost);
+            }
+        }
+        encode_effect_for_build(
+            original,
+            provenance,
+            guards,
+            super::super::NATIVE_TARGET,
+            &mut TypeWorkBudget::default(),
+        )
+        .expect("original admitted quote spine");
+        let sources = provenance
+            .iter()
+            .map(|(_, source)| source.as_ref())
+            .collect::<Vec<_>>();
+        let modules = provenance
+            .iter()
+            .map(|(module, source)| (*module, source.id()))
+            .collect::<Vec<_>>();
+        for (rebuilt, mapped_guards) in [
+            crate::core::transform::identity_effect_traversal_with_nodes(original, guards).unwrap(),
+            crate::core::transform::fold_effect_literal_primitives_with_nodes(original, guards)
+                .unwrap(),
+        ] {
+            let checked =
+                crate::core::validate_effect_modules(rebuilt, &sources, &modules).unwrap();
+            assert!(matches!(
+                validate_quote_guard(&checked, guard, &mut TypeWorkBudget::default()),
+                Err(ImageFailure::InvalidRecord)
+            ));
+            let build = encode_effect_for_build(
+                &checked,
+                provenance,
+                &mapped_guards,
+                super::super::NATIVE_TARGET,
+                &mut TypeWorkBudget::default(),
+            )
+            .expect("quote guard coordinates must follow the rebuilt arena");
+            let bytes = build
+                .image
+                .encode_bytes(&mut TypeWorkBudget::default())
+                .unwrap();
+            let expected = build
+                .image
+                .encode_native_expectations(&mut TypeWorkBudget::default())
+                .unwrap();
+            wires.push((bytes, expected, build.quote_guards));
+        }
+        drop(compiled);
+        drop(tree);
+
+        for (bytes, expected, guards) in wires {
+            assert!(!guards.is_empty());
+            let image = PureImage::decode_bytes(&bytes, &mut TypeWorkBudget::default()).unwrap();
+            let restored = image
+                .restore_effect_checked(&expected, &guards, &mut TypeWorkBudget::default())
+                .unwrap();
+            let result = crate::eval::evaluate_effect_with_quote_guards(
+                &restored.program,
+                &restored.quote_guards,
+            );
+            drop(restored);
+            drop(image);
+            assert_eq!(result.unwrap_err().reason_code(), "runtime.foreign-binding");
+        }
+    }
+
+    #[test]
+    fn managed_opaque_factory_survives_transforms_checked_image_and_source_removal() {
+        fn check_common<F: crate::core::dialect::CoreOperationFamily>(
+            program: &crate::core::dialect::ValidatedCoreProgram<F>,
+        ) {
+            use crate::types::{Type, TypeStructureNode};
+
+            let check_type = |ty: &Type| {
+                crate::types::visit_type_structure_and_instances_with_budget(
+                    ty,
+                    &mut TypeWorkBudget::default(),
+                    |part, _| {
+                        match part {
+                            TypeStructureNode::Tail(_)
+                            | TypeStructureNode::Scope(_)
+                            | TypeStructureNode::SupportParameter(_)
+                            | TypeStructureNode::Evidence(_) => {
+                                panic!(
+                                    "the Packet image has no open row or retained Scope/evidence"
+                                )
+                            }
+                            _ => {}
+                        }
+                        Ok(false)
+                    },
+                    |instance, _| {
+                        panic!("the Packet image has no latent effect instance: {instance:?}")
+                    },
+                )
+                .unwrap();
+            };
+            let registry = program.registry();
+            assert!(registry.effects().is_empty());
+            assert_eq!(registry.type_variable_count(), 0);
+            assert!(registry.global_parameter_rows().is_empty());
+            assert!(program.scope_nominals().is_empty());
+            for nominal in registry
+                .nominals()
+                .iter()
+                .chain(registry.lexical_nominals())
+            {
+                assert!(
+                    nominal
+                        .support
+                        .as_ref()
+                        .is_none_or(|support| support.is_empty())
+                );
+                if let Some(representation) = &nominal.representation {
+                    check_type(representation);
+                }
+            }
+            for constructor in registry
+                .constructors()
+                .iter()
+                .chain(registry.lexical_constructors())
+            {
+                if let Some(payload) = &constructor.payload {
+                    check_type(payload);
+                }
+            }
+            for node in program.nodes() {
+                assert!(
+                    F::pure(&node.kind).is_some(),
+                    "the Packet image uses common Core throughout"
+                );
+                assert!(node.effects().is_empty());
+                check_type(&node.ty);
+            }
+        }
+
+        let tree = SourceTree::new();
+        tree.write(
+            "provider.ash",
+            include_str!("../../tests/fixtures/managed-construction/provider.ash"),
+        );
+        tree.write(
+            "entry.ash",
+            include_str!("../../tests/fixtures/managed-construction/entry.ash"),
+        );
+        let compiled = compile_path(tree.configuration()).unwrap();
+        let mut wires = Vec::new();
+        if let Some((original, provenance)) = compiled.pure_build_input() {
+            check_common(original);
+            let sources = provenance
+                .iter()
+                .map(|(_, source)| source.as_ref())
+                .collect::<Vec<_>>();
+            let modules = provenance
+                .iter()
+                .map(|(module, source)| (*module, source.id()))
+                .collect::<Vec<_>>();
+            for rebuilt in [
+                crate::core::transform::identity_traversal(original).unwrap(),
+                crate::core::transform::fold_literal_primitives(original).unwrap(),
+            ] {
+                let checked = crate::core::validate_modules(rebuilt, &sources, &modules).unwrap();
+                assert_ne!(checked.root(), original.root());
+                check_common(&checked);
+                assert_eq!(
+                    crate::eval::evaluate(&checked).unwrap().value.to_string(),
+                    "(42, 40)"
+                );
+                let image = encode(&checked, provenance, &mut TypeWorkBudget::default()).unwrap();
+                let bytes = image.encode_bytes(&mut TypeWorkBudget::default()).unwrap();
+                let expected = image
+                    .encode_native_expectations(&mut TypeWorkBudget::default())
+                    .unwrap();
+                wires.push((false, bytes, expected, Vec::new()));
+            }
+        } else {
+            let (original, provenance) = compiled.effect_build_input().unwrap();
+            let guards = compiled.effect_build_quote_guards().unwrap();
+            assert!(guards.is_empty());
+            check_common(original);
+            let sources = provenance
+                .iter()
+                .map(|(_, source)| source.as_ref())
+                .collect::<Vec<_>>();
+            let modules = provenance
+                .iter()
+                .map(|(module, source)| (*module, source.id()))
+                .collect::<Vec<_>>();
+            for rebuilt in [
+                crate::core::transform::identity_effect_traversal(original).unwrap(),
+                crate::core::transform::fold_effect_literal_primitives(original).unwrap(),
+            ] {
+                let checked =
+                    crate::core::validate_effect_modules(rebuilt, &sources, &modules).unwrap();
+                assert_ne!(checked.root(), original.root());
+                check_common(&checked);
+                assert_eq!(
+                    crate::eval::evaluate_effect(&checked)
+                        .unwrap()
+                        .value
+                        .to_string(),
+                    "(42, 40)"
+                );
+                let build = encode_effect_for_build(
+                    &checked,
+                    provenance,
+                    guards,
+                    super::super::NATIVE_TARGET,
+                    &mut TypeWorkBudget::default(),
+                )
+                .unwrap();
+                let bytes = build
+                    .image
+                    .encode_bytes(&mut TypeWorkBudget::default())
+                    .unwrap();
+                let expected = build
+                    .image
+                    .encode_native_expectations(&mut TypeWorkBudget::default())
+                    .unwrap();
+                wires.push((true, bytes, expected, build.quote_guards));
+            }
+        }
+        assert_eq!(wires.len(), 2);
+        drop(compiled);
+        drop(tree);
+        for (effect, bytes, expected, guards) in wires {
+            let image = PureImage::decode_bytes(&bytes, &mut TypeWorkBudget::default()).unwrap();
+            image
+                .admit_expected_native_facts(&expected, &mut TypeWorkBudget::default())
+                .unwrap();
+            let observed = if effect {
+                let restored = image
+                    .restore_effect_checked(&expected, &guards, &mut TypeWorkBudget::default())
+                    .unwrap();
+                check_common(&restored.program);
+                let observed = crate::eval::evaluate_effect(&restored.program).unwrap();
+                drop(restored);
+                observed
+            } else {
+                assert!(guards.is_empty());
+                let restored = image.restore(&mut TypeWorkBudget::default()).unwrap();
+                check_common(&restored);
+                let observed = crate::eval::evaluate(&restored).unwrap();
+                drop(restored);
+                observed
+            };
+            let cloned = observed.clone();
+            drop(observed);
+            drop(image);
+            drop(bytes);
+            drop(expected);
+            drop(guards);
+            assert_eq!(cloned.value.to_string(), "(42, 40)");
+            let (value, owner) = cloned.into_observation_parts();
+            let last = value.clone();
+            drop(value);
+            drop(owner);
+            assert_eq!(last.to_string(), "(42, 40)");
+        }
+    }
+
+    #[test]
     fn recursive_groups_preserve_mutual_scope_and_definition_environment() {
         for (source, expected) in [
             (
@@ -7466,239 +6239,6 @@ mod tests {
             image.restore_effect(&mut work),
             Err(ImageFailure::Resource)
         ));
-    }
-
-    #[test]
-    fn private_structural_wire_preserves_type_depth_and_rejects_mixed_children() {
-        const LIMIT: usize = crate::core::CORE_PAYLOAD_DEPTH_LIMIT;
-        let source = SourceFile::new("structural-wire.ash", "()").unwrap();
-        let module = ModuleId::from(source.id());
-        let modules = [module];
-
-        // Only bounded construction shape is under test; compiled images carry
-        // the compiler-verified registry, kinds and Core.
-        fn record(image: &mut PureImage, tag: TypeTag, children: &[u32]) -> u32 {
-            let start = image.type_children.len();
-            image.type_children.extend_from_slice(children);
-            let slot = index(image.types.len()).unwrap();
-            image.types.push(TypeRecord {
-                tag,
-                children: Slice::of(&image.type_children, start).unwrap(),
-            });
-            slot
-        }
-        fn chain(image: &mut PureImage, tag: TypeTag, depth: usize, left_spine: bool) -> u32 {
-            let leaf = record(image, TypeTag::Unit, &[]);
-            let mut root = leaf;
-            for _ in 0..depth {
-                let children = if left_spine {
-                    [root, leaf]
-                } else {
-                    [leaf, root]
-                };
-                root = record(image, tag, &children);
-            }
-            root
-        }
-        fn row(image: &mut PureImage, ty: u32) -> u32 {
-            let argument = record(image, TypeTag::ArgumentType, &[ty]);
-            let instance = record(
-                image,
-                TypeTag::Instance(EffectIdentity {
-                    module: 0,
-                    local: 0,
-                }),
-                &[argument],
-            );
-            record(
-                image,
-                TypeTag::Row {
-                    known: 1,
-                    tail: None,
-                },
-                &[instance],
-            )
-        }
-        fn decode(
-            image: &mut PureImage,
-            root: u32,
-            modules: &[ModuleId],
-        ) -> Result<(), ImageFailure> {
-            let mut work = TypeWorkBudget::default();
-            charge(&mut work, 13)?;
-            image.native_fact_prefixes = Some(NativeFactPrefixes::seal(image)?);
-            let bytes = image.encode_bytes(&mut work)?;
-            let wire = PureImage::decode_bytes(&bytes, &mut work)?;
-            let mut decoder = Decoder {
-                image: &wire,
-                source_declaration_catalogs: HashMap::new(),
-
-                decoded_types: HashMap::new(),
-                decoded_rows: HashMap::new(),
-                expected_fact_prefixes: None,
-                sources: CoordinateStorage::Borrowed(&[]),
-                modules: CoordinateStorage::Borrowed(modules),
-                work: &mut work,
-            };
-            // Dropping either successful Types/Rows or partially accumulated
-            // heterogeneous results must retain the production iterative owners.
-            let result = decoder.structural(root).map(drop);
-            assert!(
-                work.remaining() > work.limit() / 2,
-                "depth refusal is not work exhaustion: used={} limit={} result={result:?}",
-                work.used(),
-                work.limit()
-            );
-            result
-        }
-        let image = || PureImage {
-            effect_dialect: true,
-            ..PureImage::default()
-        };
-
-        for depth in [LIMIT, LIMIT + 1] {
-            let mut carrier = image();
-            let ty = chain(&mut carrier, TypeTag::Function, depth, false);
-            let root = row(&mut carrier, ty);
-            let result = decode(&mut carrier, root, &modules);
-            if depth == LIMIT {
-                assert!(result.is_ok(), "row wrappers add no Type depth: {result:?}");
-            } else {
-                assert!(matches!(result, Err(ImageFailure::Resource)));
-            }
-        }
-        for depth in [LIMIT - 1, LIMIT] {
-            let mut carrier = image();
-            let ty = chain(&mut carrier, TypeTag::Function, depth, false);
-            let effects = row(&mut carrier, ty);
-            let unit = record(&mut carrier, TypeTag::Unit, &[]);
-            let root = record(
-                &mut carrier,
-                TypeTag::EffectfulFunction,
-                &[unit, unit, effects],
-            );
-            let result = decode(&mut carrier, root, &modules);
-            if depth == LIMIT - 1 {
-                assert!(result.is_ok(), "row Types inherit outer depth: {result:?}");
-            } else {
-                assert!(matches!(result, Err(ImageFailure::Resource)));
-            }
-        }
-        let mut carrier = image();
-        let root = chain(&mut carrier, TypeTag::Application, LIMIT + 17, true);
-        assert!(decode(&mut carrier, root, &modules).is_ok());
-        let root = chain(&mut carrier, TypeTag::Application, LIMIT + 1, false);
-        assert!(matches!(
-            decode(&mut carrier, root, &modules),
-            Err(ImageFailure::Resource)
-        ));
-
-        let mut carrier = image();
-        let deep = chain(&mut carrier, TypeTag::Function, LIMIT, false);
-        let valid_argument = record(&mut carrier, TypeTag::ArgumentType, &[deep]);
-        let unit = record(&mut carrier, TypeTag::Unit, &[]);
-        let mixed = record(
-            &mut carrier,
-            TypeTag::Instance(EffectIdentity {
-                module: 0,
-                local: 0,
-            }),
-            &[valid_argument, unit],
-        );
-        assert!(matches!(
-            decode(&mut carrier, mixed, &modules),
-            Err(ImageFailure::InvalidRecord)
-        ));
-        let forward = index(carrier.types.len()).unwrap();
-        let root = record(&mut carrier, TypeTag::Function, &[unit, forward]);
-        assert!(matches!(
-            decode(&mut carrier, root, &modules),
-            Err(ImageFailure::InvalidRecord)
-        ));
-        let bad_row = record(
-            &mut carrier,
-            TypeTag::Row {
-                known: 2,
-                tail: None,
-            },
-            &[mixed],
-        );
-        assert!(matches!(
-            decode(&mut carrier, bad_row, &modules),
-            Err(ImageFailure::InvalidRecord)
-        ));
-
-        // The trusted encoder must use the same boundary as the independently
-        // decoded private wire; no extra Core program or host build is needed.
-        fn function_type(depth: usize) -> IterativeTypeOwner {
-            let mut ty = Type::Unit;
-            for _ in 0..depth {
-                ty = Type::Function(Box::new(Type::Unit), Box::new(ty));
-            }
-            IterativeTypeOwner::new(ty)
-        }
-        fn encode(input: StructuralInput<'_>, module: ModuleId) -> Result<(), ImageFailure> {
-            let mut work = TypeWorkBudget::default();
-            let mut encoder = Encoder {
-                image: PureImage {
-                    effect_dialect: true,
-                    ..PureImage::default()
-                },
-                structural: HashMap::new(),
-                kind_records: HashMap::new(),
-                quantifier_vectors: HashMap::new(),
-                qualification_vectors: HashMap::new(),
-                modules: HashMap::from([(module, 0)]),
-                sources: HashMap::new(),
-                binders: HashMap::new(),
-                remapped: Vec::new(),
-                prepared_libraries: HashMap::new(),
-                native_symbols: HashMap::new(),
-
-                origin_records: HashMap::new(),
-                origin_spans: HashMap::new(),
-                original_native_symbols: Vec::new(),
-                work: &mut work,
-            };
-            let result = encoder.encode_structural(input).map(|_| ());
-            assert!(
-                work.remaining() > work.limit() / 2,
-                "depth refusal is not work exhaustion"
-            );
-            result
-        }
-        let effect = crate::types::EffectId::new(module, 0);
-        for depth in [LIMIT - 1, LIMIT, LIMIT + 1] {
-            let ty = function_type(depth);
-            let effects = crate::types::EffectRow::closed(Box::new([
-                crate::types::EffectInstance::new_kinded(
-                    effect,
-                    Box::new([crate::types::KindedArgument::TypeArg(ty.into_inner())]),
-                ),
-            ]));
-            let result = encode(StructuralInput::Row(&effects), module);
-            if depth <= LIMIT {
-                assert!(
-                    result.is_ok(),
-                    "encoder row wrappers add no depth: {result:?}"
-                );
-            } else {
-                assert!(matches!(result, Err(ImageFailure::Resource)));
-            }
-            let root = IterativeTypeOwner::new(Type::EffectfulFunction(
-                Box::new(Type::Unit),
-                Box::new(crate::types::ComputationType::new(Type::Unit, effects)),
-            ));
-            let result = encode(StructuralInput::Type(&root), module);
-            if depth < LIMIT {
-                assert!(
-                    result.is_ok(),
-                    "encoder row Types inherit outer depth: {result:?}"
-                );
-            } else {
-                assert!(matches!(result, Err(ImageFailure::Resource)));
-            }
-        }
     }
 
     #[test]
@@ -8393,13 +6933,7 @@ main () = {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ModuleRoleRecord {
     Ordinary,
-    BuiltinRegion,
-    BuiltinRegionFacade,
     BuiltinForeign,
-    BuiltinCell,
-    BuiltinGenericCell,
-    BuiltinRetainedControl,
-    BuiltinNetwork,
     BuiltinString,
     BuiltinBytes,
     BuiltinInteger,
@@ -8461,7 +6995,7 @@ struct QuantifierRecord {
 // the specified kind. Instance children are the full ordered Argument vector.
 // Row children are its known Instance roots followed by its lacks Instance roots;
 // known is their split index, and no-tail rows must have no lacks. Inference IDs,
-// resource types and non-closed executable requests remain explicit refusals.
+// Non-closed executable requests remain explicit refusals.
 // Encoder and decoder use ONE heterogeneous iterative task stack across these
 // roots, with the same Core payload-depth bound and fallible guarded result stack.
 
@@ -8486,11 +7020,6 @@ enum ProvenanceRecord {
         ty: u32,
         usage: Option<u8>,
         support: Option<Slice>,
-    },
-    Resource {
-        span: SpanRecord,
-        resource: ResourceIdentity,
-        arguments: Slice,
     },
     Fact(SpanRecord),
     Tuple {
@@ -8648,14 +7177,8 @@ impl Wire for ModuleRoleRecord {
         match self {
             Self::Ordinary => 0u8,
             Self::BuiltinForeign => 1,
-            Self::BuiltinCell => 2,
             Self::BuiltinString => 3,
             Self::BuiltinBytes => 4,
-            Self::BuiltinGenericCell => 5,
-            Self::BuiltinRegion => 6,
-            Self::BuiltinRegionFacade => 7,
-            Self::BuiltinRetainedControl => 8,
-            Self::BuiltinNetwork => 9,
             Self::BuiltinInteger => 10,
             Self::BuiltinCompilerSyntax => 11,
         }
@@ -8665,14 +7188,8 @@ impl Wire for ModuleRoleRecord {
         match u8::read(reader)? {
             0 => Ok(Self::Ordinary),
             1 => Ok(Self::BuiltinForeign),
-            2 => Ok(Self::BuiltinCell),
             3 => Ok(Self::BuiltinString),
             4 => Ok(Self::BuiltinBytes),
-            5 => Ok(Self::BuiltinGenericCell),
-            6 => Ok(Self::BuiltinRegion),
-            7 => Ok(Self::BuiltinRegionFacade),
-            8 => Ok(Self::BuiltinRetainedControl),
-            9 => Ok(Self::BuiltinNetwork),
             10 => Ok(Self::BuiltinInteger),
             11 => Ok(Self::BuiltinCompilerSyntax),
             _ => Err(ImageFailure::InvalidEncoding),
@@ -8751,16 +7268,6 @@ impl Wire for ProvenanceRecord {
                 usage.write(writer)?;
                 support.write(writer)
             }
-            Self::Resource {
-                span,
-                resource,
-                arguments,
-            } => {
-                5u8.write(writer)?;
-                span.write(writer)?;
-                resource.write(writer)?;
-                arguments.write(writer)
-            }
             Self::Fact(span) => {
                 0u8.write(writer)?;
                 span.write(writer)
@@ -8810,11 +7317,6 @@ impl Wire for ProvenanceRecord {
                 ty: Wire::read(reader)?,
                 usage: Wire::read(reader)?,
                 support: Wire::read(reader)?,
-            }),
-            5 => Ok(Self::Resource {
-                span: Wire::read(reader)?,
-                resource: Wire::read(reader)?,
-                arguments: Wire::read(reader)?,
             }),
             0 => Ok(Self::Fact(Wire::read(reader)?)),
             1 => Ok(Self::Tuple {
@@ -9271,11 +7773,6 @@ impl Encoder<'_> {
                                 },
                                 1,
                             ),
-
-                            Type::ResourceApply(id, arguments) => (
-                                TypeTag::Resource(self.resource_identity(*id)?),
-                                arguments.len(),
-                            ),
                         },
                         StructuralInput::Argument(argument) => match argument {
                             crate::types::KindedArgument::TypeArg(_) => (TypeTag::ArgumentType, 1),
@@ -9380,18 +7877,6 @@ impl Encoder<'_> {
                                 )?;
                             }
 
-                            Type::ResourceApply(_, arguments) => {
-                                for argument in arguments.iter().rev() {
-                                    push(
-                                        &mut tasks,
-                                        Task::Visit(
-                                            StructuralInput::Argument(argument),
-                                            structural_child_depth(tag, 0, depth),
-                                        ),
-                                        self.work,
-                                    )?;
-                                }
-                            }
                             Type::Tuple(elements) => {
                                 for element in elements.iter().rev() {
                                     push(
@@ -9706,7 +8191,7 @@ impl Decoder<'_> {
                             count == 1
                         }
                         TypeTag::Tuple => count >= 2,
-                        TypeTag::Instance(_) | TypeTag::Resource(_) => true,
+                        TypeTag::Instance(_) => true,
 
                         TypeTag::Row { known, tail } => usize::try_from(known).is_ok_and(|known| {
                             known <= count && (tail.is_some() || known == count)
@@ -9816,24 +8301,6 @@ impl Decoder<'_> {
 
                         tag => {
                             let ty = match tag {
-                                TypeTag::Resource(id) => {
-                                    let id = self.resource_identity(id)?;
-                                    let start = results
-                                        .len()
-                                        .checked_sub(count)
-                                        .ok_or(ImageFailure::InvalidRecord)?;
-                                    let mut owned = ArgumentBuffer(Vec::new());
-                                    charge(self.work, count)?;
-                                    owned
-                                        .0
-                                        .try_reserve_exact(count)
-                                        .map_err(|_| ImageFailure::Resource)?;
-                                    for child in results.drain(start..) {
-                                        owned.0.push(child.argument()?.into_inner());
-                                    }
-                                    Type::ResourceApply(id, owned.into_vec().into_boxed_slice())
-                                }
-
                                 TypeTag::Int => Type::Int,
                                 TypeTag::Bool => Type::Bool,
                                 TypeTag::Unit => Type::Unit,
@@ -10291,27 +8758,6 @@ impl Encoder<'_> {
                     argument: root(*argument)?,
                     argument_span: self.span(*argument_span)?,
                 },
-                P::Resource {
-                    span,
-                    resource,
-                    arguments,
-                } => {
-                    let span = self.span(*span)?;
-                    let resource = self.resource_identity(*resource)?;
-                    let start = self.image.provenance_children.len();
-                    for child in arguments {
-                        push(
-                            &mut self.image.provenance_children,
-                            root(*child)?,
-                            self.work,
-                        )?;
-                    }
-                    ProvenanceRecord::Resource {
-                        span,
-                        resource,
-                        arguments: Slice::of(&self.image.provenance_children, start)?,
-                    }
-                }
             };
             push(&mut self.image.provenance, record, self.work)?;
         }
@@ -10394,9 +8840,7 @@ impl Encoder<'_> {
         for (key, id, kind, origin) in abstracts {
             charge(self.work, 1)?;
 
-            let crate::resolved::NonMaterializedNominalKind::Ordinary(kind) = kind else {
-                continue; // exact source family kinds are reconstructed from their original headers
-            };
+            let crate::resolved::NonMaterializedNominalKind::Ordinary(kind) = kind;
             let spelling = registry
                 .image_abstract_nominal_name(id)
                 .ok_or(ImageFailure::InvalidRecord)?;
@@ -10504,8 +8948,8 @@ impl Encoder<'_> {
                 selected.insert(parameter.id, ());
             }
         }
-        // Preserve actual source Cell, Store and region scope identities beyond
-        // declaration-owned variables. The generated root owns no registry fact.
+        // Preserve actual Scope identities beyond declaration-owned variables.
+        // The generated root owns no registry fact.
         let mut parameters = Vec::new();
         for parameter in registry.type_variables() {
             let key = self.type_variable(parameter.id)?;
@@ -10539,200 +8983,8 @@ impl Encoder<'_> {
     ) -> Result<NodeTag, ImageFailure> {
         use crate::core::{EffectExprKind, EffectOperation};
         match kind {
-            EffectExprKind::Operation(EffectOperation::Network(_)) => {
-                Err(ImageFailure::Unsupported(Unsupported::EffectOperation))
-            }
-            EffectExprKind::Operation(EffectOperation::RegionValueRequest(request)) => {
-                Ok(NodeTag::RegionValueRequest {
-                    api: self.module(request.api)?,
-                    fields: index(request.fields)?,
-                })
-            }
-            EffectExprKind::Operation(EffectOperation::RegionBuffer(buffer)) => {
-                use crate::core::region::RegionBufferOperation;
-                let (source, module, operation, bytes) = match &buffer.operation {
-                    RegionBufferOperation::Network { .. } => {
-                        return Err(ImageFailure::Unsupported(Unsupported::EffectOperation));
-                    }
-                    RegionBufferOperation::IntegerLiteral(integer) => {
-                        charge(
-                            self.work,
-                            usize::try_from(integer.magnitude_byte_length())
-                                .map_err(|_| ImageFailure::Resource)?,
-                        )?;
-                        let (negative, bytes) = integer.sign_magnitude();
-                        (
-                            3,
-                            None,
-                            u8::from(negative),
-                            append(&mut self.image.bytes, &bytes, self.work)?,
-                        )
-                    }
-                    RegionBufferOperation::IntegerArithmetic(primitive) => {
-                        let operation = match primitive {
-                            crate::core::Primitive::Add => 0,
-                            crate::core::Primitive::Multiply => 1,
-                            _ => return Err(ImageFailure::InvalidRecord),
-                        };
-                        (4, None, operation, Slice { start: 0, len: 0 })
-                    }
-                    RegionBufferOperation::StringLiteral(bytes) => {
-                        (0, None, 0, append(&mut self.image.bytes, bytes, self.work)?)
-                    }
-                    RegionBufferOperation::Intrinsic(intrinsic) => {
-                        let tag = self
-                            .encode_node(&PureExprKind::Value(PureValue::Intrinsic(*intrinsic)))?;
-                        let (source, module, operation) = match tag {
-                            NodeTag::BytesIntrinsic { module, operation } => (1, module, operation),
-                            NodeTag::StringIntrinsic { module, operation } => {
-                                (2, module, operation)
-                            }
-                            _ => return Err(ImageFailure::InvalidRecord),
-                        };
-                        (source, Some(module), operation, Slice { start: 0, len: 0 })
-                    }
-                };
-                Ok(NodeTag::RegionBuffer {
-                    api: self.module(buffer.api)?,
-                    context: self.node(buffer.context)?,
-                    operand: buffer.operand.map(|id| self.node(id)).transpose()?,
-                    right: buffer.right.map(|id| self.node(id)).transpose()?,
-                    source,
-                    module,
-                    operation,
-                    bytes,
-                })
-            }
-            EffectExprKind::Operation(EffectOperation::RegionClosure(closure)) => {
-                let start = self.image.node_children.len();
-                for capture in &closure.captures {
-                    let value = self.node(*capture)?;
-                    push(&mut self.image.node_children, value, self.work)?;
-                }
-                Ok(NodeTag::RegionClosure {
-                    api: self.module(closure.api)?,
-                    context: self.node(closure.context)?,
-                    storage: self.node(closure.storage)?,
-                    parameter: closure
-                        .code
-                        .function()
-                        .map(|function| self.encode_binder(function.parameter()))
-                        .transpose()?,
-                    body: self.node(closure.code.body())?,
-                    captures: Slice::of(&self.image.node_children, start)?,
-                })
-            }
-            EffectExprKind::Operation(EffectOperation::RegionTuple(tuple)) => {
-                let start = self.image.node_children.len();
-                for field in &tuple.fields {
-                    let field = self.node(*field)?;
-                    push(&mut self.image.node_children, field, self.work)?;
-                }
-                Ok(NodeTag::RegionTuple {
-                    constructor: tuple
-                        .constructor
-                        .map(|id| self.constructor(id))
-                        .transpose()?,
-                    api: self.module(tuple.api)?,
-                    context: self.node(tuple.context)?,
-                    storage: self.node(tuple.storage)?,
-                    fields: Slice::of(&self.image.node_children, start)?,
-                })
-            }
             EffectExprKind::Pure(kind) => self.encode_node(kind),
-            EffectExprKind::Operation(EffectOperation::Region(scope)) => Ok(NodeTag::Region {
-                entry: scope.entry,
-                api: self.module(scope.api)?,
-                identity: self.type_variable(scope.identity)?,
-                access: self.encode_binder(&scope.access)?,
-                preceding: self.node(scope.preceding)?,
-                provider: self.node(scope.provider)?,
-                body: self.node(scope.body)?,
-            }),
-            EffectExprKind::Operation(EffectOperation::RegionAllocate(allocation)) => {
-                Ok(NodeTag::RegionAllocate {
-                    api: self.module(allocation.api)?,
-                    context: self.node(allocation.context)?,
-                    request: self.node(allocation.request)?,
-                })
-            }
-            EffectExprKind::Operation(EffectOperation::Resource(scope)) => Ok(NodeTag::CellScope {
-                acquisition: self.encode_cell_acquisition(scope.acquisition)?,
-                handle: self.encode_binder(scope.handle())?,
-                initializer: self.node(scope.initializer())?,
-                body: self.node(scope.body())?,
-            }),
-            EffectExprKind::Operation(EffectOperation::Store(scope)) => {
-                use crate::core::dialect::CoreOperationFamily;
 
-                // Store's handle is exposed through the operation-binder walk.
-                let mut handle = None;
-                crate::core::effect::EffectOperationFamily::visit_operation_binders(
-                    kind,
-                    &mut |binder| {
-                        handle = Some(if handle.is_some() {
-                            Err(ImageFailure::InvalidRecord)
-                        } else {
-                            self.encode_binder(binder)
-                        });
-                    },
-                );
-                Ok(NodeTag::StoreScope {
-                    acquisition: self.encode_store_acquisition(scope.acquisition)?,
-                    handle: handle.ok_or(ImageFailure::InvalidRecord)??,
-                    initializer: self.node(scope.initializer())?,
-                    body: self.node(scope.body())?,
-                })
-            }
-            EffectExprKind::Operation(EffectOperation::Continue(continuation)) => {
-                Ok(NodeTag::Continue {
-                    store: self.node(continuation.store)?,
-                    key: self.node(continuation.key)?,
-                    answer: self.encode_binder(&continuation.adapter.answer)?,
-                    some: self.node(continuation.adapter.some)?,
-                    none: self.node(continuation.adapter.none)?,
-                })
-            }
-            EffectExprKind::Operation(EffectOperation::RetainedRoot(root)) => {
-                Ok(NodeTag::RetainedRoot {
-                    store: self.node(root.store)?,
-                    handler: self.node(root.handler)?,
-                })
-            }
-            EffectExprKind::Operation(EffectOperation::Retain(retain)) => Ok(NodeTag::Retain {
-                handler: retain.handler.value(),
-                owner: retain.owner.value(),
-            }),
-            EffectExprKind::Operation(EffectOperation::Cleanup(scope)) => Ok(NodeTag::Cleanup {
-                callback: self.binder_id(scope.callback)?,
-                body: self.node(scope.body)?,
-                action: self.node(scope.action)?,
-                span: self.span(scope.span)?,
-                action_span: self.span(scope.action_span)?,
-            }),
-            EffectExprKind::Operation(EffectOperation::Registration(scope)) => {
-                Ok(NodeTag::Registration {
-                    handler: scope.handler.value(),
-                    callback: self.binder_id(scope.callback)?,
-                    body: self.node(scope.body)?,
-                    span: self.span(scope.span)?,
-                })
-            }
-
-            EffectExprKind::Operation(EffectOperation::Handler(handler)) => {
-                Ok(NodeTag::Handler(self.encode_handler(handler)?))
-            }
-            EffectExprKind::Operation(EffectOperation::Resume(resume)) => Ok(NodeTag::Resume {
-                handler: resume.handler().value(),
-                owner: resume.owner().value(),
-                available: resume.use_state() == crate::core::ResumeUse::Available,
-                value: self.node(resume.value())?,
-            }),
-            EffectExprKind::Operation(EffectOperation::Discard(discard)) => Ok(NodeTag::Discard {
-                handler: discard.handler().value(),
-                owner: discard.owner().value(),
-                available: discard.use_state() == crate::core::ResumeUse::Available,
-            }),
             EffectExprKind::Operation(EffectOperation::Request(request)) => {
                 // Generic helper templates retain lexical rigid actuals checked
                 // before encoding. Runtime instantiation specializes the complete
@@ -10987,15 +9239,6 @@ impl Decoder<'_> {
                         support: support
                             .map(|support| self.decode_scope_occurrences(support))
                             .transpose()?,
-                    },
-                    ProvenanceRecord::Resource {
-                        span,
-                        resource,
-                        arguments,
-                    } => P::Resource {
-                        span: self.span(span)?,
-                        resource: self.resource_identity(resource)?,
-                        arguments: roots(arguments, self.work)?,
                     },
                     ProvenanceRecord::Fact(span) => P::Fact(self.span(span)?),
                     ProvenanceRecord::Tuple { span, elements } => P::Tuple {
@@ -11424,42 +9667,12 @@ impl Decoder<'_> {
                 .retain_native_symbol(Arc::clone(symbol), self.work)
                 .map_err(|_| ImageFailure::RegistryAdmission)?;
         }
-        let mut identities = Vec::new();
         let mut source_scopes = Vec::new();
         for node in &self.image.nodes {
             charge(self.work, 1)?;
             if let NodeTag::LocalNominalScope { owner, .. } = node.tag {
                 let owner = self.nominal(owner)?;
                 push(&mut source_scopes, owner, self.work)?;
-            } else if let NodeTag::CellScope { acquisition, .. } = node.tag {
-                push(
-                    &mut identities,
-                    self.cell_acquisition(acquisition)?.identity,
-                    self.work,
-                )?;
-            } else if let NodeTag::StoreScope { acquisition, .. } = node.tag {
-                push(
-                    &mut identities,
-                    self.store_acquisition(acquisition)?.identity,
-                    self.work,
-                )?;
-            } else if let NodeTag::Region {
-                identity,
-                entry: false,
-                ..
-            } = node.tag
-            {
-                let identity = self.type_variable(identity)?;
-                push(&mut identities, identity, self.work)?;
-            }
-        }
-        for identity in &identities {
-            charge(
-                self.work,
-                (usize::BITS - method_variables.len().leading_zeros()) as usize + 1,
-            )?;
-            if method_variables.binary_search(identity).is_ok() {
-                return Err(ImageFailure::InvalidRecord);
             }
         }
         let mut method_scope_variables = Vec::new();
@@ -11485,7 +9698,6 @@ impl Decoder<'_> {
             .unwrap_or_default();
         if !registry
             .native_image_subset_with_source_scopes(
-                &identities,
                 &method_variables,
                 &method_scope_variables,
                 &source_scopes,
@@ -12156,12 +10368,6 @@ impl PureImage {
             work,
         };
         let mut seen_common = false;
-        let mut seen_cell = false;
-        let mut seen_generic_cell = false;
-        let mut seen_retained_control = false;
-        let mut seen_network = false;
-        let mut seen_region = false;
-        let mut seen_region_facade = false;
         let mut seen_string = false;
         let mut seen_bytes = false;
         let mut seen_integer = false;
@@ -12200,42 +10406,6 @@ impl PureImage {
                         return Err(ImageFailure::InvalidRecord);
                     }
                     crate::module::ImageModuleRole::BuiltinInteger
-                }
-                ModuleRoleRecord::BuiltinRegionFacade => {
-                    if std::mem::replace(&mut seen_region_facade, true) {
-                        return Err(ImageFailure::InvalidRecord);
-                    }
-                    crate::module::ImageModuleRole::BuiltinRegionFacade
-                }
-                ModuleRoleRecord::BuiltinRegion => {
-                    if std::mem::replace(&mut seen_region, true) {
-                        return Err(ImageFailure::InvalidRecord);
-                    }
-                    crate::module::ImageModuleRole::BuiltinRegion
-                }
-                ModuleRoleRecord::BuiltinGenericCell => {
-                    if std::mem::replace(&mut seen_generic_cell, true) {
-                        return Err(ImageFailure::InvalidRecord);
-                    }
-                    crate::module::ImageModuleRole::BuiltinGenericCell
-                }
-                ModuleRoleRecord::BuiltinRetainedControl => {
-                    if std::mem::replace(&mut seen_retained_control, true) {
-                        return Err(ImageFailure::InvalidRecord);
-                    }
-                    crate::module::ImageModuleRole::BuiltinRetainedControl
-                }
-                ModuleRoleRecord::BuiltinNetwork => {
-                    if std::mem::replace(&mut seen_network, true) {
-                        return Err(ImageFailure::InvalidRecord);
-                    }
-                    crate::module::ImageModuleRole::BuiltinNetwork
-                }
-                ModuleRoleRecord::BuiltinCell => {
-                    if std::mem::replace(&mut seen_cell, true) {
-                        return Err(ImageFailure::InvalidRecord);
-                    }
-                    crate::module::ImageModuleRole::BuiltinCell
                 }
                 ModuleRoleRecord::BuiltinForeign => {
                     if std::mem::replace(&mut seen_common, true) {
@@ -12381,46 +10551,6 @@ impl PureImage {
 }
 
 impl Decoder<'_> {
-    fn store_acquisition(
-        &mut self,
-        record: StoreAcquisitionRecord,
-    ) -> Result<crate::resolved::StoreAcquisition, ImageFailure> {
-        let builtin = *get(&self.modules, record.module)?;
-        if !builtin.is_builtin_retained_control() {
-            return Err(ImageFailure::InvalidRecord);
-        }
-        Ok(crate::resolved::StoreAcquisition {
-            builtin,
-            identity: self.type_variable(record.identity)?,
-            handle: self.binder_id(record.handle)?,
-            span: self.span(record.span)?,
-        })
-    }
-
-    fn cell_acquisition(
-        &mut self,
-        record: CellAcquisitionRecord,
-    ) -> Result<crate::resolved::ResourceAcquisition, ImageFailure> {
-        let builtin = *get(&self.modules, record.module)?;
-        if !builtin.is_builtin_resource() {
-            return Err(ImageFailure::InvalidRecord);
-        }
-        Ok(crate::resolved::ResourceAcquisition {
-            builtin,
-            identity: self.type_variable(record.identity)?,
-            handle: self.binder_id(record.handle)?,
-            provider: crate::interface::LexicalEvidenceId::new(
-                *get(&self.modules, record.provider_module)?,
-                record.provider_local,
-            ),
-            methods: crate::resolved::ResourceMethods::Cell([
-                self.binder_id(record.read)?,
-                self.binder_id(record.write)?,
-            ]),
-            span: self.span(record.span)?,
-        })
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn effect_node(
         &mut self,
@@ -12434,450 +10564,6 @@ impl Decoder<'_> {
         origin: OriginOwner,
     ) -> Result<NodeId, ImageFailure> {
         let node = match tag {
-            NodeTag::Region {
-                entry,
-                api,
-                identity,
-                access,
-                preceding,
-                provider,
-                body,
-            } => {
-                let api = *get(&self.modules, api)?;
-                if !api.is_builtin_region() {
-                    return Err(ImageFailure::InvalidRecord);
-                }
-                let identity = self.type_variable(identity)?;
-                let access = self.binder(builder, access)?;
-                let scope = crate::core::region::RegionScopeNode {
-                    entry,
-                    api,
-                    identity,
-                    access,
-                    preceding: *get(nodes, preceding)?,
-                    provider: *get(nodes, provider)?,
-                    body: *get(nodes, body)?,
-                };
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.region_operation(
-                            crate::core::EffectOperation::Region(Box::new(scope)),
-                            ty.into_inner(),
-                            effects,
-                            origin.take(),
-                        )
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::RegionBuffer {
-                api,
-                context,
-                operand,
-                right,
-                source,
-                module,
-                operation,
-                bytes,
-            } => {
-                use crate::core::{
-                    packed::{Intrinsic, IntrinsicNode},
-                    region::{RegionBufferNode, RegionBufferOperation},
-                };
-                let operation = match (source, module, operation) {
-                    (3, None, negative @ 0..=1) => {
-                        let bytes = bytes.get(self.fact_table(&self.image.bytes, |p| p.bytes)?)?;
-                        charge(self.work, bytes.len())?;
-                        if bytes.last().is_none_or(|byte| *byte == 0) {
-                            return Err(ImageFailure::InvalidRecord);
-                        }
-                        RegionBufferOperation::IntegerLiteral(Arc::new(
-                            Integer::from_sign_magnitude(negative != 0, bytes),
-                        ))
-                    }
-                    (4, None, operation @ 0..=1) if bytes == (Slice { start: 0, len: 0 }) => {
-                        RegionBufferOperation::IntegerArithmetic(if operation == 0 {
-                            crate::core::Primitive::Add
-                        } else {
-                            crate::core::Primitive::Multiply
-                        })
-                    }
-                    (0, None, 0) => {
-                        let bytes = bytes.get(self.fact_table(&self.image.bytes, |p| p.bytes)?)?;
-                        charge(self.work, bytes.len())?;
-                        let mut copy = Vec::new();
-                        copy.try_reserve_exact(bytes.len())
-                            .map_err(|_| ImageFailure::Resource)?;
-                        copy.extend_from_slice(bytes);
-                        RegionBufferOperation::StringLiteral(Arc::from(copy))
-                    }
-                    (source, Some(module), operation) if bytes == (Slice { start: 0, len: 0 }) => {
-                        let module = *get(&self.modules, module)?;
-                        let owner = |local| NominalTypeId::new(module, local);
-                        let operation = match (source, operation) {
-                            (1, 0) => Intrinsic::BytesEmpty,
-                            (1, 5) => Intrinsic::IntegerSplit256 {
-                                parts: ConstructorId::new(owner(0), 0),
-                                negative: ConstructorId::new(owner(0), 1),
-                            },
-                            (1, 1) => Intrinsic::BytesAppendByte {
-                                appended: ConstructorId::new(owner(0), 0),
-                                invalid: ConstructorId::new(owner(0), 1),
-                            },
-                            (1, 4) => Intrinsic::BytesAt {
-                                found: ConstructorId::new(owner(1), 0),
-                                invalid: ConstructorId::new(owner(1), 1),
-                            },
-                            (2, 1) => Intrinsic::StringToUtf8,
-                            (2, 3) => Intrinsic::StringFromUtf8 {
-                                decoded: ConstructorId::new(owner(0), 0),
-                                invalid: ConstructorId::new(owner(0), 1),
-                            },
-                            _ => return Err(ImageFailure::InvalidRecord),
-                        };
-                        RegionBufferOperation::Intrinsic(IntrinsicNode::new(operation, module))
-                    }
-                    _ => return Err(ImageFailure::InvalidRecord),
-                };
-                let buffer = RegionBufferNode {
-                    api: *get(&self.modules, api)?,
-                    context: *get(nodes, context)?,
-                    operand: operand.map(|id| get(nodes, id).copied()).transpose()?,
-                    right: right.map(|id| get(nodes, id).copied()).transpose()?,
-                    operation,
-                };
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.region_operation(
-                            crate::core::EffectOperation::RegionBuffer(buffer),
-                            ty.into_inner(),
-                            effects,
-                            origin.take(),
-                        )
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::RegionValueRequest { api, fields } => {
-                let api = *get(&self.modules, api)?;
-                let request = crate::core::region::RegionValueRequestNode {
-                    api,
-                    fields: usize::try_from(fields).map_err(|_| ImageFailure::InvalidRecord)?,
-                };
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.region_operation(
-                            crate::core::EffectOperation::RegionValueRequest(request),
-                            ty.into_inner(),
-                            effects,
-                            origin.take(),
-                        )
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::RegionClosure {
-                api,
-                context,
-                storage,
-                parameter,
-                body,
-                captures,
-            } => {
-                let api = *get(&self.modules, api)?;
-                let mut values = Vec::new();
-                for value in captures.get(&self.image.node_children)? {
-                    push(&mut values, *get(nodes, *value)?, self.work)?;
-                }
-                let code = match parameter {
-                    Some(parameter) => crate::core::region::RegionClosureCode::Function(
-                        crate::core::function::FunctionNode::new(
-                            self.binder(builder, parameter)?,
-                            *get(nodes, body)?,
-                        ),
-                    ),
-                    None => crate::core::region::RegionClosureCode::Adapter {
-                        body: *get(nodes, body)?,
-                    },
-                };
-                let closure = crate::core::region::RegionClosureNode {
-                    api,
-                    context: *get(nodes, context)?,
-                    storage: *get(nodes, storage)?,
-                    code,
-                    captures: values.into_boxed_slice(),
-                };
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.region_operation(
-                            crate::core::EffectOperation::RegionClosure(closure),
-                            ty.into_inner(),
-                            effects,
-                            origin.take(),
-                        )
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::RegionTuple {
-                constructor,
-                api,
-                context,
-                storage,
-                fields,
-            } => {
-                let api = *get(&self.modules, api)?;
-                let mut elements = Vec::new();
-                for field in fields.get(&self.image.node_children)? {
-                    push(&mut elements, *get(nodes, *field)?, self.work)?;
-                }
-                let tuple = crate::core::region::RegionTupleNode {
-                    constructor: constructor.map(|id| self.constructor(id)).transpose()?,
-                    api,
-                    context: *get(nodes, context)?,
-                    storage: *get(nodes, storage)?,
-                    fields: elements.into_boxed_slice(),
-                };
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.region_operation(
-                            crate::core::EffectOperation::RegionTuple(tuple),
-                            ty.into_inner(),
-                            effects,
-                            origin.take(),
-                        )
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::RegionAllocate {
-                api,
-                context,
-                request,
-            } => {
-                let api = *get(&self.modules, api)?;
-                if !api.is_builtin_region() {
-                    return Err(ImageFailure::InvalidRecord);
-                }
-                let allocation = crate::core::region::RegionAllocateNode {
-                    api,
-                    context: *get(nodes, context)?,
-                    request: *get(nodes, request)?,
-                };
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.region_operation(
-                            crate::core::EffectOperation::RegionAllocate(allocation),
-                            ty.into_inner(),
-                            effects,
-                            origin.take(),
-                        )
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::CellScope {
-                acquisition,
-                handle,
-                initializer,
-                body,
-            } => {
-                let acquisition = self.cell_acquisition(acquisition)?;
-                let handle = self.binder(builder, handle)?;
-                let initializer = *get(nodes, initializer)?;
-                let body = *get(nodes, body)?;
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.resource_scope(
-                            Box::new(crate::core::effect::ResourceScopeNode::new(
-                                acquisition,
-                                handle,
-                                initializer,
-                                body,
-                            )),
-                            ty.into_inner(),
-                            effects,
-                            origin.take(),
-                        )
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::StoreScope {
-                acquisition,
-                handle,
-                initializer,
-                body,
-            } => {
-                let acquisition = self.store_acquisition(acquisition)?;
-                let handle = self.binder(builder, handle)?;
-                let initializer = *get(nodes, initializer)?;
-                let body = *get(nodes, body)?;
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.store_scope(
-                            Box::new(crate::core::effect::StoreScopeNode::new(
-                                acquisition,
-                                handle,
-                                initializer,
-                                body,
-                            )),
-                            ty.into_inner(),
-                            effects,
-                            origin.take(),
-                        )
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::Continue {
-                store,
-                key,
-                answer,
-                some,
-                none,
-            } => {
-                let store = *get(nodes, store)?;
-                let key = *get(nodes, key)?;
-                let answer = self.binder(builder, answer)?;
-                let some = *get(nodes, some)?;
-                let none = *get(nodes, none)?;
-                let continuation = crate::core::effect::ContinueNode {
-                    store,
-                    key,
-                    adapter: Box::new(crate::core::effect::ContinueAdapter { answer, some, none }),
-                };
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.continue_control(
-                            continuation,
-                            ty.into_inner(),
-                            effects,
-                            origin.take(),
-                        )
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::RetainedRoot { store, handler } => {
-                let root = crate::core::effect::RetainedRootNode {
-                    store: *get(nodes, store)?,
-                    handler: *get(nodes, handler)?,
-                };
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.retained_root(root, ty.into_inner(), effects, origin.take())
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::Retain { handler, owner } => {
-                let retain = crate::core::effect::RetainNode {
-                    handler: crate::core::HandlerId::new(handler),
-                    owner: crate::resolved::ResumeId::new(owner),
-                };
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.retain_control(retain, ty.into_inner(), effects, origin.take())
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::Cleanup {
-                callback,
-                body,
-                action,
-                span,
-                action_span,
-            } => {
-                let scope = crate::core::effect::CleanupScopeNode {
-                    callback: self.binder_id(callback)?,
-                    body: *get(nodes, body)?,
-                    action: *get(nodes, action)?,
-                    span: self.span(span)?,
-                    action_span: self.span(action_span)?,
-                };
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.cleanup_scope(scope, ty.into_inner(), effects, origin.take())
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::Registration {
-                handler,
-                callback,
-                body,
-                span,
-            } => {
-                let scope = crate::core::effect::RegistrationScopeNode {
-                    handler: crate::core::HandlerId::new(handler),
-                    callback: self.binder_id(callback)?,
-                    body: *get(nodes, body)?,
-                    span: self.span(span)?,
-                };
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.registration_scope(scope, ty.into_inner(), effects, origin.take())
-                    })
-                    .map_err(ImageFailure::from);
-            }
-
-            NodeTag::Handler(slot) => {
-                let (id, body, effect, clauses) =
-                    self.source_handler_parts(builder, nodes, slot)?;
-                let (root, registration) = self.handler_contracts(slot)?;
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.handler_with_contracts(
-                            id,
-                            body,
-                            effect,
-                            clauses,
-                            ty.into_inner(),
-                            effects,
-                            origin.take(),
-                            root,
-                            registration,
-                        )
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::Resume {
-                handler,
-                owner,
-                available,
-                value,
-            } => {
-                let value = *get(nodes, value)?;
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.resume(
-                            crate::core::HandlerId::new(handler),
-                            crate::resolved::ResumeId::new(owner),
-                            if available {
-                                crate::core::ResumeUse::Available
-                            } else {
-                                crate::core::ResumeUse::Consumed
-                            },
-                            value,
-                            ty.into_inner(),
-                            effects,
-                            origin.take(),
-                        )
-                    })
-                    .map_err(ImageFailure::from);
-            }
-            NodeTag::Discard {
-                handler,
-                owner,
-                available,
-            } => {
-                return builder
-                    .with_caller_type_work(self.work, |builder| {
-                        builder.discard(
-                            crate::core::HandlerId::new(handler),
-                            crate::resolved::ResumeId::new(owner),
-                            if available {
-                                crate::core::ResumeUse::Available
-                            } else {
-                                crate::core::ResumeUse::Consumed
-                            },
-                            ty.into_inner(),
-                            effects,
-                            origin.take(),
-                        )
-                    })
-                    .map_err(ImageFailure::from);
-            }
             NodeTag::Request {
                 effect,
                 operation,
@@ -13208,7 +10894,6 @@ fn authenticate_scope_method_parameter(
 
 fn checked_method_inventory(
     program: &crate::core::ValidatedEffectProgram,
-    scope_identities: &[crate::types::TypeVariableId],
     work: &mut TypeWorkBudget,
 ) -> Result<
     (
@@ -13345,9 +11030,6 @@ fn checked_method_inventory(
             disjoint(&methods, *id, work)?;
         }
     }
-    for id in scope_identities {
-        disjoint(&methods, *id, work)?;
-    }
     Ok((methods, method_scopes))
 }
 
@@ -13358,41 +11040,12 @@ fn encode_native_preparation(
     target: &str,
     work: &mut TypeWorkBudget,
 ) -> Result<NativeBuildImage, NativeImageFailure> {
-    let mut identities = Vec::new();
-    charge(work, program.node_count())?;
-    for node in program.nodes() {
-        if let crate::core::EffectExprKind::Operation(crate::core::EffectOperation::Resource(
-            scope,
-        )) = &node.kind
-        {
-            if !scope.acquisition.builtin.is_builtin_resource() {
-                return Err(ImageFailure::Unsupported(Unsupported::RegistryMetadata).into());
-            }
-            push(&mut identities, scope.acquisition.identity, work)?;
-        } else if let crate::core::EffectExprKind::Operation(crate::core::EffectOperation::Store(
-            scope,
-        )) = &node.kind
-        {
-            if !scope.acquisition.builtin.is_builtin_retained_control() {
-                return Err(ImageFailure::Unsupported(Unsupported::RegistryMetadata).into());
-            }
-            push(&mut identities, scope.acquisition.identity, work)?;
-        } else if let crate::core::EffectExprKind::Operation(crate::core::EffectOperation::Region(
-            scope,
-        )) = &node.kind
-            && !scope.entry
-        {
-            push(&mut identities, scope.identity(), work)?;
-        }
-    }
-    let (method_variables, method_scope_variables) =
-        checked_method_inventory(program, &identities, work)?;
+    let (method_variables, method_scope_variables) = checked_method_inventory(program, work)?;
     let source_parameters =
         method_registry_parameters(program.method_evidence(), program.registry(), work)?;
     if !program
         .registry()
         .native_image_subset_with_source_scopes(
-            &identities,
             &method_variables,
             &method_scope_variables,
             program.scope_nominals(),
@@ -13551,12 +11204,23 @@ fn validate_quote_guard(
     work: &mut TypeWorkBudget,
 ) -> Result<(), ImageFailure> {
     charge(work, 1)?;
-    let crate::core::EffectExprKind::Operation(crate::core::EffectOperation::RegionTuple(tuple)) =
-        &program.node(node).ok_or(ImageFailure::InvalidRecord)?.kind
+    let crate::core::EffectExprKind::Pure(crate::core::PureExprKind::Computation(
+        crate::core::PureComputation::Apply(application),
+    )) = &program.node(node).ok_or(ImageFailure::InvalidRecord)?.kind
     else {
         return Err(ImageFailure::InvalidRecord);
     };
-    let constructor = tuple.constructor.ok_or(ImageFailure::InvalidRecord)?;
+    charge(work, 1)?;
+    let crate::core::EffectExprKind::Pure(crate::core::PureExprKind::Value(
+        crate::core::PureValue::Constructor(constructor),
+    )) = &program
+        .node(application.function())
+        .ok_or(ImageFailure::InvalidRecord)?
+        .kind
+    else {
+        return Err(ImageFailure::InvalidRecord);
+    };
+    let constructor = constructor.constructor();
     if !constructor.owner().module().is_builtin_compiler_syntax() {
         return Err(ImageFailure::InvalidRecord);
     }
@@ -13585,213 +11249,9 @@ mod structural_destination_tests;
 mod method_evidence_image;
 use method_evidence_image::{
     InheritedParameterRecord, InterfaceOwnerRecord, MethodCatalogRecord, MethodRecord,
-    ResourceIdentity,
 };
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct HandlerRecord {
-    id: u32,
-    body: u32,
-    effect: u32,
-    clauses: Slice,
-    root: Option<HookRootRecord>,
-    registration: Option<HookRegistrationRecord>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct HookRootRecord {
-    target: u32,
-    span: SpanRecord,
-    target_span: SpanRecord,
-    operation: OperationIdentity,
-    input: BinderIdentity,
-    resume: u32,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct HookRegistrationRecord {
-    target: u32,
-    span: SpanRecord,
-    target_span: SpanRecord,
-    operation: OperationIdentity,
-    callback: BinderIdentity,
-    input: BinderIdentity,
-    previous: BinderIdentity,
-    next: BinderIdentity,
-    resume: u32,
-}
-#[derive(Clone, Copy, Debug)]
-pub(super) struct ClauseRecord {
-    operation: OperationIdentity,
-    resume: u32,
-    arm: ArmRecord,
-}
-
-wire_struct!(HandlerRecord, id, body, effect, clauses, root, registration);
-wire_struct!(
-    HookRootRecord,
-    target,
-    span,
-    target_span,
-    operation,
-    input,
-    resume
-);
-wire_struct!(
-    HookRegistrationRecord,
-    target,
-    span,
-    target_span,
-    operation,
-    callback,
-    input,
-    previous,
-    next,
-    resume
-);
-wire_struct!(ClauseRecord, operation, resume, arm);
-
-impl Encoder<'_> {
-    pub(super) fn encode_handler(
-        &mut self,
-        handler: &crate::core::HandlerNode,
-    ) -> Result<u32, ImageFailure> {
-        let root = handler
-            .hook_root()
-            .map(|root| -> Result<_, ImageFailure> {
-                Ok(HookRootRecord {
-                    target: self.encode_structural(StructuralInput::Instance(&root.target))?,
-                    span: self.span(root.span)?,
-                    target_span: self.span(root.target_span)?,
-                    operation: self.operation_identity(root.operation)?,
-                    input: self.binder_id(root.input)?,
-                    resume: root.resume.value(),
-                })
-            })
-            .transpose()?;
-        let registration = handler
-            .hook_registration()
-            .map(|registration| -> Result<_, ImageFailure> {
-                Ok(HookRegistrationRecord {
-                    target: self
-                        .encode_structural(StructuralInput::Instance(&registration.target))?,
-                    span: self.span(registration.span)?,
-                    target_span: self.span(registration.target_span)?,
-                    operation: self.operation_identity(registration.operation)?,
-                    callback: self.binder_id(registration.callback)?,
-                    input: self.binder_id(registration.input)?,
-                    previous: self.binder_id(registration.previous)?,
-                    next: self.binder_id(registration.next)?,
-                    resume: registration.resume.value(),
-                })
-            })
-            .transpose()?;
-        let start = self.image.source_clauses.len();
-        for clause in handler.clauses() {
-            let record = ClauseRecord {
-                operation: self.operation_identity(clause.operation())?,
-                resume: clause.resume().value(),
-                arm: ArmRecord {
-                    pattern: self.encode_pattern(clause.pattern())?,
-                    body: self.node(clause.body())?,
-                    origin: self.encode_origin(clause.origin())?,
-                },
-            };
-            push(&mut self.image.source_clauses, record, self.work)?;
-        }
-        let record = HandlerRecord {
-            id: handler.id().value(),
-            body: self.node(handler.body())?,
-            effect: self.encode_structural(StructuralInput::Instance(handler.effect()))?,
-            clauses: Slice::of(&self.image.source_clauses, start)?,
-            root,
-            registration,
-        };
-        push(&mut self.image.source_handlers, record, self.work)
-    }
-}
-
 impl Decoder<'_> {
-    pub(super) fn source_handler_parts(
-        &mut self,
-        builder: &mut crate::core::EffectCoreBuilder,
-        nodes: &[NodeId],
-        slot: u32,
-    ) -> Result<
-        (
-            crate::core::HandlerId,
-            NodeId,
-            crate::types::EffectInstance,
-            Vec<crate::core::EffectClause>,
-        ),
-        ImageFailure,
-    > {
-        let record = *get(&self.image.source_handlers, slot)?;
-        let effect = self.structural(record.effect)?.instance()?;
-        let body = *get(nodes, record.body)?;
-        let mut clauses = Vec::new();
-        for record in record.clauses.get(&self.image.source_clauses)? {
-            let operation = self.operation_identity(record.operation)?;
-            let pattern = self.pattern(builder, record.arm.pattern)?;
-            let body = *get(nodes, record.arm.body)?;
-            let origin = self.origin(record.arm.origin)?;
-            let clause = crate::core::EffectClause::new(
-                operation,
-                crate::resolved::ResumeId::new(record.resume),
-                crate::core::CoreMatchArm::new(pattern.take(), body, origin.take()),
-            );
-            push(&mut clauses, clause, self.work)?;
-        }
-        Ok((
-            crate::core::HandlerId::new(record.id),
-            body,
-            effect,
-            clauses,
-        ))
-    }
-    pub(super) fn handler_contracts(
-        &mut self,
-        slot: u32,
-    ) -> Result<
-        (
-            Option<crate::resolved::HookRootContract>,
-            Option<Box<crate::resolved::HookRegistrationContract>>,
-        ),
-        ImageFailure,
-    > {
-        let record = *get(&self.image.source_handlers, slot)?;
-        let root = record
-            .root
-            .map(|root| -> Result<_, ImageFailure> {
-                Ok(crate::resolved::HookRootContract {
-                    target: self.structural(root.target)?.instance()?,
-                    span: self.span(root.span)?,
-                    target_span: self.span(root.target_span)?,
-                    operation: self.operation_identity(root.operation)?,
-                    input: self.binder_id(root.input)?,
-                    resume: crate::resolved::ResumeId::new(root.resume),
-                })
-            })
-            .transpose()?;
-        let registration = record
-            .registration
-            .map(|registration| -> Result<_, ImageFailure> {
-                charge(self.work, 1)?;
-                Ok(Box::new(crate::resolved::HookRegistrationContract {
-                    target: self.structural(registration.target)?.instance()?,
-                    span: self.span(registration.span)?,
-                    target_span: self.span(registration.target_span)?,
-                    operation: self.operation_identity(registration.operation)?,
-                    callback: self.binder_id(registration.callback)?,
-                    input: self.binder_id(registration.input)?,
-                    previous: self.binder_id(registration.previous)?,
-                    next: self.binder_id(registration.next)?,
-                    resume: crate::resolved::ResumeId::new(registration.resume),
-                }))
-            })
-            .transpose()?;
-        Ok((root, registration))
-    }
     pub(super) fn source_binder_reservations(
         &mut self,
     ) -> Result<Vec<crate::resolved::BinderId>, ImageFailure> {

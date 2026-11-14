@@ -1,16 +1,7 @@
 import @builtin.compiler.syntax as Syntax
 
-effect Pulse {
-    ping : Unit -> Unit
-}
-
 next : Int -> (Int, Syntax.ExpressionFragment)
-next state = handle {
-    let _ = perform Pulse.ping ()
-    (state + 1, syntax { 42 })
-} with Pulse {
-    ping ignored => resume ()
-}
+next state = (state + 1, syntax { 42 })
 
 pub syntax declaration: (capture_step) $( $name:ident ),+ => {
     $(

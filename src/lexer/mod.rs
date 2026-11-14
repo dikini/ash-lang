@@ -765,20 +765,9 @@ fn classify_word(word: &str) -> Option<TokenKind> {
         "and" => Some(TokenKind::And),
         "type" => Some(TokenKind::Type),
         "newtype" => Some(TokenKind::Newtype),
-        "effect" => Some(TokenKind::Effect),
         "match" => Some(TokenKind::Match),
-        "perform" => Some(TokenKind::Perform),
-        "handle" => Some(TokenKind::Handle),
         "with" => Some(TokenKind::With),
-        "resume" => Some(TokenKind::Resume),
-        "resource" => Some(TokenKind::Resource),
-        "region" => Some(TokenKind::Region),
         "using" => Some(TokenKind::Using),
-        "hook" => Some(TokenKind::Hook),
-        "register" => Some(TokenKind::Register),
-        "cleanup" => Some(TokenKind::Cleanup),
-        "discard" => Some(TokenKind::Discard),
-        "retain" => Some(TokenKind::Retain),
         "import" => Some(TokenKind::Import),
         "syntax" => Some(TokenKind::SyntaxKeyword),
         "as" => Some(TokenKind::As),
@@ -812,37 +801,4 @@ fn checked_span(source: &SourceFile, start: usize, end: usize) -> Result<Span, S
 }
 
 #[cfg(test)]
-mod generator_dependency_tests {
-    use super::*;
-
-    #[test]
-    fn only_generator_template_suffixes_request_the_separate_dependency() {
-        for text in [
-            "pub syntax declaration: (make) => {} with { $g from 0 step next }\n",
-            "pub syntax declaration: (make) $( $n:ident ),* => { $( $n : Unit -> Int ),* with { $g from 0 step next } }\n",
-            "pub syntax derive: (Mark) => {} with { $g from 0 step next }\n",
-        ] {
-            let source = SourceFile::new("generator.ash", text).unwrap();
-            let lexed = lex(&source).unwrap();
-            assert!(lexed.needs_generator_dependency(), "{text}");
-            assert!(!lexed.needs_quote_dependency(), "{text}");
-        }
-        for text in [
-            "value () = handle f(()) with { op _ => 0 }\n",
-            "pub syntax declaration: (make) => { value () = handle f(()) with { op _ => 0 } }\n",
-            "pub syntax declaration: (make) => { value () = 0 }\n",
-        ] {
-            let source = SourceFile::new("ordinary.ash", text).unwrap();
-            let lexed = lex(&source).unwrap();
-            assert!(!lexed.needs_generator_dependency(), "{text}");
-        }
-        let source = SourceFile::new("quote.ash", "value () = syntax { 0 }\n").unwrap();
-        let lexed = lex(&source).unwrap();
-        assert!(lexed.needs_quote_dependency());
-        assert!(!lexed.needs_generator_dependency());
-        let source = SourceFile::new("quoted-payload.ash", "pub syntax declaration: (make) => { value () = syntax { $( x )* with { $g from 0 step next } } }\n").unwrap();
-        let lexed = lex(&source).unwrap();
-        assert!(lexed.needs_quote_dependency());
-        assert!(!lexed.needs_generator_dependency());
-    }
-}
+mod generator_dependency_tests {}

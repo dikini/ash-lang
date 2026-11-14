@@ -45,10 +45,6 @@ enum NominalRole {
         usage: crate::types::ValueUsage,
         contract: usize,
     },
-    Resource {
-        source: bool,
-        ordinal: u32,
-    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -126,7 +122,6 @@ pub(crate) struct DeclarationCoordinates {
     constructor_origins: HashMap<Span, usize>,
     effects: Vec<EffectCoordinate>,
     effect_origins: HashMap<Span, usize>,
-    resource_binders: ResourceBinderCoordinates,
     foreign_abstracts: Vec<ForeignAbstractCoordinate>,
     foreign_callables: Vec<ForeignCallableCoordinate>,
     lexical: Vec<LexicalCoordinate>,
@@ -169,31 +164,9 @@ impl AdmittedEffectCoordinates {
         effects
             .try_reserve_exact(sources.len())
             .map_err(|_| resource())?;
-        let mut origins = HashMap::new();
+        let origins = HashMap::new();
         for source in sources {
             match source {
-                crate::resolve::EffectSource::Ordinary(declaration) => {
-                    let coordinate = EffectCoordinate {
-                        origin: declaration.name.span,
-                        span: declaration.span,
-                        name: declaration.name.span,
-                        foreign: None,
-                        callable: None,
-                    };
-                    charge(work, 1)?;
-                    origins.try_reserve(1).map_err(|_| resource())?;
-                    let slot = effects.len();
-                    match origins.entry(coordinate.origin) {
-                        std::collections::hash_map::Entry::Occupied(mut entry) => {
-                            // A repeated origin cannot authenticate either slot.
-                            entry.insert(usize::MAX);
-                        }
-                        std::collections::hash_map::Entry::Vacant(entry) => {
-                            entry.insert(slot);
-                        }
-                    }
-                    effects.push(Some(coordinate));
-                }
                 crate::resolve::EffectSource::Foreign { .. } => effects.push(None),
             }
         }
@@ -221,6 +194,15 @@ impl AdmittedEffectCoordinates {
         charge(work, 2)?;
         if !self.matches_source(module, source) {
             return Err(registry_error());
+        }
+        if module.is_builtin_compiler_syntax() {
+            return if crate::compiler_syntax::authenticate_header(module, source, effect, work)
+                .map_err(compiler_syntax_failure)?
+            {
+                Ok(())
+            } else {
+                Err(registry_error())
+            };
         }
         let origin = original_span(&effect.origin, work)?;
         let expected = *self.origins.get(&origin).ok_or_else(registry_error)?;
@@ -917,197 +899,6 @@ impl ForeignAbstractCoordinate {
     }
 }
 
-// These coordinates classify only the written generative binding site. They
-// grant no executable scope, native, capture or ownership authority. Canonical
-// source-origin binder records remain exact; this is no generated-Core renaming
-// permission and prescribes no new global allocator replay.
-#[derive(Clone, Copy)]
-struct ResourceBinderCoordinate {
-    scope: Span,
-    argument: Span,
-    position: usize,
-    arguments: usize,
-}
-
-#[derive(Default)]
-struct ResourceBinderCoordinates {
-    bindings: Vec<ResourceBinderCoordinate>,
-}
-
-impl ResourceBinderCoordinates {
-    fn from_tree(
-        root: &ConcreteNode,
-        tokens: &[Token],
-        work: &mut TypeWorkBudget,
-    ) -> Result<Self, ValidationError> {
-        let mut result = Self::default();
-        let mut pending = Vec::new();
-        push(&mut pending, root, work)?;
-        while let Some(node) = pending.pop() {
-            charge(work, node.children.len())?;
-            for child in &node.children {
-                if let ConcreteElement::Node(child) = child {
-                    push(&mut pending, child, work)?;
-                }
-            }
-            if node.kind == NodeKind::ResourceExpression {
-                charge(work, node.children.len())?;
-                let mut identity = None;
-                for child in &node.children {
-                    if let ConcreteElement::Token(index) = child {
-                        let token = tokens.get(*index).ok_or_else(registry)?;
-                        if matches!(token.kind, TokenKind::UpperIdentifier(_))
-                            && identity.replace(token.span).is_some()
-                        {
-                            return Err(registry());
-                        }
-                    }
-                }
-                push(
-                    &mut result.bindings,
-                    ResourceBinderCoordinate {
-                        scope: span(node, tokens, work)?,
-                        argument: identity.ok_or_else(registry)?,
-                        position: 0,
-                        arguments: 1,
-                    },
-                    work,
-                )?;
-            }
-        }
-        Ok(result)
-    }
-
-    fn authenticate(
-        &self,
-        registry: &ResolvedRegistry,
-        module: ModuleId,
-        source: &SourceFile,
-        work: &mut TypeWorkBudget,
-        admitted: &mut HashSet<TypeVariableId>,
-    ) -> Result<(), ValidationError> {
-        let mut binding_spans = HashMap::new();
-        for binder in &self.bindings {
-            charge(work, 1)?;
-            let selected = Some((0, 1));
-            let Some((owned, count)) = selected else {
-                continue;
-            };
-            if owned != binder.position {
-                continue;
-            }
-            if count != binder.arguments
-                || binder.argument.source() != source.id()
-                || binder.scope.source() != source.id()
-                || binder.argument.range().start() < binder.scope.range().start()
-                || binder.argument.range().end() > binder.scope.range().end()
-                || !super::valid_upper_spelling(text(source, binder.argument)?)
-            {
-                return Err(registry_error());
-            }
-            charge(work, 1)?;
-            binding_spans.try_reserve(1).map_err(|_| resource())?;
-            if binding_spans
-                .insert(binder.argument, binder.scope)
-                .is_some()
-            {
-                return Err(registry_error());
-            }
-        }
-        if binding_spans.is_empty() {
-            return Ok(());
-        }
-        let mut found = HashSet::new();
-        charge(work, registry.type_variable_count())?;
-        for parameter in registry.type_variables() {
-            if parameter.id.module() != Some(module) {
-                continue;
-            }
-            let origin = parameter.origin.primary_span();
-            charge(work, 1)?;
-            if binding_spans.contains_key(&origin) {
-                if !matches!(&parameter.origin, Origin::Source(span) if *span == origin)
-                    || parameter.kind != Kind::Type
-                    || !same_name(source, origin, &parameter.spelling, work)?
-                    || registry
-                        .type_variable(parameter.id)
-                        .is_none_or(|canonical| !std::ptr::eq(canonical, parameter))
-                {
-                    return Err(registry_error());
-                }
-                charge(work, 2)?;
-                admitted.try_reserve(1).map_err(|_| resource())?;
-                found.try_reserve(1).map_err(|_| resource())?;
-                if !admitted.insert(parameter.id) || !found.insert(origin) {
-                    return Err(registry_error());
-                }
-            }
-        }
-        // An importing original can retain a resource declaration without the
-        // dependency's unrelated bodies or their fresh binders. Authenticate
-        // every retained matching record; the source file is not a census of
-        // the projected registry. Ordinary scope/type checks still require the
-        // canonical record for every identity actually used by the forest.
-        Ok(())
-    }
-
-    fn unused_candidates(
-        &self,
-        registry: &ResolvedRegistry,
-        module: ModuleId,
-        source: &SourceFile,
-        work: &mut TypeWorkBudget,
-        candidates: &mut HashSet<TypeVariableId>,
-    ) -> Result<(), ValidationError> {
-        let mut coordinates = HashSet::new();
-        for binder in &self.bindings {
-            charge(work, 1)?;
-            if !super::valid_upper_spelling(text(source, binder.argument)?) {
-                continue;
-            }
-            if binder.scope.source() != source.id()
-                || !super::span_contains(binder.scope, binder.argument)
-            {
-                return Err(registry_error());
-            }
-            coordinates.try_reserve(1).map_err(|_| resource())?;
-            if !coordinates.insert(binder.argument) {
-                return Err(registry_error());
-            }
-        }
-        let mut found = HashSet::new();
-        charge(work, registry.type_variable_count())?;
-        for parameter in registry.type_variables() {
-            if parameter.id.module() != Some(module) {
-                continue;
-            }
-            let origin = parameter.origin.primary_span();
-            charge(work, 1)?;
-            if !coordinates.contains(&origin) {
-                continue;
-            }
-            if parameter.kind != Kind::Type
-                || !matches!(&parameter.origin, Origin::Source(span) if *span == origin)
-                || !same_name(source, origin, &parameter.spelling, work)?
-                || registry
-                    .type_variable(parameter.id)
-                    .is_none_or(|canonical| !std::ptr::eq(canonical, parameter))
-            {
-                return Err(registry_error());
-            }
-            charge(work, 2)?;
-            found.try_reserve(1).map_err(|_| resource())?;
-            candidates.try_reserve(1).map_err(|_| resource())?;
-            if !found.insert(origin) || !candidates.insert(parameter.id) {
-                return Err(registry_error());
-            }
-        }
-        // This is only a coordinate candidate. Complete current-forest non-use
-        // and formal disjointness must hold before written-order classification.
-        Ok(())
-    }
-}
-
 impl DeclarationCoordinates {
     fn foreign_import(
         &mut self,
@@ -1229,11 +1020,7 @@ impl DeclarationCoordinates {
         let tree = syntax(source, work)?;
         let root = tree.root().ok_or_else(registry)?;
         let tokens = tree.tokens();
-        let mut result = Self {
-            resource_binders: ResourceBinderCoordinates::from_tree(root, tokens, work)?,
-            ..Self::default()
-        };
-        let mut ordinary_resources = Vec::new();
+        let mut result = Self { ..Self::default() };
         let mut next_library = 0usize;
         let mut next_binder = 0usize;
         for element in &root.children {
@@ -1301,31 +1088,7 @@ impl DeclarationCoordinates {
                     };
                     push(&mut result.nominals, coordinate, work)?;
                 }
-                NodeKind::ResourceDefinition => {
-                    let name = name(node, tokens, work)?;
-                    push(
-                        &mut ordinary_resources,
-                        NominalCoordinate {
-                            origin: name,
-                            role: NominalRole::Resource {
-                                source: false,
-                                ordinal: 0,
-                            },
-                        },
-                        work,
-                    )?;
-                }
-                NodeKind::EffectDeclaration => {
-                    let name = name(node, tokens, work)?;
-                    let coordinate = EffectCoordinate {
-                        origin: name,
-                        span: span(node, tokens, work)?,
-                        name,
-                        foreign: None,
-                        callable: None,
-                    };
-                    push(&mut result.effects, coordinate, work)?;
-                }
+
                 NodeKind::ForeignLibrary => {
                     result.library(node, tokens, ordinal(next_library)?, &mut next_binder, work)?;
                     next_library = next_library.checked_add(1).ok_or_else(resource)?;
@@ -1353,16 +1116,15 @@ impl DeclarationCoordinates {
                 _ => {}
             }
         }
-        // The resolver visits resource bodies, then globals, then impl bodies.
+        // The resolver visits globals, then implementation bodies.
         // Within a body the lexical declaration sites are visited in preorder.
-        for family in [0, 1, 2] {
+        for family in [1, 2] {
             for element in &root.children {
                 charge(work, 1)?;
                 let ConcreteElement::Node(node) = element else {
                     continue;
                 };
                 let selected = match family {
-                    0 => node.kind == NodeKind::ResourceDefinition,
                     1 => matches!(
                         node.kind,
                         NodeKind::EquationalGlobal | NodeKind::InlineOperationalGlobal
@@ -1374,18 +1136,6 @@ impl DeclarationCoordinates {
                 }
             }
         }
-        for (index, mut coordinate) in ordinary_resources.into_iter().enumerate() {
-            charge(work, 1)?;
-            let NominalRole::Resource { source, .. } = coordinate.role else {
-                return Err(registry());
-            };
-            coordinate.role = NominalRole::Resource {
-                source,
-                ordinal: ordinal(index)?,
-            };
-            push(&mut result.nominals, coordinate, work)?;
-        }
-
         for (index, coordinate) in result.nominals.iter().enumerate() {
             charge(work, 1)?;
             result
@@ -1527,6 +1277,15 @@ impl DeclarationCoordinates {
         work: &mut TypeWorkBudget,
     ) -> Result<(), ValidationError> {
         charge(work, 1)?;
+        if module.is_builtin_compiler_syntax() {
+            return if crate::compiler_syntax::authenticate_header(module, source, effect, work)
+                .map_err(compiler_syntax_failure)?
+            {
+                Ok(())
+            } else {
+                Err(registry_error())
+            };
+        }
         let origin = original_span(&effect.origin, work)?;
         let expected = *self
             .effect_origins
@@ -1596,10 +1355,6 @@ fn authenticate_effect_coordinate(
 /// they do not supply a declaration, type, scope, or executable permission.
 #[derive(Debug, Default)]
 pub(super) struct OriginalDeclarationProvenance {
-    pub(super) generatives: HashSet<TypeVariableId>,
-    // Coordinates alone grant nothing: the validator separately proves
-    // complete semantic non-use and formal disjointness for the current forest.
-    pub(super) ordering_candidates: HashSet<TypeVariableId>,
     pub(super) nominal_positions: HashMap<NominalTypeId, (u32, Span)>,
     /// Exact written binder and enclosing `scope<S> { ... }` expression.
     pub(super) lexical_scope_positions: HashMap<NominalTypeId, (Span, Span)>,
@@ -1842,6 +1597,53 @@ impl DeclarationCoordinates {
     }
 }
 
+fn compiler_syntax_failure(why: crate::resolved::ResolvedBuildFailure) -> ValidationError {
+    if why == crate::resolved::ResolvedBuildFailure::TypeResource {
+        resource()
+    } else {
+        registry_error()
+    }
+}
+
+pub(super) fn authenticate_compiler_syntax_callable(
+    callable: &crate::resolved::ResolvedCompilerSyntaxCallable,
+    checked: &crate::resolved::CheckedGlobalScheme,
+    registry: &ResolvedRegistry,
+    sources: &HashMap<SourceId, &SourceFile>,
+    modules: &HashMap<ModuleId, SourceId>,
+    work: &mut TypeWorkBudget,
+) -> Result<(), ValidationError> {
+    let module = callable.name.id.module().ok_or_else(registry_error)?;
+    let source = modules
+        .get(&module)
+        .and_then(|id| sources.get(id))
+        .ok_or_else(registry_error)?;
+    if !crate::compiler_syntax::authenticate_callable(registry, callable, source, work)
+        .map_err(compiler_syntax_failure)?
+    {
+        return Err(registry_error());
+    }
+    charge(work, 5)?;
+    if checked.binder != callable.name.id
+        || checked.origin != callable.name.origin
+        || checked.spelling != callable.name.spelling
+        || !checked.scheme.type_parameters.is_empty()
+        || !checked.scheme.requirements.is_empty()
+    {
+        return Err(registry_error());
+    }
+    let expected = crate::types::IterativeTypeOwner::new(
+        crate::compiler_syntax::callable_type(registry, callable, work)
+            .map_err(compiler_syntax_failure)?,
+    );
+    if !crate::types::same_type_with_budget(&expected, &checked.scheme.value_type, work)
+        .map_err(|()| resource())?
+    {
+        return Err(registry_error());
+    }
+    Ok(())
+}
+
 pub(super) fn authenticate_foreign_callable(
     callable: &crate::resolved::ResolvedForeignCallable,
     checked: &crate::resolved::CheckedGlobalScheme,
@@ -1939,17 +1741,6 @@ pub(super) fn authenticate_foreign_callable(
     Ok(())
 }
 
-#[cfg(test)]
-pub(super) fn authenticate_with_coordinate_loan(
-    registry: &ResolvedRegistry,
-    sources: &HashMap<SourceId, &SourceFile>,
-    modules: &HashMap<ModuleId, SourceId>,
-    work: &mut TypeWorkBudget,
-    loan: &DeclarationCoordinateLoan<'_>,
-) -> Result<OriginalDeclarationProvenance, ValidationError> {
-    authenticate_with_coordinates(registry, sources, modules, work, Some(loan))
-}
-
 // Keep borrowed authority/context inputs and the mutable meter explicit here.
 
 fn authenticate_with_coordinates(
@@ -1978,7 +1769,7 @@ fn authenticate_with_coordinates(
             .or(fresh.as_ref())
             .expect("one coordinate owner");
         // Only syntax is shared. Each immutable registry/context still proves
-        // all declarations, retained resource binders and unused candidates.
+        // all retained declarations.
         authenticate_module(
             registry,
             *module,
@@ -1989,25 +1780,7 @@ fn authenticate_with_coordinates(
             work,
             &mut original,
         )?;
-        coordinates.resource_binders.authenticate(
-            registry,
-            *module,
-            source,
-            work,
-            &mut original.generatives,
-        )?;
-        coordinates.resource_binders.unused_candidates(
-            registry,
-            *module,
-            source,
-            work,
-            &mut original.ordering_candidates,
-        )?;
     }
-    charge(work, original.ordering_candidates.len())?;
-    original
-        .ordering_candidates
-        .retain(|id| !original.generatives.contains(id));
     Ok(original)
 }
 
@@ -2076,7 +1849,6 @@ fn authenticate_module(
                         work,
                     )?;
             }
-            _ => return Err(registry_error()),
         }
         charge(work, 1)?;
         original
@@ -2211,7 +1983,15 @@ fn authenticate_module(
             continue;
         }
 
-        coordinates.authenticate_effect(module, source, effect, work)?;
+        if module.is_builtin_compiler_syntax() {
+            if !crate::compiler_syntax::authenticate_declaration(registry, effect, source, work)
+                .map_err(compiler_syntax_failure)?
+            {
+                return Err(registry_error());
+            }
+        } else {
+            coordinates.authenticate_effect(module, source, effect, work)?;
+        }
     }
 
     Ok(())
@@ -2291,12 +2071,7 @@ pub(super) fn authenticate_usage(
 mod tests {
     use super::*;
     use crate::{
-        core::EffectCoreBuilder,
-        resolved::{
-            ResolvedEffectDeclaration, ResolvedEffectOperation, ResolvedType,
-            ResolvedTypeProvenance, ResolvedTypeProvenanceNode,
-        },
-        surface::{SurfaceModule, SurfaceTypeKind},
+        surface::SurfaceModule,
         types::{OperationId, Type},
     };
     use std::sync::Arc;
@@ -2856,307 +2631,6 @@ mod tests {
         crate::parser::project_module(source, &tree).unwrap()
     }
 
-    fn original_registry_phase(
-        source: &SourceFile,
-        registry: ResolvedRegistry,
-    ) -> Result<(), ValidationError> {
-        original_registry_phase_modules(
-            &[source],
-            &[(ModuleId::from(source.id()), source.id())],
-            registry,
-        )
-    }
-
-    fn original_registry_phase_modules(
-        sources: &[&SourceFile],
-        modules: &[(ModuleId, SourceId)],
-        registry: ResolvedRegistry,
-    ) -> Result<(), ValidationError> {
-        let source = sources[0];
-        let mut builder = EffectCoreBuilder::with_effect_registry(Arc::new(registry));
-        let root = builder
-            .unit(
-                Type::Unit,
-                Origin::Source(
-                    source
-                        .span(crate::source::ByteRange::new(0, 1).unwrap())
-                        .unwrap(),
-                ),
-            )
-            .unwrap();
-        let program = builder.finish(root).unwrap();
-        let validator = super::super::Validator::new_modules(&program, sources, modules).unwrap();
-        // Exercise the production original registry-admission phase, including
-        // the independent source proof before any registry ordering. This does
-        // not stand in for a complete resource forest or native execution.
-        let provenance = authenticate(
-            &program.registry,
-            &sources
-                .iter()
-                .map(|source| (source.id(), *source))
-                .collect(),
-            &modules.iter().copied().collect(),
-            &mut TypeWorkBudget::default(),
-        )?;
-        validator
-            .validate_registry_with_original_provenance(Some(&provenance))
-            .map(|_| ())
-    }
-
-    #[test]
-    fn original_coordinate_authentication_preserves_work_and_rejects_missing_or_donor_sources() {
-        let source = SourceFile::new(
-            "ordinary.ash",
-            "effect First {\none : Unit -> Unit\n}\neffect Second {\ntwo : Unit -> Unit\n}\n",
-        )
-        .unwrap();
-        let registry = effect_registry(&source, [0, 1]);
-        let module = ModuleId::from(source.id());
-        let sources = HashMap::from([(source.id(), &source)]);
-        let modules = HashMap::from([(module, source.id())]);
-        let mut measured = TypeWorkBudget::default();
-        authenticate(&registry, &sources, &modules, &mut measured).unwrap();
-        let total = measured.used();
-        for prefix in [0usize, 41] {
-            let mut short = TypeWorkBudget::with_limit(prefix + total - 1);
-            short.charge(prefix).unwrap();
-            assert_eq!(
-                authenticate(&registry, &sources, &modules, &mut short)
-                    .unwrap_err()
-                    .reason(),
-                ValidationReason::Resource
-            );
-            for _ in 0..2 {
-                let mut exact = TypeWorkBudget::with_limit(prefix + total);
-                exact.charge(prefix).unwrap();
-                authenticate(&registry, &sources, &modules, &mut exact).unwrap();
-                assert_eq!(exact.used(), prefix + total);
-            }
-        }
-        assert_eq!(
-            authenticate(
-                &registry,
-                &HashMap::new(),
-                &modules,
-                &mut TypeWorkBudget::default()
-            )
-            .unwrap_err()
-            .reason(),
-            ValidationReason::Registry
-        );
-        let donor = SourceFile::new("same-shape-donor.ash", source.text()).unwrap();
-        assert_eq!(
-            authenticate(
-                &registry,
-                &HashMap::from([(donor.id(), &donor)]),
-                &HashMap::from([(module, donor.id())]),
-                &mut TypeWorkBudget::default()
-            )
-            .unwrap_err()
-            .reason(),
-            ValidationReason::Registry
-        );
-    }
-
-    #[test]
-    fn coordinate_loan_never_reuses_registry_or_original_binder_authority() {
-        let source_arena = [SourceFile::new(
-            "ordinary.ash",
-            "effect First {\none : Unit -> Unit\n}\neffect Second {\ntwo : Unit -> Unit\n}\n",
-        )
-        .unwrap()];
-        let source = &source_arena[0];
-        let module = ModuleId::from(source.id());
-        let module_arena = [module];
-        let registry = effect_registry(source, [0, 1]);
-        let permuted = effect_registry(source, [1, 0]);
-        let sources = HashMap::from([(source.id(), source)]);
-        let modules = HashMap::from([(module, source.id())]);
-        let mut work = TypeWorkBudget::default();
-        let loan = DeclarationCoordinateLoan::new(&source_arena, &module_arena, &mut work).unwrap();
-        let cold = authenticate(&registry, &sources, &modules, &mut work).unwrap();
-        let original =
-            authenticate_with_coordinate_loan(&registry, &sources, &modules, &mut work, &loan)
-                .unwrap();
-        assert_eq!(original.nominal_positions, cold.nominal_positions);
-        // The same source syntax can authenticate another valid projection,
-        // but that view must receive its own empty provenance, not the earlier
-        // complete view's retained positions or ordering/binder facts.
-        let projected = authenticate_with_coordinate_loan(
-            &ResolvedRegistry::default(),
-            &sources,
-            &modules,
-            &mut work,
-            &loan,
-        )
-        .unwrap();
-        assert!(original.nominal_positions.is_empty());
-        assert!(projected.nominal_positions.is_empty());
-        assert!(projected.generatives.is_empty());
-        assert!(projected.ordering_candidates.is_empty());
-        let retained = loan.get(module, source, &mut work).unwrap();
-        assert_eq!(
-            authenticate_with_coordinate_loan(&permuted, &sources, &modules, &mut work, &loan,)
-                .unwrap_err()
-                .reason(),
-            ValidationReason::Registry
-        );
-        assert!(Arc::ptr_eq(
-            &retained,
-            &loan.get(module, source, &mut work).unwrap()
-        ));
-        let again =
-            authenticate_with_coordinate_loan(&registry, &sources, &modules, &mut work, &loan)
-                .unwrap();
-        assert_eq!(again.nominal_positions, original.nominal_positions);
-
-        // A clone has identical bytes and SourceId, and passes the cold proof.
-        // It is still another source object and cannot use this operation loan.
-        let clone = source.clone();
-        let cloned_sources = HashMap::from([(clone.id(), &clone)]);
-        authenticate(&registry, &cloned_sources, &modules, &mut work).unwrap();
-        assert_eq!(
-            authenticate_with_coordinate_loan(
-                &registry,
-                &cloned_sources,
-                &modules,
-                &mut work,
-                &loan,
-            )
-            .unwrap_err()
-            .reason(),
-            ValidationReason::Registry
-        );
-    }
-
-    #[test]
-    fn coordinate_loan_whole_original_admission_keeps_cumulative_work() {
-        let source_arena = [SourceFile::new(
-            "ordinary.ash",
-            "effect First {\none : Unit -> Unit\n}\neffect Second {\ntwo : Unit -> Unit\n}\n",
-        )
-        .unwrap()];
-        let source = &source_arena[0];
-        let module = ModuleId::from(source.id());
-        let module_arena = [module];
-        let registry = effect_registry(source, [0, 1]);
-        let sources = HashMap::from([(source.id(), source)]);
-        let modules = HashMap::from([(module, source.id())]);
-        let operation = |work: &mut TypeWorkBudget| -> Result<(), ValidationError> {
-            let loan = DeclarationCoordinateLoan::new(&source_arena, &module_arena, work)?;
-            let first =
-                authenticate_with_coordinate_loan(&registry, &sources, &modules, work, &loan)?;
-            let second =
-                authenticate_with_coordinate_loan(&registry, &sources, &modules, work, &loan)?;
-            assert_eq!(first.nominal_positions, second.nominal_positions);
-            Ok(())
-        };
-        let mut measured = TypeWorkBudget::default();
-        operation(&mut measured).unwrap();
-        let cost = measured.used();
-        for prefix in [0, 17] {
-            let mut short = TypeWorkBudget::with_limit(prefix + cost - 1);
-            short.charge(prefix).unwrap();
-            assert_eq!(
-                operation(&mut short).unwrap_err().reason(),
-                ValidationReason::Resource
-            );
-            assert!(short.used() <= short.limit());
-            for _ in 0..2 {
-                let mut exact = TypeWorkBudget::with_limit(prefix + cost);
-                exact.charge(prefix).unwrap();
-                operation(&mut exact).unwrap();
-                assert_eq!(exact.used(), prefix + cost);
-                assert_eq!(
-                    operation(&mut exact).unwrap_err().reason(),
-                    ValidationReason::Resource
-                );
-            }
-        }
-    }
-
-    fn effect_registry(source: &SourceFile, permutation: [u32; 2]) -> ResolvedRegistry {
-        let module = ModuleId::from(source.id());
-        let declarations = surface(source);
-        let effects = declarations
-            .effects
-            .iter()
-            .zip(permutation)
-            .map(|(effect, ordinal)| {
-                let id = EffectId::new(module, ordinal);
-                let operation = &effect.operations[0];
-                let SurfaceTypeKind::Function(function) = &operation.annotation.kind else {
-                    panic!("function fixture")
-                };
-                let annotation = operation.annotation.span;
-                let provenance = ResolvedTypeProvenance::new(
-                    vec![
-                        ResolvedTypeProvenanceNode::Fact(function.domain.span),
-                        ResolvedTypeProvenanceNode::Fact(function.codomain.span),
-                        ResolvedTypeProvenanceNode::Function {
-                            authority: Box::new([]),
-                            span: annotation,
-                            domain: 0,
-                            codomain: 1,
-                            effect_arguments: Box::new([]),
-                        },
-                    ],
-                    2,
-                );
-                ResolvedEffectDeclaration {
-                    native_contract: None,
-                    id,
-                    public: effect.public,
-                    spelling: effect.name.text.clone(),
-                    parameters: Box::new([]),
-                    operations: Box::new([ResolvedEffectOperation {
-                        id: OperationId::new(id, 0),
-                        spelling: operation.name.text.clone(),
-                        annotation: ResolvedType {
-                            ty: Type::Function(Box::new(Type::Unit), Box::new(Type::Unit)),
-                            provenance,
-                            origin: Origin::Source(annotation),
-                            span: annotation,
-                        },
-                        origin: Origin::Source(operation.span),
-                        span: operation.span,
-                    }]),
-                    origin: Origin::Source(effect.name.span),
-                    span: effect.span,
-                }
-            })
-            .collect();
-        // Rebuild positions, owner definitions/signatures and operation IDs
-        // together, so incoming table consistency cannot authenticate a slot.
-        ResolvedRegistry::default().with_effects(effects)
-    }
-
-    #[test]
-    fn original_admission_rejects_coherent_effect_id_and_operation_permutation() {
-        let source = SourceFile::new(
-            "effects.ash",
-            "effect Earlier {\nfirst : Unit -> Unit\n}\neffect Later {\nsecond : Unit -> Unit\n}\n",
-        )
-        .unwrap();
-        for (permutation, expected) in [([0, 1], None), ([1, 0], Some(ValidationReason::Registry))]
-        {
-            let registry = effect_registry(&source, permutation);
-            registry
-                .authenticate_owner_definitions(&mut TypeWorkBudget::default())
-                .unwrap();
-            for effect in registry.effects() {
-                assert_eq!(registry.effect(effect.id), Some(effect));
-                assert_eq!(effect.operations[0].id.owner(), effect.id);
-            }
-            assert_eq!(
-                original_registry_phase(&source, registry)
-                    .err()
-                    .map(|error| error.reason()),
-                expected
-            );
-        }
-    }
-
     // This checks the body-free provenance mechanism against genuine resolver
     // records. The surrounding test separately requires whole checked Source
     // admission, pending publication and independent Core; this helper grants
@@ -3198,35 +2672,6 @@ mod tests {
                 let mut exact = TypeWorkBudget::with_limit(prefix + total);
                 exact.charge(prefix).unwrap();
                 authenticate_usage(&registry, &sources, Some(&modules), &mut exact).unwrap();
-                assert_eq!(exact.used(), prefix + total);
-            }
-        }
-    }
-
-    #[test]
-    fn declaration_coordinate_work_is_exact_cumulative_and_retryable() {
-        let source = SourceFile::new("coordinates.ash", "type First = One\n| Two(Int)\neffect Before {\ncall : Unit -> Unit\n}\nnewtype Last = Last(Int)\n").unwrap();
-        let mut measured = TypeWorkBudget::default();
-        let coordinates = DeclarationCoordinates::from_source(&source, &mut measured).unwrap();
-        assert_eq!(coordinates.nominals.len(), 2);
-        assert_eq!(coordinates.constructors.len(), 3);
-        assert_eq!(coordinates.constructors[2].owner, 1);
-        let total = measured.used();
-        for prefix in [0usize, 37] {
-            let mut short = TypeWorkBudget::with_limit(prefix + total - 1);
-            short.charge(prefix).unwrap();
-            assert_eq!(
-                DeclarationCoordinates::from_source(&source, &mut short)
-                    .err()
-                    .unwrap()
-                    .reason(),
-                ValidationReason::Resource
-            );
-            for _ in 0..2 {
-                let mut exact = TypeWorkBudget::with_limit(prefix + total);
-                exact.charge(prefix).unwrap();
-                let retry = DeclarationCoordinates::from_source(&source, &mut exact).unwrap();
-                assert_eq!(retry.nominals.len(), 2);
                 assert_eq!(exact.used(), prefix + total);
             }
         }

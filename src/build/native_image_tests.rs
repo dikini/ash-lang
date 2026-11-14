@@ -19,16 +19,16 @@ use std::{
 const NATIVE: &str = r#"import @builtin.foreign as F
 pub foreign library Pointers {
     profile "x86_64-unknown-linux-gnu"
-    symbol One : F.Address -> F.Address { name "ash_native_gate_one" }
-    symbol Two : F.Address -> F.Address { name "ash_native_gate_two" }
+    symbol One : F.Address -> F.Address { name "ash_native_gate_one" callable one }
+    symbol Two : F.Address -> F.Address { name "ash_native_gate_two" callable two }
 }
 "#;
 const ENTRY: &str = r#"import @builtin.foreign as F
 import native as Native
 main : Unit -> Bool ! {Native.One, Native.Two}
 main () = {
-    let first = perform Native.One.call (F.null ())
-    let second = perform Native.Two.call first
+    let first = Native.one (F.null ())
+    let second = Native.two first
     F.equal (first, second)
 }
 "#;
@@ -186,7 +186,6 @@ fn run(
         expected,
         &[library],
         &[],
-        None,
     )
 }
 #[test]
@@ -273,7 +272,6 @@ fn native_image_framing_runtime_and_independent_facts_refuse_before_callback() {
                 fixture.expected,
                 &[library],
                 &[],
-                None
             )
             .is_err()
         );
@@ -289,15 +287,8 @@ fn native_image_framing_runtime_and_independent_facts_refuse_before_callback() {
     };
     CALLBACKS.set(0);
     assert!(
-        __run_private_effect_image(
-            &runtime,
-            &fixture.image,
-            fixture.expected,
-            &[library],
-            &[],
-            None
-        )
-        .is_err()
+        __run_private_effect_image(&runtime, &fixture.image, fixture.expected, &[library], &[],)
+            .is_err()
     );
     assert_eq!(CALLBACKS.get(), 0);
     let mut expected = fixture.expected.to_vec();
@@ -342,7 +333,6 @@ fn changed_original_native_declarations_refuse_the_canonical_fact_payload() {
                 fixture.expected,
                 &[library],
                 &[],
-                None
             )
             .is_err()
         );

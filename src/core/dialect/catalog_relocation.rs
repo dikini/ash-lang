@@ -8,7 +8,7 @@ use super::{
     MethodEvidenceConcreteSource, MethodEvidenceDomain, MethodEvidenceExpectation,
     MethodEvidenceExpectedProducer, MethodEvidenceExpectedRole, MethodEvidenceImplementationOwner,
     MethodEvidenceLexicalOwner, MethodEvidenceMethod, MethodEvidenceOccurrence,
-    MethodEvidenceOwner, MethodEvidenceResourceOwner, NodeId,
+    MethodEvidenceOwner, NodeId,
 };
 use crate::{
     core::transform::FragmentIdentities,
@@ -16,8 +16,8 @@ use crate::{
     module::ModuleId,
     resolved::BinderId,
     types::{
-        Type, TypeVariableId, TypeWorkBudget, clone_kinded_type_parameters_with_budget,
-        clone_type_with_budget, discard_type_iteratively,
+        Type, TypeWorkBudget, clone_kinded_type_parameters_with_budget, clone_type_with_budget,
+        discard_type_iteratively,
     },
 };
 
@@ -42,20 +42,6 @@ fn binder(id: BinderId, identities: &FragmentIdentities) -> Result<BinderId, Bui
     }
 }
 
-fn variable(
-    id: TypeVariableId,
-    identities: &FragmentIdentities,
-) -> Result<TypeVariableId, BuildError> {
-    match id {
-        TypeVariableId::Resolved { .. } => Ok(id),
-        TypeVariableId::Generated(_) => identities
-            .variables
-            .get(&id)
-            .copied()
-            .ok_or(BuildError::InvalidPayload),
-    }
-}
-
 fn owner(
     value: MethodEvidenceOwner,
     identities: &FragmentIdentities,
@@ -70,7 +56,6 @@ fn owner_module(owner: MethodEvidenceOwner) -> Option<ModuleId> {
     match owner {
         MethodEvidenceOwner::Global(id) => id.module(),
         MethodEvidenceOwner::Implementation(id) => Some(id.implementation().module()),
-        MethodEvidenceOwner::ResourceFamily(id) => Some(id.module()),
     }
 }
 
@@ -294,20 +279,6 @@ fn expected_role(
             ordinal,
         },
     })
-}
-
-fn acquisition(
-    mut value: crate::resolved::ResourceAcquisition,
-    identities: &FragmentIdentities,
-) -> Result<crate::resolved::ResourceAcquisition, BuildError> {
-    value.identity = variable(value.identity, identities)?;
-    value.handle = binder(value.handle, identities)?;
-    let crate::resolved::ResourceMethods::Cell([first, second]) = value.methods;
-    value.methods = crate::resolved::ResourceMethods::Cell([
-        binder(first, identities)?,
-        binder(second, identities)?,
-    ]);
-    Ok(value)
 }
 
 pub(crate) fn relocate_completed_anchor(
@@ -671,14 +642,8 @@ pub(crate) fn compose_completed_catalogs(
             for capture in value.captures.iter() {
                 captures.push(binder(*capture, identities)?);
             }
-            let resource_owner = match &value.resource {
-                Some(MethodEvidenceResourceOwner::Builtin(value)) => Some(
-                    MethodEvidenceResourceOwner::Builtin(acquisition(*value, identities)?),
-                ),
-                None => None,
-            };
+
             lexical_owners.push(MethodEvidenceLexicalOwner {
-                resource: resource_owner,
                 source_parameters: slice(&value.source_parameters, work)?,
                 source: value.source,
                 method: value.method,

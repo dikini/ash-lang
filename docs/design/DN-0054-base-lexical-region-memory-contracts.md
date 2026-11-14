@@ -1,7 +1,7 @@
 # DN-0054: Region Allocation and Lexical Ownership Contracts
 
 - ID: `DN-0054`
-- Status: accepted
+- Status: accepted historical lexical-region design; ordinary construction superseded
 - Related: [DN-0035](DN-0035-region-memory-management-and-verified-providers.md),
   [DN-0032](DN-0032-algebra-of-scoped-resource-composition.md),
   [DN-0036](DN-0036-foreign-library-and-memory-provider-experiments.md),
@@ -12,18 +12,27 @@
   [DN-0055](DN-0055-algebra-of-regions-lifetimes-and-ownership.md),
   [AD-0007](../decisions/AD-0007-typed-core-dialects.md)
 
-## Accepted and implemented
+## Completed lexical-region delivery and retirement
 
-Lexical region allocation and ownership are accepted and implemented on `main`
-as part of `ffi-ash`. The accepted scope includes default placement, explicit
-`region` and `using`, fixed allocate/release pairs, actual supplied storage,
-closures, recursive immutable graphs, partial construction, allocation refusal
-and bulk release after required cleanup.
+M2 lexical region allocation and ownership were completed and implemented as
+part of `ffi-ash`, including default placement, explicit `region` and `using`,
+fixed allocate/release pairs, actual supplied storage, closures, recursive
+immutable graphs, partial construction, allocation refusal and bulk release
+after cleanup. [R5 #70](https://github.com/dikini/ash-lang/issues/70) records that
+product evidence and acceptance; M2 is not a pending assignment.
 
-The [specification](../../spec/static-semantics.md#lexical-regions-and-construction-dependencies)
-defines the implemented contract. [Model evidence](lexical-regions/evidence.md)
-records the finite region proof; [R5 #70](https://github.com/dikini/ash-lang/issues/70)
-records product evidence and acceptance.
+The [historical specification](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#lexical-regions-and-construction-dependencies)
+records that contract. Ordinary construction now uses implementation-managed
+backing: Source region/allocation-provider selection, public `@builtin.regions`
+and implicit `DefaultAlloc` rows are retired. The [current specification](../../spec/README.md)
+governs this replacement. Actual fields/captures and explicit foreign Scope
+dependencies remain; this does not remove Cell, Store, handler, cleanup or
+Network contracts.
+
+The remainder records the completed lexical design and its broader composition
+questions. [Model evidence](lexical-regions/evidence.md) remains a finite,
+sequential proof with explicit assumptions. It proves neither managed backing
+nor native behavior or full Source/Core/compiler correspondence.
 
 Usage- or lifetime-based placement inference, nonlexical ownership, individual
 object reclamation policies, moving collection and region ownership transfer
@@ -42,11 +51,11 @@ cycle restrictions of `Cell<R,T>`?
 
 The completed slim FFI M1 was
 [integrated into Main by PR #143](https://github.com/dikini/ash-lang/pull/143).
-The lexical-region product adds selectable construction to the existing
-[resource dependencies](../../spec/static-semantics.md#scoped-cells-and-resource-dependencies)
-and [execution rules](../../spec/dynamic-semantics.md#region-construction-and-close-steps).
-Its [construction rules](../../spec/static-semantics.md#lexical-regions-and-construction-dependencies)
-are the implemented baseline for the broader composition questions here;
+The completed lexical-region product added selectable construction to the existing
+[resource dependencies](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#scoped-cells-and-resource-dependencies)
+and [execution rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/dynamic-semantics.md#region-construction-and-close-steps).
+Its [construction rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#lexical-regions-and-construction-dependencies)
+record the historical baseline for the broader composition questions here;
 mathematical integers, immutable sharing, recursive data and lexical closures
 retain their specified contracts.
 The [FFI boundary](../../spec/static-semantics.md#source-foreign-declarations)
@@ -55,13 +64,13 @@ interpretation and cleanup, while native behavior remains an assumption.
 
 [DN-0035](DN-0035-region-memory-management-and-verified-providers.md) assigns
 placement and allocation to regions, with ownership, lifetimes, and reclamation
-as separate concepts composed with them. Lexical ownership and default placement are implemented. M2
-supplied explicit selection under the closest-live-context rule below.
+as separate concepts composed with them. M2 completed lexical ownership,
+default placement and explicit selection under the closest-live-context rule below.
 [DN-0044](DN-0044-no-default-runtime.md) separates application policy selection,
 state acquisition, construction lowering, and service requirements.
 [DN-0037](DN-0037-ash-authored-foreign-library-interfaces.md) distinguishes
 foreign ABI facts from library policy. Neither the slim FFI nor earlier
-experiments implement this region base.
+experiments alone completed that region base.
 
 The [scalar Arena evidence](provider-experiments/arena-results.md) transfers
 capacity, publication, activation, and completion cases. It establishes neither
@@ -74,20 +83,20 @@ payload dependencies, not successful completion of all this region work.
 candidate algebra and proof obligations behind the placement, ownership,
 lifetime, and reclamation relationships explored here.
 
-## Agreed M2 delivery scope
+## Completed M2 delivery scope
 
-[M2 #53](https://github.com/dikini/ash-lang/issues/53) includes default placement
+[M2 #53](https://github.com/dikini/ash-lang/issues/53) included default placement
 for ordinary construction alongside explicit region selection, lexical
 ownership, bulk reclamation, closures, and recursive immutable graphs. A
-data-only or explicit-allocation-only product does not complete that scope.
+data-only or explicit-allocation-only product would not have completed that scope.
 Usage- or lifetime-based automatic placement inference is deferred as an
-optimization; default placement itself is required.
+optimization; default placement itself was required.
 
-The [specification](../../spec/README.md) defines the implemented lexical base;
-the [bounded model evidence](lexical-regions/evidence.md) records the separate
-matched R1/R2 proof scope. The lexical requirements in this note are accepted and implemented;
-they are not pending M2 assignments. The broader algebra in DN-0055 is not
-implemented beyond the specified lexical base.
+The [historical specification](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/README.md) records the completed
+lexical base; the [bounded model evidence](lexical-regions/evidence.md) records
+the separate matched R1/R2 proof scope. The lexical requirements below describe
+that completed, subsequently retired allocation design. The broader algebra in
+DN-0055 was not implemented by M2 and remains exploratory.
 
 Construction, actual closure captures, ordinary graph cycles, projection,
 failure, suspension, escape and refusal remain required cases. No new numeric
@@ -128,7 +137,7 @@ proof.
 
 A small private, nonrecursive Request representation and established host
 startup/control machinery under existing limits supply the specified lexical
-bootstrap. The [Core contract](../../spec/elaboration.md) defines its concrete
+bootstrap. The [Core contract](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/elaboration.md) defines its concrete
 Request/Storage and supplied-storage boundary. Ordinary tuples or error constructors cannot be assumed
 allocation-free; setup, refusal delivery and root observation need an established
 storage foundation, without an untracked fallback destination.
@@ -197,15 +206,16 @@ The base logical model distinguishes the following roles. Names such as
 | Completion obligations | Identify cleanup that must run before backing storage is released. |
 
 M2 covers default placement of ordinary construction and explicit region
-selection under the [specified lowering](../../spec/elaboration.md). Storage can
+selection under the [specified lowering](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/elaboration.md). Storage can
 come from foreign allocation, caller backing,
 static backing, or another admitted primitive. No native owner, resource
 declaration, or runtime acquisition is intrinsic to the region contract.
 
 This is a staged refinement of DN-0035 under the agreed default-selection
 direction below. The specification owns the exact source and Core presentation.
-One managed ordinary heap and individually owned storage remain comparison
-alternatives with the tradeoffs recorded there.
+The former comparison with one managed ordinary heap and individually owned
+storage remains informative; it no longer describes the current allocation
+selection contract.
 
 ### First ownership scheme: lexical scope
 
@@ -295,12 +305,12 @@ the lexical base, apart from the specified default expansion.
 
 Core contains no implicits: elaboration retains expanded effect rows, selected
 region/allocator arguments or bindings, request targets and handler/cleanup
-relationships explicitly. The [specified realization](../../spec/elaboration.md)
+relationships explicitly. The [historical realization](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/elaboration.md)
 uses explicit monomorphic default forwarding and the complete allocator pair;
 it is not an ambient object. `StorageView` retains actual residency/lifetime
 dependencies, rather than erasing them as an Address cast. The
-[source grammar](../../spec/syntax.md) owns the region/provider and selection
-forms; this note selects no alternative current syntax, layout or bootstrap.
+[source grammar](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/syntax.md) owns the region/provider and selection
+forms of that completed design; this note selects no current syntax, layout or bootstrap.
 
 ### Checked construction
 
@@ -315,7 +325,7 @@ indices. Native layout and Ash representation are separate contracts.
 Construction with younger dependencies uses two separate boundaries. Consider
 outer region A and inner cell R. Sending an R-dependent closure as an ordinary
 allocation request to A's outer interpreter is forbidden by the
-[current request-payload rule](../../spec/static-semantics.md#scoped-cells-and-resource-dependencies),
+[current request-payload rule](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#scoped-cells-and-resource-dependencies),
 even when the eventual object would remain confined to R.
 
 The proposed route reserves storage using independent requirements, then
@@ -492,7 +502,7 @@ and outward dependencies and performs required inner completion and scheduled
 cleanup while A is live. Backing release must respect
 required ordinary dependencies and completion. Reclaiming the region releases
 all remaining objects together, once permitted; the
-[execution rules](../../spec/dynamic-semantics.md#region-construction-and-close-steps)
+[execution rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/dynamic-semantics.md#region-construction-and-close-steps)
 define normal, failure and partial-construction transitions. Ordinary unreachable-data
 reclamation invokes no arbitrary effectful source cleanup.
 

@@ -176,7 +176,8 @@ fn main_body(module: &ResolvedModule) -> &ResolvedExpr {
             ResolvedDefinitionKind::Equational(_)
             | ResolvedDefinitionKind::ForeignConstant(_)
             | ResolvedDefinitionKind::InlineOperational(_)
-            | ResolvedDefinitionKind::ForeignCallable(_) => None,
+            | ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => None,
         })
         .expect("fixture should declare equational main")
 }
@@ -186,58 +187,917 @@ fn failure(name: &str, text: &str) -> PipelineFailure {
 }
 
 #[test]
+fn pattern_and_coverage_messages_render_only_retained_semantic_facts() {
+    use ash::{
+        diagnostic::{Diagnostic, SourceLabel},
+        message::{Catalogue, Locale},
+        presentation::{compile_type_diagnostic, write_human, write_json},
+        source::ByteRange,
+    };
+    let source = source("patterns.ash", "pattern");
+    let span = source.span(ByteRange::new(0, 7).unwrap()).unwrap();
+    for (reason, expected, witness, relationship, lead) in [
+        (
+            TypeReason::PatternMismatch,
+            Some("Bool"),
+            None,
+            "pattern",
+            "This pattern cannot match a value of type `Bool`.",
+        ),
+        (
+            TypeReason::ConstructorMismatch,
+            None,
+            None,
+            "constructor",
+            "This constructor has the wrong payload shape.",
+        ),
+        (
+            TypeReason::ConstructorOwner,
+            None,
+            None,
+            "pattern",
+            "This constructor belongs to a different nominal type than the value being matched.",
+        ),
+        (
+            TypeReason::RefutableBinding,
+            None,
+            Some("false"),
+            "binding_pattern",
+            "This binding pattern can fail",
+        ),
+        (
+            TypeReason::RefutableFunctionDomain,
+            None,
+            Some("false"),
+            "function_pattern",
+            "This function parameter pattern can fail",
+        ),
+        (
+            TypeReason::NonExhaustive,
+            None,
+            Some("false"),
+            "coverage",
+            "These cases do not cover every possible input",
+        ),
+        (
+            TypeReason::NonExhaustive,
+            None,
+            None,
+            "coverage",
+            "A match requires at least one arm.",
+        ),
+        (
+            TypeReason::RedundantCase,
+            None,
+            None,
+            "case",
+            "This case can never be selected",
+        ),
+    ] {
+        let mut diagnostic =
+            Diagnostic::new(reason, SourceLabel::new(span, "not presentation text"));
+        diagnostic.expected = expected.map(str::to_owned);
+        diagnostic.found = witness.map(str::to_owned);
+        let diagnostic = diagnostic.into();
+        let view = compile_type_diagnostic(&diagnostic, &[&source]).unwrap();
+        for locale in [Locale::English, Locale::Bulgarian] {
+            let mut output = Vec::new();
+            write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(!output.contains("not presentation text"));
+            if locale == Locale::English {
+                assert!(output.contains(lead), "{output}");
+            }
+            if let Some(value) = expected.or(witness) {
+                assert!(output.contains(value), "{output}");
+            }
+        }
+        let mut output = Vec::new();
+        write_json(&mut output, &view).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(json["responsibility"], "source");
+        assert_eq!(json["labels"][0]["relationship"], relationship);
+        let facts = json["facts"].as_array().unwrap();
+        if let Some(value) = expected.or(witness) {
+            assert_eq!(facts.len(), 1);
+            assert_eq!(
+                facts[0]["name"],
+                if expected.is_some() {
+                    "expected_type"
+                } else {
+                    "uncovered_value"
+                }
+            );
+            assert_eq!(facts[0]["value"], value);
+        } else {
+            assert!(facts.is_empty());
+        }
+    }
+}
+
+#[test]
+fn syntax_failure_reason_and_rendering_follow_source_order_across_stages() {
+    let text = concat!(
+        "import @ as Missing\n",
+        "main : Unit -> Int\n",
+        "main () = 42 #\n",
+    );
+    let fixture = ModuleFixture::load(
+        "syntax-source-order.ash",
+        "main : Unit -> Unit\nmain () = ()\n",
+    );
+    let entry = fixture.directory.join("syntax-source-order.ash");
+    fs::write(&entry, text).expect("the syntax-order fixture should be writable");
+    let file_error = run_path(RunConfiguration {
+        entry,
+        roots: ModuleRoots::empty(),
+    })
+    .expect_err("the module should retain both independent syntax failures");
+    let Some(LoadGraphError::Syntax(syntax)) = file_error.graph_failure() else {
+        panic!("the independent lexical and parser failures should retain graph syntax ownership")
+    };
+    let parser = syntax
+        .parser
+        .first()
+        .expect("the malformed absolute path should retain a parser diagnostic");
+    let lexical = syntax
+        .lexical
+        .first()
+        .expect("the later unknown character should retain a lexical diagnostic");
+
+    assert!(
+        parser.primary.span().range().start() < lexical.primary.span().range().start(),
+        "the fixture must place the parser cause before the lexical cause"
+    );
+    let pipeline_error = PipelineFailure::Syntax(Box::new(SyntaxFailure {
+        lexical: syntax.lexical.clone(),
+        parser: syntax.parser.clone(),
+        resource: syntax.resource,
+    }));
+    assert!(file_error.is_source_rejection());
+    assert!(pipeline_error.is_source_rejection());
+    let expected = parser.reason.to_string();
+    let file_rendered = render::file_failure(&file_error);
+    let pipeline_rendered = render::pipeline_failure(&pipeline_error);
+    let parser_position = pipeline_rendered
+        .find(&expected)
+        .expect("the earlier parser diagnostic should be rendered");
+    let lexical_position = pipeline_rendered
+        .find(&lexical.reason.to_string())
+        .expect("the later lexical diagnostic should also be rendered");
+    assert!(parser_position < lexical_position);
+    assert_eq!(
+        [
+            file_error.reason_code(),
+            file_rendered
+                .lines()
+                .next()
+                .expect("file-rendered reason line")
+                .to_owned(),
+            pipeline_error.reason_code(),
+            pipeline_rendered
+                .lines()
+                .next()
+                .expect("pipeline-rendered reason line")
+                .to_owned(),
+        ],
+        std::array::from_fn(|_| expected.clone()),
+        "public reason selection and rendering must share source-order causality"
+    );
+}
+
+#[test]
+fn nominal_mismatches_render_source_declaration_spellings() {
+    let declarations = "type Left =\nLeftValue\n\ntype Right =\nRightValue\n\n";
+    let cases = [
+        (
+            "fn select(value : Left) -> Left {\nvalue\n}\n\nmain : Unit -> Left\nmain () = select RightValue\n",
+            TypeReason::Argument,
+        ),
+        (
+            "main : Unit -> Left\nmain () = {\nlet value : Left = RightValue\nvalue\n}\n",
+            TypeReason::BindingInitializer,
+        ),
+        (
+            "fn select(value : Left) -> Left {\nRightValue\n}\n\nmain : Unit -> Left\nmain () = select LeftValue\n",
+            TypeReason::DefinitionResult,
+        ),
+    ];
+
+    for (index, (program, reason)) in cases.into_iter().enumerate() {
+        let text = format!("{declarations}{program}");
+        let error = failure(&format!("nominal-mismatch-{index}.ash"), &text);
+        let PipelineFailure::Typing(TypeError::Source(diagnostic)) = error else {
+            panic!("nominal mismatch should be a typed source diagnostic")
+        };
+
+        assert_eq!(diagnostic.reason, reason);
+        assert_eq!(diagnostic.expected.as_deref(), Some("Left"));
+        assert_eq!(diagnostic.found.as_deref(), Some("Right"));
+        assert!(!diagnostic.render_plain().contains("<type:"));
+    }
+
+    let text = format!(
+        "{declarations}main : Unit -> Unit\nmain () = {{\nlet value = match true {{\ntrue => LeftValue\nfalse => RightValue\n}}\n()\n}}\n"
+    );
+    let error = failure("nominal-match-result.ash", &text);
+    let PipelineFailure::Typing(error) = error else {
+        panic!("match result mismatch should fail during typing")
+    };
+    assert_eq!(
+        error.to_string(),
+        "type mismatch: expected Left, found Right"
+    );
+    let TypeError::Mismatch(mismatch) = error else {
+        panic!("match result mismatch should retain its structural types")
+    };
+    assert_ne!(mismatch.expected(), mismatch.found());
+}
+
+#[test]
+fn checked_match_arms_retain_the_definition_result_cause() {
+    let cases = [
+        (
+            "true => fn(value) {\nfalse\n}\nfalse => fn(value) {\nvalue\n}",
+            "bad-first-match-arm.ash",
+        ),
+        (
+            "true => fn(value) {\nvalue\n}\nfalse => fn(value) {\nfalse\n}",
+            "bad-later-match-arm.ash",
+        ),
+    ];
+
+    for (arms, name) in cases {
+        let text = format!(
+            "fn choose(flag : Bool) -> Int -> Int {{\nmatch flag {{\n{arms}\n}}\n}}\n\nmain : Unit -> Int\nmain () = choose true 0\n"
+        );
+        let bad_body = text
+            .find("fn(value) {\nfalse\n}")
+            .expect("bad anonymous-function body")
+            + "fn(value) {\n".len();
+        let declared_result =
+            text.find("-> Int -> Int").expect("declared result") + "-> Int -> ".len();
+        let error = failure(name, &text);
+        let PipelineFailure::Typing(TypeError::Source(diagnostic)) = error else {
+            panic!("checked match arm should retain a source diagnostic")
+        };
+
+        assert_eq!(diagnostic.reason, TypeReason::DefinitionResult);
+        assert_eq!(diagnostic.primary.span().range().start(), offset(bad_body));
+        assert_eq!(
+            diagnostic.primary.span().range().end(),
+            offset(bad_body + "false".len())
+        );
+        assert_eq!(diagnostic.expected.as_deref(), Some("Int"));
+        assert_eq!(diagnostic.found.as_deref(), Some("Bool"));
+        assert_eq!(diagnostic.related.len(), 1);
+        assert_eq!(
+            diagnostic.related[0].span().range().start(),
+            offset(declared_result)
+        );
+        assert_eq!(
+            diagnostic.related[0].span().range().end(),
+            offset(declared_result + "Int".len())
+        );
+    }
+}
+
+#[test]
+fn determination_partition_precedes_method_kind_checking_without_bypassing_valid_edges() {
+    let invalid_partition_text = concat!(
+        "interface Bad<A, B, C> where A -> B {\n",
+        "bad : A<Int> -> B\n",
+        "}\n",
+    );
+    let PipelineFailure::Typing(TypeError::Interface(partition)) = failure(
+        "determination-before-method-kind.ash",
+        invalid_partition_text,
+    ) else {
+        panic!("an invalid partition should retain interface-admission ownership");
+    };
+    assert_eq!(partition.reason, InterfaceReason::DeterminationParameter);
+
+    let valid_partition_text = concat!(
+        "interface Bad<A, B> where A -> B {\n",
+        "bad : A<Int> -> B\n",
+        "}\n",
+    );
+    let PipelineFailure::Kind(KindFailure::Source(kind)) =
+        failure("valid-determination-method-kind.ash", valid_partition_text)
+    else {
+        panic!("a valid partition must not bypass ordinary method kind checking");
+    };
+    assert_eq!(kind.reason, KindReason::NotApplicable);
+    assert_eq!(
+        (
+            kind.primary.span().range().start(),
+            kind.primary.span().range().end(),
+        ),
+        occurrence_range(valid_partition_text, "A<Int>", 0),
+    );
+}
+
+#[test]
+fn application_shape_precedes_a_later_invalid_determination_for_every_header_owner() {
+    let arity_cases = [
+        (
+            "forward global requirement",
+            concat!(
+                "use_value<A> : A -> A where Broken<A>\n",
+                "use_value value = value\n\n",
+                "interface Broken<A, B> where A -> A {\n",
+                "broken : A -> A\n",
+                "}\n",
+            ),
+        ),
+        (
+            "later global requirement",
+            concat!(
+                "interface Broken<A, B> where A -> A {\n",
+                "broken : A -> A\n",
+                "}\n\n",
+                "use_value<A> : A -> A where Broken<A>\n",
+                "use_value value = value\n",
+            ),
+        ),
+        (
+            "forward implementation head",
+            concat!(
+                "impl Broken<Int> {\n",
+                "broken value = value\n",
+                "}\n\n",
+                "interface Broken<A, B> where A -> A {\n",
+                "broken : A -> A\n",
+                "}\n",
+            ),
+        ),
+        (
+            "later implementation head",
+            concat!(
+                "interface Broken<A, B> where A -> A {\n",
+                "broken : A -> A\n",
+                "}\n\n",
+                "impl Broken<Int> {\n",
+                "broken value = value\n",
+                "}\n",
+            ),
+        ),
+        (
+            "forward implementation prerequisite",
+            concat!(
+                "interface Keep<A> {\n",
+                "keep : A -> A\n",
+                "}\n\n",
+                "impl Keep<Int> where Broken<Int> {\n",
+                "keep value = value\n",
+                "}\n\n",
+                "interface Broken<A, B> where A -> A {\n",
+                "broken : A -> A\n",
+                "}\n",
+            ),
+        ),
+        (
+            "later implementation prerequisite",
+            concat!(
+                "interface Keep<A> {\n",
+                "keep : A -> A\n",
+                "}\n\n",
+                "interface Broken<A, B> where A -> A {\n",
+                "broken : A -> A\n",
+                "}\n\n",
+                "impl Keep<Int> where Broken<Int> {\n",
+                "keep value = value\n",
+                "}\n",
+            ),
+        ),
+    ];
+    for (name, source) in arity_cases {
+        let actual = failure("determination-arity-owner.ash", source);
+        let PipelineFailure::Typing(TypeError::Interface(diagnostic)) = actual else {
+            panic!("{name} should retain interface checking ownership, found {actual:?}");
+        };
+        assert_eq!(diagnostic.reason, InterfaceReason::ArgumentCount);
+    }
+
+    let kind_cases = [
+        (
+            "forward global requirement",
+            concat!(
+                "use_value<A> : A -> A where Broken<Int, A>\n",
+                "use_value value = value\n\n",
+                "interface Broken<F : Type -> Type, A> where F -> F {\n",
+                "broken : F<A> -> A\n",
+                "}\n",
+            ),
+        ),
+        (
+            "later global requirement",
+            concat!(
+                "interface Broken<F : Type -> Type, A> where F -> F {\n",
+                "broken : F<A> -> A\n",
+                "}\n\n",
+                "use_value<A> : A -> A where Broken<Int, A>\n",
+                "use_value value = value\n",
+            ),
+        ),
+        (
+            "forward implementation head",
+            concat!(
+                "impl Broken<Int, Bool> {\n",
+                "broken value = false\n",
+                "}\n\n",
+                "interface Broken<F : Type -> Type, A> where F -> F {\n",
+                "broken : F<A> -> A\n",
+                "}\n",
+            ),
+        ),
+        (
+            "later implementation head",
+            concat!(
+                "interface Broken<F : Type -> Type, A> where F -> F {\n",
+                "broken : F<A> -> A\n",
+                "}\n\n",
+                "impl Broken<Int, Bool> {\n",
+                "broken value = false\n",
+                "}\n",
+            ),
+        ),
+        (
+            "forward implementation prerequisite",
+            concat!(
+                "interface Keep<A> {\n",
+                "keep : A -> A\n",
+                "}\n\n",
+                "impl Keep<Int> where Broken<Int, Bool> {\n",
+                "keep value = value\n",
+                "}\n\n",
+                "interface Broken<F : Type -> Type, A> where F -> F {\n",
+                "broken : F<A> -> A\n",
+                "}\n",
+            ),
+        ),
+        (
+            "later implementation prerequisite",
+            concat!(
+                "interface Keep<A> {\n",
+                "keep : A -> A\n",
+                "}\n\n",
+                "interface Broken<F : Type -> Type, A> where F -> F {\n",
+                "broken : F<A> -> A\n",
+                "}\n\n",
+                "impl Keep<Int> where Broken<Int, Bool> {\n",
+                "keep value = value\n",
+                "}\n",
+            ),
+        ),
+    ];
+    for (name, source) in kind_cases {
+        let actual = failure("determination-kind-owner.ash", source);
+        let PipelineFailure::Kind(KindFailure::Source(kind)) = actual else {
+            panic!("{name} should retain kind checking ownership, found {actual:?}");
+        };
+        assert_eq!(kind.reason, KindReason::Argument);
+    }
+}
+
+#[test]
+fn method_type_parameter_diagnostics_retain_boundary_and_spans() {
+    let duplicate_text = "interface Bad<A> {\nbad<A> : A -> A\n}\n";
+    let PipelineFailure::Resolution(duplicate) =
+        failure("duplicate-method-owner-parameter.ash", duplicate_text)
+    else {
+        panic!("an interface-parameter duplicate should fail during resolution");
+    };
+    assert_eq!(duplicate.reason, ResolveReason::DuplicateTypeParameter);
+    assert_eq!(
+        (
+            duplicate.primary.span().range().start(),
+            duplicate.primary.span().range().end(),
+        ),
+        occurrence_range(duplicate_text, "A", 1),
+    );
+    assert_eq!(duplicate.related.len(), 1);
+    assert_eq!(
+        (
+            duplicate.related[0].span().range().start(),
+            duplicate.related[0].span().range().end(),
+        ),
+        occurrence_range(duplicate_text, "A", 0),
+    );
+
+    let unused_text = "interface Bad<A> {\nbad<B, C> : (A, B) -> B\n}\n";
+    let PipelineFailure::Resolution(unused) = failure("unused-method-parameter.ash", unused_text)
+    else {
+        panic!("an unused method parameter should fail during resolution");
+    };
+    assert_eq!(unused.reason, ResolveReason::UnusedTypeParameter);
+    assert_eq!(unused.found.as_deref(), Some("C"));
+    assert_eq!(
+        (
+            unused.primary.span().range().start(),
+            unused.primary.span().range().end(),
+        ),
+        occurrence_range(unused_text, "C", 0),
+    );
+
+    let unknown_text = "interface Bad<A> {\nbad<B> : (A, B, C) -> B\n}\n";
+    let PipelineFailure::Resolution(unknown) =
+        failure("unknown-method-parameter.ash", unknown_text)
+    else {
+        panic!("an unlisted method parameter should fail during resolution");
+    };
+    assert_eq!(unknown.reason, ResolveReason::UnknownType);
+    assert_eq!(unknown.found.as_deref(), Some("C"));
+    assert_eq!(
+        (
+            unknown.primary.span().range().start(),
+            unknown.primary.span().range().end(),
+        ),
+        occurrence_range(unknown_text, "C", 0),
+    );
+
+    let kind_text = "interface Bad<A> {\nbad<F : Type -> Type> : F -> A\n}\n";
+    let PipelineFailure::Kind(KindFailure::Source(kind)) =
+        failure("method-parameter-kind.ash", kind_text)
+    else {
+        panic!("a method parameter kind mismatch should fail during kind checking");
+    };
+    assert_eq!(kind.reason, KindReason::ExpectedType);
+    assert_eq!(kind.expected_kind(), Some(&Kind::Type));
+    assert_eq!(
+        kind.found_kind(),
+        Some(&Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type)))
+    );
+    assert_eq!(
+        (
+            kind.primary.span().range().start(),
+            kind.primary.span().range().end(),
+        ),
+        occurrence_range(kind_text, "F", 1),
+    );
+    assert_eq!(kind.related.len(), 1);
+    assert_eq!(
+        (
+            kind.related[0].span().range().start(),
+            kind.related[0].span().range().end(),
+        ),
+        occurrence_range(kind_text, "F", 0),
+    );
+
+    let absent_text = "interface Bad<A> {\nbad : G<Int> -> A\n}\n";
+    let PipelineFailure::Typing(TypeError::Interface(absent)) =
+        failure("absent-method-parameter-list.ash", absent_text)
+    else {
+        panic!("an absent method list should retain interface-checking ownership");
+    };
+    assert_eq!(absent.reason.to_string(), "interface.method-parameter");
+    assert_eq!(
+        (
+            absent.primary.span().range().start(),
+            absent.primary.span().range().end(),
+        ),
+        occurrence_range(absent_text, "bad : G<Int> -> A", 0),
+    );
+    assert_eq!(
+        absent.primary.message(),
+        "this method signature must use its interface parameter and only declared type parameters"
+    );
+    assert_eq!(absent.related.len(), 1);
+    assert_eq!(
+        (
+            absent.related[0].span().range().start(),
+            absent.related[0].span().range().end(),
+        ),
+        occurrence_range(absent_text, "A", 0),
+    );
+    assert_eq!(
+        absent.related[0].message(),
+        "the interface parameter is declared here"
+    );
+
+    let shape_text = "interface Bad<A> {\nbad<B> : B\n}\n";
+    let PipelineFailure::Typing(TypeError::Interface(shape)) =
+        failure("method-parameter-before-shape.ash", shape_text)
+    else {
+        panic!("method parameter checking should precede the outer function-shape rule");
+    };
+    assert_eq!(shape.reason, InterfaceReason::MethodParameter);
+    assert_eq!(
+        (
+            shape.primary.span().range().start(),
+            shape.primary.span().range().end(),
+        ),
+        occurrence_range(shape_text, "bad<B> : B", 0),
+    );
+}
+
+#[test]
+fn method_parameter_higher_rank_exclusions_have_direct_source_diagnostics() {
+    struct SyntaxCase {
+        route: &'static str,
+        source: &'static str,
+        primary: &'static str,
+        primary_occurrence: usize,
+        expected: &'static str,
+        found: &'static str,
+    }
+
+    let syntax_cases = [
+        SyntaxCase {
+            route: "source forall",
+            source: "main : forall A. A -> A\nmain value = value\n",
+            primary: "forall",
+            primary_occurrence: 0,
+            expected: "a type",
+            found: "identifier",
+        },
+        SyntaxCase {
+            route: "expression type application",
+            source: concat!(
+                "identity<A> : A -> A\n",
+                "identity value = value\n\n",
+                "main : Unit -> Int\n",
+                "main () = identity<Int> 42\n",
+            ),
+            primary: "<",
+            primary_occurrence: 1,
+            expected: "a logical line end",
+            found: "<",
+        },
+        SyntaxCase {
+            route: "polymorphic parameter annotation",
+            source: "fn consume(value : forall A. A -> A) -> Int {\n0\n}\n",
+            primary: "forall",
+            primary_occurrence: 0,
+            expected: "a type",
+            found: "identifier",
+        },
+        SyntaxCase {
+            route: "polymorphic result annotation",
+            source: "fn produce(value : Unit) -> forall A. A -> A {\nfn(item) {\nitem\n}\n}\n",
+            primary: "forall",
+            primary_occurrence: 0,
+            expected: "a type",
+            found: "identifier",
+        },
+        SyntaxCase {
+            route: "polymorphic tuple field",
+            source: "bad : (Int, forall A. A -> A) -> Int\nbad pair = 0\n",
+            primary: "forall",
+            primary_occurrence: 0,
+            expected: "a type",
+            found: "identifier",
+        },
+        SyntaxCase {
+            route: "polymorphic constructor field",
+            source: "type Box = Box(forall A. A -> A)\n",
+            primary: "forall",
+            primary_occurrence: 0,
+            expected: "a type",
+            found: "identifier",
+        },
+        SyntaxCase {
+            route: "method scheme return",
+            source: concat!(
+                "interface Project<I> {\nproject<A> : I -> (I, A)\n}\n\n",
+                "fn return_project(value : Int) -> forall A. Int -> (Int, A) ",
+                "where Project<Int> {\nproject\n}\n",
+            ),
+            primary: "forall",
+            primary_occurrence: 0,
+            expected: "a type",
+            found: "identifier",
+        },
+        SyntaxCase {
+            route: "method requirement",
+            source: concat!(
+                "interface Project<I> {\n",
+                "project<A> : I -> (I, A) where Project<A>\n",
+                "}\n",
+            ),
+            primary: "where",
+            primary_occurrence: 0,
+            expected: "a logical line end",
+            found: "where",
+        },
+    ];
+
+    for case in syntax_cases {
+        let PipelineFailure::Syntax(syntax) = failure("higher-rank-exclusion.ash", case.source)
+        else {
+            panic!("{} should remain unavailable in source syntax", case.route);
+        };
+        assert!(syntax.lexical.is_empty(), "route: {}", case.route);
+        let diagnostic = syntax
+            .parser
+            .first()
+            .unwrap_or_else(|| panic!("{} should retain a parser diagnostic", case.route));
+        assert_eq!(
+            diagnostic.reason,
+            ParseReason::ExpectedForm,
+            "route: {}",
+            case.route
+        );
+        assert_eq!(
+            (
+                diagnostic.primary.span().range().start(),
+                diagnostic.primary.span().range().end(),
+            ),
+            occurrence_range(case.source, case.primary, case.primary_occurrence),
+            "primary span: {}",
+            case.route,
+        );
+        assert_eq!(
+            diagnostic.primary.message(),
+            "required syntax is missing",
+            "primary label: {}",
+            case.route,
+        );
+        assert_eq!(
+            diagnostic.expected.as_deref(),
+            Some(case.expected),
+            "route: {}",
+            case.route
+        );
+        assert_eq!(
+            diagnostic.found.as_deref(),
+            Some(case.found),
+            "route: {}",
+            case.route
+        );
+    }
+
+    let storage_text = concat!(
+        "interface Project<I> {\nproject<A> : I -> (I, A)\n}\n\n",
+        "store : Int -> Unit where Project<Int>\n",
+        "store value = {\nlet stored = project\n()\n}\n",
+    );
+    let PipelineFailure::Typing(TypeError::Interface(storage)) =
+        failure("method-scheme-storage.ash", storage_text)
+    else {
+        panic!("an uninstantiated stored method should keep its ambiguous interface obligation");
+    };
+    assert_eq!(storage.reason, InterfaceReason::Ambiguous);
+
+    let passing_text = concat!(
+        "interface Project<I> {\nproject<A> : I -> (I, A)\n}\n\n",
+        "fn consume<A>(poly : Int -> (Int, A)) -> Unit {\n()\n}\n",
+        "pass : Int -> Unit where Project<Int>\n",
+        "pass value = consume(project)\n",
+    );
+    let PipelineFailure::Typing(TypeError::Source(passing)) =
+        failure("method-scheme-passing.ash", passing_text)
+    else {
+        panic!("passing a method to an ordinary parameter should instantiate a monotype");
+    };
+    assert_eq!(passing.reason, TypeReason::AmbiguousType);
+
+    let implicit_text = "interface Project<I> {\nproject : I -> (I, A)\n}\n";
+    let PipelineFailure::Typing(TypeError::Interface(implicit)) =
+        failure("implicit-method-binder.ash", implicit_text)
+    else {
+        panic!("an implicit method binder should fail at interface checking");
+    };
+    assert_eq!(implicit.reason, InterfaceReason::MethodParameter);
+    assert_eq!(
+        (
+            implicit.primary.span().range().start(),
+            implicit.primary.span().range().end(),
+        ),
+        occurrence_range(implicit_text, "project : I -> (I, A)", 0),
+    );
+    assert_eq!(
+        implicit.primary.message(),
+        "this method signature must use its interface parameter and only declared type parameters"
+    );
+    assert_eq!(implicit.related.len(), 1);
+    assert_eq!(
+        (
+            implicit.related[0].span().range().start(),
+            implicit.related[0].span().range().end(),
+        ),
+        occurrence_range(implicit_text, "I", 0),
+    );
+    assert_eq!(
+        implicit.related[0].message(),
+        "the interface parameter is declared here"
+    );
+
+    let recursive_text = concat!(
+        "interface Repeat<I> {\nrepeat<A> : (I, A) -> A\n}\n\n",
+        "impl Repeat<Int> {\n",
+        "repeat (owner, value) = repeat((owner, (value, value)))\n",
+        "}\n",
+    );
+    let PipelineFailure::Typing(TypeError::Source(recursive)) =
+        failure("polymorphic-recursive-method.ash", recursive_text)
+    else {
+        panic!("a polymorphic recursive method self-use should fail during typing");
+    };
+    assert_eq!(recursive.reason, TypeReason::PolymorphicRecursion);
+    assert_eq!(recursive.expected.as_deref(), Some("A"));
+    assert_eq!(recursive.found.as_deref(), Some("(A, A)"));
+    assert_eq!(
+        recursive.primary.message(),
+        "this recursive call requires a different type instantiation"
+    );
+    assert!(
+        recursive.related.iter().any(|label| {
+            label.message() == "this recursive function is checked monomorphically"
+        })
+    );
+}
+
+#[test]
+fn public_kind_failure_precedence_follows_causal_and_owner_order() {
+    const OPTION: &str = "type Option<A> =\nNone\n| Some(A)\n";
+    const HIGHER: &str = concat!(
+        "interface Higher<F : Type -> Type> {\n",
+        "higher : F<Int> -> Unit\n",
+        "}\n",
+    );
+    let cases = vec![
+        (
+            "kind-precedence-inner-argument.ash",
+            concat!(
+                "type Box<F : Type -> Type> = Box\n",
+                "bad<A> : A<Box<Int>> -> Unit\n",
+                "bad value = ()\n",
+            )
+            .to_owned(),
+            KindReason::Argument,
+            ("Int", 0),
+        ),
+        (
+            "kind-precedence-global-value.ash",
+            format!("{OPTION}{HIGHER}bad : Option where Higher<Int>\nbad value = None\n"),
+            KindReason::Argument,
+            ("Int", 1),
+        ),
+        (
+            "kind-precedence-implementation-head.ash",
+            format!("{HIGHER}impl Higher<Int> where Higher<Bool> {{\n}}\n"),
+            KindReason::Argument,
+            ("Int", 1),
+        ),
+        (
+            "kind-precedence-inline-parameter.ash",
+            format!(
+                "{OPTION}{HIGHER}fn bad(value : Option) -> Option where Higher<Bool> {{\nlet local : Option = None\nvalue\n}}\n"
+            ),
+            KindReason::Argument,
+            ("Bool", 0),
+        ),
+        (
+            "kind-precedence-inline-result.ash",
+            format!(
+                "{OPTION}{HIGHER}fn bad(value : Unit) -> Option where Higher<Bool> {{\nlet local : Option = None\nvalue\n}}\n"
+            ),
+            KindReason::Argument,
+            ("Bool", 0),
+        ),
+        (
+            "kind-precedence-inline-requirement.ash",
+            format!(
+                "{OPTION}{HIGHER}fn bad(value : Unit) -> Unit where Higher<Bool> {{\nlet local : Option = None\nvalue\n}}\n"
+            ),
+            KindReason::Argument,
+            ("Bool", 0),
+        ),
+        (
+            "kind-precedence-inline-body.ash",
+            format!(
+                "{OPTION}{HIGHER}fn bad(value : Unit) -> Unit where Higher<Option> {{\nlet local : Option = None\nvalue\n}}\n"
+            ),
+            KindReason::ExpectedType,
+            ("Option", 2),
+        ),
+    ];
+
+    for (name, source, reason, primary) in cases {
+        let failure = failure(name, &source);
+        let PipelineFailure::Kind(KindFailure::Source(error)) = failure else {
+            panic!("{name} should retain public kind ownership, found {failure:?}");
+        };
+        assert_eq!(error.reason, reason, "case: {name}");
+        assert_eq!(
+            (
+                error.primary.span().range().start(),
+                error.primary.span().range().end(),
+            ),
+            occurrence_range(&source, primary.0, primary.1),
+            "case: {name}",
+        );
+    }
+}
+
+#[test]
 fn unresolved_term_retains_its_spelling_independently_of_legacy_prose() {
     let PipelineFailure::Resolution(error) = failure("unknown-term.ash", R001) else {
         panic!("the missing term must fail during resolution");
     };
     assert_eq!(error.reason, ResolveReason::UnknownName);
     assert_eq!(error.found.as_deref(), Some("missing"));
-}
-
-#[test]
-fn unknown_name_presentation_distinguishes_terms_from_effect_operations() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_resolve_diagnostic, write_json, write_short},
-    };
-    for (text, scope, english, bulgarian) in [
-        (
-            R001,
-            "term",
-            "No term named `missing` is in scope.",
-            "Няма име `missing` за стойност в текущия обхват.",
-        ),
-        (
-            "effect E {\nrun : Unit -> Unit\n}\nprobe : Unit -> Unit ! {E}\nprobe () = perform E.missing ()\n",
-            "effect-operation",
-            "The selected effect declares no operation named `missing`.",
-            "Избраният ефект не декларира операция с име `missing`.",
-        ),
-    ] {
-        let fixture = ModuleFixture::load("unknown.ash", text);
-        let ResolveModuleError::Resolution(error) = fixture.try_resolve().unwrap_err() else {
-            panic!("expected resolution failure");
-        };
-        assert_eq!(error.found.as_deref(), Some("missing"));
-        let diagnostic = compile_resolve_diagnostic(&error, &[fixture.loaded().source()]).unwrap();
-        for (locale, expected) in [(Locale::English, english), (Locale::Bulgarian, bulgarian)] {
-            let mut output = Vec::new();
-            write_short(&mut output, &diagnostic, &Catalogue::new(locale).unwrap()).unwrap();
-            assert!(String::from_utf8(output).unwrap().contains(expected));
-        }
-        let mut output = Vec::new();
-        write_json(&mut output, &diagnostic).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["reason"], "resolve.unknown-name");
-        assert_eq!(
-            json["facts"],
-            serde_json::json!([
-                {"name":"name", "kind":"identifier", "value":"missing"},
-                {"name":"lookup_scope", "kind":"lookup-scope", "value":scope},
-            ])
-        );
-        assert_eq!(json["labels"][0]["relationship"], "unresolved_name");
-    }
 }
 
 #[test]
@@ -321,12 +1181,6 @@ fn remaining_lookup_scopes_render_from_driver_retained_facts() {
             "effect",
             "No effect named `Missing` is in scope.",
         ),
-        (
-            "import @builtin.cell as Cell\nprobe : Unit -> Unit ! {Cell.Missing}\nprobe () = ()\n",
-            ResolveReason::UnknownEffect,
-            "exported-effect",
-            "The selected module exports no effect named `Missing`.",
-        ),
     ] {
         let fixture = ModuleFixture::load("lookup.ash", text);
         let failure = run_path(RunConfiguration {
@@ -359,146 +1213,6 @@ fn remaining_lookup_scopes_render_from_driver_retained_facts() {
 }
 
 #[test]
-fn duplicate_declarations_render_names_and_original_locations() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_resolve_diagnostic, write_human, write_json},
-    };
-    for (text, reason, name, english) in [
-        (
-            R002,
-            ResolveReason::DuplicateGlobal,
-            "value",
-            "The name `value` is already declared in this scope.",
-        ),
-        (
-            "effect Read {\nread : Unit -> Int\nread : Unit -> Int\n}\n",
-            ResolveReason::DuplicateGlobal,
-            "read",
-            "The name `read` is already declared in this scope.",
-        ),
-        (
-            "type Thing = First\ntype Thing = Second\n",
-            ResolveReason::DuplicateType,
-            "Thing",
-            "The name `Thing` is already used by a type, interface, or effect.",
-        ),
-        (
-            "type Equal = Equal\ninterface Equal<A> {\nequal : (A, A) -> Bool\n}\n",
-            ResolveReason::DuplicateType,
-            "Equal",
-            "The name `Equal` is already used by a type, interface, or effect.",
-        ),
-        (
-            "interface Equal<A> {\nequal : (A, A) -> Bool\n}\nequal : Unit -> Bool\nequal () = true\n",
-            ResolveReason::DuplicateGlobal,
-            "equal",
-            "The name `equal` is already declared in this scope.",
-        ),
-        (
-            "equal : Unit -> Bool\nequal () = true\ninterface Equal<A> {\nequal : (A, A) -> Bool\n}\n",
-            ResolveReason::DuplicateGlobal,
-            "equal",
-            "The name `equal` is already declared in this scope.",
-        ),
-        (
-            "type One = Same\ntype Two = Same\n",
-            ResolveReason::DuplicateConstructor,
-            "Same",
-            "The constructor `Same` is already declared.",
-        ),
-        (
-            "import @builtin.cell as Cell\nimport @builtin.cell as Cell\n",
-            ResolveReason::DuplicateModuleAlias,
-            "Cell",
-            "The module alias `Cell` is already bound.",
-        ),
-        (
-            "type Pair<A, A> = Pair(Int, Int)\n",
-            ResolveReason::DuplicateTypeParameter,
-            "A",
-            "The type parameter `A` is already declared in this scope.",
-        ),
-        (
-            "interface Bad<A, A> {\nbad : A -> A\n}\n",
-            ResolveReason::DuplicateTypeParameter,
-            "A",
-            "The type parameter `A` is already declared in this scope.",
-        ),
-        (
-            "interface Bad<A> {\nbad<A> : A -> A\n}\n",
-            ResolveReason::DuplicateTypeParameter,
-            "A",
-            "The type parameter `A` is already declared in this scope.",
-        ),
-        (
-            "interface Bad<A> {\nbad<B, B> : (A, B) -> B\n}\n",
-            ResolveReason::DuplicateTypeParameter,
-            "B",
-            "The type parameter `B` is already declared in this scope.",
-        ),
-        (
-            "main : Unit -> Int\nmain () = {\nlet (value, value) = (1, 2)\nvalue\n}\n",
-            ResolveReason::DuplicatePatternBinder,
-            "value",
-            "The pattern binds `value` more than once.",
-        ),
-        (
-            "main : Unit -> Int\nmain () = {\nlet rec same : Unit -> Int = fn(value) {\n1\n}\nand same : Unit -> Int = fn(value) {\n2\n}\nsame ()\n}\n",
-            ResolveReason::DuplicateRecursiveMember,
-            "same",
-            "The recursive group defines `same` more than once.",
-        ),
-    ] {
-        let fixture = ModuleFixture::load("duplicate.ash", text);
-        let failure = run_path(RunConfiguration {
-            entry: fixture.loaded().canonical_path().to_path_buf(),
-            roots: ModuleRoots::empty(),
-        })
-        .unwrap_err();
-        let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {
-            panic!("expected resolution failure: {failure:?}");
-        };
-        assert_eq!(error.reason, reason);
-        assert_eq!(error.found.as_deref(), Some(name));
-        let sources: Vec<_> = failure.sources().iter().collect();
-        let diagnostic = compile_resolve_diagnostic(error, &sources).unwrap();
-        for locale in [Locale::English, Locale::Bulgarian] {
-            let mut output = Vec::new();
-            write_human(&mut output, &diagnostic, &Catalogue::new(locale).unwrap()).unwrap();
-            let output = String::from_utf8(output).unwrap();
-            assert!(output.contains(&format!("`{name}`")));
-            if locale == Locale::English {
-                assert!(output.contains(english), "{output}");
-                assert!(output.contains("First declaration of this name."));
-            } else {
-                assert!(output.contains("Първа декларация на това име."));
-            }
-        }
-        let mut output = Vec::new();
-        write_json(&mut output, &diagnostic).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["facts"][0]["value"], name);
-        let labels = json["labels"].as_array().unwrap();
-        assert_eq!(labels.len(), error.related.len() + 1);
-        assert_eq!(labels[0]["relationship"], "duplicate_name");
-        assert_eq!(labels[1]["relationship"], "first_declaration");
-        for (rendered, original) in labels
-            .iter()
-            .zip(std::iter::once(&error.primary).chain(&error.related))
-        {
-            assert_eq!(rendered["byte_start"], original.span().range().start());
-            assert_eq!(rendered["byte_end"], original.span().range().end());
-            assert_eq!(rendered["facts"][0]["value"], name);
-        }
-        if labels.len() == 3 {
-            assert_eq!(labels[2]["relationship"], "first_definition");
-        }
-        assert!(compile_resolve_diagnostic(error, &[]).is_err());
-    }
-}
-
-#[test]
 fn declaration_name_requirements_render_retained_facts() {
     use ash::{
         message::{Catalogue, Locale},
@@ -525,13 +1239,6 @@ fn declaration_name_requirements_render_retained_facts() {
             "C",
             None,
             "The explicit type parameter `C` is not used in the declaration header.",
-        ),
-        (
-            "import @builtin.cell as Cell\ntype Cell = Make\n",
-            ResolveReason::ImportConflict,
-            "Cell",
-            None,
-            "The name `Cell` conflicts with a binding already in scope for this file.",
         ),
     ] {
         let fixture = ModuleFixture::load("name-requirement.ash", text);
@@ -646,151 +1353,6 @@ fn resolver_name_roles_have_distinct_messages_and_machine_facts() {
         assert_eq!(json["facts"][1]["value"], usage);
         assert_eq!(json["labels"][0]["relationship"], "incompatible_name_role");
     }
-}
-
-#[test]
-fn resolver_effect_restrictions_render_the_actual_operation_and_import() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_resolve_diagnostic, write_json, write_short},
-    };
-    for (text, reason, relationship, fact, english) in [
-        (
-            "effect Bad {\nop : Int\n}\n",
-            ResolveReason::EffectOperationShape,
-            "effect_operation_signature",
-            None,
-            "An effect operation needs an outer function arrow without an explicit effect row.",
-        ),
-        (
-            "effect Bad {\nop : Unit -> Int ! {}\n}\n",
-            ResolveReason::EffectOperationShape,
-            "effect_operation_signature",
-            None,
-            "An effect operation needs an outer function arrow without an explicit effect row.",
-        ),
-        (
-            "main : Unit -> Int\nmain () = resume 1\n",
-            ResolveReason::ResumeOutsideClause,
-            "continuation_use",
-            Some(("operation", "resume")),
-            "`resume` is only available inside an effect operation clause.",
-        ),
-        (
-            "main : Unit -> Unit\nmain () = discard\n",
-            ResolveReason::ResumeOutsideClause,
-            "continuation_use",
-            Some(("operation", "discard")),
-            "`discard` is only available inside an effect operation clause.",
-        ),
-        (
-            "main : Unit -> Int\nmain () = resource cell<R> c = 41 {\n42\n}\n",
-            ResolveReason::ResourceBuiltinRequired,
-            "resource_acquisition",
-            Some(("required_builtin", "@builtin.cell")),
-            "This resource acquisition requires a direct import of `@builtin.cell`.",
-        ),
-        (
-            "import @builtin.cell as Cell\nimpl Cell.Provider<Int> {\nread value = 1\nwrite value = ()\n}\n",
-            ResolveReason::SealedProvider,
-            "sealed_provider_declaration",
-            None,
-            "Only resource acquisition may introduce a compiler-owned resource provider.",
-        ),
-    ] {
-        let fixture = ModuleFixture::load("effect-restriction.ash", text);
-        let failure = run_path(RunConfiguration {
-            entry: fixture.loaded().canonical_path().to_path_buf(),
-            roots: ModuleRoots::empty(),
-        })
-        .unwrap_err();
-        let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {
-            panic!("{failure:?}")
-        };
-        assert_eq!(error.reason, reason);
-        let sources: Vec<_> = failure.sources().iter().collect();
-        let view = compile_resolve_diagnostic(error, &sources).unwrap();
-        for locale in [Locale::English, Locale::Bulgarian] {
-            let mut output = Vec::new();
-            write_short(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-            let output = String::from_utf8(output).unwrap();
-            if locale == Locale::English {
-                assert!(output.contains(english), "{output}");
-            }
-            if let Some((_, value)) = fact {
-                assert!(output.contains(&format!("`{value}`")));
-            }
-        }
-        let mut output = Vec::new();
-        write_json(&mut output, &view).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["labels"][0]["relationship"], relationship);
-        if let Some((name, value)) = fact {
-            assert_eq!(json["facts"][0]["name"], name);
-            assert_eq!(json["facts"][0]["value"], value);
-            assert_eq!(
-                json["facts"][0]["kind"],
-                if name == "operation" {
-                    "keyword"
-                } else {
-                    "module-path"
-                }
-            );
-        } else {
-            assert!(json["facts"].as_array().unwrap().is_empty());
-        }
-    }
-}
-
-#[test]
-fn duplicate_effect_presentation_relates_both_exact_instances() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_resolve_diagnostic, write_human, write_json},
-    };
-    let text = "effect Read<A> {\nread : Unit -> A\n}\nprobe : Unit -> Unit ! {Read<Int>, Read<Int>}\nprobe () = ()\n";
-    let fixture = ModuleFixture::load("duplicate-effect.ash", text);
-    let failure = run_path(RunConfiguration {
-        entry: fixture.loaded().canonical_path().to_path_buf(),
-        roots: ModuleRoots::empty(),
-    })
-    .unwrap_err();
-    let Some(PipelineFailure::Resolution(error)) = failure.pipeline_failure() else {
-        panic!("{failure:?}")
-    };
-    assert_eq!(error.reason, ResolveReason::DuplicateEffect);
-    assert_eq!(error.related.len(), 1);
-    let sources: Vec<_> = failure.sources().iter().collect();
-    let view = compile_resolve_diagnostic(error, &sources).unwrap();
-    for locale in [Locale::English, Locale::Bulgarian] {
-        let mut output = Vec::new();
-        write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-        let output = String::from_utf8(output).unwrap();
-        assert!(output.contains("Read<Int>"));
-        if locale == Locale::English {
-            assert!(
-                output
-                    .contains("This effect row contains the same effect instance more than once.")
-            );
-        }
-    }
-    let mut output = Vec::new();
-    write_json(&mut output, &view).unwrap();
-    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(
-        json["labels"][0]["relationship"],
-        "duplicate_effect_instance"
-    );
-    assert_eq!(json["labels"][1]["relationship"], "first_effect_instance");
-    let occurrences: Vec<_> = text
-        .match_indices("Read<Int>")
-        .map(|(start, _)| start)
-        .collect();
-    assert_eq!(json["labels"][0]["byte_start"], occurrences[1]);
-    assert_eq!(json["labels"][1]["byte_start"], occurrences[0]);
-    let distinct = text.replacen("Read<Int>, Read<Int>", "Read<Int>, Read<Bool>", 1);
-    let distinct = ModuleFixture::load("distinct-effects.ash", &distinct);
-    assert!(distinct.try_resolve().is_ok());
 }
 
 fn occurrence_range(text: &str, needle: &str, occurrence: usize) -> (u32, u32) {
@@ -908,418 +1470,6 @@ fn common_type_failures_render_expected_and_found_types() {
 }
 
 #[test]
-fn pattern_and_coverage_messages_render_only_retained_semantic_facts() {
-    use ash::{
-        diagnostic::{Diagnostic, SourceLabel},
-        message::{Catalogue, Locale},
-        presentation::{compile_type_diagnostic, write_human, write_json},
-        source::ByteRange,
-    };
-    let source = source("patterns.ash", "pattern");
-    let span = source.span(ByteRange::new(0, 7).unwrap()).unwrap();
-    for (reason, expected, witness, relationship, lead) in [
-        (
-            TypeReason::PatternMismatch,
-            Some("Bool"),
-            None,
-            "pattern",
-            "This pattern cannot match a value of type `Bool`.",
-        ),
-        (
-            TypeReason::ConstructorMismatch,
-            None,
-            None,
-            "constructor",
-            "This constructor has the wrong payload shape.",
-        ),
-        (
-            TypeReason::ConstructorOwner,
-            None,
-            None,
-            "pattern",
-            "This constructor belongs to a different nominal type than the value being matched.",
-        ),
-        (
-            TypeReason::RefutableBinding,
-            None,
-            Some("false"),
-            "binding_pattern",
-            "This binding pattern can fail",
-        ),
-        (
-            TypeReason::RefutableFunctionDomain,
-            None,
-            Some("false"),
-            "function_pattern",
-            "This function parameter pattern can fail",
-        ),
-        (
-            TypeReason::RefutableHandlerPattern,
-            None,
-            Some("false"),
-            "handler_pattern",
-            "This handler operation pattern can fail",
-        ),
-        (
-            TypeReason::NonExhaustive,
-            None,
-            Some("false"),
-            "coverage",
-            "These cases do not cover every possible input",
-        ),
-        (
-            TypeReason::NonExhaustive,
-            None,
-            None,
-            "coverage",
-            "A match requires at least one arm.",
-        ),
-        (
-            TypeReason::RedundantCase,
-            None,
-            None,
-            "case",
-            "This case can never be selected",
-        ),
-    ] {
-        let mut diagnostic =
-            Diagnostic::new(reason, SourceLabel::new(span, "not presentation text"));
-        diagnostic.expected = expected.map(str::to_owned);
-        diagnostic.found = witness.map(str::to_owned);
-        let diagnostic = diagnostic.into();
-        let view = compile_type_diagnostic(&diagnostic, &[&source]).unwrap();
-        for locale in [Locale::English, Locale::Bulgarian] {
-            let mut output = Vec::new();
-            write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-            let output = String::from_utf8(output).unwrap();
-            assert!(!output.contains("not presentation text"));
-            if locale == Locale::English {
-                assert!(output.contains(lead), "{output}");
-            }
-            if let Some(value) = expected.or(witness) {
-                assert!(output.contains(value), "{output}");
-            }
-        }
-        let mut output = Vec::new();
-        write_json(&mut output, &view).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["responsibility"], "source");
-        assert_eq!(json["labels"][0]["relationship"], relationship);
-        let facts = json["facts"].as_array().unwrap();
-        if let Some(value) = expected.or(witness) {
-            assert_eq!(facts.len(), 1);
-            assert_eq!(
-                facts[0]["name"],
-                if expected.is_some() {
-                    "expected_type"
-                } else {
-                    "uncovered_value"
-                }
-            );
-            assert_eq!(facts[0]["value"], value);
-        } else {
-            assert!(facts.is_empty());
-        }
-    }
-}
-
-#[test]
-fn source_pattern_failures_reach_human_and_json_presentation() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_type_diagnostic, write_human, write_json},
-    };
-    for (reason, text) in [
-        (
-            TypeReason::PatternMismatch,
-            "main : Unit -> Int\nmain () = match true {\n() => 1\n}\n",
-        ),
-        (
-            TypeReason::ConstructorMismatch,
-            "type Maybe =\nNone\n| Some(Int)\nmain : Unit -> Int\nmain () = match Some(1) {\nSome => 1\nNone => 0\n}\n",
-        ),
-        (
-            TypeReason::ConstructorOwner,
-            "newtype UserId = UserId(Int)\nnewtype OrderId = OrderId(Int)\nread : UserId -> Int\nread value = match value {\nOrderId(number) => number\n}\n",
-        ),
-        (
-            TypeReason::RefutableBinding,
-            "main : Unit -> Int\nmain () = {\nlet true = false\n1\n}\n",
-        ),
-        (
-            TypeReason::RefutableFunctionDomain,
-            "fn unsafe(true : Bool) -> Int {\n1\n}\nmain : Unit -> Int\nmain () = unsafe false\n",
-        ),
-        (
-            TypeReason::RefutableFunctionDomain,
-            "main : Unit -> Int\nmain () = {\nlet unsafe : Bool -> Int = fn(true) {\n1\n}\nunsafe false\n}\n",
-        ),
-        (
-            TypeReason::RefutableHandlerPattern,
-            "effect Gate {\nchoose : Bool -> Int\n}\nmain : Unit -> Int\nmain () = handle (perform Gate.choose true) with Gate {\nchoose true => resume 1\n}\n",
-        ),
-        (
-            TypeReason::NonExhaustive,
-            "main : Unit -> Int\nmain () = match true {\ntrue => 1\n}\n",
-        ),
-        (
-            TypeReason::NonExhaustive,
-            "read : Bool -> Int\nread true = 1\n",
-        ),
-        (
-            TypeReason::RedundantCase,
-            "main : Unit -> Int\nmain () = match true {\n_ => 1\nfalse => 2\n}\n",
-        ),
-        (
-            TypeReason::RedundantCase,
-            "read : Bool -> Int\nread _ = 1\nread false = 2\n",
-        ),
-    ] {
-        let fixture = ModuleFixture::load("pattern-message.ash", text);
-        let TypeError::Source(error) = check_module(fixture.resolve()).unwrap_err() else {
-            panic!("expected a source failure: {text}");
-        };
-        assert_eq!(error.reason, reason, "{text}");
-        let view = compile_type_diagnostic(&error, &[fixture.loaded().source()]).unwrap();
-        for locale in [Locale::English, Locale::Bulgarian] {
-            let mut output = Vec::new();
-            write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-            assert!(!output.is_empty());
-        }
-        let mut output = Vec::new();
-        write_json(&mut output, &view).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["reason"], reason.to_string());
-        assert_eq!(
-            json["labels"][0]["byte_start"],
-            error.primary.span().range().start()
-        );
-        assert_eq!(
-            json["labels"][0]["byte_end"],
-            error.primary.span().range().end()
-        );
-        assert_eq!(json["labels"][0]["facts"], json["facts"]);
-    }
-}
-
-#[test]
-fn inference_and_continuation_messages_preserve_source_locations_without_invented_types() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_type_diagnostic, write_human, write_json},
-    };
-    let handler = |body: &str| {
-        format!(
-            "effect Choice {{\nchoose : Unit -> Int\n}}\nmain : Unit -> Int\nmain () = handle (perform Choice.choose ()) with Choice {{\nchoose ignored => {body}\n}}\n"
-        )
-    };
-    for (reason, text, lead, relation) in [
-        (TypeReason::InfiniteType, "main : Unit -> Int\nmain () = {\nlet omega = fn(value) {\nvalue(value)\n}\nomega\n}\n".to_owned(), "This expression would require an infinite type", "infinite_type"),
-        (TypeReason::AmbiguousType, "main : Unit -> Unit\nmain () = {\nlet result = {\nlet constant = fn(ignored) {\n42\n}\nconstant\n}\n()\n}\n".to_owned(), "Ash cannot determine a complete type for this expression.", "ambiguous_type"),
-        (TypeReason::UnguardedRecursiveUse, "type Stream =\nNext(Int, Stream)\nfn identity(value : Stream) -> Stream {\nvalue\n}\nmain : Unit -> Stream\nmain () = {\nlet rec stream : Stream = Next(1, identity stream)\nstream\n}\n".to_owned(), "This recursive value cannot be passed through this expression during initialization.", "recursive_use"),
-        (TypeReason::ResumeNotConsumed, handler("1"), "This path can finish without resuming, retaining, or safely discarding the continuation.", "continuation_usage"),
-        (TypeReason::ResumeNotConsumed, handler("match true {\ntrue => resume 1\nfalse => 2\n}"), "This path can finish without resuming, retaining, or safely discarding the continuation.", "continuation_usage"),
-        (TypeReason::ResumeAlreadyConsumed, handler("{\nlet first = resume 1\nresume 2\n}"), "This path has already consumed the continuation; it cannot do so again.", "continuation_usage"),
-        (TypeReason::ResumeAlreadyConsumed, handler("{\nlet _ = discard\nresume 1\n}"), "This path has already consumed the continuation; it cannot do so again.", "continuation_usage"),
-        (TypeReason::ResumeCapture, handler("{\nlet deferred : Unit -> Int = fn(ignored) {\nresume 1\n}\nresume 2\n}"), "This nested scope cannot capture the enclosing clause's continuation capability.", "continuation_capture"),
-        (TypeReason::ResumeCapture, handler("{\nlet rec deferred : Unit -> Unit = fn(ignored) {\ndiscard\n}\nresume 1\n}"), "This nested scope cannot capture the enclosing clause's continuation capability.", "continuation_capture"),
-    ] {
-        let fixture = ModuleFixture::load("inference-continuation.ash", &text);
-        let TypeError::Source(error) = check_module(fixture.resolve()).unwrap_err() else { panic!("expected source error: {text}"); };
-        assert_eq!(error.reason, reason, "{text}");
-        let view = compile_type_diagnostic(&error, &[fixture.loaded().source()]).unwrap();
-        for locale in [Locale::English, Locale::Bulgarian] {
-            let mut output = Vec::new();
-            write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-            let output = String::from_utf8(output).unwrap();
-            if locale == Locale::English { assert!(output.contains(lead), "{output}"); }
-        }
-        let mut output = Vec::new();
-        write_json(&mut output, &view).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["responsibility"], "source");
-        assert_eq!(json["facts"], serde_json::json!([]));
-        assert_eq!(json["labels"][0]["relationship"], relation);
-        assert_eq!(json["labels"][0]["byte_start"], error.primary.span().range().start());
-        assert_eq!(json["labels"][0]["byte_end"], error.primary.span().range().end());
-    }
-}
-
-#[test]
-fn recursive_and_cleanup_messages_retain_every_causal_label() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_type_diagnostic, write_human, write_json},
-    };
-    let cleanup = "effect Stop {\nstop : Unit -> Unit\n}\neffect Log {\nlog : Unit -> Unit\n}\naction : Unit -> Unit ! {Log}\naction ignored = perform Log.log ()\nmain : Unit -> Int\nmain () = handle {\nlet logged = perform Log.log ()\nhandle (handle (cleanup action {\nlet ignored = perform Stop.stop ()\n42\n}) with Log {\nlog ignored => (resume ()) + 1\n}) with Stop {\nstop ignored => {\nlet done = discard\n7\n}\n}\n} with Log {\nlog ignored => resume ()\n}\n";
-    for (reason, text, lead, relations) in [
-        (
-            TypeReason::UnsafeRecursiveInitializer,
-            "main : Unit -> Int\nmain () = {\nlet rec value : Unit -> Int = {\nlet candidate : Unit -> Int = fn(ignored) {\n1\n}\ncandidate\n}\nvalue ()\n}\n",
-            "This recursive initializer must be a direct `fn` expression.",
-            vec!["recursive_group", "member_annotation"],
-        ),
-        (
-            TypeReason::UnsafeRecursiveRoot,
-            "type Stream =\nNext(Int, Stream)\nmain : Unit -> Stream\nmain () = {\nlet rec stream : Stream = {\nNext(1, stream)\n}\nstream\n}\n",
-            "This recursive data initializer must start with a fully applied constructor of its declared nominal type.",
-            vec!["recursive_group", "member_annotation"],
-        ),
-        (
-            TypeReason::NewtypeRecursiveRepresentation,
-            "newtype First = First(Second)\nnewtype Second = Second(First)\n",
-            "These newtype representations form a recursive cycle.",
-            vec!["representation_cycle", "representation_cycle"],
-        ),
-        (
-            TypeReason::CleanupContext,
-            cleanup,
-            "Discard would remove a handler that this cleanup action still needs.",
-            vec!["cleanup_action", "abandoned_handler"],
-        ),
-    ] {
-        let fixture = ModuleFixture::load("causal-message.ash", text);
-        let failure = match fixture.try_resolve() {
-            Ok(resolved) => check_module(resolved).unwrap_err(),
-            Err(ResolveModuleError::Representation(error)) => error,
-            Err(error) => panic!("expected a source typing failure, found {error:?}"),
-        };
-        let TypeError::Source(error) = failure else {
-            panic!("expected source failure");
-        };
-        assert_eq!(error.reason, reason);
-        let view = compile_type_diagnostic(&error, &[fixture.loaded().source()]).unwrap();
-        for locale in [Locale::English, Locale::Bulgarian] {
-            let mut output = Vec::new();
-            write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-            if locale == Locale::English {
-                assert!(String::from_utf8(output).unwrap().contains(lead));
-            }
-        }
-        let mut output = Vec::new();
-        write_json(&mut output, &view).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        let labels = json["labels"].as_array().unwrap();
-        assert_eq!(labels.len(), error.related.len() + 1);
-        assert_eq!(error.related.len(), relations.len());
-        for ((label, original), relation) in labels[1..].iter().zip(&error.related).zip(relations) {
-            assert_eq!(label["relationship"], relation);
-            assert_eq!(label["byte_start"], original.span().range().start());
-            assert_eq!(label["byte_end"], original.span().range().end());
-        }
-        let mut missing = (*error).clone();
-        missing.related.clear();
-        assert!(compile_type_diagnostic(&missing, &[fixture.loaded().source()]).is_err());
-    }
-}
-
-#[test]
-fn escape_messages_relate_outward_dependencies_to_their_scope() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_type_diagnostic, write_human, write_json},
-    };
-    let resource = |body: &str| {
-        format!(
-            "import @builtin.cell as Cell\nmain : Unit -> Int\nmain () = {{\nlet escaped = resource cell<R> c = 41 {{\n{body}\n}}\n42\n}}\n"
-        )
-    };
-    for (reason, text, lead, relation, capture) in [
-        (TypeReason::LocalNominalEscape, "main : Unit -> Int\nmain () = {\nlet escaped = {\nnewtype Hidden = Hidden(Int)\nHidden(1)\n}\n0\n}\n".to_owned(), "This type or effect row exposes a local nominal type outside its scope.", "local_nominal_scope", false),
-        (TypeReason::ResourceEscape, resource("c"), "This value or computation depends on a resource that would be out of scope.", "resource_acquisition", false),
-        (TypeReason::ResourceEscape, resource("let read_later : Unit -> Int ! {Cell.Ops<R>} = fn(ignored) {\nCell.read c\n}\nread_later"), "This value or computation depends on a resource that would be out of scope.", "resource_acquisition", false),
-        (TypeReason::ResourceEscape, resource("let later : Unit -> Int = fn(ignored) {\nhandle (Cell.read c) with Cell.Ops<R> {\nread value => resume 42\nwrite value => resume ()\n}\n}\nlater"), "This value or computation depends on a resource that would be out of scope.", "resource_acquisition", true),
-    ] {
-        let fixture = ModuleFixture::load("escape-message.ash", &text);
-        let failure = run_path(RunConfiguration { entry: fixture.loaded().canonical_path().to_path_buf(), roots: ModuleRoots::empty() }).unwrap_err();
-        let Some(PipelineFailure::Typing(TypeError::Source(error))) = failure.pipeline_failure() else { panic!("expected escape: {failure:?}"); };
-        assert_eq!(error.reason, reason);
-        let sources: Vec<_> = failure.sources().iter().collect();
-        let view = compile_type_diagnostic(error, &sources).unwrap();
-        for locale in [Locale::English, Locale::Bulgarian] {
-            let mut output = Vec::new();
-            write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-            if locale == Locale::English { assert!(String::from_utf8(output).unwrap().contains(lead)); }
-        }
-        let mut output = Vec::new();
-        write_json(&mut output, &view).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["responsibility"], "source");
-        assert_eq!(json["facts"], serde_json::json!([]));
-        assert_eq!(json["labels"].as_array().unwrap().len(), if capture { 3 } else { 2 }, "{json}");
-        assert_eq!(json["labels"][0]["role"], "primary");
-        assert_eq!(json["labels"][1]["role"], "related");
-        assert_eq!(json["labels"][0]["relationship"], "escaping_dependency");
-        assert_eq!(json["labels"][1]["relationship"], relation);
-        assert_eq!(json["labels"][1]["byte_start"], error.related[0].span().range().start());
-        assert_eq!(json["labels"][1]["byte_end"], error.related[0].span().range().end());
-        if capture {
-            let primary = text.rfind("\nlater").unwrap() + 1;
-            assert_eq!(json["labels"][0]["byte_start"], primary);
-            assert_eq!(json["labels"][0]["byte_end"], primary + "later".len());
-            assert_eq!(json["labels"][1]["byte_start"], text.find("resource cell").unwrap());
-            assert_eq!(json["labels"][1]["byte_end"], text.rfind("\n}\n42").unwrap() + 2);
-            assert_eq!(json["labels"][2]["role"], "related");
-            assert_eq!(json["labels"][2]["relationship"], "resource_capture");
-            assert_eq!(json["labels"][2]["byte_start"], text.find("fn(ignored)").unwrap());
-            assert_eq!(json["labels"][2]["byte_end"], text.rfind("\n}\nlater").unwrap() + 2);
-        }
-    }
-}
-
-#[test]
-fn general_type_mismatch_renders_retained_types_and_expression_span() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_type_mismatch_diagnostic, write_human, write_json},
-    };
-    for (ty, body) in [
-        ("Int -> Unit", "()"),
-        ("Unit -> Int", "42"),
-        ("Count -> Unit", "()"),
-    ] {
-        let text = format!(
-            "newtype Count = Count(Int)\naction : {ty}\naction ignored = {body}\nmain : Unit -> Int\nmain () = cleanup action {{\n42\n}}\n"
-        );
-        let fixture = ModuleFixture::load("general-mismatch.ash", &text);
-        let TypeError::Mismatch(error) = check_module(fixture.resolve()).unwrap_err() else {
-            panic!("expected general mismatch");
-        };
-        let view = compile_type_mismatch_diagnostic(&error, &[fixture.loaded().source()]).unwrap();
-        for locale in [Locale::English, Locale::Bulgarian] {
-            let mut output = Vec::new();
-            write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-            let output = String::from_utf8(output).unwrap();
-            assert!(output.contains(ty), "{output}");
-            if locale == Locale::English {
-                assert!(
-                    output.contains("This expression must have type"),
-                    "{output}"
-                );
-            }
-        }
-        let mut output = Vec::new();
-        write_json(&mut output, &view).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["reason"], "type.mismatch");
-        assert_eq!(json["responsibility"], "source");
-        assert_eq!(json["facts"][0]["name"], "expected");
-        assert_eq!(json["facts"][1]["name"], "found");
-        assert_eq!(
-            json["facts"][1]["value"],
-            format!("{ty} ! {{DefaultAlloc}}")
-        );
-        assert_eq!(json["labels"].as_array().unwrap().len(), 1);
-        assert_eq!(json["labels"][0]["relationship"], "expression");
-        assert_eq!(
-            json["labels"][0]["byte_start"],
-            error.span().range().start()
-        );
-        assert_eq!(json["labels"][0]["byte_end"], error.span().range().end());
-    }
-}
-
-#[test]
 fn anonymous_function_presentation_uses_the_producers_retained_context() {
     use ash::presentation::{compile_type_diagnostic, write_json};
     for (text, context) in [
@@ -1392,146 +1542,6 @@ fn equation_arity_presentation_distinguishes_pattern_count_from_declared_arrows(
         assert_eq!(json["facts"][0]["value"], cause);
         assert_eq!(json["labels"][0]["relationship"], "equation_group");
         assert_eq!(json["labels"].as_array().unwrap().len(), 1);
-    }
-}
-
-#[test]
-fn hook_api_messages_explain_declaration_level_equality_for_hooks_and_registration() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_type_diagnostic, write_human},
-    };
-    for (declaration, target) in [
-        ("effect Bad {\nask : Int -> Int\n}\n", "Bad"),
-        (
-            "effect Bad {\npublish : Int -> Int\nask : Int -> Int\n}\n",
-            "Bad",
-        ),
-        (
-            "effect Convert<A, B> {\npublish : A -> B\n}\n",
-            "Convert<Int, Int>",
-        ),
-    ] {
-        for expression in [
-            format!("hook {target} {{\n42\n}}"),
-            format!("register {target} identity {{\n42\n}}"),
-        ] {
-            let text = format!(
-                "{declaration}identity : Int -> Int\nidentity value = value\nmain : Unit -> Int ! {{{target}}}\nmain () = {expression}\n"
-            );
-            let fixture = ModuleFixture::load("hook-api-message.ash", &text);
-            let TypeError::Source(error) = check_module(fixture.resolve()).unwrap_err() else {
-                panic!("expected source diagnostic");
-            };
-            assert_eq!(error.reason, TypeReason::HookApi);
-            let view = compile_type_diagnostic(&error, &[fixture.loaded().source()]).unwrap();
-            for locale in [Locale::English, Locale::Bulgarian] {
-                let mut output = Vec::new();
-                write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-                let output = String::from_utf8(output).unwrap();
-                assert!(output.contains("`publish`"));
-                if locale == Locale::English {
-                    assert!(output.contains("before type arguments are substituted"));
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn handler_coverage_presentation_distinguishes_missing_and_duplicate_clauses() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_type_diagnostic, write_human, write_json},
-    };
-    for (clauses, cause, explanation) in [
-        (
-            "read ignored => resume 1\n",
-            "clause-count",
-            "This handler must contain exactly one clause for every operation of the handled effect.",
-        ),
-        (
-            "read ignored => resume 1\nread ignored => resume 2\n",
-            "duplicate-operation",
-            "This handler repeats a clause for the same operation.",
-        ),
-    ] {
-        let text = format!(
-            "effect Cell {{\nread : Unit -> Int\nwrite : Int -> Unit\n}}\nmain : Unit -> Int\nmain () = handle (perform Cell.read ()) with Cell {{\n{clauses}}}\n"
-        );
-        let fixture = ModuleFixture::load("handler-coverage-message.ash", &text);
-        let TypeError::Source(error) = check_module(fixture.resolve()).unwrap_err() else {
-            panic!("expected source error");
-        };
-        assert_eq!(error.reason, TypeReason::HandlerCoverage);
-        let view = compile_type_diagnostic(&error, &[fixture.loaded().source()]).unwrap();
-        for locale in [Locale::English, Locale::Bulgarian] {
-            let mut output = Vec::new();
-            write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-            if locale == Locale::English {
-                assert!(String::from_utf8(output).unwrap().contains(explanation));
-            }
-        }
-        let mut output = Vec::new();
-        write_json(&mut output, &view).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["facts"][0]["name"], "coverage_failure");
-        assert_eq!(json["facts"][0]["value"], cause);
-    }
-}
-
-#[test]
-fn effect_row_messages_distinguish_union_and_declared_effects() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_type_diagnostic, write_human, write_json},
-    };
-    for (text, cause) in [
-        (
-            "effect First {\nread : Unit -> Int\n}\neffect Second {\nread : Unit -> Int\n}\nbad : Unit -> Int ! {First}\nbad () = perform Second.read ()\n",
-            "function-outside-declared",
-        ),
-        (
-            "effect Choice {\nchoose : Unit -> Int\n}\nambiguous<R : EffectRow> : (Unit -> Int ! {| R}) -> Int ! {| R}\nambiguous action = {\nlet value = action ()\nvalue + perform Choice.choose ()\n}\n",
-            "union",
-        ),
-    ] {
-        let fixture = ModuleFixture::load("effect-row-message.ash", text);
-        let TypeError::Source(error) = check_module(fixture.resolve()).unwrap_err() else {
-            panic!("expected source error")
-        };
-        assert_eq!(error.reason, TypeReason::AmbiguousEffectRow);
-        let view = compile_type_diagnostic(&error, &[fixture.loaded().source()]).unwrap();
-        for locale in [Locale::English, Locale::Bulgarian] {
-            write_human(&mut Vec::new(), &view, &Catalogue::new(locale).unwrap()).unwrap();
-        }
-        let mut output = Vec::new();
-        write_json(&mut output, &view).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["facts"][0]["name"], "row_failure");
-        assert_eq!(json["facts"][0]["value"], cause);
-    }
-}
-
-#[test]
-fn missing_handled_effect_explains_exact_instance_requirement() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_type_diagnostic, write_human},
-    };
-    let text = "effect State<S> {\nget : Unit -> S\n}\nmain : Unit -> Int\nmain () = handle (perform State<Int>.get ()) with State<Bool> {\nget ignored => resume false\n}\n";
-    let fixture = ModuleFixture::load("missing-effect.ash", text);
-    let TypeError::Source(error) = check_module(fixture.resolve()).unwrap_err() else {
-        panic!("expected source error")
-    };
-    assert_eq!(error.reason, TypeReason::MissingHandledEffect);
-    let view = compile_type_diagnostic(&error, &[fixture.loaded().source()]).unwrap();
-    for locale in [Locale::English, Locale::Bulgarian] {
-        let mut output = Vec::new();
-        write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-        if locale == Locale::English {
-            assert!(String::from_utf8(output).unwrap().contains("The handled computation must explicitly request this exact effect instance, including its type arguments."));
-        }
     }
 }
 
@@ -2385,77 +2395,6 @@ fn assert_public_kind_diagnostic(case: &KindDiagnosticCase) {
 }
 
 #[test]
-fn syntax_failure_reason_and_rendering_follow_source_order_across_stages() {
-    let text = concat!(
-        "import @ as Missing\n",
-        "main : Unit -> Int\n",
-        "main () = 42 #\n",
-    );
-    let fixture = ModuleFixture::load(
-        "syntax-source-order.ash",
-        "main : Unit -> Unit\nmain () = ()\n",
-    );
-    let entry = fixture.directory.join("syntax-source-order.ash");
-    fs::write(&entry, text).expect("the syntax-order fixture should be writable");
-    let file_error = run_path(RunConfiguration {
-        entry,
-        roots: ModuleRoots::empty(),
-    })
-    .expect_err("the module should retain both independent syntax failures");
-    let Some(LoadGraphError::Syntax(syntax)) = file_error.graph_failure() else {
-        panic!("the independent lexical and parser failures should retain graph syntax ownership")
-    };
-    let parser = syntax
-        .parser
-        .first()
-        .expect("the malformed absolute path should retain a parser diagnostic");
-    let lexical = syntax
-        .lexical
-        .first()
-        .expect("the later unknown character should retain a lexical diagnostic");
-
-    assert!(
-        parser.primary.span().range().start() < lexical.primary.span().range().start(),
-        "the fixture must place the parser cause before the lexical cause"
-    );
-    let pipeline_error = PipelineFailure::Syntax(Box::new(SyntaxFailure {
-        lexical: syntax.lexical.clone(),
-        parser: syntax.parser.clone(),
-        resource: syntax.resource,
-    }));
-    assert!(file_error.is_source_rejection());
-    assert!(pipeline_error.is_source_rejection());
-    let expected = parser.reason.to_string();
-    let file_rendered = render::file_failure(&file_error);
-    let pipeline_rendered = render::pipeline_failure(&pipeline_error);
-    let parser_position = pipeline_rendered
-        .find(&expected)
-        .expect("the earlier parser diagnostic should be rendered");
-    let lexical_position = pipeline_rendered
-        .find(&lexical.reason.to_string())
-        .expect("the later lexical diagnostic should also be rendered");
-    assert!(parser_position < lexical_position);
-    assert_eq!(
-        [
-            file_error.reason_code(),
-            file_rendered
-                .lines()
-                .next()
-                .expect("file-rendered reason line")
-                .to_owned(),
-            pipeline_error.reason_code(),
-            pipeline_rendered
-                .lines()
-                .next()
-                .expect("pipeline-rendered reason line")
-                .to_owned(),
-        ],
-        std::array::from_fn(|_| expected.clone()),
-        "public reason selection and rendering must share source-order causality"
-    );
-}
-
-#[test]
 fn recursive_diagnostics_retain_exact_stage_facts() {
     let missing_member_text =
         "main : Unit -> Int\nmain () = {\nlet rec value : Int = 1\nand\nvalue\n}\n";
@@ -2717,102 +2656,6 @@ fn coverage_diagnostics_retain_arm_spans_and_concrete_witnesses() {
 }
 
 #[test]
-fn nominal_mismatches_render_source_declaration_spellings() {
-    let declarations = "type Left =\nLeftValue\n\ntype Right =\nRightValue\n\n";
-    let cases = [
-        (
-            "fn select(value : Left) -> Left {\nvalue\n}\n\nmain : Unit -> Left\nmain () = select RightValue\n",
-            TypeReason::Argument,
-        ),
-        (
-            "main : Unit -> Left\nmain () = {\nlet value : Left = RightValue\nvalue\n}\n",
-            TypeReason::BindingInitializer,
-        ),
-        (
-            "fn select(value : Left) -> Left {\nRightValue\n}\n\nmain : Unit -> Left\nmain () = select LeftValue\n",
-            TypeReason::DefinitionResult,
-        ),
-    ];
-
-    for (index, (program, reason)) in cases.into_iter().enumerate() {
-        let text = format!("{declarations}{program}");
-        let error = failure(&format!("nominal-mismatch-{index}.ash"), &text);
-        let PipelineFailure::Typing(TypeError::Source(diagnostic)) = error else {
-            panic!("nominal mismatch should be a typed source diagnostic")
-        };
-
-        assert_eq!(diagnostic.reason, reason);
-        assert_eq!(diagnostic.expected.as_deref(), Some("Left"));
-        assert_eq!(diagnostic.found.as_deref(), Some("Right"));
-        assert!(!diagnostic.render_plain().contains("<type:"));
-    }
-
-    let text = format!(
-        "{declarations}main : Unit -> Unit\nmain () = {{\nlet value = match true {{\ntrue => LeftValue\nfalse => RightValue\n}}\n()\n}}\n"
-    );
-    let error = failure("nominal-match-result.ash", &text);
-    let PipelineFailure::Typing(error) = error else {
-        panic!("match result mismatch should fail during typing")
-    };
-    assert_eq!(
-        error.to_string(),
-        "type mismatch: expected Left, found Right"
-    );
-    let TypeError::Mismatch(mismatch) = error else {
-        panic!("match result mismatch should retain its structural types")
-    };
-    assert_ne!(mismatch.expected(), mismatch.found());
-}
-
-#[test]
-fn checked_match_arms_retain_the_definition_result_cause() {
-    let cases = [
-        (
-            "true => fn(value) {\nfalse\n}\nfalse => fn(value) {\nvalue\n}",
-            "bad-first-match-arm.ash",
-        ),
-        (
-            "true => fn(value) {\nvalue\n}\nfalse => fn(value) {\nfalse\n}",
-            "bad-later-match-arm.ash",
-        ),
-    ];
-
-    for (arms, name) in cases {
-        let text = format!(
-            "fn choose(flag : Bool) -> Int -> Int {{\nmatch flag {{\n{arms}\n}}\n}}\n\nmain : Unit -> Int\nmain () = choose true 0\n"
-        );
-        let bad_body = text
-            .find("fn(value) {\nfalse\n}")
-            .expect("bad anonymous-function body")
-            + "fn(value) {\n".len();
-        let declared_result =
-            text.find("-> Int -> Int").expect("declared result") + "-> Int -> ".len();
-        let error = failure(name, &text);
-        let PipelineFailure::Typing(TypeError::Source(diagnostic)) = error else {
-            panic!("checked match arm should retain a source diagnostic")
-        };
-
-        assert_eq!(diagnostic.reason, TypeReason::DefinitionResult);
-        assert_eq!(diagnostic.primary.span().range().start(), offset(bad_body));
-        assert_eq!(
-            diagnostic.primary.span().range().end(),
-            offset(bad_body + "false".len())
-        );
-        assert_eq!(diagnostic.expected.as_deref(), Some("Int"));
-        assert_eq!(diagnostic.found.as_deref(), Some("Bool"));
-        assert_eq!(diagnostic.related.len(), 1);
-        assert_eq!(
-            diagnostic.related[0].span().range().start(),
-            offset(declared_result)
-        );
-        assert_eq!(
-            diagnostic.related[0].span().range().end(),
-            offset(declared_result + "Int".len())
-        );
-    }
-}
-
-#[test]
 fn unguarded_recursive_use_retains_the_transporting_expression_span() {
     let text = "type Stream =\nNext(Int, Stream)\n\nfn identity(value : Stream) -> Stream {\nvalue\n}\n\nmain : Unit -> Stream\nmain () = {\nlet rec stream : Stream = Next(1, identity stream)\nstream\n}\n";
     let error = failure("unguarded-recursion.ash", text);
@@ -2931,10 +2774,7 @@ fn unresolved_inference_is_anonymous_in_source_type_diagnostics() {
     };
     assert_eq!(operator.reason, TypeReason::OperatorOperand);
     assert_eq!(operator.expected.as_deref(), Some("Int"));
-    assert_eq!(
-        operator.found.as_deref(),
-        Some("_ -> Option<_> ! {DefaultAlloc}")
-    );
+    assert_eq!(operator.found.as_deref(), Some("_ -> Option<_>"));
     assert!(!operator.render_plain().contains('?'));
 
     let pattern_text = "main : Unit -> Int\nmain () = {\nlet split = fn(value) {\nlet (left, right) = value\nlet () = value\nleft\n}\nsplit\n}\n";
@@ -3326,41 +3166,6 @@ fn relational_interface_resolution_diagnostics_retain_exact_parameter_sites() {
 }
 
 #[test]
-fn determination_partition_precedes_method_kind_checking_without_bypassing_valid_edges() {
-    let invalid_partition_text = concat!(
-        "interface Bad<A, B, C> where A -> B {\n",
-        "bad : A<Int> -> B\n",
-        "}\n",
-    );
-    let PipelineFailure::Typing(TypeError::Interface(partition)) = failure(
-        "determination-before-method-kind.ash",
-        invalid_partition_text,
-    ) else {
-        panic!("an invalid partition should retain interface-admission ownership");
-    };
-    assert_eq!(partition.reason, InterfaceReason::DeterminationParameter);
-
-    let valid_partition_text = concat!(
-        "interface Bad<A, B> where A -> B {\n",
-        "bad : A<Int> -> B\n",
-        "}\n",
-    );
-    let PipelineFailure::Kind(KindFailure::Source(kind)) =
-        failure("valid-determination-method-kind.ash", valid_partition_text)
-    else {
-        panic!("a valid partition must not bypass ordinary method kind checking");
-    };
-    assert_eq!(kind.reason, KindReason::NotApplicable);
-    assert_eq!(
-        (
-            kind.primary.span().range().start(),
-            kind.primary.span().range().end(),
-        ),
-        occurrence_range(valid_partition_text, "A<Int>", 0),
-    );
-}
-
-#[test]
 fn determination_partition_precedes_every_interface_method_seed() {
     let source = concat!(
         "interface Earlier<A, B> {\n",
@@ -3376,169 +3181,6 @@ fn determination_partition_precedes_every_interface_method_seed() {
         panic!("the later partition should precede every interface method seed");
     };
     assert_eq!(diagnostic.reason, InterfaceReason::DeterminationParameter);
-}
-
-#[test]
-fn application_shape_precedes_a_later_invalid_determination_for_every_header_owner() {
-    let arity_cases = [
-        (
-            "forward global requirement",
-            concat!(
-                "use_value<A> : A -> A where Broken<A>\n",
-                "use_value value = value\n\n",
-                "interface Broken<A, B> where A -> A {\n",
-                "broken : A -> A\n",
-                "}\n",
-            ),
-        ),
-        (
-            "later global requirement",
-            concat!(
-                "interface Broken<A, B> where A -> A {\n",
-                "broken : A -> A\n",
-                "}\n\n",
-                "use_value<A> : A -> A where Broken<A>\n",
-                "use_value value = value\n",
-            ),
-        ),
-        (
-            "forward implementation head",
-            concat!(
-                "impl Broken<Int> {\n",
-                "broken value = value\n",
-                "}\n\n",
-                "interface Broken<A, B> where A -> A {\n",
-                "broken : A -> A\n",
-                "}\n",
-            ),
-        ),
-        (
-            "later implementation head",
-            concat!(
-                "interface Broken<A, B> where A -> A {\n",
-                "broken : A -> A\n",
-                "}\n\n",
-                "impl Broken<Int> {\n",
-                "broken value = value\n",
-                "}\n",
-            ),
-        ),
-        (
-            "forward implementation prerequisite",
-            concat!(
-                "interface Keep<A> {\n",
-                "keep : A -> A\n",
-                "}\n\n",
-                "impl Keep<Int> where Broken<Int> {\n",
-                "keep value = value\n",
-                "}\n\n",
-                "interface Broken<A, B> where A -> A {\n",
-                "broken : A -> A\n",
-                "}\n",
-            ),
-        ),
-        (
-            "later implementation prerequisite",
-            concat!(
-                "interface Keep<A> {\n",
-                "keep : A -> A\n",
-                "}\n\n",
-                "interface Broken<A, B> where A -> A {\n",
-                "broken : A -> A\n",
-                "}\n\n",
-                "impl Keep<Int> where Broken<Int> {\n",
-                "keep value = value\n",
-                "}\n",
-            ),
-        ),
-    ];
-    for (name, source) in arity_cases {
-        let actual = failure("determination-arity-owner.ash", source);
-        let PipelineFailure::Typing(TypeError::Interface(diagnostic)) = actual else {
-            panic!("{name} should retain interface checking ownership, found {actual:?}");
-        };
-        assert_eq!(diagnostic.reason, InterfaceReason::ArgumentCount);
-    }
-
-    let kind_cases = [
-        (
-            "forward global requirement",
-            concat!(
-                "use_value<A> : A -> A where Broken<Int, A>\n",
-                "use_value value = value\n\n",
-                "interface Broken<F : Type -> Type, A> where F -> F {\n",
-                "broken : F<A> -> A\n",
-                "}\n",
-            ),
-        ),
-        (
-            "later global requirement",
-            concat!(
-                "interface Broken<F : Type -> Type, A> where F -> F {\n",
-                "broken : F<A> -> A\n",
-                "}\n\n",
-                "use_value<A> : A -> A where Broken<Int, A>\n",
-                "use_value value = value\n",
-            ),
-        ),
-        (
-            "forward implementation head",
-            concat!(
-                "impl Broken<Int, Bool> {\n",
-                "broken value = false\n",
-                "}\n\n",
-                "interface Broken<F : Type -> Type, A> where F -> F {\n",
-                "broken : F<A> -> A\n",
-                "}\n",
-            ),
-        ),
-        (
-            "later implementation head",
-            concat!(
-                "interface Broken<F : Type -> Type, A> where F -> F {\n",
-                "broken : F<A> -> A\n",
-                "}\n\n",
-                "impl Broken<Int, Bool> {\n",
-                "broken value = false\n",
-                "}\n",
-            ),
-        ),
-        (
-            "forward implementation prerequisite",
-            concat!(
-                "interface Keep<A> {\n",
-                "keep : A -> A\n",
-                "}\n\n",
-                "impl Keep<Int> where Broken<Int, Bool> {\n",
-                "keep value = value\n",
-                "}\n\n",
-                "interface Broken<F : Type -> Type, A> where F -> F {\n",
-                "broken : F<A> -> A\n",
-                "}\n",
-            ),
-        ),
-        (
-            "later implementation prerequisite",
-            concat!(
-                "interface Keep<A> {\n",
-                "keep : A -> A\n",
-                "}\n\n",
-                "interface Broken<F : Type -> Type, A> where F -> F {\n",
-                "broken : F<A> -> A\n",
-                "}\n\n",
-                "impl Keep<Int> where Broken<Int, Bool> {\n",
-                "keep value = value\n",
-                "}\n",
-            ),
-        ),
-    ];
-    for (name, source) in kind_cases {
-        let actual = failure("determination-kind-owner.ash", source);
-        let PipelineFailure::Kind(KindFailure::Source(kind)) = actual else {
-            panic!("{name} should retain kind checking ownership, found {actual:?}");
-        };
-        assert_eq!(kind.reason, KindReason::Argument);
-    }
 }
 
 #[test]
@@ -3855,354 +3497,6 @@ fn implementation_determination_diagnostics_retain_distinct_causes() {
 }
 
 #[test]
-fn method_type_parameter_diagnostics_retain_boundary_and_spans() {
-    let duplicate_text = "interface Bad<A> {\nbad<A> : A -> A\n}\n";
-    let PipelineFailure::Resolution(duplicate) =
-        failure("duplicate-method-owner-parameter.ash", duplicate_text)
-    else {
-        panic!("an interface-parameter duplicate should fail during resolution");
-    };
-    assert_eq!(duplicate.reason, ResolveReason::DuplicateTypeParameter);
-    assert_eq!(
-        (
-            duplicate.primary.span().range().start(),
-            duplicate.primary.span().range().end(),
-        ),
-        occurrence_range(duplicate_text, "A", 1),
-    );
-    assert_eq!(duplicate.related.len(), 1);
-    assert_eq!(
-        (
-            duplicate.related[0].span().range().start(),
-            duplicate.related[0].span().range().end(),
-        ),
-        occurrence_range(duplicate_text, "A", 0),
-    );
-
-    let unused_text = "interface Bad<A> {\nbad<B, C> : (A, B) -> B\n}\n";
-    let PipelineFailure::Resolution(unused) = failure("unused-method-parameter.ash", unused_text)
-    else {
-        panic!("an unused method parameter should fail during resolution");
-    };
-    assert_eq!(unused.reason, ResolveReason::UnusedTypeParameter);
-    assert_eq!(unused.found.as_deref(), Some("C"));
-    assert_eq!(
-        (
-            unused.primary.span().range().start(),
-            unused.primary.span().range().end(),
-        ),
-        occurrence_range(unused_text, "C", 0),
-    );
-
-    let unknown_text = "interface Bad<A> {\nbad<B> : (A, B, C) -> B\n}\n";
-    let PipelineFailure::Resolution(unknown) =
-        failure("unknown-method-parameter.ash", unknown_text)
-    else {
-        panic!("an unlisted method parameter should fail during resolution");
-    };
-    assert_eq!(unknown.reason, ResolveReason::UnknownType);
-    assert_eq!(unknown.found.as_deref(), Some("C"));
-    assert_eq!(
-        (
-            unknown.primary.span().range().start(),
-            unknown.primary.span().range().end(),
-        ),
-        occurrence_range(unknown_text, "C", 0),
-    );
-
-    let kind_text = "interface Bad<A> {\nbad<F : Type -> Type> : F -> A\n}\n";
-    let PipelineFailure::Kind(KindFailure::Source(kind)) =
-        failure("method-parameter-kind.ash", kind_text)
-    else {
-        panic!("a method parameter kind mismatch should fail during kind checking");
-    };
-    assert_eq!(kind.reason, KindReason::ExpectedType);
-    assert_eq!(kind.expected_kind(), Some(&Kind::Type));
-    assert_eq!(
-        kind.found_kind(),
-        Some(&Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type)))
-    );
-    assert_eq!(
-        (
-            kind.primary.span().range().start(),
-            kind.primary.span().range().end(),
-        ),
-        occurrence_range(kind_text, "F", 1),
-    );
-    assert_eq!(kind.related.len(), 1);
-    assert_eq!(
-        (
-            kind.related[0].span().range().start(),
-            kind.related[0].span().range().end(),
-        ),
-        occurrence_range(kind_text, "F", 0),
-    );
-
-    let absent_text = "interface Bad<A> {\nbad : G<Int> -> A\n}\n";
-    let PipelineFailure::Typing(TypeError::Interface(absent)) =
-        failure("absent-method-parameter-list.ash", absent_text)
-    else {
-        panic!("an absent method list should retain interface-checking ownership");
-    };
-    assert_eq!(absent.reason.to_string(), "interface.method-parameter");
-    assert_eq!(
-        (
-            absent.primary.span().range().start(),
-            absent.primary.span().range().end(),
-        ),
-        occurrence_range(absent_text, "bad : G<Int> -> A", 0),
-    );
-    assert_eq!(
-        absent.primary.message(),
-        "this method signature must use its interface parameter and only declared type parameters"
-    );
-    assert_eq!(absent.related.len(), 1);
-    assert_eq!(
-        (
-            absent.related[0].span().range().start(),
-            absent.related[0].span().range().end(),
-        ),
-        occurrence_range(absent_text, "A", 0),
-    );
-    assert_eq!(
-        absent.related[0].message(),
-        "the interface parameter is declared here"
-    );
-
-    let shape_text = "interface Bad<A> {\nbad<B> : B\n}\n";
-    let PipelineFailure::Typing(TypeError::Interface(shape)) =
-        failure("method-parameter-before-shape.ash", shape_text)
-    else {
-        panic!("method parameter checking should precede the outer function-shape rule");
-    };
-    assert_eq!(shape.reason, InterfaceReason::MethodParameter);
-    assert_eq!(
-        (
-            shape.primary.span().range().start(),
-            shape.primary.span().range().end(),
-        ),
-        occurrence_range(shape_text, "bad<B> : B", 0),
-    );
-}
-
-#[test]
-fn method_parameter_higher_rank_exclusions_have_direct_source_diagnostics() {
-    struct SyntaxCase {
-        route: &'static str,
-        source: &'static str,
-        primary: &'static str,
-        primary_occurrence: usize,
-        expected: &'static str,
-        found: &'static str,
-    }
-
-    let syntax_cases = [
-        SyntaxCase {
-            route: "source forall",
-            source: "main : forall A. A -> A\nmain value = value\n",
-            primary: "forall",
-            primary_occurrence: 0,
-            expected: "a type",
-            found: "identifier",
-        },
-        SyntaxCase {
-            route: "expression type application",
-            source: concat!(
-                "identity<A> : A -> A\n",
-                "identity value = value\n\n",
-                "main : Unit -> Int\n",
-                "main () = identity<Int> 42\n",
-            ),
-            primary: "<",
-            primary_occurrence: 1,
-            expected: "a logical line end",
-            found: "<",
-        },
-        SyntaxCase {
-            route: "polymorphic parameter annotation",
-            source: "fn consume(value : forall A. A -> A) -> Int {\n0\n}\n",
-            primary: "forall",
-            primary_occurrence: 0,
-            expected: "a type",
-            found: "identifier",
-        },
-        SyntaxCase {
-            route: "polymorphic result annotation",
-            source: "fn produce(value : Unit) -> forall A. A -> A {\nfn(item) {\nitem\n}\n}\n",
-            primary: "forall",
-            primary_occurrence: 0,
-            expected: "a type",
-            found: "identifier",
-        },
-        SyntaxCase {
-            route: "polymorphic tuple field",
-            source: "bad : (Int, forall A. A -> A) -> Int\nbad pair = 0\n",
-            primary: "forall",
-            primary_occurrence: 0,
-            expected: "a type",
-            found: "identifier",
-        },
-        SyntaxCase {
-            route: "polymorphic constructor field",
-            source: "type Box = Box(forall A. A -> A)\n",
-            primary: "forall",
-            primary_occurrence: 0,
-            expected: "a type",
-            found: "identifier",
-        },
-        SyntaxCase {
-            route: "method scheme return",
-            source: concat!(
-                "interface Project<I> {\nproject<A> : I -> (I, A)\n}\n\n",
-                "fn return_project(value : Int) -> forall A. Int -> (Int, A) ",
-                "where Project<Int> {\nproject\n}\n",
-            ),
-            primary: "forall",
-            primary_occurrence: 0,
-            expected: "a type",
-            found: "identifier",
-        },
-        SyntaxCase {
-            route: "method requirement",
-            source: concat!(
-                "interface Project<I> {\n",
-                "project<A> : I -> (I, A) where Project<A>\n",
-                "}\n",
-            ),
-            primary: "where",
-            primary_occurrence: 0,
-            expected: "a logical line end",
-            found: "where",
-        },
-    ];
-
-    for case in syntax_cases {
-        let PipelineFailure::Syntax(syntax) = failure("higher-rank-exclusion.ash", case.source)
-        else {
-            panic!("{} should remain unavailable in source syntax", case.route);
-        };
-        assert!(syntax.lexical.is_empty(), "route: {}", case.route);
-        let diagnostic = syntax
-            .parser
-            .first()
-            .unwrap_or_else(|| panic!("{} should retain a parser diagnostic", case.route));
-        assert_eq!(
-            diagnostic.reason,
-            ParseReason::ExpectedForm,
-            "route: {}",
-            case.route
-        );
-        assert_eq!(
-            (
-                diagnostic.primary.span().range().start(),
-                diagnostic.primary.span().range().end(),
-            ),
-            occurrence_range(case.source, case.primary, case.primary_occurrence),
-            "primary span: {}",
-            case.route,
-        );
-        assert_eq!(
-            diagnostic.primary.message(),
-            "required syntax is missing",
-            "primary label: {}",
-            case.route,
-        );
-        assert_eq!(
-            diagnostic.expected.as_deref(),
-            Some(case.expected),
-            "route: {}",
-            case.route
-        );
-        assert_eq!(
-            diagnostic.found.as_deref(),
-            Some(case.found),
-            "route: {}",
-            case.route
-        );
-    }
-
-    let storage_text = concat!(
-        "interface Project<I> {\nproject<A> : I -> (I, A)\n}\n\n",
-        "store : Int -> Unit where Project<Int>\n",
-        "store value = {\nlet stored = project\n()\n}\n",
-    );
-    let PipelineFailure::Typing(TypeError::Interface(storage)) =
-        failure("method-scheme-storage.ash", storage_text)
-    else {
-        panic!("an uninstantiated stored method should keep its ambiguous interface obligation");
-    };
-    assert_eq!(storage.reason, InterfaceReason::Ambiguous);
-
-    let passing_text = concat!(
-        "interface Project<I> {\nproject<A> : I -> (I, A)\n}\n\n",
-        "fn consume<A>(poly : Int -> (Int, A)) -> Unit {\n()\n}\n",
-        "pass : Int -> Unit where Project<Int>\n",
-        "pass value = consume(project)\n",
-    );
-    let PipelineFailure::Typing(TypeError::Source(passing)) =
-        failure("method-scheme-passing.ash", passing_text)
-    else {
-        panic!("passing a method to an ordinary parameter should instantiate a monotype");
-    };
-    assert_eq!(passing.reason, TypeReason::AmbiguousType);
-
-    let implicit_text = "interface Project<I> {\nproject : I -> (I, A)\n}\n";
-    let PipelineFailure::Typing(TypeError::Interface(implicit)) =
-        failure("implicit-method-binder.ash", implicit_text)
-    else {
-        panic!("an implicit method binder should fail at interface checking");
-    };
-    assert_eq!(implicit.reason, InterfaceReason::MethodParameter);
-    assert_eq!(
-        (
-            implicit.primary.span().range().start(),
-            implicit.primary.span().range().end(),
-        ),
-        occurrence_range(implicit_text, "project : I -> (I, A)", 0),
-    );
-    assert_eq!(
-        implicit.primary.message(),
-        "this method signature must use its interface parameter and only declared type parameters"
-    );
-    assert_eq!(implicit.related.len(), 1);
-    assert_eq!(
-        (
-            implicit.related[0].span().range().start(),
-            implicit.related[0].span().range().end(),
-        ),
-        occurrence_range(implicit_text, "I", 0),
-    );
-    assert_eq!(
-        implicit.related[0].message(),
-        "the interface parameter is declared here"
-    );
-
-    let recursive_text = concat!(
-        "interface Repeat<I> {\nrepeat<A> : (I, A) -> A\n}\n\n",
-        "impl Repeat<Int> {\n",
-        "repeat (owner, value) = repeat((owner, (value, value)))\n",
-        "}\n",
-    );
-    let PipelineFailure::Typing(TypeError::Source(recursive)) =
-        failure("polymorphic-recursive-method.ash", recursive_text)
-    else {
-        panic!("a polymorphic recursive method self-use should fail during typing");
-    };
-    assert_eq!(recursive.reason, TypeReason::PolymorphicRecursion);
-    assert_eq!(recursive.expected.as_deref(), Some("A"));
-    assert_eq!(recursive.found.as_deref(), Some("(A, A)"));
-    assert_eq!(
-        recursive.primary.message(),
-        "this recursive call requires a different type instantiation"
-    );
-    assert!(
-        recursive.related.iter().any(|label| {
-            label.message() == "this recursive function is checked monomorphically"
-        })
-    );
-}
-
-#[test]
 fn public_kind_diagnostics_retain_complete_causal_rows() {
     const OPTION: &str = "type Option<A> =\nNone\n| Some(A)\n";
     const HIGHER: &str = concat!(
@@ -4345,141 +3639,6 @@ fn public_kind_diagnostics_retain_complete_causal_rows() {
 
     for case in &cases {
         assert_public_kind_diagnostic(case);
-    }
-}
-
-#[test]
-fn public_kind_failure_precedence_follows_causal_and_owner_order() {
-    const OPTION: &str = "type Option<A> =\nNone\n| Some(A)\n";
-    const HIGHER: &str = concat!(
-        "interface Higher<F : Type -> Type> {\n",
-        "higher : F<Int> -> Unit\n",
-        "}\n",
-    );
-    let cases = vec![
-        (
-            "kind-precedence-inner-argument.ash",
-            concat!(
-                "type Box<F : Type -> Type> = Box\n",
-                "bad<A> : A<Box<Int>> -> Unit\n",
-                "bad value = ()\n",
-            )
-            .to_owned(),
-            KindReason::Argument,
-            ("Int", 0),
-        ),
-        (
-            "kind-precedence-global-value.ash",
-            format!("{OPTION}{HIGHER}bad : Option where Higher<Int>\nbad value = None\n"),
-            KindReason::Argument,
-            ("Int", 1),
-        ),
-        (
-            "kind-precedence-implementation-head.ash",
-            format!("{HIGHER}impl Higher<Int> where Higher<Bool> {{\n}}\n"),
-            KindReason::Argument,
-            ("Int", 1),
-        ),
-        (
-            "kind-precedence-inline-parameter.ash",
-            format!(
-                "{OPTION}{HIGHER}fn bad(value : Option) -> Option where Higher<Bool> {{\nlet local : Option = None\nvalue\n}}\n"
-            ),
-            KindReason::Argument,
-            ("Bool", 0),
-        ),
-        (
-            "kind-precedence-inline-result.ash",
-            format!(
-                "{OPTION}{HIGHER}fn bad(value : Unit) -> Option where Higher<Bool> {{\nlet local : Option = None\nvalue\n}}\n"
-            ),
-            KindReason::Argument,
-            ("Bool", 0),
-        ),
-        (
-            "kind-precedence-inline-requirement.ash",
-            format!(
-                "{OPTION}{HIGHER}fn bad(value : Unit) -> Unit where Higher<Bool> {{\nlet local : Option = None\nvalue\n}}\n"
-            ),
-            KindReason::Argument,
-            ("Bool", 0),
-        ),
-        (
-            "kind-precedence-inline-body.ash",
-            format!(
-                "{OPTION}{HIGHER}fn bad(value : Unit) -> Unit where Higher<Option> {{\nlet local : Option = None\nvalue\n}}\n"
-            ),
-            KindReason::ExpectedType,
-            ("Option", 2),
-        ),
-    ];
-
-    for (name, source, reason, primary) in cases {
-        let failure = failure(name, &source);
-        let PipelineFailure::Kind(KindFailure::Source(error)) = failure else {
-            panic!("{name} should retain public kind ownership, found {failure:?}");
-        };
-        assert_eq!(error.reason, reason, "case: {name}");
-        assert_eq!(
-            (
-                error.primary.span().range().start(),
-                error.primary.span().range().end(),
-            ),
-            occurrence_range(&source, primary.0, primary.1),
-            "case: {name}",
-        );
-    }
-}
-
-#[test]
-fn kind_presentation_handles_effect_and_type_arguments() {
-    use ash::{
-        message::{Catalogue, Locale},
-        presentation::{compile_kind_diagnostic, write_json, write_short},
-    };
-    for (text, reason, related_count) in [
-        (
-            "bad<A> : A<Int> -> Unit\nbad value = ()\n",
-            KindReason::NotApplicable,
-            1,
-        ),
-        (
-            "effect E<F : Type -> Type> {\nop : Unit -> F<Int>\n}\nprobe : Unit -> Unit ! {E<Int>}\nprobe () = ()\n",
-            KindReason::Argument,
-            1,
-        ),
-    ] {
-        let fixture = ModuleFixture::load("kind-origin.ash", text);
-        let failure = run_path(RunConfiguration {
-            entry: fixture.loaded().canonical_path().to_path_buf(),
-            roots: ModuleRoots::empty(),
-        })
-        .unwrap_err();
-        let Some(PipelineFailure::Kind(KindFailure::Source(error))) = failure.pipeline_failure()
-        else {
-            panic!("{failure:?}")
-        };
-        assert_eq!(error.reason, reason);
-        assert_eq!(error.related.len(), related_count);
-        let sources: Vec<_> = failure.sources().iter().collect();
-        let view = compile_kind_diagnostic(error, &sources).unwrap();
-        for locale in [Locale::English, Locale::Bulgarian] {
-            let mut output = Vec::new();
-            write_short(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-            assert!(String::from_utf8(output).unwrap().contains("`Type`"));
-        }
-        let mut output = Vec::new();
-        write_json(&mut output, &view).unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["labels"].as_array().unwrap().len(), related_count + 1);
-        assert_eq!(
-            json["labels"][1]["facts"][0]["value"],
-            if reason == KindReason::Argument {
-                "Type -> Type"
-            } else {
-                "Type"
-            }
-        );
     }
 }
 

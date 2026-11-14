@@ -321,24 +321,6 @@ fn imported_published_factory_retains_actual_view_support_and_latent_names() {
 }
 
 #[test]
-fn projected_callback_bounds_admit_scalar_rows_and_refuse_legacy_source_handlers() {
-    let provider = "pub relay<R: EffectRow, A> : ((Unit -> A ! {| R}) @ {support(A)}) -> A ! {| R}\nrelay action = action(())\n";
-    let fixture = Fixture::new(provider);
-    for body in [
-        "true",
-        "let pair = (true, false)\n    match pair {\n        (left, ignored) => left\n    }",
-    ] {
-        fixture.write(&format!(
-            "main : Unit -> Bool\nmain () = P.relay(fn(()) {{\n    {body}\n}})\n"
-        ));
-        let program = compile_path(fixture.config()).unwrap();
-        assert_eq!(execute(&program).unwrap().value_display(), "true");
-    }
-    fixture.write("effect Ask {\n    ask : Unit -> Bool\n}\nmain : Unit -> Bool\nmain () = handle P.relay(fn(()) {\n    perform Ask.ask(())\n}) with Ask {\n    ask () => resume true\n}\n");
-    fixture.rejects();
-}
-
-#[test]
 fn projected_nominal_payloads_and_interface_heads_authenticate_across_publication() {
     for kind in ["type", "newtype"] {
         let provider = format!(

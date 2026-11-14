@@ -266,50 +266,6 @@ fn write_nested_repetition_fixture(fixture: &Fixture, depth: usize) {
 }
 
 #[test]
-fn nested_repetition_small_stack_child() {
-    if std::env::var_os("ASH_TASK_0068_I19_SMALL_STACK_CHILD").is_none() {
-        return;
-    }
-    std::thread::Builder::new()
-        .stack_size(512 * 1024)
-        .spawn(|| {
-            let fixture = Fixture::new();
-            // Admission must also handle a deep, unused matcher on this stack.
-            let mut matcher = "$name:ident".to_owned();
-            for index in (0..63).rev() {
-                matcher = format!("$( row_{index} ( {matcher} ) );+");
-            }
-            fixture.write(
-                "forms.ash",
-                &format!("pub syntax declaration: (rows) {matcher} => {{}}\n"),
-            );
-            fixture.write(
-                "entry.ash",
-                "import forms (syntax rows)\nmain : Unit -> Int\nmain () = 42\n",
-            );
-            let unused =
-                compile_path(fixture.configuration()).expect("the unused nested matcher compiles");
-            drop(unused);
-            eprintln!("I19_EMPTY_MATCHER_ADMITTED_AND_DROPPED");
-            write_nested_repetition_fixture(&fixture, 63);
-            let program =
-                compile_path(fixture.configuration()).expect("nested repeated output succeeds");
-            assert_eq!(execute(&program).unwrap().value_display(), "42");
-            drop(program);
-            eprintln!("I19_REPEAT_SMALL_STACK_SUCCESS_AND_DROP");
-            write_nested_repetition_fixture(&fixture, 64);
-            let failure = compile_path(fixture.configuration())
-                .expect_err("nested matcher exceeds structural depth");
-            assert_eq!(failure.reason_code(), "internal.resource.structural-depth");
-            drop(failure);
-            eprintln!("I19_REPEAT_SMALL_STACK_DEPTH_DROP");
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
-#[test]
 fn nested_repetition_success_and_depth_failure_drop_on_a_small_stack() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -577,49 +533,6 @@ fn fixed_missing_and_type_capture_failures_keep_parser_and_source_roles() {
                     .as_str()
                     .is_some_and(|path| path.ends_with("typed_forms.ash"))),
         "{json}"
-    );
-}
-
-#[test]
-fn nested_declaration_admission_reports_its_depth_failure_through_the_driver() {
-    use ash::{
-        driver::{FileFailure, PipelineFailure},
-        parser::ResourceFailure,
-    };
-
-    let fixture = Fixture::new();
-    fixture.write(
-        "inner.ash",
-        "pub syntax declaration: (inner) $pattern:pattern yields $body:expr => {}\n",
-    );
-    fixture.write(
-        "entry.ash",
-        "import outer (syntax outer)\nmain : Unit -> Int\nmain () = 42\n",
-    );
-    let outer = |groups: usize| {
-        format!(
-            "import inner (syntax inner)\npub syntax declaration: (outer) $pattern:pattern yields $body:expr => {{\nprior : Unit -> Int\nprior () = 42\ninner $pattern yields {}$body{}\n}}\n",
-            "(".repeat(groups),
-            ")".repeat(groups),
-        )
-    };
-    fixture.write("outer.ash", &outer(125));
-    let program =
-        compile_path(fixture.configuration()).expect("the at-limit nested template is admitted");
-    assert_eq!(execute(&program).unwrap().value_display(), "42");
-    fixture.write("outer.ash", &outer(126));
-    let failure = compile_path(fixture.configuration())
-        .expect_err("the over-limit nested capture is refused");
-    assert_eq!(failure.reason_code(), "internal.resource.structural-depth");
-    let FileFailure::Pipeline(context) = failure else {
-        panic!("template admission must retain the pipeline failure");
-    };
-    let PipelineFailure::Syntax(syntax) = context.failure() else {
-        panic!("template admission must retain the syntax resource failure");
-    };
-    assert_eq!(
-        syntax.resource,
-        Some(ResourceFailure::StructuralDepth { limit: 128 })
     );
 }
 
@@ -929,4 +842,48 @@ fn forwarded_pattern_in_generated_expression_syntax_argument_is_refused() {
         "internal.projection.malformed-tree",
         "{failure:?}"
     );
+}
+
+#[test]
+fn nested_repetition_small_stack_child() {
+    if std::env::var_os("ASH_TASK_0068_I19_SMALL_STACK_CHILD").is_none() {
+        return;
+    }
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            let fixture = Fixture::new();
+            // Admission must also handle a deep, unused matcher on this stack.
+            let mut matcher = "$name:ident".to_owned();
+            for index in (0..63).rev() {
+                matcher = format!("$( row_{index} ( {matcher} ) );+");
+            }
+            fixture.write(
+                "forms.ash",
+                &format!("pub syntax declaration: (rows) {matcher} => {{}}\n"),
+            );
+            fixture.write(
+                "entry.ash",
+                "import forms (syntax rows)\nmain : Unit -> Int\nmain () = 42\n",
+            );
+            let unused =
+                compile_path(fixture.configuration()).expect("the unused nested matcher compiles");
+            drop(unused);
+            eprintln!("I19_EMPTY_MATCHER_ADMITTED_AND_DROPPED");
+            write_nested_repetition_fixture(&fixture, 63);
+            let program =
+                compile_path(fixture.configuration()).expect("nested repeated output succeeds");
+            assert_eq!(execute(&program).unwrap().value_display(), "42");
+            drop(program);
+            eprintln!("I19_REPEAT_SMALL_STACK_SUCCESS_AND_DROP");
+            write_nested_repetition_fixture(&fixture, 64);
+            let failure = compile_path(fixture.configuration())
+                .expect_err("nested matcher exceeds structural depth");
+            assert_eq!(failure.reason_code(), "internal.resource.structural-depth");
+            drop(failure);
+            eprintln!("I19_REPEAT_SMALL_STACK_DEPTH_DROP");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

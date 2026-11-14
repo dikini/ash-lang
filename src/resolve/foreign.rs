@@ -11,8 +11,8 @@ use crate::{
     },
     source::Span,
     surface::{
-        SurfaceEffectDeclaration, SurfaceForeignMember, SurfaceForeignSymbol, SurfaceModule,
-        SurfaceName, SurfaceType, SurfaceTypeParameter,
+        SurfaceForeignMember, SurfaceForeignSymbol, SurfaceModule, SurfaceName, SurfaceType,
+        SurfaceTypeParameter,
     },
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
@@ -22,7 +22,6 @@ pub(super) struct PreparedLibrarySource {
 }
 #[derive(Clone, Copy)]
 pub(crate) enum EffectSource<'a> {
-    Ordinary(&'a SurfaceEffectDeclaration),
     Foreign {
         public: bool,
         symbol: &'a SurfaceForeignSymbol,
@@ -40,59 +39,42 @@ pub(super) struct OperationSource<'a> {
 impl EffectSource<'_> {
     pub(super) fn name(&self) -> &SurfaceName {
         match self {
-            Self::Ordinary(source) => &source.name,
             Self::Foreign { symbol, .. } => &symbol.name,
         }
     }
 
     pub(super) fn parameters(&self) -> &[SurfaceTypeParameter] {
         match self {
-            Self::Ordinary(source) => &source.parameters,
             Self::Foreign { symbol, .. } => symbol.type_parameters.as_deref().unwrap_or(&[]),
         }
     }
 
     pub(super) fn public(&self) -> bool {
         match self {
-            Self::Ordinary(source) => source.public,
             Self::Foreign { public, .. } => *public,
         }
     }
 
     pub(super) fn span(&self) -> Span {
         match self {
-            Self::Ordinary(source) => source.span,
             Self::Foreign { symbol, .. } => symbol.span,
         }
     }
 
     pub(super) fn origin_span(&self) -> Span {
         match self {
-            Self::Ordinary(source) => source.name.span,
             Self::Foreign { symbol, .. } => symbol.span,
         }
     }
 
     pub(super) fn operation_count(&self) -> usize {
         match self {
-            Self::Ordinary(source) => source.operations.len(),
             Self::Foreign { .. } => 1,
         }
     }
 
     pub(super) fn operation(&self, index: usize) -> Option<OperationSource<'_>> {
         match self {
-            Self::Ordinary(source) => {
-                source
-                    .operations
-                    .get(index)
-                    .map(|operation| OperationSource {
-                        spelling: &operation.name.text,
-                        name: &operation.name,
-                        annotation: &operation.annotation,
-                        span: operation.span,
-                    })
-            }
             Self::Foreign { symbol, .. } if index == 0 => Some(OperationSource {
                 spelling: "call",
                 name: &symbol.name,
@@ -142,10 +124,6 @@ impl Resolver<'_, '_> {
                     if names
                         .insert(symbol.name.text.as_str(), symbol.span)
                         .is_some()
-                        || surface
-                            .effects
-                            .iter()
-                            .any(|effect| effect.name.text == symbol.name.text)
                     {
                         return Err(error(
                             ResolveReason::DuplicateEffect,
@@ -204,15 +182,10 @@ impl Resolver<'_, '_> {
                     ));
                 }
             };
-            let start = surface
-                .effects
+            let start = result
                 .iter()
-                .filter(|effect| effect.span.range().start() < library.span.range().start())
-                .count()
-                + result
-                    .iter()
-                    .map(|p: &PreparedLibrarySource| p.prepared.symbols().len())
-                    .sum::<usize>();
+                .map(|p: &PreparedLibrarySource| p.prepared.symbols().len())
+                .sum::<usize>();
             let end = start.checked_add(prepared.symbols().len()).ok_or_else(|| {
                 error(
                     ResolveReason::TypeResourceExhausted,
@@ -347,41 +320,7 @@ impl Resolver<'_, '_> {
         surface: &'a SurfaceModule,
     ) -> Result<Vec<EffectSource<'a>>, ResolveError> {
         let mut sources = Vec::new();
-        self.type_work.charge(surface.effects.len()).map_err(|()| {
-            error(
-                ResolveReason::TypeResourceExhausted,
-                surface.span,
-                "effect source view preparation exceeded its work budget",
-            )
-        })?;
-        sources.try_reserve(surface.effects.len()).map_err(|_| {
-            error(
-                ResolveReason::TypeResourceExhausted,
-                surface.span,
-                "effect source view storage could not be reserved",
-            )
-        })?;
-        if surface.foreign_libraries.is_empty() {
-            sources.extend(surface.effects.iter().map(EffectSource::Ordinary));
-            return Ok(sources);
-        }
-        let mut next_ordinary = 0;
         for library in &surface.foreign_libraries {
-            while surface
-                .effects
-                .get(next_ordinary)
-                .is_some_and(|effect| effect.span.range().start() < library.span.range().start())
-            {
-                sources.try_reserve(1).map_err(|_| {
-                    error(
-                        ResolveReason::TypeResourceExhausted,
-                        surface.span,
-                        "effect source view storage could not be reserved",
-                    )
-                })?;
-                sources.push(EffectSource::Ordinary(&surface.effects[next_ordinary]));
-                next_ordinary += 1;
-            }
             for member in &library.members {
                 self.type_work.charge(1).map_err(|()| {
                     error(
@@ -405,15 +344,6 @@ impl Resolver<'_, '_> {
                 }
             }
         }
-        let remaining = &surface.effects[next_ordinary..];
-        sources.try_reserve(remaining.len()).map_err(|_| {
-            error(
-                ResolveReason::TypeResourceExhausted,
-                surface.span,
-                "effect source view storage could not be reserved",
-            )
-        })?;
-        sources.extend(remaining.iter().map(EffectSource::Ordinary));
         Ok(sources)
     }
 }
@@ -432,7 +362,6 @@ pub(super) fn retain_module_declaration_order(
     }
     let mut result = Vec::new();
     let mut next_library = 0;
-    let mut next_ordinary = 0;
     let mut next_effect = 0;
     let mut next_global = 0;
     for declaration in &surface.declaration_order {
@@ -559,18 +488,6 @@ pub(super) fn retain_module_declaration_order(
                     )
                 })?;
             }
-            if let SurfaceDeclarationIndex::Effect(index) = *declaration {
-                if index != next_ordinary || index >= surface.effects.len() {
-                    return Err(error(
-                        ResolveReason::InternalState,
-                        surface.span,
-                        "ordinary effect order repeats, skips or reorders a declaration",
-                    ));
-                }
-                ordinary[0] = ResolvedDeclarationIndex::Effect(next_effect);
-                next_ordinary += 1;
-                next_effect += 1;
-            }
             result.try_reserve(1).map_err(|_| {
                 error(
                     ResolveReason::TypeResourceExhausted,
@@ -581,7 +498,7 @@ pub(super) fn retain_module_declaration_order(
             result.extend(ordinary);
         }
     }
-    if next_ordinary != surface.effects.len() || next_library != prepared.len() {
+    if next_library != prepared.len() {
         return Err(error(
             ResolveReason::InternalState,
             surface.span,

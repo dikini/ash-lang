@@ -150,7 +150,7 @@ fn native_image_subset_retains_ordinary_type_and_row_owners_with_exact_work() {
     let mut measured = TypeWorkBudget::unbounded();
     assert!(
         registry
-            .native_image_subset_with_source_scopes(&[], &[], &[], &[], &[], &mut measured)
+            .native_image_subset_with_source_scopes(&[], &[], &[], &[], &mut measured)
             .unwrap()
     );
     let required = measured.used();
@@ -158,13 +158,12 @@ fn native_image_subset_retains_ordinary_type_and_row_owners_with_exact_work() {
         let mut exact = TypeWorkBudget::with_limit(required);
         assert!(
             registry
-                .native_image_subset_with_source_scopes(&[], &[], &[], &[], &[], &mut exact)
+                .native_image_subset_with_source_scopes(&[], &[], &[], &[], &mut exact)
                 .unwrap()
         );
         assert_eq!(exact.used(), required);
         assert!(matches!(
             registry.native_image_subset_with_source_scopes(
-                &[],
                 &[],
                 &[],
                 &[],
@@ -211,7 +210,6 @@ fn native_image_subset_refuses_missing_extra_or_invalid_kind_owner_records() {
                 &[],
                 &[],
                 &[],
-                &[],
                 &mut TypeWorkBudget::unbounded()
             ),
             Ok(false),
@@ -253,7 +251,6 @@ fn native_image_subset_retains_only_the_exact_scope_header_inventory() {
             .native_image_subset_with_source_scopes(
                 &[],
                 &[],
-                &[],
                 &[id],
                 &[],
                 &mut TypeWorkBudget::unbounded()
@@ -268,7 +265,6 @@ fn native_image_subset_retains_only_the_exact_scope_header_inventory() {
         assert!(
             !registry
                 .native_image_subset_with_source_scopes(
-                    &[],
                     &[],
                     &[],
                     &supplied,
@@ -297,7 +293,6 @@ fn native_image_subset_retains_only_the_exact_scope_header_inventory() {
                 .native_image_subset_with_source_scopes(
                     &[],
                     &[],
-                    &[],
                     &[id],
                     &[],
                     &mut TypeWorkBudget::unbounded()
@@ -308,14 +303,14 @@ fn native_image_subset_retains_only_the_exact_scope_header_inventory() {
     }
     let mut measured = TypeWorkBudget::unbounded();
     registry
-        .native_image_subset_with_source_scopes(&[], &[], &[], &[id], &[], &mut measured)
+        .native_image_subset_with_source_scopes(&[], &[], &[id], &[], &mut measured)
         .unwrap();
     let required = measured.used();
     for remaining in 0..required {
         let mut short = TypeWorkBudget::with_limit(9 + remaining);
         short.charge(9).unwrap();
         assert!(matches!(
-            registry.native_image_subset_with_source_scopes(&[], &[], &[], &[id], &[], &mut short),
+            registry.native_image_subset_with_source_scopes(&[], &[], &[id], &[], &mut short),
             Err(ResolvedBuildFailure::TypeResource)
         ));
     }
@@ -323,7 +318,7 @@ fn native_image_subset_retains_only_the_exact_scope_header_inventory() {
     exact.charge(9).unwrap();
     assert!(
         registry
-            .native_image_subset_with_source_scopes(&[], &[], &[], &[id], &[], &mut exact)
+            .native_image_subset_with_source_scopes(&[], &[], &[id], &[], &mut exact)
             .unwrap()
     );
     assert_eq!(exact.used(), 9 + required);
@@ -333,7 +328,6 @@ fn native_image_subset_retains_only_the_exact_scope_header_inventory() {
     assert!(
         normalized
             .native_image_subset_with_source_scopes(
-                &[],
                 &[],
                 &[],
                 &[id],
@@ -367,7 +361,6 @@ fn native_image_subset_checks_the_exact_kind_of_retained_method_formals() {
                 &[],
                 &[],
                 &[],
-                &[],
                 &mut TypeWorkBudget::unbounded()
             )
             .unwrap()
@@ -375,7 +368,6 @@ fn native_image_subset_checks_the_exact_kind_of_retained_method_formals() {
     assert!(
         !registry
             .native_image_subset_with_source_scopes(
-                &[],
                 &[],
                 &[],
                 &[],
@@ -390,7 +382,6 @@ fn native_image_subset_checks_the_exact_kind_of_retained_method_formals() {
                 &[],
                 &[],
                 &[],
-                &[],
                 &[(id, &Kind::Scope)],
                 &mut TypeWorkBudget::unbounded()
             )
@@ -400,7 +391,6 @@ fn native_image_subset_checks_the_exact_kind_of_retained_method_formals() {
     assert!(
         !registry
             .native_image_subset_with_source_scopes(
-                &[],
                 &[id],
                 &[],
                 &[],
@@ -420,7 +410,6 @@ fn native_image_subset_checks_the_exact_kind_of_retained_method_formals() {
         assert!(
             !registry
                 .native_image_subset_with_source_scopes(
-                    &[],
                     originals,
                     scopes,
                     &[],
@@ -434,7 +423,6 @@ fn native_image_subset_checks_the_exact_kind_of_retained_method_formals() {
     assert!(
         registry
             .native_image_subset_with_source_scopes(
-                &[],
                 &[id],
                 &[id],
                 &[],
@@ -447,7 +435,6 @@ fn native_image_subset_checks_the_exact_kind_of_retained_method_formals() {
     for remaining in 0..scope_cost {
         assert!(matches!(
             registry.native_image_subset_with_source_scopes(
-                &[],
                 &[id],
                 &[id],
                 &[],
@@ -462,7 +449,6 @@ fn native_image_subset_checks_the_exact_kind_of_retained_method_formals() {
         assert!(
             registry
                 .native_image_subset_with_source_scopes(
-                    &[],
                     &[id],
                     &[id],
                     &[],
@@ -475,14 +461,7 @@ fn native_image_subset_checks_the_exact_kind_of_retained_method_formals() {
     }
     let mut measured = TypeWorkBudget::unbounded();
     registry
-        .native_image_subset_with_source_scopes(
-            &[],
-            &[],
-            &[],
-            &[],
-            &[(id, &Kind::Scope)],
-            &mut measured,
-        )
+        .native_image_subset_with_source_scopes(&[], &[], &[], &[(id, &Kind::Scope)], &mut measured)
         .unwrap();
     let required = measured.used();
     for remaining in 0..required {
@@ -490,7 +469,6 @@ fn native_image_subset_checks_the_exact_kind_of_retained_method_formals() {
         short.charge(5).unwrap();
         assert!(matches!(
             registry.native_image_subset_with_source_scopes(
-                &[],
                 &[],
                 &[],
                 &[],
@@ -505,7 +483,6 @@ fn native_image_subset_checks_the_exact_kind_of_retained_method_formals() {
     assert!(
         registry
             .native_image_subset_with_source_scopes(
-                &[],
                 &[],
                 &[],
                 &[],

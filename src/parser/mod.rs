@@ -120,10 +120,6 @@ pub enum NodeKind {
     ConstructorDeclaration,
     /// A method-only interface declaration.
     InterfaceDeclaration,
-    /// One module-owned effect API declaration.
-    EffectDeclaration,
-    /// One signature-only effect operation.
-    EffectOperation,
     /// One signature-only method in an interface.
     InterfaceMethod,
     /// One trailing nonempty `where` clause.
@@ -158,36 +154,6 @@ pub enum NodeKind {
     ScopeExpression,
     /// A structured match expression.
     MatchExpression,
-    /// A lexical effect handler expression.
-    HandlerExpression,
-    /// One handler operation clause.
-    HandlerClause,
-    /// A loose-prefix resume expression.
-    ResumeExpression,
-    /// One builtin cell acquisition with an identity binder and scoped body.
-    ResourceExpression,
-    /// One lexical region owner with an optional explicit allocator pair.
-    RegionExpression,
-    /// Selection of an existing live allocation owner.
-    RegionSelectionExpression,
-    /// A module-owned experimental resource assembly.
-    ResourceDefinition,
-    /// Experimental assembly field or clause block.
-    ResourceField,
-    /// One optional declaration-level resource family template.
-    ResourceFamily,
-    /// One qualified resource acquisition with a scoped identity binder.
-    ProviderResourceExpression,
-    /// An empty-chain hook scope with an exact effect target and block body.
-    HookExpression,
-    /// A registration with an exact target, primary transformer, and block body.
-    RegistrationExpression,
-    /// A cleanup action expression followed by its owned block body.
-    CleanupExpression,
-    /// A primary-precedence operation request.
-    PerformExpression,
-    /// One effect-qualified operation reference.
-    OperationReference,
     /// One line-delimited match arm.
     MatchArm,
     /// The non-associative equality layer.
@@ -285,8 +251,6 @@ pub enum ExpectedForm {
     InterfaceParameter,
     /// A signature-only interface method.
     InterfaceMethod,
-    /// A signature-only operation in an effect declaration.
-    EffectOperation,
     /// An interface application in a constraint or impl head.
     InterfaceApplication,
     /// An implementation method equation.
@@ -330,7 +294,6 @@ impl ExpectedForm {
             Self::Pattern => "pattern",
             Self::InterfaceParameter => "interface-parameter",
             Self::InterfaceMethod => "interface-method",
-            Self::EffectOperation => "effect-operation",
             Self::InterfaceApplication => "interface-application",
             Self::ImplementationMethod => "implementation-method",
             Self::Comma => "comma",
@@ -2322,7 +2285,6 @@ fn check_completed_quote_depth(
                 | NodeKind::AtomicType
                 | NodeKind::EffectInstance
                 | NodeKind::InterfaceApplication
-                | NodeKind::OperationReference
                 | NodeKind::Type
                 | NodeKind::Kind
         ) {
@@ -2368,20 +2330,9 @@ fn declaration_metaname(kind: &TokenKind) -> Option<&str> {
         TokenKind::And => "and",
         TokenKind::Type => "type",
         TokenKind::Newtype => "newtype",
-        TokenKind::Effect => "effect",
         TokenKind::Match => "match",
-        TokenKind::Perform => "perform",
-        TokenKind::Handle => "handle",
         TokenKind::With => "with",
-        TokenKind::Resume => "resume",
-        TokenKind::Resource => "resource",
-        TokenKind::Region => "region",
         TokenKind::Using => "using",
-        TokenKind::Hook => "hook",
-        TokenKind::Register => "register",
-        TokenKind::Cleanup => "cleanup",
-        TokenKind::Discard => "discard",
-        TokenKind::Retain => "retain",
         TokenKind::Import => "import",
         TokenKind::SyntaxKeyword => "syntax",
         TokenKind::As => "as",
@@ -2905,20 +2856,9 @@ fn retained_token(kind: &TokenKind) -> FoundToken {
         TokenKind::And => FoundToken::Spelling("and"),
         TokenKind::Type => FoundToken::Spelling("type"),
         TokenKind::Newtype => FoundToken::Spelling("newtype"),
-        TokenKind::Effect => FoundToken::Spelling("effect"),
         TokenKind::Match => FoundToken::Spelling("match"),
-        TokenKind::Perform => FoundToken::Spelling("perform"),
-        TokenKind::Handle => FoundToken::Spelling("handle"),
         TokenKind::With => FoundToken::Spelling("with"),
-        TokenKind::Resume => FoundToken::Spelling("resume"),
-        TokenKind::Resource => FoundToken::Spelling("resource"),
-        TokenKind::Region => FoundToken::Spelling("region"),
         TokenKind::Using => FoundToken::Spelling("using"),
-        TokenKind::Hook => FoundToken::Spelling("hook"),
-        TokenKind::Register => FoundToken::Spelling("register"),
-        TokenKind::Cleanup => FoundToken::Spelling("cleanup"),
-        TokenKind::Discard => FoundToken::Spelling("discard"),
-        TokenKind::Retain => FoundToken::Spelling("retain"),
         TokenKind::Import => FoundToken::Spelling("import"),
         TokenKind::SyntaxKeyword => FoundToken::Spelling("syntax"),
         TokenKind::As => FoundToken::Spelling("as"),
@@ -3004,7 +2944,6 @@ const fn expected_name(expected: ExpectedForm) -> &'static str {
         ExpectedForm::Pattern => "a pattern",
         ExpectedForm::InterfaceParameter => "one interface type parameter",
         ExpectedForm::InterfaceMethod => "an interface method signature",
-        ExpectedForm::EffectOperation => "an effect operation signature",
         ExpectedForm::InterfaceApplication => "an interface application",
         ExpectedForm::ImplementationMethod => "an implementation method equation",
         ExpectedForm::Comma => ",",

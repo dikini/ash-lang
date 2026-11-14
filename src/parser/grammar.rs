@@ -22,11 +22,6 @@ pub(super) enum ExpressionPrefixForm {
     Block,
     Function,
     Match,
-    Handler,
-    Resume,
-    Resource,
-    Region,
-    RegionSelection,
     Scope,
 }
 
@@ -40,12 +35,6 @@ pub(super) enum PrimaryForm {
     UpperIdentifier,
     Parenthesized,
     SyntaxQuote,
-    Perform,
-    Discard,
-    Retain,
-    Hook,
-    Registration,
-    Cleanup,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -152,11 +141,6 @@ const CURRENT_ASH_DIALECT: ParserDialect = ParserDialect {
         ExpressionPrefixForm::Block,
         ExpressionPrefixForm::Function,
         ExpressionPrefixForm::Match,
-        ExpressionPrefixForm::Handler,
-        ExpressionPrefixForm::Resume,
-        ExpressionPrefixForm::Resource,
-        ExpressionPrefixForm::Region,
-        ExpressionPrefixForm::RegionSelection,
         ExpressionPrefixForm::Scope,
     ],
     expression: ExpressionDialect {
@@ -169,12 +153,6 @@ const CURRENT_ASH_DIALECT: ParserDialect = ParserDialect {
             PrimaryForm::UpperIdentifier,
             PrimaryForm::Parenthesized,
             PrimaryForm::SyntaxQuote,
-            PrimaryForm::Perform,
-            PrimaryForm::Discard,
-            PrimaryForm::Retain,
-            PrimaryForm::Hook,
-            PrimaryForm::Registration,
-            PrimaryForm::Cleanup,
         ],
         infix: &[
             InfixDescriptor {
@@ -530,8 +508,6 @@ fn starts_module_declaration(parser: &Parser<'_>) -> bool {
         || foreign::starts_library(parser)
         || parser.at(&TokenKind::Type)
         || parser.at(&TokenKind::Newtype)
-        || parser.at(&TokenKind::Resource)
-        || parser.at(&TokenKind::Effect)
         || parser.at(&TokenKind::Interface)
         || parser.at(&TokenKind::Impl)
         || starts_global(parser)
@@ -539,10 +515,8 @@ fn starts_module_declaration(parser: &Parser<'_>) -> bool {
             && matches!(
                 parser.nth(1),
                 Some(
-                    TokenKind::Resource
-                        | TokenKind::Type
+                    TokenKind::Type
                         | TokenKind::Newtype
-                        | TokenKind::Effect
                         | TokenKind::Opaque
                         | TokenKind::Interface
                         | TokenKind::Impl
@@ -588,10 +562,6 @@ fn module_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
         TypeParametersOutcome::Complete
     } else if foreign::starts_library(parser) {
         foreign::library(parser)
-    } else if parser.at(&TokenKind::Resource)
-        || parser.at(&TokenKind::Pub) && parser.nth(1) == Some(&TokenKind::Resource)
-    {
-        resource_definition(parser)
     } else if starts_newtype_declaration(parser) {
         newtype_declaration(parser, true)
     } else if parser.at(&TokenKind::Type)
@@ -603,10 +573,6 @@ fn module_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
         || parser.at(&TokenKind::Pub) && matches!(parser.nth(1), Some(TokenKind::Interface))
     {
         interface_declaration(parser)
-    } else if parser.at(&TokenKind::Effect)
-        || parser.at(&TokenKind::Pub) && matches!(parser.nth(1), Some(TokenKind::Effect))
-    {
-        effect_declaration(parser)
     } else if parser.at(&TokenKind::Impl)
         || parser.at(&TokenKind::Pub) && matches!(parser.nth(1), Some(TokenKind::Impl))
     {
@@ -825,18 +791,7 @@ fn capture_can_start_with(
                 | TokenKind::LeftBrace
                 | TokenKind::Fn
                 | TokenKind::Match
-                | TokenKind::Perform
-                | TokenKind::Handle
-                | TokenKind::Resume
-                | TokenKind::Resource
-                | TokenKind::Region
-                | TokenKind::Using
                 | TokenKind::SyntaxKeyword
-                | TokenKind::Discard
-                | TokenKind::Retain
-                | TokenKind::Hook
-                | TokenKind::Register
-                | TokenKind::Cleanup
         ),
     }
 }
@@ -1544,104 +1499,6 @@ enum TypeParameterOwnerBoundary {
     Implementation,
     Interface,
     InterfaceMethod,
-    Effect,
-}
-
-fn effect_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
-    parser.start(NodeKind::EffectDeclaration);
-    if parser.at(&TokenKind::Pub) {
-        let _ = parser.bump();
-    }
-    let _ = parser.expect(&TokenKind::Effect, ExpectedForm::Identifier);
-    let recovery_start = parser.pending_recovery_count();
-    if parser.at_upper_identifier() {
-        let _ = parser.bump();
-        if parser.at(&TokenKind::Less) {
-            let outcome = type_parameters(parser, TypeParameterOwnerBoundary::Effect);
-            if outcome.stops_declaration() {
-                parser.finish();
-                return outcome;
-            }
-        }
-    } else {
-        report_pending_expected(parser, ExpectedForm::Identifier);
-    }
-    recover_pending_header(
-        parser,
-        recovery_start,
-        HeaderRecoveryBoundary::OpeningBrace(SynchronizationBoundary::InterfaceBodyOpeningBrace),
-    );
-    if !declaration_body_starts(
-        parser,
-        SynchronizationBoundary::InterfaceBodyOpeningBrace,
-        SynchronizationBoundary::InterfaceClosingBrace,
-    ) {
-        parser.finish();
-        return TypeParametersOutcome::Complete;
-    }
-    let _ = parser.bump();
-    let _ = parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd);
-    let mut has_operation = false;
-    loop {
-        if matches!(parser.current(), Some(TokenKind::Identifier(_))) {
-            has_operation = true;
-            effect_operation(parser);
-        } else if matches!(
-            parser.current(),
-            Some(TokenKind::RightBrace | TokenKind::EndOfFile)
-        ) {
-            break;
-        } else {
-            has_operation = true;
-            recover_effect_operation(parser);
-        }
-        if parser.at(&TokenKind::LineEnd) {
-            let _ = parser.bump();
-        }
-    }
-    if !has_operation {
-        parser.report(ParseReason::ExpectedForm, ExpectedForm::EffectOperation);
-    }
-    let _ = parser.expect(&TokenKind::RightBrace, ExpectedForm::RightBrace);
-    parser.finish();
-    TypeParametersOutcome::Complete
-}
-
-fn effect_operation(parser: &mut Parser<'_>) {
-    parser.start(NodeKind::EffectOperation);
-    let recovery_start = parser.pending_recovery_count();
-    binder(parser);
-    if !parser.at(&TokenKind::Colon) {
-        report_pending_expected(parser, ExpectedForm::Colon);
-        consume_to_line_or_brace(parser);
-    } else {
-        let _ = parser.bump();
-        if starts_type(parser) {
-            type_expression(parser);
-        } else {
-            report_pending_expected(parser, ExpectedForm::Type);
-            consume_to_line_or_brace(parser);
-        }
-    }
-    resolve_line_eof_or_brace(
-        parser,
-        recovery_start,
-        SynchronizationBoundary::InterfaceClosingBrace,
-    );
-    parser.finish();
-}
-
-fn recover_effect_operation(parser: &mut Parser<'_>) {
-    parser.start(NodeKind::Error);
-    let recovery_start = parser.pending_recovery_count();
-    report_pending_expected(parser, ExpectedForm::EffectOperation);
-    consume_to_line_or_brace(parser);
-    resolve_line_eof_or_brace(
-        parser,
-        recovery_start,
-        SynchronizationBoundary::InterfaceClosingBrace,
-    );
-    parser.finish();
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2691,11 +2548,6 @@ pub(super) fn expression(parser: &mut Parser<'_>) {
         Some(ExpressionPrefixForm::Block) => block_expression(parser),
         Some(ExpressionPrefixForm::Function) => function_expression(parser),
         Some(ExpressionPrefixForm::Match) => match_expression(parser),
-        Some(ExpressionPrefixForm::Handler) => handler_expression(parser),
-        Some(ExpressionPrefixForm::Resume) => resume_expression(parser),
-        Some(ExpressionPrefixForm::Resource) => resource_expression(parser),
-        Some(ExpressionPrefixForm::Region) => region_expression(parser),
-        Some(ExpressionPrefixForm::RegionSelection) => region_selection_expression(parser),
         Some(ExpressionPrefixForm::Scope) => qualified::scope_expression(parser),
 
         None => expression::operator_expression(parser),
@@ -3180,8 +3032,6 @@ fn declaration_capture(parser: &mut Parser<'_>) {
     }
     if parser.selected_declaration_syntax().is_some()
         || starts_syntax_declaration(parser)
-        || parser.at(&TokenKind::Resource)
-        || parser.at(&TokenKind::Pub) && parser.nth(1) == Some(&TokenKind::Resource)
         || !starts_module_declaration(parser)
     {
         parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
@@ -3204,187 +3054,8 @@ fn expression_prefix_form(parser: &Parser<'_>) -> Option<ExpressionPrefixForm> {
             ExpressionPrefixForm::Block => parser.at(&TokenKind::LeftBrace),
             ExpressionPrefixForm::Function => parser.at(&TokenKind::Fn),
             ExpressionPrefixForm::Match => parser.at(&TokenKind::Match),
-            ExpressionPrefixForm::Handler => parser.at(&TokenKind::Handle),
-            ExpressionPrefixForm::Resume => parser.at(&TokenKind::Resume),
-            ExpressionPrefixForm::Resource => parser.at(&TokenKind::Resource),
-            ExpressionPrefixForm::Region => parser.at(&TokenKind::Region),
-            ExpressionPrefixForm::RegionSelection => parser.at(&TokenKind::Using),
             ExpressionPrefixForm::Scope => qualified::starts_scope(parser),
         })
-}
-
-fn resume_expression(parser: &mut Parser<'_>) {
-    parser.start(NodeKind::ResumeExpression);
-    let _ = parser.bump();
-    expression(parser);
-    parser.finish();
-}
-
-fn resource_expression(parser: &mut Parser<'_>) {
-    if matches!(parser.nth(1), Some(TokenKind::UpperIdentifier(_))) {
-        parser.start(NodeKind::ProviderResourceExpression);
-        let _ = parser.bump();
-        parser.start(NodeKind::EffectInstance);
-        if parser.nth(1) == Some(&TokenKind::Dot) {
-            qualified_name(parser, true);
-        } else {
-            expect_upper_identifier(parser);
-        }
-        if parser.at(&TokenKind::Less) {
-            type_arguments(parser);
-        } else {
-            parser.report(ParseReason::ExpectedForm, ExpectedForm::Type);
-        }
-        parser.finish();
-        binder(parser);
-        let _ = parser.expect(&TokenKind::Equal, ExpectedForm::Equal);
-        expression::primary_expression(parser);
-        block(parser);
-        parser.finish();
-        return;
-    }
-    parser.start(NodeKind::ResourceExpression);
-    let _ = parser.bump();
-    if matches!(parser.current(), Some(TokenKind::Identifier(name)) if name == "cell") {
-        let _ = parser.bump();
-    } else {
-        parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
-    }
-    let _ = parser.expect(&TokenKind::Less, ExpectedForm::Type);
-    expect_upper_identifier(parser);
-    let _ = parser.expect(&TokenKind::Greater, ExpectedForm::Greater);
-    binder(parser);
-    let _ = parser.expect(&TokenKind::Equal, ExpectedForm::Equal);
-    expression::primary_expression(parser);
-    block(parser);
-    parser.finish();
-}
-
-fn region_expression(parser: &mut Parser<'_>) {
-    parser.start(NodeKind::RegionExpression);
-    let _ = parser.bump();
-    let _ = parser.expect(&TokenKind::Less, ExpectedForm::Type);
-    expect_upper_identifier(parser);
-    let _ = parser.expect(&TokenKind::Greater, ExpectedForm::Greater);
-    binder(parser);
-    if parser.at(&TokenKind::Equal) {
-        let _ = parser.bump();
-        expression::primary_expression(parser);
-    }
-    block(parser);
-    parser.finish();
-}
-
-fn region_selection_expression(parser: &mut Parser<'_>) {
-    parser.start(NodeKind::RegionSelectionExpression);
-    let _ = parser.bump();
-    expression::primary_expression(parser);
-    block(parser);
-    parser.finish();
-}
-
-fn handler_expression(parser: &mut Parser<'_>) {
-    parser.start(NodeKind::HandlerExpression);
-    let _ = parser.bump();
-    expression(parser);
-    let _ = parser.expect(&TokenKind::With, ExpectedForm::Expression);
-    effect_instance(parser);
-    if parser.at(&TokenKind::Using) {
-        let _ = parser.bump();
-        expression::primary_expression(parser);
-    }
-    let _ = parser.expect(&TokenKind::LeftBrace, ExpectedForm::LeftBrace);
-    let _ = parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd);
-    if matches!(
-        parser.current(),
-        Some(TokenKind::RightBrace | TokenKind::EndOfFile)
-    ) {
-        parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
-    }
-    while !matches!(
-        parser.current(),
-        Some(TokenKind::RightBrace | TokenKind::EndOfFile)
-    ) {
-        parser.start(NodeKind::HandlerClause);
-        binder(parser);
-        pattern(parser);
-        let _ = parser.expect(&TokenKind::FatArrow, ExpectedForm::FatArrow);
-        expression(parser);
-        parser.finish();
-        if parser.at(&TokenKind::LineEnd) {
-            let _ = parser.bump();
-        } else {
-            break;
-        }
-    }
-    let _ = parser.expect(&TokenKind::RightBrace, ExpectedForm::RightBrace);
-    parser.finish();
-}
-
-pub(super) fn hook_expression(parser: &mut Parser<'_>) {
-    parser.start(NodeKind::HookExpression);
-    let _ = parser.bump();
-    effect_instance(parser);
-    block(parser);
-    parser.finish();
-}
-
-pub(super) fn registration_expression(parser: &mut Parser<'_>) {
-    parser.start(NodeKind::RegistrationExpression);
-    // A primary transformer can nest another registration before any block.
-    if !parser.enter_structure() {
-        parser.consume_rest();
-        parser.finish();
-        return;
-    }
-    let _ = parser.bump();
-    effect_instance(parser);
-    expression::primary_expression(parser);
-    block(parser);
-    parser.leave_structure();
-    parser.finish();
-}
-
-pub(super) fn cleanup_expression(parser: &mut Parser<'_>) {
-    parser.start(NodeKind::CleanupExpression);
-    // Initializers can nest cleanup before entering any body block.
-    if !parser.enter_structure() {
-        parser.consume_rest();
-        parser.finish();
-        return;
-    }
-    let _ = parser.bump();
-    expression(parser);
-    block(parser);
-    parser.leave_structure();
-    parser.finish();
-}
-
-pub(super) fn perform_expression(parser: &mut Parser<'_>) {
-    parser.start(NodeKind::PerformExpression);
-    let _ = parser.bump();
-    parser.start(NodeKind::OperationReference);
-    if parser.nth(1) == Some(&TokenKind::Dot)
-        && (matches!(parser.nth(2), Some(TokenKind::UpperIdentifier(_)))
-            || (parser.nth_is_admission_identifier(2)
-                && matches!(parser.nth(3), Some(TokenKind::Dot | TokenKind::Less))))
-    {
-        qualified_name(parser, true);
-    } else {
-        expect_upper_identifier(parser);
-    }
-    if parser.at(&TokenKind::Less) {
-        type_arguments(parser);
-    }
-    let _ = parser.expect(&TokenKind::Dot, ExpectedForm::Identifier);
-    expect_lower_identifier(parser);
-    parser.finish();
-    if expression::starts_primary(parser) {
-        expression::primary_expression(parser);
-    } else {
-        parser.report(ParseReason::ExpectedOperand, ExpectedForm::Operand);
-    }
-    parser.finish();
 }
 
 fn match_expression(parser: &mut Parser<'_>) {
@@ -3747,7 +3418,6 @@ fn at_type_parameter_owner(parser: &Parser<'_>, owner: TypeParameterOwnerBoundar
         }
         TypeParameterOwnerBoundary::Interface => parser.at(&TokenKind::LeftBrace),
         TypeParameterOwnerBoundary::InterfaceMethod => parser.at(&TokenKind::Colon),
-        TypeParameterOwnerBoundary::Effect => parser.at(&TokenKind::LeftBrace),
     }
 }
 
@@ -3784,7 +3454,6 @@ const fn type_parameter_owner_boundary(
         TypeParameterOwnerBoundary::InterfaceMethod => {
             SynchronizationBoundary::InterfaceMethodColon
         }
-        TypeParameterOwnerBoundary::Effect => SynchronizationBoundary::InterfaceBodyOpeningBrace,
     }
 }
 
@@ -3907,7 +3576,6 @@ fn at_kind_owner(parser: &Parser<'_>, owner: TypeParameterOwnerBoundary) -> bool
                 Some(TokenKind::UpperIdentifier(name)) if name == "Type"
             ) && starts_implementation_interface_application(parser)
         }
-        TypeParameterOwnerBoundary::Effect => parser.at(&TokenKind::LeftBrace),
         _ => at_type_parameter_owner(parser, owner),
     }
 }
@@ -4349,172 +4017,6 @@ fn starts_expression(parser: &Parser<'_>) -> bool {
             || expression::starts_primary(parser))
 }
 
-fn resource_field_word(parser: &mut Parser<'_>, word: &str) {
-    if matches!(parser.current(), Some(TokenKind::Identifier(name)) if name == word) {
-        let _ = parser.bump();
-    } else {
-        parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
-    }
-}
-
-fn resource_handlers(parser: &mut Parser<'_>) {
-    binder(parser);
-    resource_handlers_body(parser);
-}
-
-fn resource_handlers_body(parser: &mut Parser<'_>) {
-    let _ = parser.expect(&TokenKind::LeftBrace, ExpectedForm::LeftBrace);
-    let _ = parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd);
-    if parser.at(&TokenKind::RightBrace) {
-        parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
-    }
-    while !matches!(
-        parser.current(),
-        Some(TokenKind::RightBrace | TokenKind::EndOfFile)
-    ) {
-        parser.start(NodeKind::HandlerClause);
-        binder(parser);
-        pattern(parser);
-        let _ = parser.expect(&TokenKind::FatArrow, ExpectedForm::FatArrow);
-        expression(parser);
-        parser.finish();
-        if !parser.at(&TokenKind::LineEnd) {
-            break;
-        }
-        let _ = parser.bump();
-    }
-    let _ = parser.expect(&TokenKind::RightBrace, ExpectedForm::RightBrace);
-}
-
-fn resource_family(parser: &mut Parser<'_>) -> bool {
-    parser.start(NodeKind::ResourceFamily);
-    resource_field_word(parser, "family");
-    parser.start(NodeKind::TypeParameters);
-    let _ = parser.expect(&TokenKind::Less, ExpectedForm::Type);
-    let _ = type_parameter(parser, TypeParameterOwnerBoundary::Effect);
-    let _ = parser.expect(&TokenKind::Greater, ExpectedForm::Greater);
-    parser.finish();
-    if parser.at(&TokenKind::Where) {
-        where_clause(
-            parser,
-            HeaderRecoveryBoundary::OpeningBrace(
-                SynchronizationBoundary::InterfaceBodyOpeningBrace,
-            ),
-        );
-    } else {
-        parser.report(
-            ParseReason::ExpectedForm,
-            ExpectedForm::InterfaceApplication,
-        );
-    }
-    let _ = parser.expect(&TokenKind::LeftBrace, ExpectedForm::LeftBrace);
-    let _ = parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd);
-    for word in ["provider", "effect", "interpret", "handlers"] {
-        parser.start(NodeKind::ResourceField);
-        if word == "effect" {
-            let _ = parser.expect(&TokenKind::Effect, ExpectedForm::Identifier);
-        } else {
-            resource_field_word(parser, word);
-        }
-        match word {
-            "provider" => {
-                let _ = interface_application(parser);
-            }
-            "effect" | "interpret" => effect_instance(parser),
-            "handlers" => resource_handlers(parser),
-            _ => unreachable!(),
-        }
-        parser.finish();
-        if word == "handlers" && parser.at(&TokenKind::RightBrace) {
-            break;
-        }
-        if !parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd) {
-            break;
-        }
-    }
-    let _ = parser.expect(&TokenKind::RightBrace, ExpectedForm::RightBrace);
-    parser.finish();
-    parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd)
-}
-
-fn resource_definition(parser: &mut Parser<'_>) -> TypeParametersOutcome {
-    parser.start(NodeKind::ResourceDefinition);
-    if parser.at(&TokenKind::Pub) {
-        let _ = parser.bump();
-    }
-    let _ = parser.expect(&TokenKind::Resource, ExpectedForm::Identifier);
-    expect_upper_identifier(parser);
-    if !parser.at(&TokenKind::Less) {
-        parser.report(ParseReason::ExpectedForm, ExpectedForm::Type);
-    } else {
-        let _ = type_parameters(parser, TypeParameterOwnerBoundary::Effect);
-    }
-    let _ = parser.expect(&TokenKind::LeftBrace, ExpectedForm::LeftBrace);
-    let _ = parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd);
-
-    for word in [
-        "input",
-        "state",
-        "result",
-        "provider",
-        "effect",
-        "interpret",
-        "acquire",
-        "finish",
-        "handlers",
-    ] {
-        if word == "acquire"
-            && matches!(parser.current(), Some(TokenKind::Identifier(name)) if name == "family")
-            && !resource_family(parser)
-        {
-            break;
-        }
-        parser.start(NodeKind::ResourceField);
-        if word == "effect" {
-            let _ = parser.expect(&TokenKind::Effect, ExpectedForm::Identifier);
-        } else {
-            resource_field_word(parser, word);
-        }
-        match word {
-            "input" | "state" => type_expression(parser),
-            "result" => {
-                type_expression(parser);
-                resource_field_word(parser, "for");
-                if parser.at(&TokenKind::Less) {
-                    parser.start(NodeKind::TypeParameters);
-                    let _ = parser.bump();
-                    let _ = type_parameter(parser, TypeParameterOwnerBoundary::Effect);
-                    let _ = parser.expect(&TokenKind::Greater, ExpectedForm::Greater);
-                    parser.finish();
-                } else {
-                    parser.report(ParseReason::ExpectedForm, ExpectedForm::Type);
-                }
-            }
-            "provider" => {
-                let _ = interface_application(parser);
-            }
-            "effect" | "interpret" => effect_instance(parser),
-            "acquire" | "finish" => {
-                binder(parser);
-                let _ = parser.expect(&TokenKind::FatArrow, ExpectedForm::FatArrow);
-                expression(parser);
-            }
-            "handlers" => resource_handlers(parser),
-            _ => unreachable!(),
-        }
-        parser.finish();
-        if word == "handlers" && parser.at(&TokenKind::RightBrace) {
-            break;
-        }
-        if !parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd) {
-            break;
-        }
-    }
-    let _ = parser.expect(&TokenKind::RightBrace, ExpectedForm::RightBrace);
-    parser.finish();
-    TypeParametersOutcome::Complete
-}
-
 #[cfg(test)]
 mod tests {
     use crate::{
@@ -4522,10 +4024,7 @@ mod tests {
         parser::{Event, ResourceFailure, parse_with_budget},
         source::{ByteRange, SourceFile},
         surface::{SurfaceExpr, SurfaceExprKind, SurfaceExpressionCapture, SurfaceName},
-        syntax::{
-            DiagnosticLocation, ExpansionFrame, MacroDelimiter, MacroOrigin, MacroOutputNode,
-            SyntaxContexts,
-        },
+        syntax::{DiagnosticLocation, MacroDelimiter, MacroOutputNode, SyntaxContexts},
         syntax_resource::SyntaxBudget,
     };
 
@@ -4760,13 +4259,6 @@ mod tests {
             ShadowPrefixForm::Existing(ExpressionPrefixForm::Block) => "block parser",
             ShadowPrefixForm::Existing(ExpressionPrefixForm::Function) => "function parser",
             ShadowPrefixForm::Existing(ExpressionPrefixForm::Match) => "match parser",
-            ShadowPrefixForm::Existing(ExpressionPrefixForm::Handler) => "handler parser",
-            ShadowPrefixForm::Existing(ExpressionPrefixForm::Resume) => "resume parser",
-            ShadowPrefixForm::Existing(ExpressionPrefixForm::Resource) => "resource parser",
-            ShadowPrefixForm::Existing(ExpressionPrefixForm::Region) => "region parser",
-            ShadowPrefixForm::Existing(ExpressionPrefixForm::RegionSelection) => {
-                "region selection parser"
-            }
             ShadowPrefixForm::Existing(ExpressionPrefixForm::Scope) => "scope parser",
 
             ShadowPrefixForm::Mock(node) => mock_nested_feature::parse(node),
@@ -5095,7 +4587,6 @@ mod tests {
                     | NodeKind::AtomicType
                     | NodeKind::EffectInstance
                     | NodeKind::InterfaceApplication
-                    | NodeKind::OperationReference
                     | NodeKind::Type
                     | NodeKind::Kind
             ) {
@@ -5285,121 +4776,6 @@ mod tests {
         }
         assert_eq!(groups.len(), 1);
         groups.pop().unwrap().1
-    }
-
-    #[test]
-    fn structured_quote_tree_uses_the_staging_budget_and_composed_depth() {
-        let text = |outer: usize| {
-            format!(
-                "probe : Unit -> Int\nprobe () = (syntax {{ $part{} }}){}\n",
-                " + 1".repeat(60),
-                " + 1".repeat(outer)
-            )
-        };
-        for (outer, expected_depth_failure) in [(66, false), (67, true)] {
-            let source = SourceFile::new("structured-quote.ash", text(outer)).unwrap();
-            let end = u32::try_from(source.text().len()).unwrap();
-            let invocation = source.span(ByteRange::new(0, end).unwrap()).unwrap();
-            let mut output = structured_quote_fixture(&source);
-            let quote_start = u32::try_from(source.text().find("syntax").unwrap()).unwrap();
-            let definition = source
-                .span(ByteRange::new(quote_start, quote_start + 6).unwrap())
-                .unwrap();
-            let frame = std::sync::Arc::new(ExpansionFrame {
-                invocation,
-                definition,
-            });
-            let mut expected = None;
-            let mut pending = vec![output.as_mut_slice()];
-            while let Some(nodes) = pending.pop() {
-                for node in nodes {
-                    match node {
-                        MacroOutputNode::Group(_, children, _) => pending.push(children),
-                        MacroOutputNode::Identifier(name, origin) if name.text == "part" => {
-                            let combined = MacroOrigin::combined(
-                                vec![name.span.into(), definition.into()],
-                                std::sync::Arc::clone(&frame),
-                            )
-                            .unwrap();
-                            let mut diagnostic = DiagnosticLocation::new(combined.clone());
-                            diagnostic.add_frame(&frame);
-                            name.introduction = 1;
-                            name.introduced_at = Some(invocation);
-                            name.written = false;
-                            name.diagnostic = Some(Box::new(diagnostic));
-                            *origin = combined.clone();
-                            expected = Some((name.clone(), combined));
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            let (expected_name, expected_origin) = expected.expect("one quote hole is present");
-            let contexts = SyntaxContexts::new(&[], &[vec![]], &[Some(0)]);
-            let parse_at = |limit| {
-                let mut budget = SyntaxBudget::with_limit(limit);
-                let parsed = super::super::parse_macro_tree_inner(
-                    &source,
-                    invocation,
-                    output.clone(),
-                    &contexts,
-                    &[],
-                    super::super::MacroOutputPosition::StagedDeclarations,
-                    &mut budget,
-                );
-                (parsed, budget.consumed())
-            };
-            let (parsed, used) = parse_at(100_000);
-            if expected_depth_failure {
-                assert!(matches!(
-                    parsed,
-                    Err(super::super::MacroParseFailure::Syntax {
-                        resource: Some(ResourceFailure::StructuralDepth { .. }),
-                        ..
-                    })
-                ));
-                continue;
-            }
-            let parsed = parsed.expect("the structured quote at the boundary parses");
-            assert!(
-                parsed
-                    .tree
-                    .events()
-                    .iter()
-                    .any(|event| { matches!(event, Event::Start(NodeKind::SyntaxQuote)) })
-            );
-            let assert_hole = |tree: &super::super::ParsedMacroTree| {
-                let (name, origin) = tree
-                    .original_nodes
-                    .values()
-                    .find_map(|node| match node {
-                        MacroOutputNode::Identifier(name, origin) if name.text == "part" => {
-                            Some((name, origin))
-                        }
-                        _ => None,
-                    })
-                    .expect("the quote hole identifier must retain its original node");
-                assert_eq!(name, &expected_name);
-                assert_eq!(name.diagnostic, expected_name.diagnostic);
-                assert_eq!(origin, &expected_origin);
-                assert_eq!(origin.primary(), name.span);
-            };
-            assert_hole(&parsed);
-            assert!(matches!(
-                parse_at(used - 1).0,
-                Err(super::super::MacroParseFailure::Syntax {
-                    resource: Some(ResourceFailure::SyntaxWork { .. }),
-                    ..
-                })
-            ));
-            let (retry, consumed) = parse_at(used);
-            let retry = retry.expect("the same exact budget succeeds after a short attempt");
-            assert_eq!(consumed, used);
-            assert_eq!(retry.tree, parsed.tree);
-            assert_eq!(retry.original_nodes, parsed.original_nodes);
-            assert_eq!(retry.admission_identifiers, parsed.admission_identifiers);
-            assert_hole(&retry);
-        }
     }
 
     #[test]
@@ -5643,44 +5019,5 @@ mod tests {
                 .any(|event| { matches!(event, Event::Start(NodeKind::SyntaxQuote)) })
         );
         assert!(parsed.original_nodes.values().any(|node| node == &expected));
-    }
-
-    #[test]
-    fn hook_scopes_charge_exact_syntax_work_before_retention_and_retry() {
-        for expression in [
-            "hook Adjust {\n3\n}",
-            "register Adjust increment {\n3\n}",
-            "register Api.Adjust<Int> (factory 1) {\nhook Api.Adjust<Int> {\n3\n}\n}",
-        ] {
-            let source = SourceFile::new(
-                "hook-work.ash",
-                format!("main : Unit -> Int\nmain () = {expression}\n"),
-            )
-            .unwrap();
-            let baseline = super::super::parse(lex(&source).unwrap());
-            super::super::project_module(&source, &baseline).unwrap();
-            // The owning syntax ledger charges one unit for each retained
-            // token and event, including both scope nodes and their targets.
-            let exact_work = baseline.tokens().len() + baseline.events().len();
-            let parse_at = |limit| {
-                let mut budget = SyntaxBudget::with_limit(limit);
-                let lexed = lex_with_budget(&source, &mut budget).unwrap();
-                parse_with_budget(lexed, &mut budget)
-            };
-            let short = parse_at(exact_work - 1);
-            assert_eq!(
-                short.resource_failure(),
-                Some(ResourceFailure::SyntaxWork {
-                    limit: exact_work - 1
-                })
-            );
-            assert!(short.root().is_none());
-            for _ in 0..2 {
-                let exact = parse_at(exact_work);
-                assert_eq!(exact.resource_failure(), None);
-                assert_eq!(exact.events(), baseline.events());
-                super::super::project_module(&source, &exact).unwrap();
-            }
-        }
     }
 }

@@ -99,9 +99,7 @@ fn normal_paths_enforce_drop_copy_capture_and_instantiation() {
         "linear type T = T(Int)\nidentity<A> : A -> A\nidentity value = value\nmain : Unit -> Int\nmain () = match identity(T(1)) {\n T(n) => n\n }\n",
         "linear newtype T = T(Int)\nmain : Unit -> Int\nmain () = {\n let value = T(1)\n match (value, ()) {\n (_, ()) => 0\n }\n }\n",
         "linear type T = T(Int)\ntype Box<A> = Box(A)\nignore<A> : (A, Unit) -> Int\nignore (value, ignored) = 0\nmain : Unit -> Int\nmain () = ignore(Box(T(1)), ())\n",
-        "linear type T = T(Int)\ntype Box<A> = Box(A)\neffect E<A> {\nask : Unit -> Unit\n}\nignore : (Unit -> Int ! {E<Box<T>>}) -> Int\nignore callback = 1\nmain : Unit -> Int\nmain () = 0\n",
         "linear type T = T(Int)\ninterface Finish<A> {\nfinish : A -> Unit\n}\nimpl Finish<T> {\nfinish value = match value {\nT(n) => ()\n}\n}\nmain : Unit -> Int\nmain () = 0\n",
-        "import @builtin.regions as Region\nlinear type T = T(Int)\nmain : Unit -> Int\nmain () = region<R> r {\nusing r {\nmatch T(1) {\nT(n) => n\n}\n}\n}\n",
     ] {
         rejects_usage(source);
     }
@@ -129,24 +127,6 @@ fn affine_drop_linear_branch_and_explicit_newtype_settlement_work() {
             compile_path(fixture.configuration()).expect("one use on every normal path checks");
         assert_eq!(execute(&program).unwrap().value_display(), answer);
     }
-}
-
-#[test]
-fn legacy_handler_in_an_imported_unrestricted_helper_is_fenced() {
-    let fixture = Fixture::new();
-    fixture.write("helper.ash", "effect Ask {\n ask : Unit -> Int\n }\npub run : Unit -> Int\nrun () = handle (perform Ask.ask ()) with Ask {\n ask ignored => {\n let dropped = discard\n 4\n }\n }\n");
-    fixture.write("entry.ash", "import helper (run)\nlinear type T = T(Int)\nmain : Unit -> Int\nmain () = {\n let value = T(1)\n let answer = run(())\n match value {\n T(n) => n + answer\n }\n }\n");
-    let failure = compile_path(fixture.configuration())
-        .expect_err("latent imported control cannot cross restricted state");
-    assert!(format!("{failure:?}").contains("Usage"), "{failure:?}");
-    assert!(
-        failure
-            .compilation_work()
-            .unwrap()
-            .independent_core
-            .is_none(),
-        "source composition must precede independent Core"
-    );
 }
 
 #[test]
@@ -209,26 +189,6 @@ main () = {
     let done = settle(owner)
     answer
 }
-"#,
-    );
-    let checked = compile_path(fixture.configuration()).unwrap();
-    assert_eq!(execute(&checked).unwrap().value_display(), "21");
-}
-
-#[test]
-fn unrestricted_resource_interface_actuals_keep_existing_admission() {
-    let fixture = Fixture::new();
-    fixture.write(
-        "entry.ash",
-        r#"import @builtin.generic_cell as Cell
-interface Observe<A> {
-    observe : A -> Int
-}
-impl<R> Observe<Cell.Cell<R,Int>> {
-    observe value = 21
-}
-main : Unit -> Int
-main () = 21
 "#,
     );
     let checked = compile_path(fixture.configuration()).unwrap();

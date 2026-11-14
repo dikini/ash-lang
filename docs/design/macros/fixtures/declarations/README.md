@@ -1,18 +1,23 @@
 # Declaration form fixtures
 
-These fixed I01–I07 graphs exercise every top-level output category under
+These retained I01–I04 and I06–I07 graphs exercise top-level output categories from
 historical [CP-0034](https://github.com/dikini/ash-lang/blob/79c2d0723baa218a127640903f522694580bfc1e/docs/proposals/CP-0034-top-level-declaration-macros.md).
-`forms.ash` defines the declaration macros. Each `case_01.ash` through
-`case_07.ash` is a separate entry module in this directory and must return
+`forms.ash` defines the declaration macros. Each retained `case_NN.ash`
+is a separate entry module in this directory and must return
 `42 : Int` through the public compiler driver.
 [TASK-0068](../../../../tasks/TASK-0068-top-level-declaration-macros.md) records
 the delivery evidence and remaining gates.
 
 The cases cover, in order: a `type`; a `newtype`; an `interface`; an `impl`;
-an `effect` and its handler; a `foreign library` without invoking its native
+a `foreign library` without invoking its native
 symbol; and equational plus inline globals. Each `control_NN.ash` is the
 corresponding handwritten ordinary-Ash program. All seven controls returned
 `42 : Int` with the in-progress expression-slice compiler.
+
+I05's effect/control fixtures are retired by
+[CP-0032](../../../../proposals/CP-0032-row-indexed-handler-contexts.md#foundation-acceptance-and-wholesale-removal-checkpoint).
+The [original control](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/docs/design/macros/fixtures/declarations/control_05.ash)
+is historical evidence.
 
 `generic.ash` and `methods.ash` cover a generic multi-constructor type and
 newtype and an interface with two methods; each must return `42 : Int`.
@@ -27,15 +32,11 @@ determination, a higher-kinded interface parameter, and a generic constrained
 implementation. Each must return `42 : Int`; all three handwritten controls
 returned that value.
 
-`operations.ash` exercises a generated effect with two operations and must
-return 42; `control_operations.ash` is its handwritten counterpart and returned
-42 with the in-progress expression-slice compiler.
-
 `duplicate_constructors.ash`, `duplicate_methods.ash`,
-`duplicate_operations.ash`, and `mismatched_newtype.ash` must reject the
+and `mismatched_newtype.ash` must reject the
 generated output for the same ordinary causes as their `control_...` files.
 The controls produced `resolve.duplicate-constructor`,
-`resolve.duplicate-global`, `resolve.duplicate-global`, and
+`resolve.duplicate-global`, and
 `resolve.newtype-constructor-name`, respectively. Their generated diagnostics
 must also retain the relevant input and macro origins.
 
@@ -65,7 +66,6 @@ reported at definition admission; semantic failures follow ordinary checking.
 | `case_03.ash` and `forms.ash` | Change `$m : A -> Bool` to `$m : A ->`. | Reject the incomplete method type at template admission. |
 | `case_04.ash` and `forms.ash` | Remove the `$m _ = true` equation. | Reject the incomplete `Marker<Color>` implementation through ordinary checking. |
 | `case_04.ash` and `forms.ash` | Change `$m _ = true` to `other _ = true`. | Reject the unexpected method head through ordinary checking. |
-| `operations.ash` and `extra_forms.ash` | Change `$second : Unit -> Int` to `$second : Unit ->`. | Reject the incomplete operation type at template admission. |
 | `case_06.ash` and `forms.ash` | Add `symbol Other : Unit -> F.Address { name "fixture_other" }` after the existing symbol. | Admit both foreign symbols and return 42 without calling either. |
 | `case_06.ash` and `forms.ash` | Remove the `name "fixture_make"` member from `$S`'s symbol block. | Reject the malformed symbol at template admission. |
 | `case_07.ash` and `forms.ash` | Change `$name value = value` to `other value = value` in `make_identity`. | Reject the mismatch between signature and equation through ordinary declaration admission. |

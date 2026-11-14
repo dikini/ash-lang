@@ -218,15 +218,6 @@ fn independent_core_accepts_one_linear_capture_transfer_and_invocation() {
 }
 
 #[test]
-fn independent_core_allows_affine_discard_or_one_invocation() {
-    for usage in [Use::Drop, Use::Once] {
-        let (unchecked, source) = fixture(ValueUsage::Affine, ValueUsage::Affine, usage);
-        validate(unchecked, &[&source])
-            .expect("actual A captures permit discard or one invocation");
-    }
-}
-
-#[test]
 fn independent_core_rejects_dropped_or_reused_linear_capture_authority() {
     for usage in [
         Use::Drop,

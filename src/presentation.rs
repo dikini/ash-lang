@@ -678,14 +678,14 @@ pub fn compile_evidence_failure<'a>(
 }
 
 /// Exposes a compiler-owned Core validation failure, its optional arena-local
-/// node and retained capture-analysis source relationships.
+/// node.
 ///
 /// # Errors
 /// Returns unsupported for causes not yet presented or a node handle that cannot be represented.
 /// Returns missing source when a retained causal span cannot be resolved.
 pub fn compile_core_validation_failure<'a>(
     error: &crate::core::validate::ValidationError,
-    sources: &[&'a SourceFile],
+    _sources: &[&'a SourceFile],
 ) -> Result<CompileDiagnostic<'a>, PresentationError> {
     let message = error
         .diagnostic_message()
@@ -707,30 +707,9 @@ pub fn compile_core_validation_failure<'a>(
             value: FactValue::Text(cause),
         });
     }
-    let mut primary = None;
-    let mut related = Vec::new();
-    for (span, message, relationship) in error.capture_labels() {
-        let source = sources
-            .iter()
-            .copied()
-            .find(|source| source.id() == span.source())
-            .ok_or(PresentationError::MissingSource)?;
-        source
-            .location(span)
-            .map_err(|_| PresentationError::MissingSource)?;
-        let label = Label {
-            source,
-            span,
-            message,
-            relationship,
-            facts: Vec::new(),
-        };
-        if primary.is_none() {
-            primary = Some(label);
-        } else {
-            related.push(label);
-        }
-    }
+    let primary = None;
+    let related = Vec::new();
+
     if let Some(arm) = error.arm_number() {
         facts.push(Fact {
             name: "arm",

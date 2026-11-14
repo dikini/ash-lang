@@ -224,6 +224,35 @@ fn repeated_successes_remove_leaf_aliases_and_metadata_but_keep_shared_tests() {
 }
 
 #[test]
+fn cleanup_failure_prevents_publication_and_removes_the_staging_copy() {
+    let fixture = Fixture::new();
+    let cache = fixture.0.join("cache");
+    let (project, package) = fixture.project("fn main() {}\n");
+    assert!(fixture.cargo(&project, &cache, false).status.success());
+    let output = project.join("published");
+    fs::write(&output, b"previous destination").unwrap();
+    // Force Cargo's package cleanup to refuse, after successful compilation.
+    fs::write(project.join("Cargo.toml"), "invalid manifest =\n").unwrap();
+    let log = project.join("native-build.log");
+    let result = GeneratedArtifacts {
+        project: &project,
+        target_directory: &cache,
+        package_name: &package,
+        target: TARGET,
+        profile: "dev",
+        private_target: false,
+    }
+    .finish(true, &output, &log);
+    match result {
+        Err(ArtifactFailure::Cleanup) => (),
+        other => panic!("expected cleanup refusal: {other:?}"),
+    }
+    assert_eq!(fs::read(output).unwrap(), b"previous destination");
+    assert!(!project.join("linked-program").exists());
+    assert!(fs::read_to_string(log).unwrap().contains("cleanup"));
+}
+
+#[test]
 fn failed_link_cleans_partial_leaf_and_keeps_destination_source_and_diagnostic() {
     let fixture = Fixture::new();
     let cache = fixture.0.join("cache");
@@ -277,35 +306,6 @@ fn private_cache_is_removed_after_copy_without_removing_published_program() {
     assert_eq!(Command::new(output).output().unwrap().stdout, b"42\n");
     assert!(project.join("src/main.rs").is_file());
     assert!(project.join("native-build.log").is_file());
-}
-
-#[test]
-fn cleanup_failure_prevents_publication_and_removes_the_staging_copy() {
-    let fixture = Fixture::new();
-    let cache = fixture.0.join("cache");
-    let (project, package) = fixture.project("fn main() {}\n");
-    assert!(fixture.cargo(&project, &cache, false).status.success());
-    let output = project.join("published");
-    fs::write(&output, b"previous destination").unwrap();
-    // Force Cargo's package cleanup to refuse, after successful compilation.
-    fs::write(project.join("Cargo.toml"), "invalid manifest =\n").unwrap();
-    let log = project.join("native-build.log");
-    let result = GeneratedArtifacts {
-        project: &project,
-        target_directory: &cache,
-        package_name: &package,
-        target: TARGET,
-        profile: "dev",
-        private_target: false,
-    }
-    .finish(true, &output, &log);
-    match result {
-        Err(ArtifactFailure::Cleanup) => (),
-        other => panic!("expected cleanup refusal: {other:?}"),
-    }
-    assert_eq!(fs::read(output).unwrap(), b"previous destination");
-    assert!(!project.join("linked-program").exists());
-    assert!(fs::read_to_string(log).unwrap().contains("cleanup"));
 }
 
 #[test]

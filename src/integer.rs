@@ -26,6 +26,25 @@ impl Integer {
         (sign == num_bigint::Sign::Minus, bytes)
     }
 
+    /// Copies into the caller's complete persistent backing without allocating.
+    /// The caller pays and reserves the exact magnitude length first.
+    pub(crate) fn append_magnitude(&self, output: &mut Vec<u8>, count: usize) -> bool {
+        debug_assert_eq!(
+            u64::try_from(count).ok(),
+            Some(self.magnitude_byte_length())
+        );
+        debug_assert!(output.capacity().saturating_sub(output.len()) >= count);
+        for byte in self
+            .0
+            .iter_u32_digits()
+            .flat_map(u32::to_le_bytes)
+            .take(count)
+        {
+            output.push(byte);
+        }
+        self.0.sign() == num_bigint::Sign::Minus
+    }
+
     pub(crate) fn from_sign_magnitude(negative: bool, bytes: &[u8]) -> Self {
         Self(num_bigint::BigInt::from_bytes_le(
             if negative {
@@ -153,6 +172,31 @@ mod tests {
         let oversized = Integer(num_bigint::BigInt::from(usize::MAX) + 1u8);
         assert_eq!(oversized.to_usize(), None);
         assert_eq!(oversized.to_u8(), None);
+    }
+
+    #[test]
+    fn prepared_magnitude_append_preserves_sign_and_partial_limb_byte_order() {
+        for decimal in [
+            "170141183460469231731687303715884105727",
+            "170141183460469231731687303715884105728",
+            "340282366920938463463374607431768211713",
+        ] {
+            let positive = Integer::parse_decimal(decimal).unwrap();
+            for value in [positive.clone(), &Integer::from_i64(-1) * &positive] {
+                let (negative, expected) = value.sign_magnitude();
+                let mut output = Vec::new();
+                output.try_reserve_exact(expected.len() + 1).unwrap();
+                output.push(99);
+                let capacity = output.capacity();
+                assert_eq!(
+                    value.append_magnitude(&mut output, expected.len()),
+                    negative
+                );
+                assert_eq!(output.capacity(), capacity);
+                assert_eq!(output[0], 99);
+                assert_eq!(&output[1..], expected);
+            }
+        }
     }
 }
 

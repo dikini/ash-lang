@@ -8,8 +8,8 @@ use std::{
 
 use ash::{
     core::{
-        EffectExprKind, EffectOperation, NodeId, Primitive, PureComputation, PureExprKind,
-        ValidatedEffectProgram, validate_effect_modules,
+        EffectExprKind, NodeId, Primitive, PureComputation, PureExprKind, ValidatedEffectProgram,
+        validate_effect_modules,
     },
     diagnostic::SourceLabel,
     driver::{RunConfiguration, run_path},
@@ -95,71 +95,6 @@ impl PositiveWitness {
     }
 }
 
-fn positive_witness() -> PositiveWitness {
-    // Arrange: create and load the real two-module source graph.
-    let tree = ModuleTree::create();
-    let entry = tree.write("entry.ash", ENTRY_SOURCE);
-    tree.write("equality.ash", EQUALITY_SOURCE);
-    let graph = load_module_graph(&entry, &ModuleRoots::empty())
-        .expect("the equality module tree should load");
-
-    // Act: resolve and check each module before linking and validating evidence.
-    let checked = check_graph(&graph).expect("the equality module tree should check");
-    let equality = checked
-        .iter()
-        .find(|module| module.module() == module_named(&graph, "equality.ash").id())
-        .expect("the equality dependency should remain checked");
-    let implementation_method = equality
-        .implementation_facts()
-        .first()
-        .and_then(|implementation| implementation.methods.first())
-        .expect("Equal<Int> should retain its method binder")
-        .binder;
-    let same = binder_named(equality, "same");
-    let main = binder_named(
-        checked
-            .iter()
-            .find(|module| module.module() == graph.entry())
-            .expect("the entry module should remain checked"),
-        "main",
-    );
-    let linked = link_modules(checked, graph.entry()).expect("the checked graph should link");
-    let linked = validate_interface_evidence(linked)
-        .expect("the linked interface evidence should authenticate");
-
-    // Act: synthesize ordinary Core and validate it independently for inspection.
-    let mut elaborator =
-        EffectElaborator::for_module_program(&linked).expect("the Core namespace should reserve");
-    let typed = elaborator
-        .synthesize_effect_module_program(&linked)
-        .expect("validated evidence should synthesize ordinary Core");
-    let unchecked = elaborator
-        .finish(typed.node)
-        .expect("the synthesized Core arena should finish");
-    let sources = graph
-        .modules()
-        .iter()
-        .map(|module| module.source())
-        .collect::<Vec<_>>();
-    let module_sources = graph
-        .modules()
-        .iter()
-        .map(|module| (module.id(), module.source().id()))
-        .collect::<Vec<_>>();
-    let core = validate_effect_modules(unchecked, &sources, &module_sources)
-        .expect("the synthesized Core should validate independently");
-
-    PositiveWitness {
-        _tree: tree,
-        entry,
-        graph,
-        core,
-        implementation_method,
-        same,
-        main,
-    }
-}
-
 fn check_graph(graph: &ModuleGraph) -> Result<Vec<CheckedModule>, TypeError> {
     let mut checked = Vec::with_capacity(graph.modules().len());
     for module in graph.modules() {
@@ -226,12 +161,6 @@ fn assert_no_label_overlaps(labels: &[SourceLabel], source: &SourceFile, needle:
     }));
 }
 
-fn node(program: &ValidatedEffectProgram, id: NodeId) -> &ash::core::EffectExpr {
-    program
-        .node(id)
-        .expect("a retained Core handle should identify its node")
-}
-
 fn group_member(group: &ash::core::RecursiveBindingNode, binder: BinderId) -> NodeId {
     group
         .members()
@@ -288,23 +217,10 @@ fn tuple_operands(program: &ValidatedEffectProgram, root: NodeId, types: &[Type]
     let ty = Type::Tuple(types.to_vec().into_boxed_slice());
     let expression = node(program, root);
     assert_eq!(expression.ty, ty);
-    let PureExprKind::Computation(PureComputation::Bind(binding)) = pure(program, root) else {
-        panic!("the original tuple retains its selected context binding")
+    let PureExprKind::Computation(PureComputation::Tuple(tuple)) = pure(program, root) else {
+        panic!("the original tuple retains its exact common construction")
     };
-    let tuple = node(program, binding.body());
-    assert_eq!(tuple.ty, ty);
-    assert!(matches!(
-        tuple.kind,
-        EffectExprKind::Operation(EffectOperation::RegionTuple(_))
-    ));
-    assert_eq!(
-        tuple.origin.primary_span(),
-        expression.origin.primary_span()
-    );
-    let operands = (0..tuple.kind.child_count())
-        .filter_map(|i| tuple.kind.child_at(i))
-        .filter(|id| types.contains(&node(program, *id).ty))
-        .collect::<Vec<_>>();
+    let operands = tuple.elements().to_vec();
     assert_eq!(
         operands
             .iter()
@@ -335,27 +251,6 @@ fn primitive_in_subtree(
         );
     }
     None
-}
-
-#[test]
-fn integer_equality_paths_complete_the_pipeline_with_one_observation() {
-    // Arrange.
-    let witness = positive_witness();
-
-    // Act: use the public driver while the shared temporary module tree is alive.
-    let observation = run_path(RunConfiguration {
-        entry: witness.entry().to_path_buf(),
-        roots: ModuleRoots::empty(),
-    })
-    .expect("the public driver should complete the equality module tree");
-
-    // Assert.
-    assert_eq!(
-        observation.ty(),
-        &Type::Tuple(vec![Type::Bool, Type::Bool, Type::Bool].into_boxed_slice())
-    );
-    assert_eq!(observation.value_display(), "(true, true, true)");
-    assert_eq!(observation.type_display(), "(Bool, Bool, Bool)");
 }
 
 #[test]
@@ -570,4 +465,96 @@ fn imported_boolean_method_keeps_the_unsatisfied_interface_diagnostic() {
     assert!(diagnostic.expected.is_none());
     assert!(diagnostic.found.is_none());
     assert!(diagnostic.help.is_none());
+}
+
+#[test]
+fn integer_equality_paths_complete_the_pipeline_with_one_observation() {
+    // Arrange.
+    let witness = positive_witness();
+
+    // Act: use the public driver while the shared temporary module tree is alive.
+    let observation = run_path(RunConfiguration {
+        entry: witness.entry().to_path_buf(),
+        roots: ModuleRoots::empty(),
+    })
+    .expect("the public driver should complete the equality module tree");
+
+    // Assert.
+    assert_eq!(
+        observation.ty(),
+        &Type::Tuple(vec![Type::Bool, Type::Bool, Type::Bool].into_boxed_slice())
+    );
+    assert_eq!(observation.value_display(), "(true, true, true)");
+    assert_eq!(observation.type_display(), "(Bool, Bool, Bool)");
+}
+
+fn node(program: &ValidatedEffectProgram, id: NodeId) -> &ash::core::EffectExpr {
+    program
+        .node(id)
+        .expect("a retained Core handle should identify its node")
+}
+
+fn positive_witness() -> PositiveWitness {
+    // Arrange: create and load the real two-module source graph.
+    let tree = ModuleTree::create();
+    let entry = tree.write("entry.ash", ENTRY_SOURCE);
+    tree.write("equality.ash", EQUALITY_SOURCE);
+    let graph = load_module_graph(&entry, &ModuleRoots::empty())
+        .expect("the equality module tree should load");
+
+    // Act: resolve and check each module before linking and validating evidence.
+    let checked = check_graph(&graph).expect("the equality module tree should check");
+    let equality = checked
+        .iter()
+        .find(|module| module.module() == module_named(&graph, "equality.ash").id())
+        .expect("the equality dependency should remain checked");
+    let implementation_method = equality
+        .implementation_facts()
+        .first()
+        .and_then(|implementation| implementation.methods.first())
+        .expect("Equal<Int> should retain its method binder")
+        .binder;
+    let same = binder_named(equality, "same");
+    let main = binder_named(
+        checked
+            .iter()
+            .find(|module| module.module() == graph.entry())
+            .expect("the entry module should remain checked"),
+        "main",
+    );
+    let linked = link_modules(checked, graph.entry()).expect("the checked graph should link");
+    let linked = validate_interface_evidence(linked)
+        .expect("the linked interface evidence should authenticate");
+
+    // Act: synthesize ordinary Core and validate it independently for inspection.
+    let mut elaborator =
+        EffectElaborator::for_module_program(&linked).expect("the Core namespace should reserve");
+    let typed = elaborator
+        .synthesize_effect_module_program(&linked)
+        .expect("validated evidence should synthesize ordinary Core");
+    let unchecked = elaborator
+        .finish(typed.node)
+        .expect("the synthesized Core arena should finish");
+    let sources = graph
+        .modules()
+        .iter()
+        .map(|module| module.source())
+        .collect::<Vec<_>>();
+    let module_sources = graph
+        .modules()
+        .iter()
+        .map(|module| (module.id(), module.source().id()))
+        .collect::<Vec<_>>();
+    let core = validate_effect_modules(unchecked, &sources, &module_sources)
+        .expect("the synthesized Core should validate independently");
+
+    PositiveWitness {
+        _tree: tree,
+        entry,
+        graph,
+        core,
+        implementation_method,
+        same,
+        main,
+    }
 }

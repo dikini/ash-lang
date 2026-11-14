@@ -1,7 +1,7 @@
 //! Matching-compiler storage for source lexical forwarding and ordinary helper evidence.
 //! Reconstruction relocates records from the compiler-validated representation.
 //! This carrier preserves exact implementation, adapter and prerequisite evidence.
-//! Captured and ordinary non-resource lexical dictionaries remain explicitly unsupported.
+//! Captured and ordinary lexical dictionaries remain explicitly unsupported.
 use super::{
     ArgumentOwner, BinderIdentity, Decoder, EffectIdentity, Encoder, ImageFailure,
     QuantifierRecord, Slice, StructuralInput, TypeBuffer, TypeVariableIdentity, Unsupported, Wire,
@@ -34,7 +34,6 @@ wire_struct!(MethodIdentity, interface, local);
 #[derive(Clone, Copy)]
 struct MethodOwnerRecord {
     global: Option<BinderIdentity>,
-    resource: Option<ResourceIdentity>,
     implementation: Option<ImplementationMethodIdentity>,
 }
 #[derive(Clone, Copy)]
@@ -43,7 +42,7 @@ struct RequirementRecord {
     implementation: Option<ImplementationIdentity>,
     local: u32,
 }
-wire_struct!(MethodOwnerRecord, global, resource, implementation);
+wire_struct!(MethodOwnerRecord, global, implementation);
 wire_struct!(RequirementRecord, owner, implementation, local);
 
 fn put<T: Wire>(
@@ -110,17 +109,10 @@ impl Encoder<'_> {
             .map(|owner| match owner {
                 MethodEvidenceOwner::Global(binder) => Ok(MethodOwnerRecord {
                     global: Some(self.binder_id(binder)?),
-                    resource: None,
-                    implementation: None,
-                }),
-                MethodEvidenceOwner::ResourceFamily(resource) => Ok(MethodOwnerRecord {
-                    global: None,
-                    resource: Some(self.resource_identity(resource)?),
                     implementation: None,
                 }),
                 MethodEvidenceOwner::Implementation(implementation) => Ok(MethodOwnerRecord {
                     global: None,
-                    resource: None,
                     implementation: Some(self.implementation_method_identity(implementation)?),
                 }),
             })
@@ -132,14 +124,10 @@ impl Encoder<'_> {
     ) -> Result<RequirementRecord, ImageFailure> {
         let owner = match requirement.owner() {
             RequirementOwner::Global(binder) => MethodEvidenceOwner::Global(binder),
-            RequirementOwner::ResourceFamily(resource) => {
-                MethodEvidenceOwner::ResourceFamily(resource)
-            }
             RequirementOwner::Impl(implementation) => {
                 return Ok(RequirementRecord {
                     owner: MethodOwnerRecord {
                         global: None,
-                        resource: None,
                         implementation: None,
                     },
                     implementation: Some(self.implementation_identity(implementation)?),
@@ -272,27 +260,8 @@ impl Encoder<'_> {
     ) -> Result<Slice, ImageFailure> {
         let mut data = Vec::new();
         put(&mut data, index(catalog.lexical_owners().len())?, self.work)?;
-        for owner in catalog.lexical_owners() {
-            if !owner.source_parameters.is_empty() || !owner.captures.is_empty() {
-                return Err(ImageFailure::Unsupported(Unsupported::MethodEvidence));
-            }
-            let source = self.lexical_identity(owner.source)?;
-            let method = self.method_identity(owner.method)?;
-            let binder = self.binder_id(owner.binder)?;
-            let (interface, application) = self.method_application(&owner.application)?;
-            put(&mut data, source, self.work)?;
-            put(&mut data, method, self.work)?;
-            put(&mut data, binder, self.work)?;
-            match &owner.resource {
-                Some(crate::core::dialect::MethodEvidenceResourceOwner::Builtin(acquisition)) => {
-                    put(&mut data, 1u8, self.work)?;
-                    let acquisition = self.encode_cell_acquisition(*acquisition)?;
-                    put(&mut data, acquisition, self.work)?;
-                }
-                None => return Err(ImageFailure::Unsupported(Unsupported::MethodEvidence)),
-            }
-            put(&mut data, interface, self.work)?;
-            put(&mut data, application, self.work)?;
+        if !catalog.lexical_owners().is_empty() {
+            return Err(ImageFailure::Unsupported(Unsupported::MethodEvidence));
         }
         self.put_implementation_owners(&mut data, catalog)?;
         put(&mut data, index(catalog.domains().len())?, self.work)?;
@@ -571,14 +540,11 @@ impl Decoder<'_> {
         owner
             .map(|owner| {
                 charge(self.work, 1)?;
-                match (owner.global, owner.resource, owner.implementation) {
-                    (Some(binder), None, None) => {
+                match (owner.global, owner.implementation) {
+                    (Some(binder), None) => {
                         Ok(MethodEvidenceOwner::Global(self.binder_id(binder)?))
                     }
-                    (None, Some(resource), None) => Ok(MethodEvidenceOwner::ResourceFamily(
-                        self.resource_identity(resource)?,
-                    )),
-                    (None, None, Some(implementation)) => Ok(MethodEvidenceOwner::Implementation(
+                    (None, Some(implementation)) => Ok(MethodEvidenceOwner::Implementation(
                         self.implementation_method_identity(implementation)?,
                     )),
                     _ => Err(ImageFailure::InvalidRecord),
@@ -591,10 +557,7 @@ impl Decoder<'_> {
         requirement: RequirementRecord,
     ) -> Result<RequirementId, ImageFailure> {
         if let Some(implementation) = requirement.implementation {
-            if requirement.owner.global.is_some()
-                || requirement.owner.resource.is_some()
-                || requirement.owner.implementation.is_some()
-            {
+            if requirement.owner.global.is_some() || requirement.owner.implementation.is_some() {
                 return Err(ImageFailure::InvalidRecord);
             }
             return Ok(RequirementId::new(
@@ -607,9 +570,6 @@ impl Decoder<'_> {
             .ok_or(ImageFailure::InvalidRecord)?
         {
             MethodEvidenceOwner::Global(binder) => RequirementOwner::Global(binder),
-            MethodEvidenceOwner::ResourceFamily(resource) => {
-                RequirementOwner::ResourceFamily(resource)
-            }
             MethodEvidenceOwner::Implementation(_) => return Err(ImageFailure::InvalidRecord),
         };
         Ok(RequirementId::new(owner, requirement.local))
@@ -781,7 +741,7 @@ impl Decoder<'_> {
         mut methods: Vec<crate::core::dialect::MethodEvidenceMethod>,
     ) -> Result<Arc<MethodEvidenceCatalog>, ImageFailure> {
         // Restored ordinary modules use DirectCoreSource identities, whereas
-        // the sealed cell retains its builtin namespace. Relocation can reverse
+        // sealed builtins retain their namespace. Relocation can reverse
         // their original ordering. Rebuild the identity-keyed lookup order with
         // paid comparisons, retaining all original IDs, types and duplicates
         // for the ordinary independent authentication below.
@@ -806,33 +766,10 @@ impl Decoder<'_> {
         let bytes = record.get(&self.image.source_method_evidence)?;
         let mut offset = 0;
         let count: u32 = take(bytes, &mut offset, self.work)?;
-        let mut owners = Vec::new();
-        for _ in 0..count {
-            let source = take(bytes, &mut offset, self.work)?;
-            let method = take(bytes, &mut offset, self.work)?;
-            let binder = take(bytes, &mut offset, self.work)?;
-            let resource = match take::<u8>(bytes, &mut offset, self.work)? {
-                1 => {
-                    let acquisition = take(bytes, &mut offset, self.work)?;
-                    crate::core::dialect::MethodEvidenceResourceOwner::Builtin(
-                        self.cell_acquisition(acquisition)?,
-                    )
-                }
-                _ => return Err(ImageFailure::InvalidRecord),
-            };
-            let interface = take(bytes, &mut offset, self.work)?;
-            let application = take(bytes, &mut offset, self.work)?;
-            let owner = crate::core::dialect::MethodEvidenceLexicalOwner {
-                resource: Some(resource),
-                source_parameters: Box::new([]),
-                source: self.lexical_identity(source)?,
-                method: self.method_identity(method)?,
-                binder: self.binder_id(binder)?,
-                application: self.method_application(interface, application)?,
-                captures: Box::new([]),
-            };
-            push(&mut owners, owner, self.work)?;
+        if count != 0 {
+            return Err(ImageFailure::InvalidRecord);
         }
+        let owners = Vec::new();
         let (implementation_owners, implementation_owner_positions) =
             self.take_implementation_owners(bytes, &mut offset)?;
         let count: u32 = take(bytes, &mut offset, self.work)?;
@@ -1190,11 +1127,6 @@ impl Decoder<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub(super) struct ResourceIdentity {
-    pub(super) module: u32,
-    pub(super) local: u32,
-}
 #[derive(Clone, Copy, Debug)]
 pub(super) struct InterfaceIdentity {
     pub(super) module: u32,
@@ -1224,7 +1156,6 @@ pub(super) struct MethodRecord {
 pub(super) enum OwnerIdentity {
     Effect(EffectIdentity),
     Interface(InterfaceIdentity),
-    Resource(ResourceIdentity),
 }
 #[derive(Clone, Copy, Debug)]
 pub(super) struct InheritedParameterRecord {
@@ -1256,36 +1187,21 @@ impl Wire for OwnerIdentity {
                 1u8.write(writer)?;
                 id.write(writer)
             }
-            Self::Resource(id) => {
-                2u8.write(writer)?;
-                id.write(writer)
-            }
         }
     }
     fn read(reader: &mut WireReader<'_>) -> Result<Self, ImageFailure> {
         Ok(match u8::read(reader)? {
             0 => Self::Effect(Wire::read(reader)?),
             1 => Self::Interface(Wire::read(reader)?),
-            2 => Self::Resource(Wire::read(reader)?),
             _ => return Err(ImageFailure::InvalidEncoding),
         })
     }
 }
 
-wire_struct!(ResourceIdentity, module, local);
 wire_struct!(InterfaceIdentity, module, local);
 wire_struct!(InterfaceOwnerRecord, id, parameters);
 
 impl Encoder<'_> {
-    pub(super) fn resource_identity(
-        &mut self,
-        id: crate::types::ResourceDefinitionId,
-    ) -> Result<ResourceIdentity, ImageFailure> {
-        Ok(ResourceIdentity {
-            module: self.module(id.module())?,
-            local: id.ordinal(),
-        })
-    }
     pub(super) fn interface_identity(
         &mut self,
         id: crate::interface::InterfaceId,
@@ -1316,9 +1232,6 @@ impl Encoder<'_> {
                     }
                     crate::resolved::OwnerId::Interface(id) => {
                         OwnerIdentity::Interface(self.interface_identity(id)?)
-                    }
-                    crate::resolved::OwnerId::Resource(id) => {
-                        OwnerIdentity::Resource(self.resource_identity(id)?)
                     }
                 };
                 let binder = self.type_variable(parameter.binder)?;
@@ -1373,16 +1286,6 @@ impl Encoder<'_> {
     }
 }
 impl Decoder<'_> {
-    pub(super) fn resource_identity(
-        &mut self,
-        id: ResourceIdentity,
-    ) -> Result<crate::types::ResourceDefinitionId, ImageFailure> {
-        charge(self.work, 1)?;
-        Ok(crate::types::ResourceDefinitionId::new(
-            *get(&self.modules, id.module)?,
-            id.local,
-        ))
-    }
     pub(super) fn interface_identity(
         &mut self,
         id: InterfaceIdentity,
@@ -1431,9 +1334,6 @@ impl Decoder<'_> {
                     }
                     OwnerIdentity::Interface(id) => {
                         crate::resolved::OwnerId::Interface(self.interface_identity(id)?)
-                    }
-                    OwnerIdentity::Resource(id) => {
-                        crate::resolved::OwnerId::Resource(self.resource_identity(id)?)
                     }
                 };
                 let binder = self.type_variable(parameter.binder)?;

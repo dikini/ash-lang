@@ -11,7 +11,7 @@ use ash::{
     module::{LoadedModule, ModuleGraph, ModuleId, ModuleRoots, load_module_graph},
     resolve::{DependencyExports, resolve_module},
     resolved::{CheckedModule, ExportSummary},
-    types::{EffectId, EffectInstance, EffectRow, Kind, NominalTypeId, Type, TypeVariableId},
+    types::{Kind, NominalTypeId, Type, TypeVariableId},
 };
 
 static TEMP_IDS: AtomicU64 = AtomicU64::new(0);
@@ -101,43 +101,6 @@ fn assert_option_of_parameter(ty: &Type, option: NominalTypeId, parameter: TypeV
 
     assert_eq!(*actual_option, option);
     assert_eq!(*actual_parameter, parameter);
-}
-
-#[test]
-fn detached_summary_preserves_complete_method_scheme() {
-    let tree = ModuleTree::create();
-    let graph = load(
-        &tree,
-        concat!(
-            "import dependency as Dependency\n",
-            "relay<F : Type -> Type, A, B> : (A -> B, F<A>) -> F<B> ",
-            "where Dependency.Functor<F>\n",
-            "relay pair = Dependency.map(pair)\n",
-        ),
-        concat!(
-            "type Secret<A> = Secret(A)\n",
-            "pub interface Functor<F : Type -> Type> {\n",
-            "map<A, B> : (A -> B, F<A>) -> F<B>\n",
-            "hide<A> : (F<A>, A) -> Secret<A>\n",
-            "}\n",
-        ),
-    );
-    let dependency = module_named(&graph, "dependency.ash");
-    let (dependency_checked, mut summaries) = check_dependency(&graph);
-    summaries.insert(dependency.id(), dependency_checked.into_exports());
-    let entry = module_named(&graph, "entry.ash");
-    let dependencies = entry
-        .dependencies()
-        .iter()
-        .map(|edge| {
-            DependencyExports::new(edge, summaries.get(&edge.target()).unwrap())
-                .expect("the detached summary should authenticate its direct edge")
-        })
-        .collect::<Vec<_>>();
-    let resolved = resolve_module(entry, &dependencies)
-        .expect("the consumer should resolve solely from the detached summary");
-
-    check_module(resolved).expect("the consumer should check solely from the detached summary");
 }
 
 #[test]
@@ -253,24 +216,7 @@ fn generic_checked_summary_binds_every_retained_parameter_occurrence() {
         .value_type()
         .function_view()
         .expect("the retained implementation method should have a function type");
-    let region = module_named(&graph, "@compiler.region");
-    let default_alloc = EffectId::new(region.id(), 0);
-    assert_eq!(
-        summaries
-            .get(&region.id())
-            .unwrap()
-            .effect_by_id(default_alloc)
-            .expect("the canonical region summary should retain its private allocation effect")
-            .spelling,
-        "DefaultAlloc"
-    );
-    assert_eq!(
-        function.effects(),
-        Some(&EffectRow::singleton(EffectInstance::new(
-            default_alloc,
-            Box::new([])
-        )))
-    );
+    assert!(function.effects().is_none());
     let Type::Tuple(elements) = function.domain() else {
         panic!("Equal.equal should retain its pair domain");
     };
@@ -324,6 +270,43 @@ fn determined_generic_implementation_crosses_an_honest_body_free_summary() {
         .expect("the selected implementation should retain its stable identity");
     assert_eq!(imported.arguments().len(), 2);
     check_module(resolved).expect("the honest determined summary should remain coherent");
+}
+
+#[test]
+fn detached_summary_preserves_complete_method_scheme() {
+    let tree = ModuleTree::create();
+    let graph = load(
+        &tree,
+        concat!(
+            "import dependency as Dependency\n",
+            "relay<F : Type -> Type, A, B> : (A -> B, F<A>) -> F<B> ",
+            "where Dependency.Functor<F>\n",
+            "relay pair = Dependency.map(pair)\n",
+        ),
+        concat!(
+            "type Secret<A> = Secret(A)\n",
+            "pub interface Functor<F : Type -> Type> {\n",
+            "map<A, B> : (A -> B, F<A>) -> F<B>\n",
+            "hide<A> : (F<A>, A) -> Secret<A>\n",
+            "}\n",
+        ),
+    );
+    let dependency = module_named(&graph, "dependency.ash");
+    let (dependency_checked, mut summaries) = check_dependency(&graph);
+    summaries.insert(dependency.id(), dependency_checked.into_exports());
+    let entry = module_named(&graph, "entry.ash");
+    let dependencies = entry
+        .dependencies()
+        .iter()
+        .map(|edge| {
+            DependencyExports::new(edge, summaries.get(&edge.target()).unwrap())
+                .expect("the detached summary should authenticate its direct edge")
+        })
+        .collect::<Vec<_>>();
+    let resolved = resolve_module(entry, &dependencies)
+        .expect("the consumer should resolve solely from the detached summary");
+
+    check_module(resolved).expect("the consumer should check solely from the detached summary");
 }
 
 #[test]

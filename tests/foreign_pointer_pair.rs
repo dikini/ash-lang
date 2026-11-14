@@ -48,7 +48,7 @@ impl Drop for Fixture {
 const DECLARATION: &str = r#"import @builtin.foreign as F
 foreign library C {
     profile "x86_64-unknown-linux-gnu"
-    symbol Pair : Unit -> (F.Address, F.Address) { name "ash_fixture_pointer_pair" }
+    symbol Pair : Unit -> (F.Address, F.Address) { name "ash_fixture_pointer_pair" callable pair }
 }
 "#;
 
@@ -81,26 +81,10 @@ fn other_tuple_results_have_no_pointer_pair_abi() {
 }
 
 #[test]
-fn a_bound_pair_refuses_a_nonentry_managed_region() {
-    let fixture = Fixture::new(&format!(
-        "{DECLARATION}main : Unit -> Int ! {{Pair}}\nmain () = region<R> local {{\nmatch perform Pair.call () {{\n(first, second) => 21\n}}\n}}\n"
-    ));
-    let failure = compile_path(fixture.configuration()).unwrap_err();
-    let Some(ash::driver::PipelineFailure::Typing(error)) = failure.pipeline_failure() else {
-        panic!("the complete source graph must refuse native pair backing: {failure:?}");
-    };
-    assert!(
-        matches!(error, ash::elaborate::TypeError::Source(diagnostic)
-        if diagnostic.reason == ash::elaborate::TypeReason::ValueUsage),
-        "{error:?}"
-    );
-}
-
-#[test]
 fn generated_native_pointer_pair_preserves_c_field_order_without_sources() {
     let fixture = Fixture::new(&format!(
         r"{DECLARATION}main : Unit -> Int ! {{Pair}}
-main () = match perform Pair.call () {{
+main () = match pair () {{
     (first, second) => match F.is_null first {{
         false => 0
         true => match F.is_null second {{

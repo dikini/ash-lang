@@ -15,7 +15,6 @@ as a single edit start from a fresh copy of that graph.
 | I02 | Declarations: `case_02.ash` returns 42. `mismatched_newtype.ash` rejects the distinct constructor spelling; the control establishes the ordinary cause. |
 | I03 | Declarations: `case_03.ash`, `methods.ash`, `relation.ash`, and `higher.ash` return 42. `duplicate_methods.ash` rejects; the controls exercise the ordinary targets. |
 | I04 | Declarations: `case_04.ash` and `constrained_impl.ash` return 42. Adding the handwritten duplicate implementation to `case_04.ash` rejects. |
-| I05 | Declarations: `case_05.ash` and `operations.ash` return 42 through the current handler syntax. `duplicate_operations.ash` rejects with the ordinary duplicate cause. |
 | I06 | Declarations: `case_06.ash` returns 42 without calling native code. The README fixes missing and duplicate-profile negative variants. |
 | I07 | Declarations: `case_07.ash` returns 42. The missing type-capture variant rejects at the invocation. |
 | I08 | Declarations: `generic.ash` and `opaque.ash` return 42; `duplicate_constructors.ash`, `opaque_hidden.ash`, and `opaque_sum_hidden.ash` reject. The generic, opacity and duplicate controls define ordinary behavior. |

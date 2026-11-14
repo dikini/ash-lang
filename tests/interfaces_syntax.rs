@@ -25,28 +25,6 @@ fn parse_tree(text: &str) -> (SourceFile, ash::parser::ConcreteTree) {
     (source, tree)
 }
 
-fn assert_complete_balanced_events(tree: &ash::parser::ConcreteTree) {
-    let mut depth = 0_usize;
-    let mut token_indexes = Vec::new();
-    for event in tree.events() {
-        match event {
-            Event::Start(_) => depth = depth.saturating_add(1),
-            Event::Token(index) => token_indexes.push(*index),
-            Event::Finish => {
-                assert!(depth > 0, "a finish event must close an open node");
-                depth -= 1;
-            }
-            Event::Missing { .. } | Event::Error(_) => {}
-        }
-    }
-    assert_eq!(depth, 0, "all concrete nodes must be closed");
-    assert_eq!(
-        token_indexes,
-        (0..tree.tokens().len()).collect::<Vec<_>>(),
-        "events must retain the complete lexer token stream exactly once"
-    );
-}
-
 fn assert_projection_refused(source: &SourceFile, tree: &ash::parser::ConcreteTree) {
     assert_eq!(
         project_module(source, tree),
@@ -67,109 +45,6 @@ fn first_node_of_kind(
             None
         }
     })
-}
-
-#[test]
-fn projects_relational_interface_parameters_and_total_key() {
-    let text = concat!(
-        "interface Decode<Format, Source, Value> where (Format, Source) -> Value {\n",
-        "decode : (Format, Source) -> Value\n",
-        "}\n",
-        "\n",
-        "impl Decode<Int, Bool, Unit> {\n",
-        "decode pair = ()\n",
-        "}\n",
-    );
-    let source = SourceFile::new("relational-interface.ash", text)
-        .expect("relational interface source should fit");
-    let tree = parse(lex(&source).expect("relational interface source should lex"));
-    assert_complete_balanced_events(&tree);
-    assert!(
-        tree.parse_diagnostics().is_empty(),
-        "{:?}",
-        tree.parse_diagnostics()
-    );
-
-    let module = project_module(&source, &tree).expect("relational interface should project");
-    let [interface] = module.interfaces.as_slice() else {
-        panic!("expected one interface declaration");
-    };
-    assert_eq!(
-        interface
-            .parameters
-            .iter()
-            .map(|parameter| (
-                parameter.name.text.as_str(),
-                spanned_text(&source, parameter.span),
-                parameter.kind.as_ref().map(|kind| &kind.kind),
-            ))
-            .collect::<Vec<_>>(),
-        vec![
-            ("Format", "Format", None),
-            ("Source", "Source", None),
-            ("Value", "Value", None),
-        ]
-    );
-    let determination = interface
-        .determination
-        .as_ref()
-        .expect("the total key should remain explicit");
-    assert_eq!(
-        determination
-            .determinant
-            .parameters
-            .iter()
-            .map(|parameter| parameter.text.as_str())
-            .collect::<Vec<_>>(),
-        ["Format", "Source"]
-    );
-    assert_eq!(
-        determination
-            .dependent
-            .parameters
-            .iter()
-            .map(|parameter| parameter.text.as_str())
-            .collect::<Vec<_>>(),
-        ["Value"]
-    );
-    assert_eq!(
-        spanned_text(&source, determination.determinant.span),
-        "(Format, Source)"
-    );
-    assert_eq!(spanned_text(&source, determination.dependent.span), "Value");
-    assert_eq!(
-        spanned_text(&source, determination.span),
-        "where (Format, Source) -> Value"
-    );
-    assert_eq!(
-        spanned_text(&source, interface.span),
-        text.lines().take(3).collect::<Vec<_>>().join("\n")
-    );
-
-    let [implementation] = module.implementations.as_slice() else {
-        panic!("expected one implementation declaration");
-    };
-    assert!(matches!(
-        &implementation.head.interface,
-        SurfaceReference::Unqualified(name) if name.text == "Decode"
-    ));
-    assert_eq!(
-        implementation
-            .head
-            .arguments
-            .iter()
-            .map(|argument| spanned_text(&source, argument.span))
-            .collect::<Vec<_>>(),
-        ["Int", "Bool", "Unit"]
-    );
-    assert_eq!(
-        spanned_text(&source, implementation.head.span),
-        "Decode<Int, Bool, Unit>"
-    );
-    assert_eq!(
-        spanned_text(&source, implementation.span),
-        text.lines().skip(4).take(3).collect::<Vec<_>>().join("\n")
-    );
 }
 
 #[test]
@@ -445,199 +320,6 @@ fn malformed_method_type_parameter_lists_are_parser_owned_and_recover() {
         );
         assert_projection_refused(&source, &tree);
     }
-}
-
-#[test]
-fn projects_ordered_requirements_on_both_global_presentations() {
-    let text = "same : (A, A) -> Bool where Equal<A>, Lib.Show<Option<A>>\nsame pair = true\n\npub fn same_operational(pair : (A, A)) -> Bool where Equal<A>, Lib.Show<Option<A>> {\ntrue\n}\n";
-    let source = SourceFile::new("requirements.ash", text).expect("requirement source should fit");
-    let tree = parse(lex(&source).expect("requirement source should lex"));
-    assert_complete_balanced_events(&tree);
-
-    assert!(
-        tree.parse_diagnostics().is_empty(),
-        "{:?}",
-        tree.parse_diagnostics()
-    );
-    let module = project_module(&source, &tree).expect("requirements should project");
-    let [equational, operational] = module.definitions.as_slice() else {
-        panic!("expected both global presentations");
-    };
-
-    let SurfaceDefinitionKind::Equational(equational) = &equational.kind else {
-        panic!("expected an equational global");
-    };
-    assert_eq!(equational.interface.requirements.len(), 2);
-    assert_eq!(
-        spanned_text(&source, equational.interface.annotation.span),
-        "(A, A) -> Bool"
-    );
-    assert_eq!(
-        spanned_text(&source, equational.interface.requirements[0].span),
-        "Equal<A>"
-    );
-    assert!(matches!(
-        &equational.interface.requirements[0].interface,
-        SurfaceReference::Unqualified(name) if name.text == "Equal"
-    ));
-    assert!(matches!(
-        &equational.interface.requirements[1].interface,
-        SurfaceReference::Qualified(name)
-            if name.qualifier.text == "Lib" && name.member.text == "Show"
-    ));
-    assert_eq!(
-        spanned_text(
-            &source,
-            equational.interface.requirements[1].arguments[0].span,
-        ),
-        "Option<A>"
-    );
-    assert!(matches!(
-        equational.interface.requirements[1].arguments[0].kind,
-        SurfaceTypeKind::Application { .. }
-    ));
-
-    let SurfaceDefinitionKind::InlineOperational(operational) = &operational.kind else {
-        panic!("expected an operational global");
-    };
-    assert_eq!(operational.header.requirements.len(), 2);
-    assert_eq!(
-        operational
-            .header
-            .requirements
-            .iter()
-            .map(|requirement| spanned_text(&source, requirement.span))
-            .collect::<Vec<_>>(),
-        vec!["Equal<A>", "Lib.Show<Option<A>>"]
-    );
-    assert_eq!(
-        spanned_text(&source, operational.header.result_type.span),
-        "Bool"
-    );
-}
-
-#[test]
-fn projects_generic_impl_prerequisites_and_flat_method_equations() {
-    let text = "pub impl Equal<Option<A>> where Equal<A>, Display<A> {\nequal (None, None) = true\nequal (Some(left), Some(right)) = equal (left, right)\n}\n";
-    let source = SourceFile::new("generic-impl.ash", text).expect("impl source should fit");
-    let tree = parse(lex(&source).expect("impl source should lex"));
-    assert_complete_balanced_events(&tree);
-
-    assert!(
-        tree.parse_diagnostics().is_empty(),
-        "{:?}",
-        tree.parse_diagnostics()
-    );
-    let module = project_module(&source, &tree).expect("impl source should project");
-    let [implementation] = module.implementations.as_slice() else {
-        panic!("expected one projected implementation");
-    };
-
-    assert!(implementation.public);
-    assert!(matches!(
-        &implementation.head.interface,
-        SurfaceReference::Unqualified(name) if name.text == "Equal"
-    ));
-    assert_eq!(
-        spanned_text(&source, implementation.head.arguments[0].span),
-        "Option<A>"
-    );
-    assert!(matches!(
-        implementation.head.arguments[0].kind,
-        SurfaceTypeKind::Application { .. }
-    ));
-    assert_eq!(
-        implementation
-            .prerequisites
-            .iter()
-            .map(|requirement| spanned_text(&source, requirement.span))
-            .collect::<Vec<_>>(),
-        vec!["Equal<A>", "Display<A>"]
-    );
-    assert_eq!(implementation.equations.len(), 2);
-    assert!(
-        implementation
-            .equations
-            .iter()
-            .all(|equation| equation.name.text == "equal")
-    );
-    assert_eq!(
-        spanned_text(&source, implementation.equations[0].span),
-        "equal (None, None) = true"
-    );
-    assert_eq!(spanned_text(&source, implementation.span), text.trim_end());
-}
-
-#[test]
-fn accepts_an_empty_impl_body_for_checker_owned_completeness() {
-    let text = "impl Equal<Int> {\n}\n";
-    let source = SourceFile::new("empty-impl.ash", text).expect("empty impl source should fit");
-    let tree = parse(lex(&source).expect("empty impl source should lex"));
-    assert_complete_balanced_events(&tree);
-
-    assert!(
-        tree.parse_diagnostics().is_empty(),
-        "{:?}",
-        tree.parse_diagnostics()
-    );
-    let module = project_module(&source, &tree).expect("empty impl should project");
-    let [implementation] = module.implementations.as_slice() else {
-        panic!("expected one projected implementation");
-    };
-    assert!(implementation.equations.is_empty());
-    assert_eq!(spanned_text(&source, implementation.span), text.trim_end());
-}
-
-#[test]
-fn projects_a_qualified_impl_head_without_changing_its_identity_route() {
-    let text = "impl Library.Equal<Int> {\n}\n";
-    let source = SourceFile::new("qualified-impl.ash", text).expect("qualified impl should fit");
-    let tree = parse(lex(&source).expect("qualified impl should lex"));
-    assert_complete_balanced_events(&tree);
-
-    assert!(
-        tree.parse_diagnostics().is_empty(),
-        "{:?}",
-        tree.parse_diagnostics()
-    );
-    let module = project_module(&source, &tree).expect("qualified impl should project");
-    assert!(matches!(
-        &module.implementations[0].head.interface,
-        SurfaceReference::Qualified(name)
-            if name.qualifier.text == "Library"
-                && name.member.text == "Equal"
-                && spanned_text(&source, name.span) == "Library.Equal"
-    ));
-}
-
-#[test]
-fn projects_mixed_declarations_with_explicit_source_order() {
-    let text = "type First = First\ninterface Read<A> {\nread : A -> Int\n}\nvalue : Unit -> Int\nvalue () = 1\nimpl Read<Int> {\nread value = value\n}\npub type Last = Last\npub fn other(value : Int) -> Int {\nvalue\n}\n";
-    let source = SourceFile::new("mixed.ash", text).expect("mixed source should fit");
-    let tree = parse(lex(&source).expect("mixed source should lex"));
-    assert_complete_balanced_events(&tree);
-
-    assert!(
-        tree.parse_diagnostics().is_empty(),
-        "{:?}",
-        tree.parse_diagnostics()
-    );
-    let module = project_module(&source, &tree).expect("mixed declarations should project");
-    assert_eq!(
-        module.declaration_order,
-        vec![
-            SurfaceDeclarationIndex::Type(0),
-            SurfaceDeclarationIndex::Interface(0),
-            SurfaceDeclarationIndex::Global(0),
-            SurfaceDeclarationIndex::Implementation(0),
-            SurfaceDeclarationIndex::Type(1),
-            SurfaceDeclarationIndex::Global(1),
-        ]
-    );
-    assert_eq!(module.type_declarations.len(), 2);
-    assert_eq!(module.interfaces.len(), 1);
-    assert_eq!(module.definitions.len(), 2);
-    assert_eq!(module.implementations.len(), 1);
 }
 
 #[test]
@@ -1110,22 +792,6 @@ fn unexpected_impl_method_start_recovers_to_the_next_logical_line() {
 }
 
 #[test]
-fn nested_expression_braces_do_not_close_the_owning_impl() {
-    let text = "impl Equal<Int> {\nequal value = {\nvalue\n}\nother value = value\n}\n";
-    let source = SourceFile::new("nested-impl.ash", text).expect("nested impl should fit");
-    let tree = parse(lex(&source).expect("nested impl should lex"));
-    assert_complete_balanced_events(&tree);
-
-    assert!(
-        tree.parse_diagnostics().is_empty(),
-        "{:?}",
-        tree.parse_diagnostics()
-    );
-    let module = project_module(&source, &tree).expect("nested impl should project");
-    assert_eq!(module.implementations[0].equations.len(), 2);
-}
-
-#[test]
 fn misplaced_where_inside_a_value_type_recovers_at_the_header_line() {
     let text = "same : Unit where Equal<Unit> -> Bool\nsame () = true\n";
     let (source, tree) = parse_tree(text);
@@ -1270,20 +936,6 @@ fn a_body_brace_on_the_next_line_is_one_rejected_declaration() {
 }
 
 #[test]
-fn recovery_events_name_the_precise_expected_forms() {
-    let (_, tree) = parse_tree("impl Equal<Int> {\nequal value = }\n");
-    assert!(tree.events().iter().any(|event| {
-        matches!(
-            event,
-            Event::Missing {
-                expected: ExpectedForm::Expression,
-                ..
-            }
-        )
-    }));
-}
-
-#[test]
 fn projects_public_and_private_method_only_interfaces_exactly() {
     let text = "interface Render<A> {\nrender : A -> Int\n}\npub interface Equal<A> {\nequal : (A, A) -> Bool\n}\n";
     let source = SourceFile::new("interfaces.ash", text).expect("interface source should fit");
@@ -1408,6 +1060,332 @@ fn projects_public_and_private_method_only_interfaces_exactly() {
 }
 
 #[test]
+fn projects_relational_interface_parameters_and_total_key() {
+    let text = concat!(
+        "interface Decode<Format, Source, Value> where (Format, Source) -> Value {\n",
+        "decode : (Format, Source) -> Value\n",
+        "}\n",
+        "\n",
+        "impl Decode<Int, Bool, Unit> {\n",
+        "decode pair = ()\n",
+        "}\n",
+    );
+    let source = SourceFile::new("relational-interface.ash", text)
+        .expect("relational interface source should fit");
+    let tree = parse(lex(&source).expect("relational interface source should lex"));
+    assert_complete_balanced_events(&tree);
+    assert!(
+        tree.parse_diagnostics().is_empty(),
+        "{:?}",
+        tree.parse_diagnostics()
+    );
+
+    let module = project_module(&source, &tree).expect("relational interface should project");
+    let [interface] = module.interfaces.as_slice() else {
+        panic!("expected one interface declaration");
+    };
+    assert_eq!(
+        interface
+            .parameters
+            .iter()
+            .map(|parameter| (
+                parameter.name.text.as_str(),
+                spanned_text(&source, parameter.span),
+                parameter.kind.as_ref().map(|kind| &kind.kind),
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("Format", "Format", None),
+            ("Source", "Source", None),
+            ("Value", "Value", None),
+        ]
+    );
+    let determination = interface
+        .determination
+        .as_ref()
+        .expect("the total key should remain explicit");
+    assert_eq!(
+        determination
+            .determinant
+            .parameters
+            .iter()
+            .map(|parameter| parameter.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Format", "Source"]
+    );
+    assert_eq!(
+        determination
+            .dependent
+            .parameters
+            .iter()
+            .map(|parameter| parameter.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Value"]
+    );
+    assert_eq!(
+        spanned_text(&source, determination.determinant.span),
+        "(Format, Source)"
+    );
+    assert_eq!(spanned_text(&source, determination.dependent.span), "Value");
+    assert_eq!(
+        spanned_text(&source, determination.span),
+        "where (Format, Source) -> Value"
+    );
+    assert_eq!(
+        spanned_text(&source, interface.span),
+        text.lines().take(3).collect::<Vec<_>>().join("\n")
+    );
+
+    let [implementation] = module.implementations.as_slice() else {
+        panic!("expected one implementation declaration");
+    };
+    assert!(matches!(
+        &implementation.head.interface,
+        SurfaceReference::Unqualified(name) if name.text == "Decode"
+    ));
+    assert_eq!(
+        implementation
+            .head
+            .arguments
+            .iter()
+            .map(|argument| spanned_text(&source, argument.span))
+            .collect::<Vec<_>>(),
+        ["Int", "Bool", "Unit"]
+    );
+    assert_eq!(
+        spanned_text(&source, implementation.head.span),
+        "Decode<Int, Bool, Unit>"
+    );
+    assert_eq!(
+        spanned_text(&source, implementation.span),
+        text.lines().skip(4).take(3).collect::<Vec<_>>().join("\n")
+    );
+}
+
+#[test]
+fn projects_ordered_requirements_on_both_global_presentations() {
+    let text = "same : (A, A) -> Bool where Equal<A>, Lib.Show<Option<A>>\nsame pair = true\n\npub fn same_operational(pair : (A, A)) -> Bool where Equal<A>, Lib.Show<Option<A>> {\ntrue\n}\n";
+    let source = SourceFile::new("requirements.ash", text).expect("requirement source should fit");
+    let tree = parse(lex(&source).expect("requirement source should lex"));
+    assert_complete_balanced_events(&tree);
+
+    assert!(
+        tree.parse_diagnostics().is_empty(),
+        "{:?}",
+        tree.parse_diagnostics()
+    );
+    let module = project_module(&source, &tree).expect("requirements should project");
+    let [equational, operational] = module.definitions.as_slice() else {
+        panic!("expected both global presentations");
+    };
+
+    let SurfaceDefinitionKind::Equational(equational) = &equational.kind else {
+        panic!("expected an equational global");
+    };
+    assert_eq!(equational.interface.requirements.len(), 2);
+    assert_eq!(
+        spanned_text(&source, equational.interface.annotation.span),
+        "(A, A) -> Bool"
+    );
+    assert_eq!(
+        spanned_text(&source, equational.interface.requirements[0].span),
+        "Equal<A>"
+    );
+    assert!(matches!(
+        &equational.interface.requirements[0].interface,
+        SurfaceReference::Unqualified(name) if name.text == "Equal"
+    ));
+    assert!(matches!(
+        &equational.interface.requirements[1].interface,
+        SurfaceReference::Qualified(name)
+            if name.qualifier.text == "Lib" && name.member.text == "Show"
+    ));
+    assert_eq!(
+        spanned_text(
+            &source,
+            equational.interface.requirements[1].arguments[0].span,
+        ),
+        "Option<A>"
+    );
+    assert!(matches!(
+        equational.interface.requirements[1].arguments[0].kind,
+        SurfaceTypeKind::Application { .. }
+    ));
+
+    let SurfaceDefinitionKind::InlineOperational(operational) = &operational.kind else {
+        panic!("expected an operational global");
+    };
+    assert_eq!(operational.header.requirements.len(), 2);
+    assert_eq!(
+        operational
+            .header
+            .requirements
+            .iter()
+            .map(|requirement| spanned_text(&source, requirement.span))
+            .collect::<Vec<_>>(),
+        vec!["Equal<A>", "Lib.Show<Option<A>>"]
+    );
+    assert_eq!(
+        spanned_text(&source, operational.header.result_type.span),
+        "Bool"
+    );
+}
+
+#[test]
+fn projects_generic_impl_prerequisites_and_flat_method_equations() {
+    let text = "pub impl Equal<Option<A>> where Equal<A>, Display<A> {\nequal (None, None) = true\nequal (Some(left), Some(right)) = equal (left, right)\n}\n";
+    let source = SourceFile::new("generic-impl.ash", text).expect("impl source should fit");
+    let tree = parse(lex(&source).expect("impl source should lex"));
+    assert_complete_balanced_events(&tree);
+
+    assert!(
+        tree.parse_diagnostics().is_empty(),
+        "{:?}",
+        tree.parse_diagnostics()
+    );
+    let module = project_module(&source, &tree).expect("impl source should project");
+    let [implementation] = module.implementations.as_slice() else {
+        panic!("expected one projected implementation");
+    };
+
+    assert!(implementation.public);
+    assert!(matches!(
+        &implementation.head.interface,
+        SurfaceReference::Unqualified(name) if name.text == "Equal"
+    ));
+    assert_eq!(
+        spanned_text(&source, implementation.head.arguments[0].span),
+        "Option<A>"
+    );
+    assert!(matches!(
+        implementation.head.arguments[0].kind,
+        SurfaceTypeKind::Application { .. }
+    ));
+    assert_eq!(
+        implementation
+            .prerequisites
+            .iter()
+            .map(|requirement| spanned_text(&source, requirement.span))
+            .collect::<Vec<_>>(),
+        vec!["Equal<A>", "Display<A>"]
+    );
+    assert_eq!(implementation.equations.len(), 2);
+    assert!(
+        implementation
+            .equations
+            .iter()
+            .all(|equation| equation.name.text == "equal")
+    );
+    assert_eq!(
+        spanned_text(&source, implementation.equations[0].span),
+        "equal (None, None) = true"
+    );
+    assert_eq!(spanned_text(&source, implementation.span), text.trim_end());
+}
+
+#[test]
+fn accepts_an_empty_impl_body_for_checker_owned_completeness() {
+    let text = "impl Equal<Int> {\n}\n";
+    let source = SourceFile::new("empty-impl.ash", text).expect("empty impl source should fit");
+    let tree = parse(lex(&source).expect("empty impl source should lex"));
+    assert_complete_balanced_events(&tree);
+
+    assert!(
+        tree.parse_diagnostics().is_empty(),
+        "{:?}",
+        tree.parse_diagnostics()
+    );
+    let module = project_module(&source, &tree).expect("empty impl should project");
+    let [implementation] = module.implementations.as_slice() else {
+        panic!("expected one projected implementation");
+    };
+    assert!(implementation.equations.is_empty());
+    assert_eq!(spanned_text(&source, implementation.span), text.trim_end());
+}
+
+#[test]
+fn projects_a_qualified_impl_head_without_changing_its_identity_route() {
+    let text = "impl Library.Equal<Int> {\n}\n";
+    let source = SourceFile::new("qualified-impl.ash", text).expect("qualified impl should fit");
+    let tree = parse(lex(&source).expect("qualified impl should lex"));
+    assert_complete_balanced_events(&tree);
+
+    assert!(
+        tree.parse_diagnostics().is_empty(),
+        "{:?}",
+        tree.parse_diagnostics()
+    );
+    let module = project_module(&source, &tree).expect("qualified impl should project");
+    assert!(matches!(
+        &module.implementations[0].head.interface,
+        SurfaceReference::Qualified(name)
+            if name.qualifier.text == "Library"
+                && name.member.text == "Equal"
+                && spanned_text(&source, name.span) == "Library.Equal"
+    ));
+}
+
+#[test]
+fn projects_mixed_declarations_with_explicit_source_order() {
+    let text = "type First = First\ninterface Read<A> {\nread : A -> Int\n}\nvalue : Unit -> Int\nvalue () = 1\nimpl Read<Int> {\nread value = value\n}\npub type Last = Last\npub fn other(value : Int) -> Int {\nvalue\n}\n";
+    let source = SourceFile::new("mixed.ash", text).expect("mixed source should fit");
+    let tree = parse(lex(&source).expect("mixed source should lex"));
+    assert_complete_balanced_events(&tree);
+
+    assert!(
+        tree.parse_diagnostics().is_empty(),
+        "{:?}",
+        tree.parse_diagnostics()
+    );
+    let module = project_module(&source, &tree).expect("mixed declarations should project");
+    assert_eq!(
+        module.declaration_order,
+        vec![
+            SurfaceDeclarationIndex::Type(0),
+            SurfaceDeclarationIndex::Interface(0),
+            SurfaceDeclarationIndex::Global(0),
+            SurfaceDeclarationIndex::Implementation(0),
+            SurfaceDeclarationIndex::Type(1),
+            SurfaceDeclarationIndex::Global(1),
+        ]
+    );
+    assert_eq!(module.type_declarations.len(), 2);
+    assert_eq!(module.interfaces.len(), 1);
+    assert_eq!(module.definitions.len(), 2);
+    assert_eq!(module.implementations.len(), 1);
+}
+
+#[test]
+fn nested_expression_braces_do_not_close_the_owning_impl() {
+    let text = "impl Equal<Int> {\nequal value = {\nvalue\n}\nother value = value\n}\n";
+    let source = SourceFile::new("nested-impl.ash", text).expect("nested impl should fit");
+    let tree = parse(lex(&source).expect("nested impl should lex"));
+    assert_complete_balanced_events(&tree);
+
+    assert!(
+        tree.parse_diagnostics().is_empty(),
+        "{:?}",
+        tree.parse_diagnostics()
+    );
+    let module = project_module(&source, &tree).expect("nested impl should project");
+    assert_eq!(module.implementations[0].equations.len(), 2);
+}
+
+#[test]
+fn recovery_events_name_the_precise_expected_forms() {
+    let (_, tree) = parse_tree("impl Equal<Int> {\nequal value = }\n");
+    assert!(tree.events().iter().any(|event| {
+        matches!(
+            event,
+            Event::Missing {
+                expected: ExpectedForm::Expression,
+                ..
+            }
+        )
+    }));
+}
+
+#[test]
 fn preserves_interface_method_source_order() {
     let text = "interface Equal<A> {\nequal : (A, A) -> Bool\nnot_equal : (A, A) -> Bool\n}\n";
     let source = SourceFile::new("method-order.ash", text).expect("method source should fit");
@@ -1435,5 +1413,27 @@ fn preserves_interface_method_source_order() {
             .map(|method| spanned_text(&source, method.span))
             .collect::<Vec<_>>(),
         vec!["equal : (A, A) -> Bool", "not_equal : (A, A) -> Bool"]
+    );
+}
+
+fn assert_complete_balanced_events(tree: &ash::parser::ConcreteTree) {
+    let mut depth = 0_usize;
+    let mut token_indexes = Vec::new();
+    for event in tree.events() {
+        match event {
+            Event::Start(_) => depth = depth.saturating_add(1),
+            Event::Token(index) => token_indexes.push(*index),
+            Event::Finish => {
+                assert!(depth > 0, "a finish event must close an open node");
+                depth -= 1;
+            }
+            Event::Missing { .. } | Event::Error(_) => {}
+        }
+    }
+    assert_eq!(depth, 0, "all concrete nodes must be closed");
+    assert_eq!(
+        token_indexes,
+        (0..tree.tokens().len()).collect::<Vec<_>>(),
+        "events must retain the complete lexer token stream exactly once"
     );
 }

@@ -635,34 +635,7 @@ pub(super) fn infer<F: CoreOperationFamily>(
                         push(&mut tasks, Task::Eval(scope.body()), work)?;
                     }
                     _ => {
-                        let count = if let Some(closure) = F::region_closure(&stored.kind) {
-                            let captured = super::capture::closure_capture_binders(
-                                nodes,
-                                &closure.code,
-                                &[],
-                                work,
-                            )
-                            .map_err(|error| match error {
-                                super::capture::Failure::Resource => UsageError::resource(),
-                                _ => UsageError::rule("the stored capture layout is not known"),
-                            })?;
-                            for capture in captured {
-                                state.require_capture(
-                                    captured_type(&binder_types, capture, work)?,
-                                    registry,
-                                    work,
-                                )?;
-                            }
-                            // Context, actual captures and storage are strict;
-                            // function/adapter code is delayed at creation.
-                            closure
-                                .captures
-                                .len()
-                                .checked_add(2)
-                                .ok_or_else(UsageError::resource)?
-                        } else {
-                            F::child_count(&stored.kind)
-                        };
+                        let count = F::child_count(&stored.kind);
                         push(
                             &mut tasks,
                             Task::Children {

@@ -6,10 +6,7 @@ use std::{
 };
 
 use ash::{
-    core::{
-        EffectExprKind, EffectOperation, EffectOperationFamily, PureComputation, PureExprKind,
-        PureValue, dialect::CoreOperationFamily, validate_effect_modules,
-    },
+    core::{EffectExprKind, PureComputation, PureExprKind, PureValue, validate_effect_modules},
     elaborate::{EffectElaborator, TypeError, TypeReason, check_module, link_modules},
     eval::{Value, evaluate_effect},
     evidence_validation::validate_interface_evidence,
@@ -19,7 +16,7 @@ use ash::{
         CheckedModule, ResolvedDefinitionKind, ResolvedExprKind, ResolvedLocalDeclaration,
         ResolvedModule,
     },
-    types::{ConstructorId, EffectInstance, EffectRow, NominalTypeId, Type},
+    types::{ConstructorId, NominalTypeId, Type},
 };
 
 static TEMP_IDS: AtomicU64 = AtomicU64::new(0);
@@ -51,33 +48,6 @@ impl Fixture {
     }
 }
 
-fn resolve_entry(graph: &ModuleGraph) -> Result<ResolvedModule, ResolveModuleError> {
-    let mut checked = Vec::new();
-    for module in graph.modules() {
-        let dependencies = module
-            .dependencies()
-            .iter()
-            .map(|edge| {
-                let dependency = checked
-                    .iter()
-                    .find(|checked: &&CheckedModule| checked.module() == edge.target())
-                    .expect("dependency order must retain the exact target first");
-                DependencyExports::new(edge, dependency.exports())
-                    .expect("each checked summary must authenticate its actual dependency edge")
-            })
-            .collect::<Vec<_>>();
-        let resolved = resolve_module(module, &dependencies);
-        if module.id() == graph.entry() {
-            return resolved;
-        }
-        checked.push(
-            check_module(resolved.expect("preceding dependencies should resolve"))
-                .expect("preceding dependencies should check"),
-        );
-    }
-    panic!("the graph must retain its actual entry");
-}
-
 fn checked_graph(graph: &ModuleGraph) -> Vec<CheckedModule> {
     let mut checked = Vec::new();
     for module in graph.modules() {
@@ -99,53 +69,6 @@ fn checked_graph(graph: &ModuleGraph) -> Vec<CheckedModule> {
         );
     }
     checked
-}
-
-fn default_row(graph: &ModuleGraph) -> EffectRow {
-    let mut checked = Vec::new();
-    for module in graph.modules() {
-        if module.id() == graph.entry() {
-            break;
-        }
-        let dependencies = module
-            .dependencies()
-            .iter()
-            .map(|edge| {
-                let dependency = checked
-                    .iter()
-                    .find(|checked: &&CheckedModule| checked.module() == edge.target())
-                    .expect("the exact dependency target precedes its importer");
-                DependencyExports::new(edge, dependency.exports())
-                    .expect("the actual edge authenticates")
-            })
-            .collect::<Vec<_>>();
-        checked.push(
-            check_module(resolve_module(module, &dependencies).expect("the dependency resolves"))
-                .expect("the dependency checks"),
-        );
-    }
-    let defining = checked
-        .iter()
-        .find(|module| {
-            graph
-                .module(module.module())
-                .unwrap()
-                .source()
-                .display_path()
-                == "@compiler.region"
-        })
-        .expect("the defining compiler service remains checked");
-    let effects = defining
-        .effects()
-        .iter()
-        .filter(|effect| effect.spelling == "DefaultAlloc")
-        .collect::<Vec<_>>();
-    let [effect] = effects.as_slice() else {
-        panic!("the canonical service effect is unique");
-    };
-    assert_eq!(effect.id.module(), defining.module());
-    assert!(effect.parameters.is_empty());
-    EffectRow::singleton(EffectInstance::new(effect.id, Box::new([])))
 }
 
 fn resolution_error(text: &str) -> ResolveReason {
@@ -248,17 +171,16 @@ fn identity_free_closure_may_capture_a_local_newtype() {
         .expect("identity-free closure Core should validate");
 
     let evaluation = evaluate_effect(&program).expect("identity-free closure should execute");
-    assert!(
-        matches!(evaluation.value, Value::RegionFunction(_)),
-        "main returns its stored identity-free closure"
-    );
+    let Value::Function(runtime_closure) = &evaluation.value else {
+        panic!("main returns its actual identity-free Function value");
+    };
     let root_type = &program.node(program.root()).unwrap().ty;
     let function = root_type
         .function_view()
         .expect("the result remains callable");
     assert_eq!(function.domain(), &Type::Unit);
     assert_eq!(function.value(), &Type::Int);
-    assert_eq!(function.effects(), Some(&default_row(&graph)));
+    assert!(function.effects().is_none());
     let owned_nodes = |root| {
         let mut pending = vec![root];
         let mut seen = HashSet::new();
@@ -298,22 +220,38 @@ fn identity_free_closure_may_capture_a_local_newtype() {
             let node = program.node(**id).unwrap();
             matches!(
                 node.kind,
-                EffectExprKind::Operation(EffectOperation::RegionClosure(_))
+                EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_)))
             ) && &node.ty == root_type
         })
         .collect::<Vec<_>>();
     let [closure] = closures.as_slice() else {
         panic!("the scope owns one exact returned callable");
     };
-    let closure = program.node(**closure).unwrap();
-    let mut parameters = Vec::new();
-    EffectOperationFamily::visit_operation_binders(&closure.kind, &mut |parameter| {
-        parameters.push(parameter.ty().clone())
-    });
-    assert_eq!(parameters, [Type::Unit]);
-    assert!((0..closure.kind.child_count()).filter_map(|i| closure.kind.child_at(i)).any(|id|
-        matches!(program.node(id).unwrap().kind, EffectExprKind::Pure(PureExprKind::Variable(variable)) if variable.binder() == *offset_binding)),
-        "the stored callable retains the exact preceding offset value");
+    let closure_id = **closure;
+    let closure = program.node(closure_id).unwrap();
+    let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) = &closure.kind
+    else {
+        panic!("the local scope retains its exact common Function payload");
+    };
+    assert_eq!(function.parameter().ty(), &Type::Unit);
+    assert_eq!(runtime_closure.parameter, function.parameter().id());
+    assert_eq!(runtime_closure.body, function.body());
+    assert_eq!(runtime_closure.origin, closure.origin);
+    assert_eq!(runtime_closure.environment.len(), 1);
+    let ash::eval::ExecutableProgram::Effect(runtime_program) = &runtime_closure.program else {
+        panic!("the returned callable retains its actual Effect arena");
+    };
+    assert_eq!(runtime_program.root(), program.root());
+    assert!(std::ptr::eq(
+        runtime_program.node(closure_id).unwrap(),
+        closure
+    ));
+    assert_eq!(
+        runtime_program
+            .function_capture_binders(closure_id)
+            .unwrap(),
+        &[*offset_binding]
+    );
 
     let mut pending = vec![program.root()];
     let mut scopes = 0;
@@ -331,11 +269,6 @@ fn identity_free_closure_may_capture_a_local_newtype() {
             EffectExprKind::Pure(PureExprKind::Computation(
                 PureComputation::LocalNominalScope(_),
             )) => scopes += 1,
-            EffectExprKind::Operation(EffectOperation::RegionTuple(_))
-                if expression.ty == Type::Nominal(offset) =>
-            {
-                ordinary_constructors += 1
-            }
             _ => {}
         }
         pending
@@ -522,60 +455,6 @@ fn local_representation_captures_a_generic_implementation_parameter() {
     ));
 }
 
-fn assert_execution(source: &str) {
-    let fixture = Fixture::new(source);
-    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty()).expect("fixture should load");
-    let mut checked = Vec::new();
-    for module in graph.modules() {
-        let dependencies = module
-            .dependencies()
-            .iter()
-            .map(|edge| {
-                let dependency = checked
-                    .iter()
-                    .find(|checked: &&CheckedModule| checked.module() == edge.target())
-                    .expect("dependency order must retain the exact target first");
-                DependencyExports::new(edge, dependency.exports())
-                    .expect("each checked summary must authenticate its actual dependency edge")
-            })
-            .collect::<Vec<_>>();
-        let resolved = resolve_module(module, &dependencies)
-            .expect("the interaction component should resolve");
-        checked.push(check_module(resolved).expect("the interaction component should check"));
-    }
-    let linked = link_modules(checked, graph.entry()).expect("fixture should link");
-    let linked = validate_interface_evidence(linked).expect("evidence should authenticate");
-    let mut elaborator =
-        EffectElaborator::for_module_program(&linked).expect("Core namespace should fit");
-    let typed = elaborator
-        .synthesize_effect_module_program(&linked)
-        .expect("fixture should elaborate");
-    let program = elaborator.finish(typed.node).expect("Core should finish");
-    let sources = graph
-        .modules()
-        .iter()
-        .map(|module| module.source())
-        .collect::<Vec<_>>();
-    let relation = graph
-        .modules()
-        .iter()
-        .map(|module| (module.id(), module.source().id()))
-        .collect::<Vec<_>>();
-    let validated =
-        validate_effect_modules(program, &sources, &relation).expect("Core should validate");
-    for transformed in [
-        ash::core::transform::identity_effect_traversal(&validated)
-            .expect("identity traversal should rebuild"),
-        ash::core::transform::fold_effect_literal_primitives(&validated)
-            .expect("literal folding should rebuild"),
-    ] {
-        let validated = validate_effect_modules(transformed, &sources, &relation)
-            .expect("transformed Core should validate");
-        let observed = evaluate_effect(&validated).expect("transformed Core should execute");
-        assert!(matches!(observed.value, Value::SmallInteger(value) if value.to_string() == "42"));
-    }
-}
-
 fn assert_local_escape(source: &str, case: usize) {
     let resolved = Fixture::new(source).resolve();
     let error = check_module(resolved)
@@ -588,7 +467,7 @@ fn assert_local_escape(source: &str, case: usize) {
 
 #[test]
 fn local_nominal_escape_matrix_covers_nested_outward_types() {
-    let prefix = "type Box<A> = Box(A)\n\neffect Read<A> {\nread : Unit -> A\n}\n\nmain : Unit -> Int\nmain () = {\n    let escaped = {\n        newtype Hidden = Hidden(Int)\n";
+    let prefix = "type Box<A> = Box(A)\n\nmain : Unit -> Int\nmain () = {\n    let escaped = {\n        newtype Hidden = Hidden(Int)\n";
     let suffix = "\n    }\n    0\n}\n";
     let cases = [
         "        Hidden",
@@ -603,13 +482,6 @@ fn local_nominal_escape_matrix_covers_nested_outward_types() {
         concat!(
             "        let expose : Unit -> Hidden = fn(value) {\n",
             "            Hidden(1)\n",
-            "        }\n",
-            "        expose",
-        ),
-        concat!(
-            "        let expose : Unit -> Unit ! {Read<Hidden>} = ",
-            "fn(value) {\n",
-            "            ()\n",
             "        }\n",
             "        expose",
         ),
@@ -713,7 +585,6 @@ fn nested_shadowed_local_newtypes_keep_distinct_lexical_identities() {
         "after value = Shadow(value)\n",
     ));
     let graph = load_module_graph(&fixture.0, &ModuleRoots::empty()).unwrap();
-    let default_row = default_row(&graph);
     let resolved = resolve_entry(&graph).expect("the actual entry resolves");
 
     let [module_nominal] = resolved.registry().nominals() else {
@@ -796,7 +667,7 @@ fn nested_shadowed_local_newtypes_keep_distinct_lexical_identities() {
         .expect("expected post-block function annotation");
     assert_eq!(function.domain(), &Type::Nominal(module_nominal.id));
     assert_eq!(function.value(), &Type::Nominal(module_nominal.id));
-    assert_eq!(function.effects(), Some(&default_row));
+    assert!(function.effects().is_none());
     assert_eq!(
         constructor_head(&after.equations[0].body),
         resolved.registry().constructors()[0].id
@@ -927,7 +798,6 @@ fn following_recursive_group_uses_local_nominal_without_absorbing_declaration() 
         "}\n",
     ));
     let graph = load_module_graph(&fixture.0, &ModuleRoots::empty()).unwrap();
-    let default_row = default_row(&graph);
     let resolved = resolve_entry(&graph).expect("the actual entry resolves");
     let owner = resolved.registry().lexical_nominals()[0].id;
     let ResolvedDefinitionKind::Equational(main) = &resolved.definitions()[0].kind else {
@@ -950,7 +820,7 @@ fn following_recursive_group_uses_local_nominal_without_absorbing_declaration() 
         .expect("the recursive member remains callable");
     assert_eq!(function.domain(), &Type::Nominal(owner));
     assert_eq!(function.value(), &Type::Nominal(owner));
-    assert_eq!(function.effects(), Some(&default_row));
+    assert!(function.effects().is_none());
 }
 
 #[test]
@@ -988,4 +858,85 @@ fn local_facts_do_not_enter_module_or_export_partitions() {
             .constructor(resolved.registry().lexical_constructors()[0].id)
             .is_none()
     );
+}
+
+fn resolve_entry(graph: &ModuleGraph) -> Result<ResolvedModule, ResolveModuleError> {
+    let mut checked = Vec::new();
+    for module in graph.modules() {
+        let dependencies = module
+            .dependencies()
+            .iter()
+            .map(|edge| {
+                let dependency = checked
+                    .iter()
+                    .find(|checked: &&CheckedModule| checked.module() == edge.target())
+                    .expect("dependency order must retain the exact target first");
+                DependencyExports::new(edge, dependency.exports())
+                    .expect("each checked summary must authenticate its actual dependency edge")
+            })
+            .collect::<Vec<_>>();
+        let resolved = resolve_module(module, &dependencies);
+        if module.id() == graph.entry() {
+            return resolved;
+        }
+        checked.push(
+            check_module(resolved.expect("preceding dependencies should resolve"))
+                .expect("preceding dependencies should check"),
+        );
+    }
+    panic!("the graph must retain its actual entry");
+}
+
+fn assert_execution(source: &str) {
+    let fixture = Fixture::new(source);
+    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty()).expect("fixture should load");
+    let mut checked = Vec::new();
+    for module in graph.modules() {
+        let dependencies = module
+            .dependencies()
+            .iter()
+            .map(|edge| {
+                let dependency = checked
+                    .iter()
+                    .find(|checked: &&CheckedModule| checked.module() == edge.target())
+                    .expect("dependency order must retain the exact target first");
+                DependencyExports::new(edge, dependency.exports())
+                    .expect("each checked summary must authenticate its actual dependency edge")
+            })
+            .collect::<Vec<_>>();
+        let resolved = resolve_module(module, &dependencies)
+            .expect("the interaction component should resolve");
+        checked.push(check_module(resolved).expect("the interaction component should check"));
+    }
+    let linked = link_modules(checked, graph.entry()).expect("fixture should link");
+    let linked = validate_interface_evidence(linked).expect("evidence should authenticate");
+    let mut elaborator =
+        EffectElaborator::for_module_program(&linked).expect("Core namespace should fit");
+    let typed = elaborator
+        .synthesize_effect_module_program(&linked)
+        .expect("fixture should elaborate");
+    let program = elaborator.finish(typed.node).expect("Core should finish");
+    let sources = graph
+        .modules()
+        .iter()
+        .map(|module| module.source())
+        .collect::<Vec<_>>();
+    let relation = graph
+        .modules()
+        .iter()
+        .map(|module| (module.id(), module.source().id()))
+        .collect::<Vec<_>>();
+    let validated =
+        validate_effect_modules(program, &sources, &relation).expect("Core should validate");
+    for transformed in [
+        ash::core::transform::identity_effect_traversal(&validated)
+            .expect("identity traversal should rebuild"),
+        ash::core::transform::fold_effect_literal_primitives(&validated)
+            .expect("literal folding should rebuild"),
+    ] {
+        let validated = validate_effect_modules(transformed, &sources, &relation)
+            .expect("transformed Core should validate");
+        let observed = evaluate_effect(&validated).expect("transformed Core should execute");
+        assert!(matches!(observed.value, Value::SmallInteger(value) if value.to_string() == "42"));
+    }
 }

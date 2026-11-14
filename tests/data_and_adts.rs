@@ -8,8 +8,7 @@ mod support;
 
 use ash::{
     core::{
-        EffectExprKind, EffectOperation, NodeId, PureComputation, PureExprKind, PureValue,
-        ValidatedEffectProgram,
+        EffectExprKind, NodeId, PureComputation, PureExprKind, PureValue, ValidatedEffectProgram,
         transform::{fold_effect_literal_primitives, identity_effect_traversal},
         validate, validate_effect_modules,
     },
@@ -208,29 +207,23 @@ fn constructor_tuple_payloads_enter_elements_strictly_left_to_right() {
     let argument = program
         .node(application.argument())
         .expect("the source tuple argument");
-    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Bind(binding))) =
+    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) =
         &argument.kind
     else {
-        panic!("the tuple argument should retain its allocation context binding")
+        panic!("the constructor argument is the actual common tuple")
     };
-    let tuple = program
-        .node(binding.body())
-        .expect("the actual tuple initializer");
-    assert!(matches!(
-        tuple.kind,
-        EffectExprKind::Operation(EffectOperation::RegionTuple(_))
-    ));
-    assert_eq!(tuple.ty, pair_type);
-    assert_eq!(tuple.origin.primary_span(), argument.origin.primary_span());
-    let elements = (0..tuple.kind.child_count())
-        .filter_map(|index| tuple.kind.child_at(index))
-        .filter(|id| program.node(*id).is_some_and(|node| node.ty == Type::Int))
-        .collect::<Vec<_>>();
-    let [left, right] = elements.as_slice() else {
+    assert_eq!(argument.ty, pair_type);
+    let span = argument.origin.primary_span();
+    let start = source.text().find("(20, 22)").unwrap() as u32;
+    assert_eq!(span.source(), source.id());
+    assert_eq!(span.range().start(), start);
+    assert_eq!(span.range().end(), start + "(20, 22)".len() as u32);
+    let [left, right] = tuple.elements() else {
         panic!("the tuple retains exactly two original Int operands")
     };
     for (id, text) in [(*left, "20"), (*right, "22")] {
         let operand = program.node(id).unwrap();
+        assert_eq!(operand.ty, Type::Int);
         let EffectExprKind::Pure(PureExprKind::Value(PureValue::Integer(integer))) = &operand.kind
         else {
             panic!("the original operand remains an integer literal")

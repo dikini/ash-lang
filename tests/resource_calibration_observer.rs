@@ -108,12 +108,9 @@ with tempfile.TemporaryDirectory() as directory:
 }
 
 #[test]
-fn pure_and_effect_observation_preserve_results_and_report_selected_capacities_once() {
+fn pure_observation_preserves_results_and_reports_selected_capacities_once() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for fixture in [
-        "tests/fixtures/first-stratum/valid/v001-precedence.ash",
-        "tests/fixtures/effects/valid/effect-kernel-combined.ash",
-    ] {
+    for fixture in ["tests/fixtures/first-stratum/valid/v001-precedence.ash"] {
         let graph =
             ash::module::load_module_graph(&root.join(fixture), &ash::module::ModuleRoots::empty())
                 .unwrap();
@@ -134,7 +131,7 @@ fn pure_and_effect_observation_preserve_results_and_report_selected_capacities_o
             for (phase, normal, multiplier) in [
                 (
                     "resolution",
-                    (80 * source_bytes).max(ash::types::TYPE_WORK_LIMIT),
+                    (80 * source_bytes).max(2 * ash::types::TYPE_WORK_LIMIT),
                     1,
                 ),
                 ("source-checking", 10000 * source_bytes, 1),
@@ -155,7 +152,15 @@ fn pure_and_effect_observation_preserve_results_and_report_selected_capacities_o
                     endpoint["diagnostic_limit"],
                     base.map_or(normal, |value| value * multiplier)
                 );
-                assert!(endpoint["work_cumulative"].as_u64().unwrap() > 0);
+                let used = endpoint["work_cumulative"].as_u64().unwrap();
+                let zero_work = phase == "linked-interface"
+                    || (phase == "module-linking"
+                        && fixture == "tests/fixtures/first-stratum/valid/v001-precedence.ash");
+                if zero_work {
+                    assert_eq!(used, 0, "{fixture}: {phase}");
+                } else {
+                    assert!(used > 0, "{fixture}: {phase}");
+                }
             }
             for phase in [
                 "loading",

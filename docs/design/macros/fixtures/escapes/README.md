@@ -56,9 +56,6 @@ the delivery evidence and remaining gates.
   origins before and after the actual identity transformer. The `token_kinds`
   transformer checks exact construction and token-kind recognition for
   `syntax` and `$`, including invalid spellings.
-- `token_exhaustive.ash` returns `42 : Int` under slice 1. Its match lists
-  every original `TokenKind` constructor. Under CP-0034, ordinary coverage
-  checking rejects it for the missing `SyntaxKeyword` and `Dollar` cases.
 - `reserved_control.ash` returns `42 : Int`; `syntax_value`, `declaration`,
   and the compiler-owned `@builtin.compiler.syntax` path remain valid.
 

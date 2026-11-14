@@ -55,770 +55,6 @@ use crate::{
 
 pub(crate) type GeneratedParameterOrders = HashMap<NominalTypeId, Arc<GeneratedParameterOrder>>;
 
-/// Fixed private facts supplied by the authenticated compiler region module.
-/// These coordinates never establish source authority without its source pin.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RegionApi {
-    module: ModuleId,
-}
-
-impl RegionApi {
-    pub(crate) fn for_module(module: ModuleId) -> Option<Self> {
-        module.is_builtin_region().then_some(Self { module })
-    }
-
-    pub(crate) fn module(self) -> ModuleId {
-        self.module
-    }
-    pub(crate) fn request(self) -> NominalTypeId {
-        NominalTypeId::new(self.module, 0)
-    }
-    pub(crate) fn storage(self) -> NominalTypeId {
-        NominalTypeId::new(self.module, 1)
-    }
-    pub(crate) fn storage_view(self) -> NominalTypeId {
-        NominalTypeId::new(self.module, 2)
-    }
-    pub(crate) fn region_view(self) -> NominalTypeId {
-        NominalTypeId::new(self.module, 3)
-    }
-    pub(crate) fn default_alloc(self) -> EffectId {
-        EffectId::new(self.module, 0)
-    }
-}
-
-/// Fixed source identities belonging to the compiler-owned store module.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct StoreApi {
-    module: ModuleId,
-}
-
-/// Fixed identities belonging to the compiler-owned network module.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct NetworkApi {
-    module: ModuleId,
-}
-
-impl NetworkApi {
-    pub(crate) fn for_module(module: ModuleId) -> Option<Self> {
-        module.is_builtin_network().then_some(Self { module })
-    }
-
-    pub(crate) fn pair(self) -> NominalTypeId {
-        NominalTypeId::new(self.module, 0)
-    }
-
-    pub(crate) fn worker(self) -> NominalTypeId {
-        NominalTypeId::new(self.module, 1)
-    }
-
-    pub(crate) fn hides_constructor(self, constructor: ConstructorId) -> bool {
-        constructor.owner() == self.pair()
-            || constructor.owner() == self.worker()
-            || constructor.owner() == NominalTypeId::new(self.module, 2)
-    }
-
-    /// Authenticate the fixed capability, result and service representations.
-    /// The caller charges the bounded registry lookup work before invoking this.
-    pub(crate) fn registry(self, registry: &ResolvedRegistry) -> bool {
-        #[derive(Clone, Copy)]
-        enum Payload {
-            None,
-            Failure,
-            Message,
-            Registration(u32),
-        }
-        use Payload::{Failure, Message, None as Empty, Registration};
-        type Declaration<'a> = (&'a str, Option<u32>, &'a [(&'a str, Payload)]);
-        let declarations: &[Declaration<'_>] = &[
-            ("Pair", Some(0), &[("HiddenPair", Empty)]),
-            ("Worker", Some(1), &[("HiddenWorker", Empty)]),
-            ("Registration", Some(2), &[("HiddenRegistration", Empty)]),
-            (
-                "EnvelopeKind",
-                None,
-                &[("Application", Empty), ("Control", Empty)],
-            ),
-            (
-                "Failure",
-                None,
-                &[
-                    ("Refused", Empty),
-                    ("Uncertain", Empty),
-                    ("WorkerFailed", Empty),
-                    ("IncompleteTeardown", Empty),
-                ],
-            ),
-            (
-                "SendResult",
-                None,
-                &[
-                    ("Sent", Empty),
-                    ("Full", Empty),
-                    ("Closed", Empty),
-                    ("SendFailed", Failure),
-                ],
-            ),
-            (
-                "ReceiveResult",
-                None,
-                &[
-                    ("Message", Message),
-                    ("Empty", Empty),
-                    ("End", Empty),
-                    ("ReceiveFailed", Failure),
-                ],
-            ),
-            ("FinishResult", None, &[("Ok", Empty), ("Failed", Failure)]),
-            (
-                "Interest",
-                None,
-                &[("Readable", Empty), ("Writable", Empty)],
-            ),
-            (
-                "WatchResult",
-                Some(3),
-                &[("Watching", Registration(3)), ("WatchFailed", Failure)],
-            ),
-            (
-                "WakeResult",
-                Some(4),
-                &[
-                    ("Wake", Registration(4)),
-                    ("NoWake", Empty),
-                    ("WakeFailed", Failure),
-                ],
-            ),
-        ];
-        for (ordinal, (name, parameter, constructors)) in declarations.iter().enumerate() {
-            let id = NominalTypeId::new(self.module, ordinal as u32);
-            let (Some(nominal), Some(parameters)) =
-                (registry.nominal(id), registry.nominal_parameters(id))
-            else {
-                return false;
-            };
-            if nominal.id != id
-                || nominal.spelling != *name
-                || nominal.declaration_kind != ResolvedNominalDeclarationKind::Data
-                || nominal.representation.is_some()
-                || nominal.representation_provenance.is_some()
-                || nominal.constructors.len() != constructors.len()
-            {
-                return false;
-            }
-            match (parameter, parameters) {
-                (None, []) => {}
-                (Some(expected), [actual])
-                    if actual.id == TypeVariableId::resolved(self.module, *expected)
-                        && actual.kind == Kind::Type
-                        && actual.spelling == "N" => {}
-                _ => return false,
-            }
-            for (index, (name, payload)) in constructors.iter().enumerate() {
-                let id = ConstructorId::new(id, index as u32);
-                let Some(actual) = registry.constructor(id) else {
-                    return false;
-                };
-                if nominal.constructors[index] != id
-                    || actual.id != id
-                    || actual.owner != id.owner()
-                    || actual.spelling != *name
-                {
-                    return false;
-                }
-                let valid = match (payload, actual.payload.as_ref()) {
-                    (Empty, None) => true,
-                    (Failure, Some(Type::Nominal(owner))) => {
-                        *owner == NominalTypeId::new(self.module, 4)
-                    }
-                    (Message, Some(Type::Tuple(fields))) => {
-                        matches!(fields.as_ref(), [Type::Nominal(kind), Type::Bytes] if *kind == NominalTypeId::new(self.module, 3))
-                    }
-                    (Registration(parameter), Some(Type::Application(owner, argument))) => {
-                        matches!((&**owner, &**argument), (Type::Nominal(nominal), Type::Variable(variable)) if *nominal == NominalTypeId::new(self.module, 2) && *variable == TypeVariableId::resolved(self.module, *parameter))
-                    }
-                    _ => false,
-                };
-                if !valid {
-                    return false;
-                }
-            }
-        }
-        for (id, name, parameter) in [(self.io(), "IO", 5), (self.join(), "Join", 6)] {
-            let Some(effect) = registry.effect(id) else {
-                return false;
-            };
-            if effect.id != id
-                || !effect.public
-                || effect.spelling != name
-                || effect.native_contract.is_some()
-                || effect.parameters.len() != 1
-                || effect.parameters[0].id != TypeVariableId::resolved(self.module, parameter)
-                || effect.parameters[0].kind != Kind::Type
-                || effect.parameters[0].spelling != "N"
-                || effect.operations.len() != if id == self.io() { 9 } else { 2 }
-                || effect.operations[0].id != OperationId::new(id, 0)
-                || effect.operations[0].spelling != "internal"
-                || !matches!(&effect.operations[0].annotation.ty, Type::Function(domain, value) if **domain == Type::Unit && **value == Type::Unit)
-            {
-                return false;
-            }
-            if id == self.join() {
-                let settle = &effect.operations[1];
-                if settle.id != OperationId::new(id, 1)
-                    || settle.spelling != "settle_internal"
-                    || !matches!(&settle.annotation.ty,
-                        Type::Function(domain, result)
-                            if matches!(&**domain, Type::Application(pair, owner)
-                                if matches!((&**pair, &**owner), (Type::Nominal(pair), Type::Variable(variable))
-                                    if *pair == self.pair() && *variable == effect.parameters[0].id))
-                            && matches!(&**result, Type::Nominal(result) if *result == NominalTypeId::new(self.module, 7)))
-                {
-                    return false;
-                }
-            }
-            if id == self.io() {
-                let operation = &effect.operations[1];
-                if operation.id != OperationId::new(id, 1)
-                    || operation.spelling != "send"
-                    || !matches!(&operation.annotation.ty,
-                        Type::Function(domain, result)
-                            if matches!(&**domain, Type::Tuple(fields)
-                                if matches!(fields.as_ref(), [Type::Application(worker, owner), Type::Bytes]
-                                    if matches!((&**worker, &**owner), (Type::Nominal(worker), Type::Variable(variable))
-                                        if *worker == self.worker() && *variable == effect.parameters[0].id)))
-                            && matches!(&**result, Type::Nominal(result) if *result == NominalTypeId::new(self.module, 5)))
-                {
-                    return false;
-                }
-                let control = &effect.operations[8];
-                if control.id != OperationId::new(id, 8)
-                    || control.spelling != "send_control_internal"
-                    || control.annotation.ty != operation.annotation.ty
-                {
-                    return false;
-                }
-                let receive = &effect.operations[2];
-                if receive.id != OperationId::new(id, 2)
-                    || receive.spelling != "receive"
-                    || !matches!(&receive.annotation.ty,
-                        Type::Function(domain, result)
-                            if matches!(&**domain, Type::Application(worker, owner)
-                                if matches!((&**worker, &**owner), (Type::Nominal(worker), Type::Variable(variable))
-                                    if *worker == self.worker() && *variable == effect.parameters[0].id))
-                            && matches!(&**result, Type::Nominal(result) if *result == NominalTypeId::new(self.module, 6)))
-                {
-                    return false;
-                }
-                let finish = &effect.operations[3];
-                if finish.id != OperationId::new(id, 3)
-                    || finish.spelling != "finish"
-                    || !matches!(&finish.annotation.ty,
-                        Type::Function(domain, result)
-                            if matches!(&**domain, Type::Application(worker, owner)
-                                if matches!((&**worker, &**owner), (Type::Nominal(worker), Type::Variable(variable))
-                                    if *worker == self.worker() && *variable == effect.parameters[0].id))
-                            && matches!(&**result, Type::Nominal(result) if *result == NominalTypeId::new(self.module, 7)))
-                {
-                    return false;
-                }
-                let is_worker = |ty: &Type| {
-                    matches!(ty, Type::Application(worker, owner)
-                    if matches!((&**worker, &**owner), (Type::Nominal(worker), Type::Variable(variable))
-                        if *worker == self.worker() && *variable == effect.parameters[0].id))
-                };
-                let is_registration = |ty: &Type| {
-                    matches!(ty, Type::Application(registration, owner)
-                    if matches!((&**registration, &**owner), (Type::Nominal(registration), Type::Variable(variable))
-                        if *registration == NominalTypeId::new(self.module, 2) && *variable == effect.parameters[0].id))
-                };
-                for (ordinal, name) in [
-                    (4, "watch_internal"),
-                    (5, "cancel_internal"),
-                    (6, "poll_internal"),
-                    (7, "finish_receive_internal"),
-                ] {
-                    let operation = &effect.operations[ordinal];
-                    if operation.id != OperationId::new(id, ordinal as u32)
-                        || operation.spelling != name
-                    {
-                        return false;
-                    }
-                    let Type::Function(domain, result) = &operation.annotation.ty else {
-                        return false;
-                    };
-                    let valid = match ordinal {
-                        4 => {
-                            matches!(&**domain, Type::Tuple(fields) if matches!(fields.as_ref(), [worker, Type::Nominal(interest)] if is_worker(worker) && *interest == NominalTypeId::new(self.module, 8)))
-                                && matches!(&**result, Type::Application(result, owner) if matches!((&**result, &**owner), (Type::Nominal(result), Type::Variable(variable)) if *result == NominalTypeId::new(self.module, 9) && *variable == effect.parameters[0].id))
-                        }
-                        5 => {
-                            matches!(&**domain, Type::Tuple(fields) if matches!(fields.as_ref(), [worker, registration] if is_worker(worker) && is_registration(registration)))
-                                && matches!(&**result, Type::Nominal(result) if *result == NominalTypeId::new(self.module, 7))
-                        }
-                        6 => {
-                            is_worker(domain)
-                                && matches!(&**result, Type::Application(result, owner) if matches!((&**result, &**owner), (Type::Nominal(result), Type::Variable(variable)) if *result == NominalTypeId::new(self.module, 10) && *variable == effect.parameters[0].id))
-                        }
-                        7 => {
-                            is_worker(domain)
-                                && matches!(&**result, Type::Nominal(result) if *result == NominalTypeId::new(self.module, 7))
-                        }
-                        _ => unreachable!(),
-                    };
-                    if !valid {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
-    }
-
-    pub(crate) fn io(self) -> EffectId {
-        EffectId::new(self.module, 0)
-    }
-
-    pub(crate) fn join(self) -> EffectId {
-        EffectId::new(self.module, 1)
-    }
-}
-
-impl StoreApi {
-    pub(crate) fn for_module(module: ModuleId) -> Option<Self> {
-        module
-            .is_builtin_retained_control()
-            .then_some(Self { module })
-    }
-
-    pub(crate) fn store(self) -> NominalTypeId {
-        NominalTypeId::new(self.module, 0)
-    }
-
-    pub(crate) fn module(self) -> ModuleId {
-        self.module
-    }
-
-    pub(crate) fn key(self) -> NominalTypeId {
-        NominalTypeId::new(self.module, 1)
-    }
-
-    pub(crate) fn option(self) -> NominalTypeId {
-        NominalTypeId::new(self.module, 2)
-    }
-
-    pub(crate) fn drive(self) -> EffectId {
-        EffectId::new(self.module, 0)
-    }
-
-    pub(crate) fn probe(self) -> EffectId {
-        EffectId::new(self.module, 1)
-    }
-
-    pub(crate) fn hides_constructor(self, id: ConstructorId) -> bool {
-        id.owner() == self.store() || id.owner() == self.key()
-    }
-
-    /// Authenticate the fixed store, locator, answer and effect declarations.
-    pub(crate) fn registry(self, registry: &ResolvedRegistry) -> bool {
-        for (id, name, parameters, constructors) in [
-            (
-                self.store(),
-                "Store",
-                &[(0, "N"), (1, "D")][..],
-                &[("HiddenStore", None)][..],
-            ),
-            (
-                self.key(),
-                "Key",
-                &[(2, "N")][..],
-                &[("HiddenKey", None)][..],
-            ),
-            (
-                self.option(),
-                "Option",
-                &[(3, "A")][..],
-                &[("None", None), ("Some", Some(3))][..],
-            ),
-        ] {
-            let (Some(nominal), Some(actual_parameters)) =
-                (registry.nominal(id), registry.nominal_parameters(id))
-            else {
-                return false;
-            };
-            if nominal.id != id
-                || nominal.spelling != name
-                || nominal.declaration_kind != ResolvedNominalDeclarationKind::Data
-                || nominal.representation.is_some()
-                || nominal.representation_provenance.is_some()
-                || actual_parameters.len() != parameters.len()
-                || !actual_parameters
-                    .iter()
-                    .zip(parameters)
-                    .all(|(actual, (ordinal, spelling))| {
-                        actual.id == TypeVariableId::resolved(self.module, *ordinal)
-                            && actual.kind == Kind::Type
-                            && actual.spelling == *spelling
-                    })
-                || nominal.constructors.len() != constructors.len()
-            {
-                return false;
-            }
-            for (ordinal, (spelling, parameter)) in constructors.iter().enumerate() {
-                let constructor_id = ConstructorId::new(id, ordinal as u32);
-                let Some(actual) = registry.constructor(constructor_id) else {
-                    return false;
-                };
-                if nominal.constructors[ordinal] != constructor_id
-                    || actual.id != constructor_id
-                    || actual.owner != id
-                    || actual.spelling != *spelling
-                    || match (actual.payload.as_ref(), parameter) {
-                        (None, None) => false,
-                        (Some(Type::Variable(actual)), Some(expected)) => {
-                            *actual != TypeVariableId::resolved(self.module, *expected)
-                        }
-                        _ => true,
-                    }
-                {
-                    return false;
-                }
-            }
-        }
-        for (id, name, parameter, operation, result) in [
-            (self.drive(), "Drive", 4, "internal", Type::Unit),
-            (self.probe(), "Probe", 5, "quiescent", Type::Bool),
-        ] {
-            let Some(effect) = registry.effect(id) else {
-                return false;
-            };
-            if effect.id != id
-                || !effect.public
-                || effect.spelling != name
-                || effect.native_contract.is_some()
-                || effect.parameters.len() != 1
-                || effect.parameters[0].id != TypeVariableId::resolved(self.module, parameter)
-                || effect.parameters[0].kind != Kind::Type
-                || effect.parameters[0].spelling != "N"
-                || effect.operations.len() != 1
-                || effect.operations[0].id != OperationId::new(id, 0)
-                || effect.operations[0].spelling != operation
-                || !matches!(&effect.operations[0].annotation.ty,
-                    Type::Function(domain, value) if **domain == Type::Unit && **value == result)
-            {
-                return false;
-            }
-        }
-        true
-    }
-}
-
-/// The fixed relation admitted by the loader's private resource origins.
-/// This descriptor contains identities only; ordinary registries own its facts.
-#[derive(Clone, Copy)]
-pub(crate) struct ResourceApi {
-    module: ModuleId,
-}
-
-impl ResourceApi {
-    pub(crate) fn for_module(module: ModuleId) -> Option<Self> {
-        module.is_builtin_resource().then_some(Self { module })
-    }
-
-    pub(crate) fn generic(self) -> bool {
-        self.module.is_builtin_generic_cell()
-    }
-    pub(crate) fn handle_name(self) -> &'static str {
-        if self.generic() { "Cell" } else { "Handle" }
-    }
-    pub(crate) fn argument_count(self) -> usize {
-        if self.generic() { 2 } else { 1 }
-    }
-
-    pub(crate) fn method_names(self) -> &'static [&'static str] {
-        &["read", "write"]
-    }
-    pub(crate) fn nominal_count(self) -> usize {
-        1
-    }
-    pub(crate) fn constructor_count(self) -> usize {
-        1
-    }
-
-    pub(crate) fn hides_constructor(self, id: ConstructorId) -> bool {
-        id.owner() == self.handle()
-    }
-
-    fn nominal_shape(
-        self,
-        id: NominalTypeId,
-        parameters: &[ResolvedTypeVariable],
-    ) -> Option<(&'static str, &'static [u32])> {
-        if id == self.handle() && self.parameter(parameters, 0) {
-            Some((self.handle_name(), &[0]))
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn handle(self) -> NominalTypeId {
-        NominalTypeId::new(self.module, 0)
-    }
-
-    pub(crate) fn provider(self) -> InterfaceId {
-        InterfaceId::new(self.module, 0)
-    }
-
-    pub(crate) fn ops(self) -> EffectId {
-        EffectId::new(self.module, 0)
-    }
-
-    fn parameter(self, parameters: &[ResolvedTypeVariable], ordinal: u32) -> bool {
-        parameters.len() == self.argument_count()
-            && parameters.iter().enumerate().all(|(index, parameter)| {
-                parameter.id == TypeVariableId::resolved(self.module, ordinal + index as u32)
-                    && parameter.kind == Kind::Type
-                    && parameter.spelling == if index == 0 { "R" } else { "T" }
-            })
-    }
-
-    pub(crate) fn nominal(
-        self,
-        nominal: &ResolvedNominalType,
-        parameters: &[ResolvedTypeVariable],
-    ) -> bool {
-        let Some((name, family)) = self.nominal_shape(nominal.id, parameters) else {
-            return false;
-        };
-        nominal.declaration_kind == ResolvedNominalDeclarationKind::Data
-            && nominal.spelling == name
-            && nominal.constructors.len() == family.len()
-            && nominal
-                .constructors
-                .iter()
-                .zip(family)
-                .all(|(id, ordinal)| *id == ConstructorId::new(nominal.id, *ordinal))
-            && nominal.representation.is_none()
-            && nominal.representation_provenance.is_none()
-    }
-
-    pub(crate) fn constructor(self, constructor: &ResolvedConstructor) -> bool {
-        constructor.id.owner() == constructor.owner
-            && self.constructor_parts(
-                constructor.id,
-                &constructor.spelling,
-                constructor.payload.as_ref(),
-            )
-    }
-
-    fn constructor_parts(self, id: ConstructorId, spelling: &str, payload: Option<&Type>) -> bool {
-        if id == ConstructorId::new(self.handle(), 0) {
-            spelling == "Hidden" && payload.is_none()
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn registry(self, registry: &ResolvedRegistry) -> bool {
-        let Some(nominal) = registry.nominal(self.handle()) else {
-            return false;
-        };
-        let Some(parameters) = registry.nominal_parameters(self.handle()) else {
-            return false;
-        };
-        let Some(constructor) = registry.constructor(ConstructorId::new(self.handle(), 0)) else {
-            return false;
-        };
-        let Some(effect) = registry.effect(self.ops()) else {
-            return false;
-        };
-        if !self.nominal(nominal, parameters)
-            || !self.constructor(constructor)
-            || !self.effect(effect)
-        {
-            return false;
-        }
-        true
-    }
-
-    fn exported_nominal(self, nominal: &ExportedType) -> bool {
-        let Some((_, family)) = self.nominal_shape(nominal.id, &nominal.parameters) else {
-            return false;
-        };
-        nominal.declaration_kind == ResolvedNominalDeclarationKind::Data
-            && nominal.constructor_count == family.len()
-            && nominal.parameter_count == nominal.parameters.len()
-            && if nominal.id == self.handle() {
-                nominal.access == ExportedTypeAccess::Opaque && nominal.constructors.is_empty()
-            } else {
-                nominal.access == ExportedTypeAccess::Transparent
-                    && nominal.constructors.len() == family.len()
-                    && nominal
-                        .constructors
-                        .iter()
-                        .zip(family)
-                        .all(|(id, ordinal)| *id == ConstructorId::new(nominal.id, *ordinal))
-            }
-            && nominal.representation.is_none()
-            && nominal.representation_provenance.is_none()
-    }
-
-    fn hidden_nominal(self, nominal: &ExportedHiddenType) -> bool {
-        let Some((_, family)) = self.nominal_shape(nominal.id, &nominal.parameters) else {
-            return false;
-        };
-        nominal.declaration_kind == ResolvedNominalDeclarationKind::Data
-            && nominal.constructor_count == family.len()
-            && nominal.parameter_count == nominal.parameters.len()
-            && if nominal.id == self.handle() {
-                nominal.access != ImportedTypeAccess::Transparent && nominal.constructors.is_empty()
-            } else {
-                match nominal.access {
-                    ImportedTypeAccess::Transparent => {
-                        nominal.constructors.len() == family.len()
-                            && nominal
-                                .constructors
-                                .iter()
-                                .zip(family)
-                                .all(|(id, ordinal)| {
-                                    *id == ConstructorId::new(nominal.id, *ordinal)
-                                })
-                    }
-                    ImportedTypeAccess::Hidden | ImportedTypeAccess::Opaque => {
-                        nominal.constructors.is_empty()
-                    }
-                }
-            }
-            && nominal.representation.is_none()
-            && nominal.representation_provenance.is_none()
-    }
-
-    fn handle_type(self, ty: &Type, parameter: TypeVariableId) -> bool {
-        let owner = if self.generic() {
-            let Type::Application(head, payload) = ty else {
-                return false;
-            };
-            if **payload
-                != Type::Variable(TypeVariableId::resolved(self.module, parameter.local() + 1))
-            {
-                return false;
-            }
-            &**head
-        } else {
-            ty
-        };
-        matches!(owner, Type::Application(head, argument)
-            if matches!(head.as_ref(), Type::Nominal(id) if *id == self.handle())
-                && matches!(argument.as_ref(), Type::Variable(id) if *id == parameter))
-    }
-
-    fn signature(self, ty: &Type, parameter: TypeVariableId, ordinal: usize, method: bool) -> bool {
-        let Some(function) = ty.function_view() else {
-            return false;
-        };
-        let payload = if self.generic() {
-            Type::Variable(TypeVariableId::resolved(self.module, parameter.local() + 1))
-        } else {
-            Type::Int
-        };
-        if method {
-            let Some(row) = function.effects() else {
-                return false;
-            };
-            if row.tail().is_some()
-                || !matches!(row.known(), [instance]
-                if instance.effect() == self.ops()
-                    && instance.arguments().len() == self.argument_count()
-                    && instance.arguments()[0] == crate::types::KindedArgument::TypeArg(Type::Variable(parameter))
-                    && (!self.generic() || instance.arguments()[1] == crate::types::KindedArgument::TypeArg(payload.clone())))
-            {
-                return false;
-            }
-        } else if function.effects().is_some() {
-            return false;
-        }
-        if ordinal == 1 {
-            matches!(function.domain(), Type::Tuple(fields) if matches!(fields.as_ref(), [handle, value] if self.handle_type(handle, parameter) && *value == payload))
-                && matches!(function.value(), Type::Unit)
-        } else {
-            self.handle_type(function.domain(), parameter) && *function.value() == payload
-        }
-    }
-
-    pub(crate) fn effect(self, effect: &ResolvedEffectDeclaration) -> bool {
-        effect.id == self.ops()
-            && effect.public
-            && effect.spelling == "Ops"
-            && self.parameter(&effect.parameters, self.argument_count() as u32)
-            && effect.operations.len() == self.method_names().len()
-            && effect
-                .operations
-                .iter()
-                .enumerate()
-                .all(|(index, operation)| {
-                    operation.id == OperationId::new(self.ops(), index as u32)
-                        && operation.spelling == self.method_names()[index]
-                        && self.signature(
-                            &operation.annotation.ty,
-                            effect.parameters[0].id,
-                            index,
-                            false,
-                        )
-                })
-    }
-
-    pub(crate) fn interface(self, interface: &CheckedInterfaceFact) -> bool {
-        interface.id == self.provider()
-            && interface.spelling == "Provider"
-            && self.parameter(&interface.parameters, 2 * self.argument_count() as u32)
-            && interface.determination().is_none()
-            && interface.methods.len() == self.method_names().len()
-            && interface.methods.iter().enumerate().all(|(index, method)| {
-                method.id == MethodId::new(self.provider(), index as u32)
-                    && method.spelling == self.method_names()[index]
-                    && method.type_parameters().is_empty()
-                    && self.signature(&method.value_type, interface.parameters[0].id, index, true)
-            })
-    }
-
-    pub(crate) fn method(
-        self,
-        id: MethodId,
-        interface_parameters: &[TypeVariableId],
-        parameters: &[(TypeVariableId, Kind)],
-        value_type: &Type,
-    ) -> bool {
-        let parameter = TypeVariableId::resolved(self.module, 2 * self.argument_count() as u32);
-        interface_parameters.len() == self.argument_count()
-            && interface_parameters.iter().enumerate().all(|(index, id)| {
-                *id == TypeVariableId::resolved(
-                    self.module,
-                    2 * self.argument_count() as u32 + index as u32,
-                )
-            })
-            && parameters.is_empty()
-            && self.method_names().iter().enumerate().any(|(ordinal, _)| {
-                id == MethodId::new(self.provider(), ordinal as u32)
-                    && self.signature(value_type, parameter, ordinal, true)
-            })
-    }
-}
-
-/// Dependency admission applies to computational uses of either Cell access
-/// or indexed operations, including a body-free helper's exposed callable type.
-pub(crate) fn cell_dependency_type(root: &Type, work: &mut TypeWorkBudget) -> Result<bool, ()> {
-    crate::types::visit_type_structure_and_instances_with_budget(
-        root,
-        work,
-        |node, _| {
-            Ok(
-                matches!(node, crate::types::TypeStructureNode::Type(Type::Nominal(id)) if id.module().is_builtin_resource()),
-            )
-        },
-        |instance, _| Ok(instance.effect().module().is_builtin_resource()),
-    )
-}
-
 #[cfg(test)]
 trait TestOwnerArgument {
     fn into_owner_argument(self) -> crate::types::KindedArgument;
@@ -973,9 +209,6 @@ pub struct ResolvedEquationHead {
 /// Cross-family declaration order with category-local indices.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResolvedDeclarationIndex {
-    /// An experimental provider assembly.
-    Resource(usize),
-
     /// A nominal type declaration.
     Type(usize),
     /// An interface declaration.
@@ -1029,7 +262,6 @@ pub struct ResolvedModule {
     implementations: Box<[ResolvedImplementation]>,
     definitions: Box<[ResolvedDefinition]>,
     export_candidate: ResolvedExportCandidate,
-    resources: Box<[ResolvedResourceDefinition]>,
 
     span: Span,
     defining_sources: Vec<(ModuleId, Arc<crate::source::SourceFile>)>,
@@ -1050,7 +282,6 @@ pub(crate) struct ResolvedModuleParts {
     pub implementations: Vec<ResolvedImplementation>,
     pub definitions: Vec<ResolvedDefinition>,
     pub export_candidate: ResolvedExportCandidate,
-    pub resources: Vec<ResolvedResourceDefinition>,
 
     pub span: Span,
 }
@@ -1068,11 +299,6 @@ impl ResolvedModule {
                     self.interfaces
                         .iter()
                         .map(|interface| OwnerId::Interface(interface.id)),
-                )
-                .chain(
-                    self.resources
-                        .iter()
-                        .map(|resource| OwnerId::Resource(resource.id)),
                 ),
             budget,
         )?;
@@ -1105,23 +331,6 @@ impl ResolvedModule {
                 budget,
             )?;
         }
-
-        for resource in &self.resources {
-            self.registry.authenticate_owner_signature(
-                OwnerId::Resource(resource.id),
-                Some(resource.family),
-                &resource.parameters,
-                budget,
-            )?;
-            if let Some(family) = &resource.family_template {
-                self.registry.authenticate_resource_family_parameter(
-                    &family.parameter,
-                    &resource.parameters,
-                    &resource.answer,
-                    budget,
-                )?;
-            }
-        }
         Ok(())
     }
 
@@ -1145,7 +354,6 @@ impl ResolvedModule {
             effects: std::mem::take(&mut parts.effects).into_boxed_slice(),
             implementations: std::mem::take(&mut parts.implementations).into_boxed_slice(),
             definitions: std::mem::take(&mut parts.definitions).into_boxed_slice(),
-            resources: std::mem::take(&mut parts.resources).into_boxed_slice(),
 
             export_candidate: std::mem::take(&mut parts.export_candidate),
             span: parts.span,
@@ -1342,18 +550,6 @@ impl ResolvedModule {
         &self.implementations
     }
 
-    /// Returns experimental resource templates in defining declaration order.
-    #[must_use]
-    pub fn resources(&self) -> &[ResolvedResourceDefinition] {
-        &self.resources
-    }
-
-    /// Looks up one local experimental resource definition.
-    #[must_use]
-    pub fn resource(&self, id: ResourceDefinitionId) -> Option<&ResolvedResourceDefinition> {
-        self.resources.iter().find(|resource| resource.id == id)
-    }
-
     /// Returns local definitions in source order.
     #[must_use]
     pub fn definitions(&self) -> &[ResolvedDefinition] {
@@ -1416,9 +612,6 @@ impl ResolvedModule {
 
 impl Drop for ResolvedModuleParts {
     fn drop(&mut self) {
-        for resource in self.resources.drain(..) {
-            discard_resolved_resource_definition(resource);
-        }
         for interface in self.interfaces.drain(..) {
             discard_resolved_interface_iteratively(interface);
         }
@@ -1436,9 +629,6 @@ impl Drop for ResolvedModuleParts {
 
 impl Drop for ResolvedModule {
     fn drop(&mut self) {
-        for resource in std::mem::take(&mut self.resources).into_vec() {
-            discard_resolved_resource_definition(resource);
-        }
         for interface in self.take_interfaces().into_vec() {
             discard_resolved_interface_iteratively(interface);
         }
@@ -2651,24 +1841,6 @@ impl ResolvedModuleProgram {
         second.binder = first.binder;
         true
     }
-
-    #[cfg(test)]
-    pub(crate) fn replace_first_implementation_argument_for_test(
-        &mut self,
-        module: ModuleId,
-        argument: Type,
-    ) -> bool {
-        let Some(fact) = self
-            .groups
-            .iter_mut()
-            .find(|group| group.module == module)
-            .and_then(|group| group.implementation_facts.first_mut())
-        else {
-            return false;
-        };
-        replace_unary_interface_application(&mut fact.application, argument);
-        true
-    }
 }
 
 impl Drop for ResolvedModuleProgram {
@@ -2719,10 +1891,6 @@ pub struct ImportedFacts {
 
     native_symbols: HashMap<OperationId, Arc<crate::foreign::checked_source::CheckedForeignSymbol>>,
 
-    resource_facts: HashMap<NominalTypeId, (String, Arc<ResourceTypeFact>)>,
-    resource_fact_order: Vec<NominalTypeId>,
-    resource_types: HashMap<String, Arc<ResourceTypeFact>>,
-    resource_type_order: Vec<String>,
     constructors: HashMap<ConstructorId, ImportedConstructorFact>,
     // Constructor families admitted solely for expansion checking do not change
     // the source-visible import facts or their re-exports.
@@ -5192,8 +4360,6 @@ impl ImportedConstructorFact {
 /// Public local declarations and checked imported names staged by resolution.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ResolvedExportCandidate {
-    resource_types: HashMap<String, ResourceDefinitionId>,
-    resource_type_order: Vec<String>,
     terms: HashMap<String, CandidateGlobal>,
     term_order: Vec<String>,
     nominals: HashMap<String, CandidateNominal>,
@@ -5213,22 +4379,6 @@ pub struct ResolvedExportCandidate {
 }
 
 impl ResolvedExportCandidate {
-    pub(crate) fn try_insert_resource(
-        &mut self,
-        spelling: String,
-        identity: ResourceDefinitionId,
-        work: &mut TypeWorkBudget,
-    ) -> Result<(), ()> {
-        try_insert_ordered(
-            &mut self.resource_types,
-            &mut self.resource_type_order,
-            spelling,
-            identity,
-            work,
-            |_| {},
-        )
-    }
-
     /// Looks up one public local term candidate.
     #[must_use]
     pub fn term(&self, spelling: &str) -> Option<&CandidateGlobal> {
@@ -5945,7 +5095,7 @@ impl ExportedConstructor {
     }
 }
 
-fn canonical_constructor_scheme(
+pub(crate) fn canonical_constructor_scheme(
     owner: NominalTypeId,
     parameters: &[ResolvedTypeVariable],
     payload: Option<&Type>,
@@ -6053,43 +5203,11 @@ pub struct ExportSummary {
 
     native_symbols: HashMap<OperationId, Arc<crate::foreign::checked_source::CheckedForeignSymbol>>,
 
-    resource_types: HashMap<String, Arc<ResourceTypeFact>>,
-    resource_type_order: Vec<String>,
     withheld: HashMap<String, WithheldExports>,
     withheld_order: Vec<WithheldOrderEntry>,
     defining_sources: Vec<(ModuleId, Arc<crate::source::SourceFile>)>,
     effect_coordinates: Option<Arc<crate::core::validate::AdmittedEffectCoordinates>>,
     lowerings: Vec<crate::elaborate::SharedModuleLowering>,
-}
-
-#[cfg(test)]
-thread_local! {
-    static OBSERVED_SUMMARY_CHECKS: std::cell::RefCell<Option<Vec<ModuleId>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-pub(crate) struct ModuleSummaryObservation;
-
-#[cfg(test)]
-impl ModuleSummaryObservation {
-    pub(crate) fn start() -> Self {
-        OBSERVED_SUMMARY_CHECKS.with(|observed| {
-            assert!(observed.borrow_mut().replace(Vec::new()).is_none());
-        });
-        Self
-    }
-
-    pub(crate) fn finish(self) -> Vec<ModuleId> {
-        OBSERVED_SUMMARY_CHECKS.with(|observed| observed.borrow_mut().take().unwrap_or_default())
-    }
-}
-
-#[cfg(test)]
-impl Drop for ModuleSummaryObservation {
-    fn drop(&mut self) {
-        OBSERVED_SUMMARY_CHECKS.with(|observed| *observed.borrow_mut() = None);
-    }
 }
 
 #[cfg(test)]
@@ -6168,12 +5286,6 @@ pub(crate) enum ResolvedBuildFailure {
     Kind(crate::kind::KindFailureContext),
     TypeResource,
     ConstraintResource,
-}
-
-impl ResolvedBuildFailure {
-    pub(crate) fn is_resource_exhaustion(self) -> bool {
-        matches!(self, Self::TypeResource | Self::ConstraintResource)
-    }
 }
 
 fn reserve_summary_implementation_storage(
@@ -6445,13 +5557,7 @@ fn visit_summary_variables<'a>(
             SummaryRoot::Type(Type::Inference(_) | Type::Forall(_, _)) => {
                 return Err(ResolvedBuildFailure::InvalidState);
             }
-            SummaryRoot::Type(Type::ResourceApply(_, arguments)) => {
-                charge(arguments.len())?;
-                pending
-                    .try_reserve(arguments.len())
-                    .map_err(|_| ResolvedBuildFailure::ConstraintResource)?;
-                pending.extend(arguments.iter().map(SummaryRoot::Argument));
-            }
+
             SummaryRoot::Type(Type::Tuple(elements)) => {
                 charge(elements.len())?;
                 pending
@@ -7127,7 +6233,6 @@ fn same_resolved_type_provenance_with_constraint_budget(
         .map_err(|()| ResolvedBuildFailure::ConstraintResource)
 }
 
-#[cfg(test)]
 pub(crate) fn same_resolved_type_provenance_with_budget(
     left: &ResolvedTypeProvenance,
     right: &ResolvedTypeProvenance,
@@ -7243,26 +6348,6 @@ fn same_resolved_type_provenance_with_charge(
                     || left_function != right_function
                     || left_argument != right_argument
                     || left_argument_span != right_argument_span
-                {
-                    return Ok(false);
-                }
-            }
-            (
-                ResolvedTypeProvenanceNode::Resource {
-                    span: left_span,
-                    resource: left_resource,
-                    arguments: left_arguments,
-                },
-                ResolvedTypeProvenanceNode::Resource {
-                    span: right_span,
-                    resource: right_resource,
-                    arguments: right_arguments,
-                },
-            ) => {
-                charge(left_arguments.len())?;
-                if left_span != right_span
-                    || left_resource != right_resource
-                    || left_arguments != right_arguments
                 {
                     return Ok(false);
                 }
@@ -8529,13 +7614,6 @@ impl ExportSummary {
         type_work: &mut TypeWorkBudget,
         constraint_work: &mut crate::interface::InterfaceConstraintBudget,
     ) -> Result<(), ResolvedBuildFailure> {
-        #[cfg(test)]
-        OBSERVED_SUMMARY_CHECKS.with(|observed| {
-            if let Some(checks) = observed.borrow_mut().as_mut() {
-                checks.push(self.module);
-            }
-        });
-        self.authenticate_resource_facts()?;
         if self.terms.len() != self.term_order.len()
             || self.nominals.len() != self.nominal_order.len()
             || self.constructors.len() != self.constructor_order.len()
@@ -8717,14 +7795,6 @@ impl ExportSummary {
         }
         let mut native_effect_count = 0;
         for (position, effect) in self.effects.iter().enumerate() {
-            if let Some(api) = ResourceApi::for_module(effect.id.module())
-                && (((effect.id.module() == self.module) && !api.effect(effect))
-                    || !self.has_resource_nominals(api))
-            {
-                {
-                    return Err(ResolvedBuildFailure::InvalidState);
-                }
-            }
             if self.effect_positions.get(&effect.id) != Some(&position)
                 || (named_effects.contains(&effect.id) && !effect.public)
                 || effect.operations.is_empty()
@@ -8812,14 +7882,6 @@ impl ExportSummary {
 
         let mut deferred_representations = Vec::new();
         for (_, nominal) in self.nominals() {
-            if let Some(api) = ResourceApi::for_module(nominal.id.module())
-                && (nominal.id.module() == self.module)
-                && !api.exported_nominal(nominal)
-            {
-                {
-                    return Err(ResolvedBuildFailure::InvalidState);
-                }
-            }
             let canonical_representation = self.canonical_representations.get(&nominal.id);
             let (representation, representation_provenance) = match canonical_representation {
                 Some(fact) => (Some(&fact.representation), Some(&fact.provenance)),
@@ -8999,14 +8061,6 @@ impl ExportSummary {
             );
         }
         for nominal in self.hidden_nominals() {
-            if let Some(api) = ResourceApi::for_module(nominal.id.module())
-                && (nominal.id.module() == self.module)
-                && !api.hidden_nominal(nominal)
-            {
-                {
-                    return Err(ResolvedBuildFailure::InvalidState);
-                }
-            }
             if nominal.id.is_lexical()
                 || nominal.declaration_kind == ResolvedNominalDeclarationKind::Scope
                 || nominal.declaration_kind == ResolvedNominalDeclarationKind::Newtype
@@ -9469,11 +8523,6 @@ impl ExportSummary {
                     constraint_work,
                 )?;
             }
-            if fact.interface().module().is_builtin_resource() {
-                {
-                    return Err(ResolvedBuildFailure::InvalidState);
-                }
-            }
             let authorization_is_well_formed = implementation
                 .authorization
                 .is_well_formed_for(self.module, fact, constraint_work)
@@ -9587,15 +8636,6 @@ impl ExportSummary {
         }
 
         for interface in self.interfaces.iter().chain(self.hidden_interfaces.iter()) {
-            if let Some(api) = ResourceApi::for_module(interface.id.module())
-                && (((interface.id.module() == self.module) && !api.interface(interface))
-                    || !self.has_resource_nominals(api)
-                    || !self.effect_positions.contains_key(&api.ops()))
-            {
-                {
-                    return Err(ResolvedBuildFailure::InvalidState);
-                }
-            }
             if interface.id.module() != self.module {
                 continue;
             }
@@ -9674,18 +8714,6 @@ impl ExportSummary {
             .map(|(_, constructor)| constructor)
             .chain(self.hidden_constructors())
         {
-            if ResourceApi::for_module(constructor.id.owner().module()).is_some_and(|api| {
-                api.hides_constructor(constructor.id)
-                    || !api.constructor_parts(
-                        constructor.id,
-                        &constructor.spelling,
-                        constructor.payload.as_ref(),
-                    )
-            }) {
-                {
-                    return Err(ResolvedBuildFailure::InvalidState);
-                }
-            }
             let Some((parameters, declaration_kind, _, family, access, _, _, _, _, _, _)) =
                 canonical_nominals.get(&constructor.id.owner())
             else {
@@ -10264,9 +9292,6 @@ impl ExportSummary {
 
             native_symbols: HashMap::new(),
 
-            resource_types: HashMap::new(),
-            resource_type_order: Vec::new(),
-
             withheld: HashMap::new(),
             withheld_order: Vec::new(),
             defining_sources: Vec::new(),
@@ -10302,7 +9327,6 @@ impl ExportSummary {
                 .map_err(|()| ResolvedBuildFailure::TypeResource)?;
             summary.effect_coordinates = Some(Arc::clone(coordinates));
         }
-        // A private declaration still prevents later resource association.
         // Carry only its interface identity, never selection authorization.
         let implementation_count = checked_implementations
             .len()
@@ -11450,55 +10474,6 @@ impl ExportSummary {
         // effect whose operation signatures name additional native types.
         if !resolved.effects.is_empty() || resolved.imported.effects().next().is_some() {
             let mut referenced_effects = HashSet::new();
-
-            for fact in summary.resource_types.values() {
-                for instance in [&fact.provided.instance, &fact.interpreted.instance] {
-                    type_work
-                        .charge(1)
-                        .map_err(|()| ResolvedBuildFailure::TypeResource)?;
-                    referenced_effects
-                        .try_reserve(1)
-                        .map_err(|_| ResolvedBuildFailure::TypeResource)?;
-                    referenced_effects.insert(instance.effect());
-                }
-                if let Some(family) = &fact.family_template {
-                    for instance in [&family.provided.instance, &family.interpreted.instance] {
-                        type_work
-                            .charge(1)
-                            .map_err(|()| ResolvedBuildFailure::TypeResource)?;
-                        referenced_effects
-                            .try_reserve(1)
-                            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
-                        referenced_effects.insert(instance.effect());
-                    }
-                    for argument in family.contract_arguments() {
-                        collect_argument_effect_identities(
-                            argument,
-                            &mut referenced_effects,
-                            type_work,
-                        )
-                        .map_err(|()| ResolvedBuildFailure::TypeResource)?;
-                    }
-                }
-                for ty in [&fact.input.ty, &fact.state.ty, &fact.result.ty] {
-                    collect_effect_identities(ty, &mut referenced_effects, type_work)
-                        .map_err(|()| ResolvedBuildFailure::TypeResource)?;
-                }
-                for argument in fact
-                    .provider_application
-                    .arguments()
-                    .iter()
-                    .chain(fact.provided.instance.arguments())
-                    .chain(fact.interpreted.instance.arguments())
-                {
-                    collect_argument_effect_identities(
-                        argument,
-                        &mut referenced_effects,
-                        type_work,
-                    )
-                    .map_err(|()| ResolvedBuildFailure::TypeResource)?;
-                }
-            }
             let mut effect_capture_visits = crate::core::capture::CaptureGraphVisits::default();
             for exported in summary.terms.values() {
                 if effect_capture_visits
@@ -11704,33 +10679,6 @@ impl ExportSummary {
         for fact in summary.canonical_representations.values() {
             collect_nominal_identities(&fact.representation, &mut referenced_nominals, type_work)
                 .map_err(|()| ResolvedBuildFailure::TypeResource)?;
-        }
-
-        for fact in summary.resource_types.values() {
-            for ty in [&fact.input.ty, &fact.state.ty, &fact.result.ty] {
-                collect_nominal_identities(ty, &mut referenced_nominals, type_work)
-                    .map_err(|()| ResolvedBuildFailure::TypeResource)?;
-            }
-            for argument in fact
-                .provider_application
-                .arguments()
-                .iter()
-                .chain(fact.provided.instance.arguments())
-                .chain(fact.interpreted.instance.arguments())
-            {
-                collect_argument_nominal_identities(argument, &mut referenced_nominals, type_work)
-                    .map_err(|()| ResolvedBuildFailure::TypeResource)?;
-            }
-            if let Some(family) = &fact.family_template {
-                for argument in family.contract_arguments() {
-                    collect_argument_nominal_identities(
-                        argument,
-                        &mut referenced_nominals,
-                        type_work,
-                    )
-                    .map_err(|()| ResolvedBuildFailure::TypeResource)?;
-                }
-            }
         }
         // Public effect schemes need hidden nominal kinds even when a facade
         // does not select the result-family names or their constructors.
@@ -12169,9 +11117,6 @@ impl ExportSummary {
 
             native_symbols: HashMap::new(),
 
-            resource_types: HashMap::new(),
-            resource_type_order: Vec::new(),
-
             withheld: HashMap::new(),
             withheld_order: Vec::new(),
             defining_sources: Vec::new(),
@@ -12268,16 +11213,6 @@ impl ExportSummary {
     // Independent admission must not retain the collection phase's stack
     // storage. Both phases still consume the caller's cumulative budgets.
 
-    #[cfg(test)]
-    pub(crate) fn erase_exported_capture_for_test(&mut self, spelling: &str) {
-        let exported = self
-            .terms
-            .get_mut(spelling)
-            .expect("existing checked export");
-        assert!(exported.capture.has_graph());
-        exported.capture = crate::core::capture::CaptureValueSummary::default();
-    }
-
     pub(crate) fn term(&self, spelling: &str) -> Option<&ExportedGlobal> {
         self.terms.get(spelling)
     }
@@ -12324,7 +11259,7 @@ impl ExportSummary {
             .map_err(|()| ResolvedBuildFailure::TypeResource)?;
         for nominal in required_nominals {
             // This operation's kind environment already authenticated ordinary
-            // declarations and kind-only resource families. Callable metadata
+            // declarations. Callable metadata
             // must resolve there too; its publication cannot replace those facts.
             work.charge(2)
                 .map_err(|()| ResolvedBuildFailure::TypeResource)?;
@@ -12449,54 +11384,6 @@ impl ExportSummary {
         Ok(())
     }
 
-    fn authenticate_resource_facts(&self) -> Result<(), ResolvedBuildFailure> {
-        if let Some(api) = ResourceApi::for_module(self.module)
-            && (!self.terms.is_empty()
-                || self.nominals.len() != api.nominal_count()
-                || self
-                    .nominals
-                    .get(api.handle_name())
-                    .is_none_or(|nominal| !api.exported_nominal(nominal))
-                || self.interface_names.len() != 1
-                || self.interface_names.get("Provider") != Some(&api.provider())
-                || self.effect_names.len() != 1
-                || self.effect_names.get("Ops") != Some(&api.ops())
-                || self.method_names.len() != api.method_names().len()
-                || api
-                    .method_names()
-                    .iter()
-                    .enumerate()
-                    .any(|(ordinal, name)| {
-                        self.method_names.get(*name)
-                            != Some(&MethodId::new(api.provider(), ordinal as u32))
-                    })
-                || !matches!(self.interfaces.as_slice(), [interface] if api.interface(interface))
-                || !matches!(self.effects.as_slice(), [effect] if api.effect(effect))
-                || !self.hidden_interfaces.is_empty()
-                || !self.hidden_nominals.is_empty()
-                || self.constructors.len() != api.constructor_count() - 1
-                || self.constructors.iter().any(|(name, constructor)| {
-                    name != &constructor.spelling
-                        || !api.constructor_parts(
-                            constructor.id,
-                            name,
-                            constructor.payload.as_ref(),
-                        )
-                        || api.hides_constructor(constructor.id)
-                })
-                || !self.hidden_constructors.is_empty()
-                || !self.implementations.is_empty())
-        {
-            return Err(ResolvedBuildFailure::InvalidState);
-        }
-        Ok(())
-    }
-
-    fn has_resource_nominals(&self, api: ResourceApi) -> bool {
-        self.nominal_names_by_id.contains_key(&api.handle())
-            || self.hidden_nominals.contains_key(&api.handle())
-    }
-
     pub(crate) fn nominal(&self, spelling: &str) -> Option<&ExportedType> {
         self.nominals.get(spelling)
     }
@@ -12617,7 +11504,6 @@ impl ExportSummary {
         self.terms
             .len()
             .checked_add(self.nominals.len())
-            .and_then(|count| count.checked_add(self.resource_types.len()))
             .and_then(|count| count.checked_add(self.constructors.len()))
             .and_then(|count| count.checked_add(self.interface_names.len()))
             .and_then(|count| count.checked_add(self.effect_names.len()))
@@ -12630,7 +11516,7 @@ impl ExportSummary {
     ) -> Option<(usize, usize, usize, usize, usize, usize)> {
         Some((
             self.terms.len().checked_add(self.method_names.len())?,
-            self.nominals.len().checked_add(self.resource_types.len())?,
+            self.nominals.len(),
             self.interface_names.len(),
             self.effect_names.len(),
             self.constructors.len(),
@@ -13039,9 +11925,6 @@ impl ExportSummary {
             canonical_representations: HashMap::new(),
 
             native_symbols: HashMap::new(),
-
-            resource_types: HashMap::new(),
-            resource_type_order: Vec::new(),
 
             withheld,
             withheld_order,
@@ -14202,11 +13085,6 @@ fn visit_type_identity_references(
                 visit(TypeIdentityReference::Nominal(*identity), budget)?
             }
 
-            Task::Type(Type::ResourceApply(_, arguments)) => {
-                for argument in arguments {
-                    schedule(&mut work, Task::Argument(argument), budget)?;
-                }
-            }
             Task::Type(
                 Type::Application(function, argument) | Type::Function(function, argument),
             ) => {
@@ -14267,7 +13145,6 @@ fn collect_nominal_identities_with(
         {
             retain_nominal_identity(identity, output, budget)?;
         }
-        // Resource heads have their own identity family. Import closure
         // collects them separately and authenticates the registry mapping.
         Ok(())
     })
@@ -14460,7 +13337,6 @@ pub struct ResolvedRegistry {
 pub(crate) enum OwnerId {
     Effect(EffectId),
     Interface(InterfaceId),
-    Resource(ResourceDefinitionId),
 }
 
 /// Defining declaration records retained independently of the signature lookup table.
@@ -14504,8 +13380,6 @@ struct OwnerSignatures {
     effect_positions: HashMap<EffectId, usize>,
     interfaces: Vec<OwnerSignature>,
     interface_positions: HashMap<InterfaceId, usize>,
-    resources: Vec<(NominalTypeId, OwnerSignature)>,
-    resource_positions: HashMap<ResourceDefinitionId, usize>,
 }
 
 impl OwnerSignatures {
@@ -14545,20 +13419,6 @@ impl OwnerSignatures {
                 self.interface_positions.insert(id, self.interfaces.len());
                 self.interfaces.push(signature);
             }
-            OwnerId::Resource(id) => {
-                let family = family.ok_or(ResolvedBuildFailure::InvalidState)?;
-                if self.resource_positions.contains_key(&id) {
-                    return Err(ResolvedBuildFailure::InvalidState);
-                }
-                self.resources
-                    .try_reserve(1)
-                    .map_err(|_| ResolvedBuildFailure::TypeResource)?;
-                self.resource_positions
-                    .try_reserve(1)
-                    .map_err(|_| ResolvedBuildFailure::TypeResource)?;
-                self.resource_positions.insert(id, self.resources.len());
-                self.resources.push((family, signature));
-            }
         }
         Ok(())
     }
@@ -14573,11 +13433,6 @@ impl OwnerSignatures {
                 .interface_positions
                 .get(&id)
                 .and_then(|position| self.interfaces.get(*position)),
-            OwnerId::Resource(id) => self
-                .resource_positions
-                .get(&id)
-                .and_then(|position| self.resources.get(*position))
-                .map(|(_, signature)| signature),
         }
         .filter(|signature| signature.owner == owner)
     }
@@ -14608,42 +13463,16 @@ impl InheritedOwnerParameter {
     }
 }
 
-/// A mixed resource family has no ordinary constructor kind.
+/// A retained abstract nominal constructor kind.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum NonMaterializedNominalKind {
     Ordinary(Kind),
-    RowBearingResource(ResourceDefinitionId),
 }
 
 impl NonMaterializedNominalKind {
-    fn for_resource(
-        id: ResourceDefinitionId,
-        parameters: &[ResolvedTypeVariable],
-        budget: &mut TypeWorkBudget,
-    ) -> Result<Self, ()> {
-        budget.charge(parameters.len())?;
-        if parameters
-            .iter()
-            .any(|parameter| parameter.kind == Kind::EffectRow)
-        {
-            Ok(Self::RowBearingResource(id))
-        } else {
-            clone_arrows_with_budget(
-                parameters.iter().map(|parameter| &parameter.kind),
-                Kind::Type,
-                budget,
-            )
-            .map(Self::Ordinary)
-        }
-    }
-
     fn clone_with_budget(&self, budget: &mut TypeWorkBudget) -> Result<Self, ()> {
         match self {
             Self::Ordinary(kind) => clone_kind_with_budget(kind, budget).map(Self::Ordinary),
-            Self::RowBearingResource(id) => {
-                budget.charge(1)?;
-                Ok(Self::RowBearingResource(*id))
-            }
         }
     }
 }
@@ -14659,10 +13488,6 @@ struct NonMaterializedNominalKindFact {
 }
 
 pub(crate) enum CanonicalNominalKind<'a> {
-    RowBearingResource {
-        resource: ResourceDefinitionId,
-        origin: Span,
-    },
     Parameters {
         parameters: &'a [ResolvedTypeVariable],
         origin: Span,
@@ -15630,18 +14455,6 @@ impl ResolvedRegistry {
         self.owner_signatures.get(owner)
     }
 
-    pub(crate) fn resource_signature_family(
-        &self,
-        id: ResourceDefinitionId,
-    ) -> Option<NominalTypeId> {
-        self.owner_signatures
-            .resource_positions
-            .get(&id)
-            .and_then(|position| self.owner_signatures.resources.get(*position))
-            .filter(|(_, signature)| signature.owner == OwnerId::Resource(id))
-            .map(|(family, _)| *family)
-    }
-
     pub(crate) fn defining_owner_parameters(
         &self,
         owner: OwnerId,
@@ -15822,7 +14635,7 @@ impl ResolvedRegistry {
                         budget,
                     )?;
                 }
-                OwnerId::Resource(_) => {}
+
                 OwnerId::Interface(_) => {}
             }
         }
@@ -15882,10 +14695,7 @@ impl ResolvedRegistry {
                     .iter()
                     .zip(parameters)
                     .all(|(identity, parameter)| *identity == parameter.id)
-                || match owner {
-                    OwnerId::Resource(id) => family != self.resource_signature_family(id),
-                    _ => family.is_some(),
-                }
+                || family.is_some()
             {
                 return Err(ResolvedBuildFailure::InvalidState);
             }
@@ -15896,19 +14706,12 @@ impl ResolvedRegistry {
         self.owner_signatures.insert(signature, family, budget)
     }
 
-    pub(crate) fn owner_signature_shape_matches(
-        &self,
-        effects: usize,
-        interfaces: usize,
-        resources: usize,
-    ) -> bool {
+    pub(crate) fn owner_signature_shape_matches(&self, effects: usize, interfaces: usize) -> bool {
         let tables = &self.owner_signatures;
         tables.effects.len() == effects
             && tables.effect_positions.len() == effects
             && tables.interfaces.len() == interfaces
             && tables.interface_positions.len() == interfaces
-            && tables.resources.len() == resources
-            && tables.resource_positions.len() == resources
     }
 
     // The result is a coordinate in the three signature tables, independent
@@ -15924,18 +14727,6 @@ impl ResolvedRegistry {
                 let position = *tables.interface_positions.get(&id)?;
                 (tables.interfaces.get(position)?.owner == owner)
                     .then(|| tables.effects.len().checked_add(position))
-                    .flatten()
-            }
-            OwnerId::Resource(id) => {
-                let position = *tables.resource_positions.get(&id)?;
-                (tables.resources.get(position)?.1.owner == owner)
-                    .then(|| {
-                        tables
-                            .effects
-                            .len()
-                            .checked_add(tables.interfaces.len())?
-                            .checked_add(position)
-                    })
                     .flatten()
             }
         }
@@ -15964,7 +14755,6 @@ impl ResolvedRegistry {
             .effects
             .len()
             .checked_add(tables.interfaces.len())
-            .and_then(|count| count.checked_add(tables.resources.len()))
             .ok_or(ResolvedBuildFailure::TypeResource)?;
         budget
             .charge(count)
@@ -15972,7 +14762,6 @@ impl ResolvedRegistry {
         if count != expected.len()
             || tables.effects.len() != tables.effect_positions.len()
             || tables.interfaces.len() != tables.interface_positions.len()
-            || tables.resources.len() != tables.resource_positions.len()
         {
             return Err(ResolvedBuildFailure::InvalidState);
         }
@@ -15991,16 +14780,6 @@ impl ResolvedRegistry {
                 return Err(ResolvedBuildFailure::InvalidState);
             };
             if tables.interface_positions.get(&id) != Some(&position)
-                || !expected.remove(&signature.owner)
-            {
-                return Err(ResolvedBuildFailure::InvalidState);
-            }
-        }
-        for (position, (_, signature)) in tables.resources.iter().enumerate() {
-            let OwnerId::Resource(id) = signature.owner else {
-                return Err(ResolvedBuildFailure::InvalidState);
-            };
-            if tables.resource_positions.get(&id) != Some(&position)
                 || !expected.remove(&signature.owner)
             {
                 return Err(ResolvedBuildFailure::InvalidState);
@@ -16032,12 +14811,7 @@ impl ResolvedRegistry {
         let signature = self
             .owner_signature(owner)
             .ok_or(ResolvedBuildFailure::InvalidState)?;
-        if signature.parameters.len() != parameters.len()
-            || match owner {
-                OwnerId::Resource(id) => family != self.resource_signature_family(id),
-                _ => family.is_some(),
-            }
-        {
+        if signature.parameters.len() != parameters.len() || family.is_some() {
             return Err(ResolvedBuildFailure::InvalidState);
         }
         for (identity, parameter) in signature.parameters.iter().zip(parameters) {
@@ -16073,12 +14847,7 @@ impl ResolvedRegistry {
             )
             .map_err(|()| ResolvedBuildFailure::TypeResource)?;
         if let Some(existing) = self.owner_signature(source.owner) {
-            if existing.parameters != source.parameters
-                || match source.owner {
-                    OwnerId::Resource(id) => family != self.resource_signature_family(id),
-                    _ => family.is_some(),
-                }
-            {
+            if existing.parameters != source.parameters || family.is_some() {
                 return Err(ResolvedBuildFailure::InvalidState);
             }
             return Ok(());
@@ -16272,7 +15041,7 @@ impl ResolvedRegistry {
         Ok(self)
     }
 
-    /// Additional passive source binders. Their resource/interface ownership is
+    /// Additional passive source binders. Their interface ownership is
     /// authenticated when the corresponding original records are attached.
     pub(crate) fn with_image_source_parameters(
         mut self,
@@ -16478,7 +15247,6 @@ impl ResolvedRegistry {
 
     pub(crate) fn native_image_subset_with_source_scopes(
         &self,
-        identities: &[TypeVariableId],
         original_variables: &[TypeVariableId],
         original_scope_variables: &[TypeVariableId],
         source_scopes: &[NominalTypeId],
@@ -16497,7 +15265,6 @@ impl ResolvedRegistry {
             || !self.lexical_constructors.is_empty()
             || !self.lexical_constructor_positions.is_empty()
             || self.global_parameter_rows.len() != self.global_parameter_positions.len()
-            || !self.owner_signatures.resources.is_empty()
             || self.abstract_nominal_names.len() != self.abstract_nominal_kinds.len()
             || self.owner_definitions.len() != definitions
             || self.owner_definition_positions.len() != definitions
@@ -16552,8 +15319,7 @@ impl ResolvedRegistry {
                     .ok_or_else(resource)
             })?;
         let count = count
-            .checked_add(identities.len())
-            .and_then(|count| count.checked_add(original_variables.len()))
+            .checked_add(original_variables.len())
             .and_then(|count| count.checked_add(source_parameters.len()))
             .ok_or_else(resource)?;
         work.charge(self.global_parameter_rows.len())
@@ -16615,17 +15381,6 @@ impl ResolvedRegistry {
                         return Ok(false);
                     }
                 }
-            }
-        }
-
-        for identity in identities {
-            if identity.module().is_none()
-                || !expected.insert(*identity)
-                || self
-                    .type_variable(*identity)
-                    .is_none_or(|variable| variable.kind != Kind::Type)
-            {
-                return Ok(false);
             }
         }
         work.charge(
@@ -17292,12 +16047,6 @@ impl ResolvedRegistry {
                 .effects
                 .iter()
                 .chain(self.owner_signatures.interfaces.iter())
-                .chain(
-                    self.owner_signatures
-                        .resources
-                        .iter()
-                        .map(|(_, signature)| signature),
-                )
                 .map(|signature| signature.owner),
             budget,
         )?;
@@ -17460,9 +16209,6 @@ impl ResolvedRegistry {
         {
             registry.retain_owner_signature_mirror(signature, None, budget)?;
         }
-        for (family, signature) in &self.owner_signatures.resources {
-            registry.retain_owner_signature_mirror(signature, Some(*family), budget)?;
-        }
         for interface in imported.interface_imports() {
             registry.retain_shared_owner_signature(
                 OwnerId::Interface(interface.fact.id),
@@ -17521,9 +16267,6 @@ impl ResolvedRegistry {
                 .chain(defining.owner_signatures.interfaces.iter());
             for signature in signatures {
                 registry.retain_owner_signature_mirror(signature, None, type_work)?;
-            }
-            for (family, signature) in &defining.owner_signatures.resources {
-                registry.retain_owner_signature_mirror(signature, Some(*family), type_work)?;
             }
         }
 
@@ -17853,50 +16596,6 @@ impl ResolvedRegistry {
         &self.effects
     }
 
-    pub(crate) fn with_resource_families(
-        mut self,
-        resources: &[ResolvedResourceDefinition],
-        budget: &mut TypeWorkBudget,
-    ) -> Result<Self, ()> {
-        budget.charge(resources.len().saturating_mul(2))?;
-        self.abstract_nominal_names
-            .try_reserve(resources.len())
-            .map_err(|_| ())?;
-        self.abstract_nominal_kinds
-            .try_reserve(resources.len())
-            .map_err(|_| ())?;
-        for resource in resources {
-            self.retain_owner_signature(
-                OwnerId::Resource(resource.id),
-                Some(resource.family),
-                &resource.parameters,
-                budget,
-            )
-            .map_err(|_| ())?;
-            let kind = NonMaterializedNominalKind::for_resource(
-                resource.id,
-                &resource.parameters,
-                budget,
-            )?;
-            self.abstract_nominal_names
-                .insert(resource.family, resource.spelling.clone());
-            if let Some(displaced) = self.abstract_nominal_kinds.insert(
-                resource.family,
-                NonMaterializedNominalKindFact {
-                    usage: crate::types::ValueUsage::Unrestricted,
-
-                    support: None,
-                    parameters: Box::new([]),
-                    kind,
-                    origin: resource.origin.primary_span(),
-                },
-            ) {
-                discard_non_materialized_nominal_kind_fact(displaced);
-            }
-        }
-        Ok(self)
-    }
-
     fn with_abstract_nominal_facts(
         mut self,
         names: HashMap<NominalTypeId, String>,
@@ -17944,34 +16643,6 @@ impl ResolvedRegistry {
         let displaced = self.type_variables.insert(parameter.id, retained.into());
         debug_assert!(displaced.is_none());
         Ok(())
-    }
-
-    /// The caller must have authenticated its closed nominal/effect registry,
-    /// including opaque imported kinds. This query discovers identities only;
-    /// it grants no capture, source or Core admission permission.
-    pub(crate) fn has_cell_type_identity(&self, work: &mut TypeWorkBudget) -> Result<bool, ()> {
-        let count = self
-            .nominals
-            .len()
-            .checked_add(self.lexical_nominals.len())
-            .and_then(|count| count.checked_add(self.abstract_nominal_kinds.len()))
-            .and_then(|count| count.checked_add(self.effects.len()))
-            .and_then(|count| count.checked_add(1))
-            .ok_or(())?;
-        work.charge(count)?;
-        Ok(self
-            .nominals
-            .iter()
-            .chain(self.lexical_nominals.iter())
-            .any(|nominal| nominal.id.module().is_builtin_resource())
-            || self
-                .abstract_nominal_kinds
-                .keys()
-                .any(|id| id.module().is_builtin_resource())
-            || self
-                .effects
-                .iter()
-                .any(|effect| effect.id.module().is_builtin_resource()))
     }
 
     /// Returns nominal declarations in source order.
@@ -18072,12 +16743,6 @@ impl ResolvedRegistry {
                     kind,
                     origin: fact.origin,
                 },
-                NonMaterializedNominalKind::RowBearingResource(resource) => {
-                    CanonicalNominalKind::RowBearingResource {
-                        resource: *resource,
-                        origin: fact.origin,
-                    }
-                }
             })
     }
 
@@ -18126,6 +16791,11 @@ impl ResolvedRegistry {
 
     pub(crate) fn type_variable_count(&self) -> usize {
         self.type_variables.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_variable_capacity_for_test(&self) -> usize {
+        self.type_variables.capacity()
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -18195,12 +16865,6 @@ impl ResolvedRegistry {
             .effects
             .iter_mut()
             .chain(&mut self.owner_signatures.interfaces)
-            .chain(
-                self.owner_signatures
-                    .resources
-                    .iter_mut()
-                    .map(|(_, signature)| signature),
-            )
         {
             for id in &mut signature.parameters {
                 swap(id);
@@ -18312,25 +16976,6 @@ impl ResolvedRegistry {
             return false;
         };
         second.replace_identity_for_core_test(first.id);
-        true
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replace_first_lexical_representation_effect_for_core_test(
-        &mut self,
-        effect: EffectId,
-    ) -> bool {
-        let Some(Type::EffectfulFunction(_, computation)) = self
-            .lexical_nominals
-            .first_mut()
-            .and_then(|nominal| nominal.representation.as_mut())
-        else {
-            return false;
-        };
-        computation.effects = EffectRow::singleton(crate::types::EffectInstance::new(
-            effect,
-            Box::new([Type::Int]),
-        ));
         true
     }
 
@@ -18530,25 +17175,6 @@ impl ResolvedRegistry {
                 }
                 Task::Argument(crate::types::KindedArgument::RowArg(row)) => {
                     work.push(Task::EffectRow(row))
-                }
-                Task::Type(Type::ResourceApply(resource, arguments)) => {
-                    if let Some(family) = self.resource_signature_family(*resource) {
-                        if let Some(nominal) = self.nominal(family) {
-                            output.push_str(&nominal.spelling);
-                        } else {
-                            output.push_str("<resource>");
-                        }
-                    } else {
-                        output.push_str("<resource>");
-                    }
-                    output.push('<');
-                    work.push(Task::Text(">"));
-                    for (index, argument) in arguments.iter().enumerate().rev() {
-                        work.push(Task::Argument(argument));
-                        if index > 0 {
-                            work.push(Task::Text(", "));
-                        }
-                    }
                 }
 
                 Task::Text(text) => output.push_str(text),
@@ -18963,6 +17589,60 @@ fn clone_resolved_type_variable_buffer_with_budget(
     Ok(cloned)
 }
 
+#[cfg(test)]
+impl ExportedGlobal {
+    pub(crate) fn with_fixture_publication(mut self) -> Self {
+        if self.publication.is_some() {
+            return self;
+        }
+        let mut work = TypeWorkBudget::unbounded();
+        self.publication = Some(Arc::new(CheckedGlobalScheme {
+            binder: self.binder,
+            spelling: String::new(),
+            scheme: self.scheme.clone_with_budget(&mut work).unwrap(),
+            origin: self.origin.clone(),
+            capture: self.capture.clone_with_budget(&mut work).unwrap(),
+        }));
+        self
+    }
+}
+
+#[cfg(test)]
+impl ImportedGlobalScheme {
+    pub(crate) fn with_fixture_publication(mut self) -> Self {
+        if self.publication.is_some() {
+            return self;
+        }
+        let mut work = TypeWorkBudget::unbounded();
+        self.publication = Some(Arc::new(CheckedGlobalScheme {
+            binder: self.binder,
+            spelling: String::new(),
+            scheme: self.scheme.clone_with_budget(&mut work).unwrap(),
+            origin: self.origin.clone(),
+            capture: self.capture.clone_with_budget(&mut work).unwrap(),
+        }));
+        self
+    }
+}
+
+fn is_builtin_address(id: NominalTypeId) -> bool {
+    id.module().is_builtin_foreign() && id.declaration() == 0
+}
+
+pub(crate) struct ResolvedEffectBuffer(pub(crate) Vec<ResolvedEffectDeclaration>);
+impl ResolvedEffectBuffer {
+    pub(crate) fn into_vec(mut self) -> Vec<ResolvedEffectDeclaration> {
+        std::mem::take(&mut self.0)
+    }
+}
+impl Drop for ResolvedEffectBuffer {
+    fn drop(&mut self) {
+        for effect in self.0.drain(..) {
+            discard_resolved_effect_iteratively(effect);
+        }
+    }
+}
+
 pub(crate) struct ResolvedEffectOperationBuffer(pub(crate) Vec<ResolvedEffectOperation>);
 
 impl ResolvedEffectOperationBuffer {
@@ -19251,12 +17931,6 @@ pub enum ResolvedTypeProvenanceNode {
         usage: Option<ValueUsage>,
         support: Option<Box<[ResolvedSupportOccurrence]>>,
     },
-    /// A complete resource owner application and its ordered argument roots.
-    Resource {
-        span: Span,
-        resource: ResourceDefinitionId,
-        arguments: Box<[usize]>,
-    },
 
     /// A tagged complete row argument and canonical member argument roots.
     Row {
@@ -19353,9 +18027,7 @@ impl ResolvedTypeProvenance {
                     pending.push(*function);
                     pending.push(*argument);
                 }
-                ResolvedTypeProvenanceNode::Resource { arguments, .. } => {
-                    pending.extend(arguments.iter().copied());
-                }
+
                 ResolvedTypeProvenanceNode::Row { argument_roots, .. } => {
                     pending.extend(argument_roots.iter().copied());
                 }
@@ -19383,7 +18055,6 @@ impl ResolvedTypeProvenance {
             | ResolvedTypeProvenanceNode::Tuple { span, .. }
             | ResolvedTypeProvenanceNode::Function { span, .. }
             | ResolvedTypeProvenanceNode::Application { span, .. }
-            | ResolvedTypeProvenanceNode::Resource { span, .. }
             | ResolvedTypeProvenanceNode::Row { span, .. } => *span,
         })
     }
@@ -19693,7 +18364,7 @@ pub struct ResolvedInterfaceOccurrence {
     pub origin: Origin,
 }
 
-/// One ordered source argument for a resource, effect, or interface owner.
+/// One ordered source argument for an operation or interface owner.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedOwnerArgument {
     /// Explicit TypeArg or RowArg semantic payload.
@@ -19792,8 +18463,18 @@ pub enum ResolvedDefinitionKind {
     ForeignConstant(ResolvedEquationalGlobal),
     /// An authored ordinary callable tied to its original native symbol.
     ForeignCallable(ResolvedForeignCallable),
+    /// One canonical compiler-owned synchronous Syntax operation.
+    CompilerSyntaxCallable(ResolvedCompilerSyntaxCallable),
     /// An inline operational function definition.
     InlineOperational(ResolvedInlineOperationalGlobal),
+}
+
+/// A canonical compiler-owned entry; its signature is reconstructed from the shared inventory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedCompilerSyntaxCallable {
+    pub name: Binder,
+    pub operation: OperationId,
+    pub span: Span,
 }
 
 /// A source-backed ordinary entry for an authenticated foreign operation.
@@ -19954,8 +18635,6 @@ pub enum ResolvedLocalDeclaration {
 /// A resolved sequential source of exact evidence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedLexicalEvidence {
-    /// Compiler-owned acquisition authority; absent for every source `with`.
-    pub(crate) acquisition: Option<ResourceAcquisition>,
     pub(crate) checked: crate::interface::LexicalEvidenceSlot,
     /// Module-qualified lexical identity.
     pub id: crate::interface::LexicalEvidenceId,
@@ -20119,67 +18798,6 @@ pub(crate) fn lexical_method_capture_occurrences<'a>(
                 }
             }
 
-            ResolvedExprKind::Region(region) => {
-                budget.charge(1)?;
-                bound.try_reserve(1).map_err(|_| ())?;
-                bound.insert(region.handle.id);
-                pending.push(&region.body);
-                if let Some(provider) = &region.provider {
-                    pending.push(provider);
-                }
-            }
-            ResolvedExprKind::RegionSelection(selection) => {
-                pending.push(&selection.region);
-                pending.push(&selection.body);
-            }
-            ResolvedExprKind::Resource(resource) => {
-                budget.charge(1)?;
-                bound.try_reserve(1).map_err(|_| ())?;
-                bound.insert(resource.handle.id);
-                pending.push(&resource.initializer);
-                pending.push(&resource.body);
-            }
-            ResolvedExprKind::Store(store) => {
-                budget.charge(1)?;
-                bound.try_reserve(1).map_err(|_| ())?;
-                bound.insert(store.handle.id);
-                pending.push(&store.initializer);
-                pending.push(&store.body);
-            }
-            ResolvedExprKind::Network(network) => {
-                budget.charge(1)?;
-                bound.try_reserve(1).map_err(|_| ())?;
-                bound.insert(network.handle.id);
-                pending.push(&network.initializer);
-                pending.push(&network.body);
-            }
-            ResolvedExprKind::Perform(request) => pending.push(&request.operand),
-            ResolvedExprKind::Cleanup(cleanup) => {
-                pending.push(&cleanup.body);
-                pending.push(&cleanup.action);
-            }
-            ResolvedExprKind::Handle(handler) => {
-                budget.charge(handler.clauses.len())?;
-                pending
-                    .try_reserve(
-                        handler
-                            .clauses
-                            .len()
-                            .saturating_add(1 + usize::from(handler.store.is_some())),
-                    )
-                    .map_err(|_| ())?;
-                pending.push(&handler.body);
-                if let Some(store) = &handler.store {
-                    budget.charge(1)?;
-                    pending.push(store);
-                }
-                for clause in &handler.clauses {
-                    pattern_ids(&clause.pattern, &mut bound, budget)?;
-                    pending.push(&clause.body);
-                }
-            }
-            ResolvedExprKind::Resume(resume) => pending.push(&resume.value),
-            ResolvedExprKind::Discard(_) | ResolvedExprKind::Retain(_) => {}
             ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
             | ResolvedExprKind::Boolean(_)
@@ -20245,8 +18863,6 @@ pub struct ResolvedExpr {
 pub enum ResolvedExprKind {
     /// A decoded UTF-8 string literal.
     String(String),
-    /// A cleanup owner around a body and its ordinary completion call.
-    Cleanup(Box<ResolvedCleanupExpr>),
     /// An arbitrary-precision integer literal.
     Integer(Integer),
     /// A Boolean literal.
@@ -20273,371 +18889,6 @@ pub enum ResolvedExprKind {
     Function(ResolvedFunctionExpr),
     /// A structured match.
     Match(ResolvedMatchExpr),
-    /// One exact operation request.
-    Perform(ResolvedPerformExpr),
-    /// A lexical handler for one exact effect instance.
-    Handle(ResolvedHandleExpr),
-    /// A use of the nearest clause-scoped resume capability.
-    Resume(ResolvedResumeExpr),
-    /// Nullary consumption of the enclosing clause capability.
-    Discard(ResolvedDiscardExpr),
-    /// Transfer of the selected private checkpoint clause capability.
-    Retain(ResolvedRetainExpr),
-    /// A scoped resource acquisition with a rigid, nongeneralized identity.
-    Resource(Box<ResolvedResourceExpr>),
-    /// A local retained-control store with a fresh scoped identity.
-    Store(Box<ResolvedStoreExpr>),
-    /// A two-worker network with a fresh scoped identity.
-    Network(Box<ResolvedNetworkExpr>),
-    /// A prospective region identity, prepared before its access binder is live.
-    Region(Box<ResolvedRegionExpr>),
-    /// Explicit fresh-allocation selection with a restoration boundary.
-    RegionSelection(Box<ResolvedRegionSelectionExpr>),
-}
-
-/// Resolved lexical ownership of a region and its optional allocator pair.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedRegionExpr {
-    /// The same rigid identity is in scope during provider preparation and the body.
-    pub identity: ResolvedTypeVariable,
-    /// Region access is bound only after the provider has been prepared.
-    pub handle: Binder,
-    /// An explicit provider, evaluated in the preceding allocation context.
-    pub provider: Option<Box<ResolvedExpr>>,
-    /// The owner-scoped computation.
-    pub body: Box<ResolvedExpr>,
-}
-
-/// Resolved selection of an already live allocation context.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedRegionSelectionExpr {
-    /// The actual access operand; this selection acquires no owner.
-    pub region: Box<ResolvedExpr>,
-    /// The computation whose fresh constructions use that operand.
-    pub body: Box<ResolvedExpr>,
-}
-
-/// The callback binding is also the unique lexical cleanup owner.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedCleanupExpr {
-    pub callback: BinderId,
-    pub action_span: Span,
-    pub body: Box<ResolvedExpr>,
-    pub action: Box<ResolvedExpr>,
-}
-
-/// Method binders for the closed resource APIs.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ResourceMethods {
-    Cell([BinderId; 2]),
-}
-
-impl std::ops::Deref for ResourceMethods {
-    type Target = [BinderId];
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Cell(methods) => methods,
-        }
-    }
-}
-
-#[cfg(test)]
-impl std::ops::DerefMut for ResourceMethods {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        match self {
-            Self::Cell(methods) => methods,
-        }
-    }
-}
-
-/// The fixed relation owned by an acquisition, never by source evidence.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ResourceAcquisition {
-    pub(crate) builtin: ModuleId,
-    pub(crate) identity: TypeVariableId,
-    pub(crate) handle: BinderId,
-    pub(crate) provider: crate::interface::LexicalEvidenceId,
-    pub(crate) methods: ResourceMethods,
-    pub(crate) span: Span,
-}
-
-impl ResourceAcquisition {
-    pub(crate) fn api(self) -> Option<ResourceApi> {
-        let api = ResourceApi::for_module(self.builtin)?;
-        (api.method_names().len() == self.methods.len()).then_some(api)
-    }
-
-    pub(crate) fn owns(
-        self,
-        resource: &ResolvedResourceExpr,
-        work: &mut TypeWorkBudget,
-    ) -> Result<bool, ()> {
-        let ResolvedExprKind::Block(body) = &resource.body.kind else {
-            return Ok(false);
-        };
-        let [ResolvedLocalDeclaration::Evidence(source)] = body.declarations.as_slice() else {
-            return Ok(false);
-        };
-        Ok(self.supplies(source, work)?
-            && self == resource.acquisition
-            && self.identity == resource.identity.id
-            && resource.identity.kind == Kind::Type
-            && self.span.cover(resource.identity.origin.primary_span()) == Some(self.span)
-            && self.span.cover(resource.handle.origin.primary_span()) == Some(self.span)
-            && self.handle == resource.handle.id
-            && self.identity.module() == Some(self.provider.module())
-            && self.handle.module() == Some(self.provider.module())
-            && self
-                .methods
-                .iter()
-                .enumerate()
-                .all(|(index, method)| !self.methods[..index].contains(method))
-            && self.methods.iter().all(|method| {
-                method.module() == Some(self.provider.module()) && *method != self.handle
-            })
-            && self.api().is_some())
-    }
-
-    /// Authenticates only the fixed generated forwarding equations. The caller
-    /// must additionally establish this acquisition as the active body owner.
-    pub(crate) fn supplies(
-        self,
-        source: &ResolvedLexicalEvidence,
-        work: &mut TypeWorkBudget,
-    ) -> Result<bool, ()> {
-        let Some(api) = self.api() else {
-            return Ok(false);
-        };
-        if source.acquisition != Some(self)
-            || source.id != self.provider
-            || source.span != self.span
-            || source.application.interface.id != api.provider()
-            || source.application.arguments.len() != api.argument_count()
-            || source.application.arguments[0].ty
-                != crate::types::KindedArgument::TypeArg(Type::Variable(self.identity))
-            || source.method_groups.len() != api.method_names().len()
-        {
-            return Ok(false);
-        }
-        // Reconstruct every complete forwarding instance with the owning ledger,
-        // before the fixed-shape checks. No recursive equality on arbitrary T.
-        for group in &source.method_groups {
-            work.charge(1)?;
-            for equation in &group.equations {
-                work.charge(1)?;
-                let ResolvedExprKind::Perform(request) = &equation.body.kind else {
-                    return Ok(false);
-                };
-                if request.effect.instance.arguments().len() != source.application.arguments.len() {
-                    return Ok(false);
-                }
-                for (actual, expected) in request
-                    .effect
-                    .instance
-                    .arguments()
-                    .iter()
-                    .zip(source.application.arguments.iter())
-                {
-                    if !crate::types::same_kinded_argument_with_budget(actual, &expected.ty, work)?
-                    {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        Ok(source
-            .method_groups
-            .iter()
-            .enumerate()
-            .all(|(ordinal, group)| {
-                if group.binder.id != self.methods[ordinal]
-                    || !group.contextual_parameters.is_empty()
-                    || group.identity.is_some()
-                    || group.method != Some(MethodId::new(api.provider(), ordinal as u32))
-                    || group.binder.spelling != api.method_names()[ordinal]
-                    || group.binder.origin.primary_span() != self.span
-                {
-                    return false;
-                }
-                let [equation] = group.equations.as_ref() else {
-                    return false;
-                };
-                let [pattern] = equation.patterns.as_slice() else {
-                    return false;
-                };
-                let ResolvedPatternKind::Binder(parameter) = &pattern.kind else {
-                    return false;
-                };
-                let ResolvedExprKind::Perform(request) = &equation.body.kind else {
-                    return false;
-                };
-                let ResolvedExprKind::Occurrence(operand) = &request.operand.kind else {
-                    return false;
-                };
-                equation.name.binder == group.binder.id
-                    && equation.name.spelling == api.method_names()[ordinal]
-                    && group.span == self.span
-                    && equation.span == self.span
-                    && pattern.span == self.span
-                    && parameter.origin.primary_span() == self.span
-                    && parameter.id != self.handle
-                    && !self.methods.contains(&parameter.id)
-                    && equation.body.span == self.span
-                    && request.operand.span == self.span
-                    && request.spelling == api.method_names()[ordinal]
-                    && equation.name.origin.primary_span() == self.span
-                    && request.origin.primary_span() == self.span
-                    && request.effect.origin.primary_span() == self.span
-                    && operand.origin.primary_span() == self.span
-                    && request.operation
-                        == crate::types::OperationId::new(api.ops(), ordinal as u32)
-                    && request.effect.instance.effect() == api.ops()
-                    && operand.term == ResolvedTermName::Global(parameter.id)
-                    && operand.evidence.is_empty()
-                    && parameter.id.module() == Some(self.provider.module())
-            }))
-    }
-}
-
-/// Resolved ownership of the initializer and the identity-scoped body.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedResourceExpr {
-    pub(crate) acquisition: ResourceAcquisition,
-    /// The rigid kind-Type identity owned by this acquisition.
-    pub identity: ResolvedTypeVariable,
-    /// The body-local handle binder.
-    pub handle: Binder,
-    /// The initializer in the preceding term and type scope.
-    pub initializer: Box<ResolvedExpr>,
-    /// The body, including compiler-owned exact provider methods.
-    pub body: Box<ResolvedExpr>,
-}
-
-/// Authenticated source coordinates for one store owner.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct StoreAcquisition {
-    pub(crate) builtin: ModuleId,
-    pub(crate) identity: TypeVariableId,
-    pub(crate) handle: BinderId,
-    pub(crate) span: Span,
-}
-
-impl StoreAcquisition {
-    pub(crate) fn owns(self, store: &ResolvedStoreExpr) -> bool {
-        self.builtin.is_builtin_retained_control()
-            && self == store.acquisition
-            && self.identity == store.identity.id
-            && self.handle == store.handle.id
-            && store.identity.kind == Kind::Type
-            && self.identity.module().is_some()
-            && self.identity.module() == self.handle.module()
-            && self.span.cover(store.identity.origin.primary_span()) == Some(self.span)
-            && self.span.cover(store.handle.origin.primary_span()) == Some(self.span)
-    }
-}
-
-/// A store's descriptor and body are checked under its fresh identity; the
-/// initializer remains in the preceding scope.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedStoreExpr {
-    pub(crate) acquisition: StoreAcquisition,
-    /// The rigid kind-Type identity owned by the store.
-    pub identity: ResolvedTypeVariable,
-    /// The body-local non-owning store handle.
-    pub handle: Binder,
-    /// Its fixed function descriptor, checked inside the identity scope.
-    pub descriptor: ResolvedOwnerArgument,
-    /// The initializer in the preceding term and type scope.
-    pub initializer: Box<ResolvedExpr>,
-    /// The store-scoped computation.
-    pub body: Box<ResolvedExpr>,
-}
-
-/// Authenticated source coordinates for a network owner.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct NetworkAcquisition {
-    pub(crate) builtin: ModuleId,
-    pub(crate) identity: TypeVariableId,
-    pub(crate) handle: BinderId,
-    pub(crate) span: Span,
-}
-
-impl NetworkAcquisition {
-    pub(crate) fn owns(self, network: &ResolvedNetworkExpr) -> bool {
-        self.builtin.is_builtin_network()
-            && self == network.acquisition
-            && self.identity == network.identity.id
-            && self.handle == network.handle.id
-            && network.identity.kind == Kind::Type
-            && self.identity.module().is_some()
-            && self.identity.module() == self.handle.module()
-            && self.span.cover(network.identity.origin.primary_span()) == Some(self.span)
-            && self.span.cover(network.handle.origin.primary_span()) == Some(self.span)
-    }
-}
-
-/// The network initializer is resolved in the preceding scope. Its entry
-/// positions are designators and must not be evaluated as closure values.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedNetworkExpr {
-    pub(crate) acquisition: NetworkAcquisition,
-    /// The fresh rigid network identity.
-    pub identity: ResolvedTypeVariable,
-    /// The coordinator's non-owning handle binder.
-    pub handle: Binder,
-    /// Capacity, entry designators and copied startup inputs.
-    pub initializer: Box<ResolvedExpr>,
-    /// The identity-scoped coordinator body.
-    pub body: Box<ResolvedExpr>,
-}
-
-impl ResolvedResourceExpr {
-    /// The generic payload is retained in the exact generated provider application.
-    pub(crate) fn payload(&self) -> Option<&Type> {
-        if !self.acquisition.builtin.is_builtin_generic_cell() {
-            return None;
-        }
-        let ResolvedExprKind::Block(body) = &self.body.kind else {
-            return None;
-        };
-        let [ResolvedLocalDeclaration::Evidence(source)] = body.declarations.as_slice() else {
-            return None;
-        };
-        match &source.application.arguments.get(1)?.ty {
-            crate::types::KindedArgument::TypeArg(ty) => Some(ty),
-            _ => None,
-        }
-    }
-}
-
-/// One resolved discard use, with no value operand.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ResolvedDiscardExpr {
-    /// Enclosing clause owner; absent only in malformed standalone probes.
-    pub owner: Option<ResumeId>,
-}
-
-/// One nullary retained-control transfer owned by a private clause.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ResolvedRetainExpr {
-    /// Enclosing private clause owner.
-    pub owner: ResumeId,
-}
-
-/// Stable identity for one lexical handler clause's resume capability.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct ResumeId(u32);
-
-impl ResumeId {
-    /// Creates one resolver-allocated clause capability identity.
-    #[must_use]
-    pub const fn new(identity: u32) -> Self {
-        Self(identity)
-    }
-    /// Returns the exact resolver-allocated clause capability coordinate.
-    pub(crate) const fn value(self) -> u32 {
-        self.0
-    }
 }
 
 /// One resolved exact effect instance occurrence.
@@ -20651,146 +18902,6 @@ pub struct ResolvedEffectInstance {
     pub origin: Origin,
     /// Complete instance span.
     pub span: Span,
-}
-
-/// One resolved operation request.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedPerformExpr {
-    /// Exact owner instance.
-    pub effect: ResolvedEffectInstance,
-    /// Canonical owner-local operation identity.
-    pub operation: crate::types::OperationId,
-    /// Exact source operation spelling.
-    pub spelling: String,
-    /// Strict operation operand.
-    pub operand: Box<ResolvedExpr>,
-    /// Operation-name provenance.
-    pub origin: Origin,
-}
-
-/// One resolved lexical handler.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedHandleExpr {
-    /// Authenticated source relation of a scoped registration.
-    pub hook_registration: Option<Box<HookRegistrationContract>>,
-    /// Compiler-owned identity clause and source relation of an empty hook root.
-    pub hook_root: Option<HookRootContract>,
-    /// Actual store expression establishing a private retained-control root.
-    pub store: Option<Box<ResolvedExpr>>,
-    /// Handled computation.
-    pub body: Box<ResolvedExpr>,
-    /// Exact handled instance.
-    pub effect: ResolvedEffectInstance,
-    /// Source-ordered clauses.
-    pub clauses: Vec<ResolvedHandlerClause>,
-}
-
-/// Fresh ordinary binders and exact source target of a registration lowering.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HookRegistrationContract {
-    pub target: crate::types::EffectInstance,
-    pub span: Span,
-    pub target_span: Span,
-    pub operation: crate::types::OperationId,
-    pub callback: BinderId,
-    pub input: BinderId,
-    pub previous: BinderId,
-    pub next: BinderId,
-    pub resume: ResumeId,
-}
-
-impl HookRegistrationContract {
-    pub(crate) fn with_target(&self, target: crate::types::EffectInstance) -> Self {
-        Self {
-            target,
-            span: self.span,
-            target_span: self.target_span,
-            operation: self.operation,
-            callback: self.callback,
-            input: self.input,
-            previous: self.previous,
-            next: self.next,
-            resume: self.resume,
-        }
-    }
-
-    pub(crate) fn clone_with_budget(
-        &self,
-        budget: &mut crate::types::TypeWorkBudget,
-    ) -> Result<Self, ()> {
-        budget.charge(1)?;
-        Ok(
-            self.with_target(crate::types::clone_effect_instance_with_budget(
-                &self.target,
-                budget,
-            )?),
-        )
-    }
-}
-
-/// The source root and its fresh identity-clause capabilities.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HookRootContract {
-    /// Independently retained exact source target, including phantom arguments.
-    pub target: crate::types::EffectInstance,
-    /// Complete source scope.
-    pub span: Span,
-    /// Exact target occurrence.
-    pub target_span: Span,
-    /// Declared publication identity.
-    pub operation: crate::types::OperationId,
-    /// Hidden publication input.
-    pub input: BinderId,
-    /// Hidden identity continuation.
-    pub resume: ResumeId,
-}
-
-impl HookRootContract {
-    pub(crate) fn with_target(&self, target: crate::types::EffectInstance) -> Self {
-        Self {
-            target,
-            span: self.span,
-            target_span: self.target_span,
-            operation: self.operation,
-            input: self.input,
-            resume: self.resume,
-        }
-    }
-
-    pub(crate) fn clone_with_budget(
-        &self,
-        budget: &mut crate::types::TypeWorkBudget,
-    ) -> Result<Self, ()> {
-        budget.charge(1)?;
-        let target = crate::types::clone_effect_instance_with_budget(&self.target, budget)?;
-        Ok(self.with_target(target))
-    }
-}
-
-/// One resolved operation clause.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedHandlerClause {
-    /// Canonical owner-local operation identity.
-    pub operation: crate::types::OperationId,
-    /// Exact source operation spelling.
-    pub spelling: String,
-    /// Clause-scoped resume identity.
-    pub resume: ResumeId,
-    /// Operation-domain pattern.
-    pub pattern: ResolvedPattern,
-    /// Clause body.
-    pub body: ResolvedExpr,
-    /// Complete clause span.
-    pub span: Span,
-}
-
-/// One resolved resume use.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedResumeExpr {
-    /// Nearest owning clause, or `None` for a source-invalid outside use.
-    pub owner: Option<ResumeId>,
-    /// Strict resumed value expression.
-    pub value: Box<ResolvedExpr>,
 }
 
 /// One resolved constructor occurrence.
@@ -20857,6 +18968,9 @@ pub(crate) fn discard_resolved_definition_iteratively(definition: ResolvedDefini
     let mut expressions = Vec::new();
     let mut patterns = Vec::new();
     match definition.kind {
+        ResolvedDefinitionKind::CompilerSyntaxCallable(callable) => {
+            discard_binder(callable.name);
+        }
         ResolvedDefinitionKind::ForeignCallable(callable) => {
             discard_binder(callable.name);
             discard_resolved_type_variables(callable.type_parameters);
@@ -21065,60 +19179,6 @@ fn discard_resolved_body_work(
                     expressions.push(arm.body);
                 }
             }
-            ResolvedExprKind::Perform(request) => {
-                expressions.push(*request.operand);
-                discard_origin_iteratively(request.effect.origin);
-                discard_origin_iteratively(request.origin);
-            }
-            ResolvedExprKind::Handle(handler) => {
-                expressions.push(*handler.body);
-                if let Some(store) = handler.store {
-                    expressions.push(*store);
-                }
-                discard_origin_iteratively(handler.effect.origin);
-                for clause in handler.clauses {
-                    patterns.push(clause.pattern);
-                    expressions.push(clause.body);
-                }
-            }
-
-            ResolvedExprKind::Region(region) => {
-                discard_resolved_type_variable(region.identity);
-                discard_binder(region.handle);
-                if let Some(provider) = region.provider {
-                    expressions.push(*provider);
-                }
-                expressions.push(*region.body);
-            }
-            ResolvedExprKind::RegionSelection(selection) => {
-                expressions.push(*selection.region);
-                expressions.push(*selection.body);
-            }
-            ResolvedExprKind::Resource(resource) => {
-                discard_resolved_type_variable(resource.identity);
-                discard_binder(resource.handle);
-                expressions.push(*resource.initializer);
-                expressions.push(*resource.body);
-            }
-            ResolvedExprKind::Store(store) => {
-                discard_resolved_type_variable(store.identity);
-                discard_binder(store.handle);
-                store.descriptor.discard_iteratively();
-                expressions.push(*store.initializer);
-                expressions.push(*store.body);
-            }
-            ResolvedExprKind::Network(network) => {
-                discard_resolved_type_variable(network.identity);
-                discard_binder(network.handle);
-                expressions.push(*network.initializer);
-                expressions.push(*network.body);
-            }
-            ResolvedExprKind::Cleanup(cleanup) => {
-                expressions.push(*cleanup.body);
-                expressions.push(*cleanup.action);
-            }
-            ResolvedExprKind::Resume(resume) => expressions.push(*resume.value),
-            ResolvedExprKind::Discard(_) | ResolvedExprKind::Retain(_) => {}
         }
     }
     while let Some(pattern) = patterns.pop() {
@@ -21186,6 +19246,75 @@ pub(crate) fn discard_resolved_local_declaration_iteratively(
 }
 
 #[cfg(test)]
+impl ResolvedRegistry {
+    pub(crate) fn erase_nominal_for_closure_core_test(&mut self, id: NominalTypeId) -> bool {
+        let before = self.nominals.len();
+        self.nominals = std::mem::take(&mut self.nominals)
+            .into_vec()
+            .into_iter()
+            .filter(|fact| fact.id != id)
+            .collect();
+        self.nominal_positions = self
+            .nominals
+            .iter()
+            .enumerate()
+            .map(|(index, fact)| (fact.id, index))
+            .collect();
+        self.constructors = std::mem::take(&mut self.constructors)
+            .into_vec()
+            .into_iter()
+            .filter(|fact| fact.id.owner() != id)
+            .collect();
+        self.constructor_positions = self
+            .constructors
+            .iter()
+            .enumerate()
+            .map(|(index, fact)| (fact.id, index))
+            .collect();
+        self.nominal_parameters.remove(&id);
+        before != self.nominals.len()
+    }
+
+    /// Changes one canonical payload only; Core retains its independent body
+    /// annotations. There is no constructor scheme mirror in this registry.
+    pub(crate) fn replace_constructor_payload_for_closure_core_test(
+        &mut self,
+        constructor: ConstructorId,
+        leaf: NominalTypeId,
+        donor: NominalTypeId,
+    ) -> bool {
+        if leaf == donor
+            || leaf.module() != donor.module()
+            || constructor.owner().module() != leaf.module()
+            || self.nominal(leaf).is_none()
+            || self.nominal(donor).is_none()
+            || self
+                .nominal_parameters(leaf)
+                .is_none_or(|parameters| !parameters.is_empty())
+            || self
+                .nominal_parameters(donor)
+                .is_none_or(|parameters| !parameters.is_empty())
+        {
+            return false;
+        }
+        let Some(position) = self.constructor_positions.get(&constructor).copied() else {
+            return false;
+        };
+        let Some(fact) = self.constructors.get_mut(position) else {
+            return false;
+        };
+        if fact.id != constructor
+            || fact.owner != constructor.owner()
+            || fact.payload.as_ref() != Some(&Type::Nominal(leaf))
+        {
+            return false;
+        }
+        fact.payload = Some(Type::Nominal(donor));
+        true
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn type_provenance_views_keep_only_their_ordered_diagnostic_occurrences() {
@@ -21222,96 +19351,6 @@ mod tests {
         let first_only = located.view(0).unwrap().diagnostic_location().unwrap();
         assert_eq!(first_only.primary, MacroOrigin::Source(first));
         assert!(first_only.related.is_empty());
-    }
-
-    #[test]
-    fn generic_cell_identity_census_covers_every_kind_store_with_exact_retries() {
-        let compiled = crate::driver::compile_path(crate::driver::RunConfiguration {
-            entry: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/generic-cell/handler-read-entry.ash"),
-            roots: crate::module::ModuleRoots::empty(),
-        })
-        .unwrap();
-        let (core, _) = compiled.effect_build_input().unwrap();
-        let effect = core
-            .registry()
-            .effects()
-            .iter()
-            .find(|effect| effect.id.module().is_builtin_generic_cell())
-            .unwrap();
-        let source = SourceFile::new("identity-census.ash", "Cell").unwrap();
-        let span = source.span(ByteRange::new(0, 4).unwrap()).unwrap();
-        // These isolate discovery stores, not whole-registry admission. The
-        // independently checked donor provides the actual builtin identity.
-        for generic in [false, true] {
-            let module = if generic {
-                effect.id.module()
-            } else {
-                ModuleId::new(99_091)
-            };
-            for store in 0..4 {
-                let mut registry = ResolvedRegistry::default();
-                let id = if store == 1 {
-                    NominalTypeId::lexical(module, 0)
-                } else {
-                    NominalTypeId::new(module, 0)
-                };
-                let nominal = || ResolvedNominalType {
-                    id,
-                    declaration_kind: ResolvedNominalDeclarationKind::Data,
-                    usage: crate::types::ValueUsage::Unrestricted,
-                    support: None,
-                    spelling: "Cell".into(),
-                    constructors: Box::new([]),
-                    representation: None,
-                    representation_provenance: None,
-                    origin: Origin::Source(span),
-                };
-                match store {
-                    0 => registry.nominals = Box::new([nominal()]),
-                    1 => registry.lexical_nominals = Box::new([nominal()]),
-                    2 => {
-                        registry.abstract_nominal_kinds.insert(
-                            id,
-                            NonMaterializedNominalKindFact {
-                                usage: crate::types::ValueUsage::Unrestricted,
-
-                                support: None,
-                                parameters: Box::new([]),
-                                kind: NonMaterializedNominalKind::Ordinary(Kind::Type),
-                                origin: span,
-                            },
-                        );
-                    }
-                    3 => {
-                        let mut effect = effect.clone();
-                        effect.id = EffectId::new(module, 0);
-                        registry.effects = Box::new([effect]);
-                    }
-                    _ => unreachable!(),
-                }
-                let mut measured = TypeWorkBudget::unbounded();
-                assert_eq!(registry.has_cell_type_identity(&mut measured), Ok(generic));
-                assert_eq!(measured.used(), 2);
-                let mut short = TypeWorkBudget::with_limit(measured.used() - 1);
-                assert_eq!(registry.has_cell_type_identity(&mut short), Err(()));
-                assert_eq!(short.used(), 0, "precharge before examining any identity");
-                for _ in 0..2 {
-                    let mut exact = TypeWorkBudget::with_limit(measured.used());
-                    assert_eq!(registry.has_cell_type_identity(&mut exact), Ok(generic));
-                    assert_eq!(exact.remaining(), 0);
-                }
-            }
-        }
-        let empty = ResolvedRegistry::default();
-        assert_eq!(
-            empty.has_cell_type_identity(&mut TypeWorkBudget::with_limit(0)),
-            Err(())
-        );
-        assert_eq!(
-            empty.has_cell_type_identity(&mut TypeWorkBudget::with_limit(1)),
-            Ok(false)
-        );
     }
 
     #[test]
@@ -21416,156 +19455,6 @@ mod tests {
         );
     }
 
-    use crate::types::KindedArgument;
-    #[test]
-    fn body_free_resource_kind_authenticates_canonical_category_and_identity_slot() {
-        // Compiler-private kind fixture, not source admission or resource
-        // lifecycle acceptance. Independent defining signature checks have
-        // their own mutation tests above.
-        let source = SourceFile::new("resource-kind.ash", "owner").unwrap();
-        let span = source.span(ByteRange::new(0, 5).unwrap()).unwrap();
-        let module = ModuleId::from(source.id());
-        let mixed = ResourceDefinitionId::new(module, 0);
-        let ordinary = ResourceDefinitionId::new(module, 1);
-        let malformed = ResourceDefinitionId::new(module, 2);
-        let mixed_family = NominalTypeId::new(module, 0);
-        let ordinary_family = NominalTypeId::new(module, 1);
-        let malformed_family = NominalTypeId::new(module, 2);
-        let parameters = [
-            ResolvedTypeVariable {
-                id: TypeVariableId::resolved(module, 0),
-                spelling: "S".into(),
-                kind: Kind::Type,
-                origin: Origin::Source(span),
-            },
-            ResolvedTypeVariable {
-                id: TypeVariableId::resolved(module, 1),
-                spelling: "E".into(),
-                kind: Kind::EffectRow,
-                origin: Origin::Source(span),
-            },
-        ];
-        let mut work = TypeWorkBudget::unbounded();
-        let canonical = clone_resolved_type_variables_with_budget(&parameters, &mut work).unwrap();
-        let mut registry = ResolvedRegistry::default().with_additional_type_variables(canonical);
-        for (id, family, formals) in [
-            (mixed, mixed_family, parameters.as_slice()),
-            (ordinary, ordinary_family, &parameters[..1]),
-            (malformed, malformed_family, &parameters[1..]),
-        ] {
-            registry
-                .retain_owner_signature(OwnerId::Resource(id), Some(family), formals, &mut work)
-                .unwrap();
-            registry.abstract_nominal_kinds.insert(
-                family,
-                NonMaterializedNominalKindFact {
-                    usage: crate::types::ValueUsage::Unrestricted,
-
-                    support: None,
-                    parameters: Box::new([]),
-                    kind: NonMaterializedNominalKind::for_resource(id, formals, &mut work).unwrap(),
-                    origin: span,
-                },
-            );
-        }
-        let mut environments = crate::kind::KindEnvironments::new_with_registry(&registry);
-        environments
-            .insert_row_resource_family(mixed_family, mixed, &parameters, span, &mut work)
-            .unwrap();
-        environments
-            .insert_row_resource_family(
-                malformed_family,
-                malformed,
-                &parameters[1..],
-                span,
-                &mut work,
-            )
-            .unwrap();
-        let Some(CanonicalNominalKind::Frozen { kind, .. }) =
-            registry.nominal_kind(ordinary_family)
-        else {
-            panic!("ordinary constructor kind retained")
-        };
-        environments
-            .insert_frozen_nominal(ordinary_family, kind, span, &mut work)
-            .unwrap();
-        let proper = Type::ResourceApply(
-            mixed,
-            vec![
-                KindedArgument::TypeArg(Type::Unit),
-                KindedArgument::RowArg(EffectRow::empty()),
-            ]
-            .into_boxed_slice(),
-        );
-        let mut exact = TypeWorkBudget::unbounded();
-        assert_eq!(
-            environments
-                .synthesize_body_free_kind(&proper, span, &mut exact)
-                .unwrap(),
-            &Kind::Type
-        );
-        let total = exact.used();
-        assert_eq!(
-            environments
-                .synthesize_body_free_kind(&proper, span, &mut TypeWorkBudget::with_limit(total))
-                .unwrap(),
-            &Kind::Type
-        );
-        assert!(
-            environments
-                .synthesize_body_free_kind(
-                    &proper,
-                    span,
-                    &mut TypeWorkBudget::with_limit(total - 1)
-                )
-                .unwrap_err()
-                .is_resource_exhaustion()
-        );
-        for forged in [
-            Type::ResourceApply(
-                ordinary,
-                vec![KindedArgument::TypeArg(Type::Unit)].into_boxed_slice(),
-            ),
-            Type::ResourceApply(
-                malformed,
-                vec![KindedArgument::RowArg(EffectRow::empty())].into_boxed_slice(),
-            ),
-            Type::ResourceApply(
-                mixed,
-                vec![
-                    KindedArgument::TypeArg(Type::Unit),
-                    KindedArgument::TypeArg(Type::Unit),
-                ]
-                .into_boxed_slice(),
-            ),
-            Type::ResourceApply(mixed, Box::new([])),
-            Type::Nominal(mixed_family),
-            Type::Application(Box::new(Type::Nominal(mixed_family)), Box::new(Type::Unit)),
-        ] {
-            let failure = environments
-                .synthesize_body_free_kind(&forged, span, &mut work)
-                .unwrap_err();
-            assert!(!failure.is_resource_exhaustion());
-            assert!(!failure.is_source_rejection());
-        }
-        let ordinary_application = Type::Application(
-            Box::new(Type::Nominal(ordinary_family)),
-            Box::new(Type::Unit),
-        );
-        assert_eq!(
-            environments
-                .synthesize_body_free_kind(&ordinary_application, span, &mut work)
-                .unwrap(),
-            &Kind::Type
-        );
-        assert_eq!(
-            environments
-                .synthesize_body_free_kind(&Type::Nominal(ordinary_family), span, &mut work)
-                .unwrap(),
-            kind
-        );
-    }
-
     #[test]
     fn owner_signature_coverage_refuses_surplus_empty_owners_and_corrupt_indexes() {
         let source = SourceFile::new("owner-coverage.ash", "owner").unwrap();
@@ -21618,141 +19507,6 @@ mod tests {
                 &mut work
             ),
             Err(ResolvedBuildFailure::InvalidState)
-        );
-    }
-
-    #[test]
-    fn owner_signature_authentication_keeps_defining_order_kind_and_family_independent() {
-        let source = SourceFile::new("owner-signature.ash", "owner").unwrap();
-        let span = source.span(ByteRange::new(0, 5).unwrap()).unwrap();
-        let module = ModuleId::from(source.id());
-        let resource = ResourceDefinitionId::new(module, 0);
-        let family = NominalTypeId::new(module, 0);
-        let definition = [
-            ResolvedTypeVariable {
-                id: TypeVariableId::resolved(module, 0),
-                spelling: "S".into(),
-                kind: Kind::Type,
-                origin: Origin::Source(span),
-            },
-            ResolvedTypeVariable {
-                id: TypeVariableId::resolved(module, 1),
-                spelling: "E".into(),
-                kind: Kind::EffectRow,
-                origin: Origin::Source(span),
-            },
-        ];
-        let mut work = TypeWorkBudget::unbounded();
-        let canonical = clone_resolved_type_variables_with_budget(&definition, &mut work).unwrap();
-        let mut registry = ResolvedRegistry::default().with_additional_type_variables(canonical);
-        let owner = OwnerId::Resource(resource);
-        registry
-            .retain_owner_signature(owner, Some(family), &definition, &mut work)
-            .unwrap();
-        registry
-            .authenticate_owner_signature(owner, Some(family), &definition, &mut work)
-            .unwrap();
-        let index = registry.owner_signatures.resource_positions[&resource];
-        registry.owner_signatures.resources[index]
-            .1
-            .parameters
-            .swap(0, 1);
-        assert_eq!(
-            registry.authenticate_owner_signature(owner, Some(family), &definition, &mut work),
-            Err(ResolvedBuildFailure::InvalidState)
-        );
-        registry.owner_signatures.resources[index]
-            .1
-            .parameters
-            .swap(0, 1);
-        // The table-facing variable and a second retained mirror agree on the
-        // forged kind. The original declaration stays untouched.
-        let mut forged = clone_resolved_type_variables_with_budget(&definition, &mut work).unwrap();
-        forged[1].kind = Kind::Type;
-        registry
-            .type_variables
-            .get_mut(&definition[1].id)
-            .unwrap()
-            .kind = Kind::Type;
-        registry
-            .authenticate_owner_signature(owner, Some(family), &forged, &mut work)
-            .unwrap();
-        assert_eq!(
-            registry.authenticate_owner_signature(owner, Some(family), &definition, &mut work),
-            Err(ResolvedBuildFailure::InvalidState)
-        );
-        registry
-            .type_variables
-            .get_mut(&definition[1].id)
-            .unwrap()
-            .kind = Kind::EffectRow;
-        registry.owner_signatures.resources[index].0 = NominalTypeId::new(module, 1);
-        assert_eq!(
-            registry.authenticate_owner_signature(owner, Some(family), &definition, &mut work),
-            Err(ResolvedBuildFailure::InvalidState)
-        );
-        registry.owner_signatures.resources[index].0 = family;
-        registry
-            .authenticate_owner_signature(owner, Some(family), &definition, &mut work)
-            .unwrap();
-        // Eligibility of ordinary effect/interface signatures has no resource
-        // association prerequisite.
-        for owner in [
-            OwnerId::Effect(EffectId::new(module, 0)),
-            OwnerId::Interface(InterfaceId::new(module, 0)),
-        ] {
-            registry
-                .retain_owner_signature(owner, None, &definition, &mut work)
-                .unwrap();
-            registry
-                .authenticate_owner_signature(owner, None, &definition, &mut work)
-                .unwrap();
-        }
-        assert_eq!(
-            registry.authenticate_owner_signature(
-                owner,
-                Some(family),
-                &definition,
-                &mut TypeWorkBudget::with_limit(0)
-            ),
-            Err(ResolvedBuildFailure::TypeResource)
-        );
-    }
-
-    #[test]
-    fn resource_constructor_categories_do_not_fabricate_a_row_kind_arrow() {
-        let source = SourceFile::new("resource-category.ash", "owner").unwrap();
-        let span = source.span(ByteRange::new(0, 5).unwrap()).unwrap();
-        let module = ModuleId::from(source.id());
-        let id = ResourceDefinitionId::new(module, 0);
-        let mut parameters = [ResolvedTypeVariable {
-            id: TypeVariableId::resolved(module, 0),
-            spelling: "F".into(),
-            kind: Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type)),
-            origin: Origin::Source(span),
-        }];
-        let mut work = TypeWorkBudget::unbounded();
-        let ordinary =
-            NonMaterializedNominalKind::for_resource(id, &parameters, &mut work).unwrap();
-        let NonMaterializedNominalKind::Ordinary(kind) = ordinary else {
-            panic!("row-free resource preserves its constructor kind")
-        };
-        assert_eq!(
-            kind,
-            Kind::Arrow(Box::new(parameters[0].kind.clone()), Box::new(Kind::Type))
-        );
-        parameters[0].kind = Kind::EffectRow;
-        assert_eq!(
-            NonMaterializedNominalKind::for_resource(id, &parameters, &mut work).unwrap(),
-            NonMaterializedNominalKind::RowBearingResource(id)
-        );
-        assert!(
-            NonMaterializedNominalKind::for_resource(
-                id,
-                &parameters,
-                &mut TypeWorkBudget::with_limit(0)
-            )
-            .is_err()
         );
     }
 
@@ -21987,321 +19741,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn admitted_effect_summary_reauthenticates_and_releases_its_source() {
-        use crate::{
-            elaborate::check_module,
-            module::{ModuleRoots, load_module_graph},
-            resolve::{DependencyExports, resolve_module},
-        };
-
-        fn authenticate_capture(
-            summary: &ExportSummary,
-            work: &mut TypeWorkBudget,
-        ) -> Result<(), ResolvedBuildFailure> {
-            summary.authenticate(
-                work,
-                &mut crate::interface::InterfaceConstraintBudget::default(),
-            )
-        }
-
-        let (summary, source_weak, record_weak) = {
-            let entry = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/effects/admitted-coordinate-summary/entry.ash");
-            let graph = load_module_graph(&entry, &ModuleRoots::empty()).unwrap();
-            let mut checked_dependencies = Vec::<CheckedModule>::new();
-            for module in graph
-                .modules()
-                .iter()
-                .filter(|module| module.id() != graph.entry())
-            {
-                let dependencies = module
-                    .dependencies()
-                    .iter()
-                    .map(|edge| {
-                        DependencyExports::new(
-                            edge,
-                            checked_dependencies
-                                .iter()
-                                .find(|checked| checked.module() == edge.target())
-                                .unwrap()
-                                .exports(),
-                        )
-                        .unwrap()
-                    })
-                    .collect::<Vec<_>>();
-                checked_dependencies
-                    .push(check_module(resolve_module(module, &dependencies).unwrap()).unwrap());
-            }
-            let loaded = graph.module(graph.entry()).unwrap();
-            let dependencies = loaded
-                .dependencies()
-                .iter()
-                .map(|edge| {
-                    DependencyExports::new(
-                        edge,
-                        checked_dependencies
-                            .iter()
-                            .find(|checked| checked.module() == edge.target())
-                            .unwrap()
-                            .exports(),
-                    )
-                    .unwrap()
-                })
-                .collect::<Vec<_>>();
-            let mut resolved = resolve_module(loaded, &dependencies).unwrap();
-            let checked = check_module(resolve_module(loaded, &dependencies).unwrap()).unwrap();
-            let source_weak = Arc::downgrade(loaded.retained_source());
-            let record = resolved.effect_coordinates.take().unwrap();
-            let record_weak = Arc::downgrade(&record);
-            let record_count = Arc::strong_count(&record);
-
-            // The real resolved-module transport pays before accepting its Arc.
-            for prefix in [0, 17] {
-                let mut short = TypeWorkBudget::with_limit(prefix);
-                short.charge(prefix).unwrap();
-                assert_eq!(
-                    resolved.retain_effect_coordinates(Arc::clone(&record), &mut short),
-                    Err(ResolvedBuildFailure::TypeResource),
-                );
-                assert!(resolved.effect_coordinates.is_none());
-                assert_eq!(Arc::strong_count(&record), record_count);
-                for _ in 0..2 {
-                    let mut exact = TypeWorkBudget::with_limit(prefix + 1);
-                    exact.charge(prefix).unwrap();
-                    resolved
-                        .retain_effect_coordinates(Arc::clone(&record), &mut exact)
-                        .unwrap();
-                    assert_eq!(exact.used(), prefix + 1);
-                    assert!(Arc::ptr_eq(
-                        resolved.effect_coordinates.as_ref().unwrap(),
-                        &record
-                    ));
-                    drop(resolved.effect_coordinates.take());
-                    assert_eq!(Arc::strong_count(&record), record_count);
-                }
-            }
-            let (donor_module, donor) = checked_dependencies
-                .iter()
-                .filter(|dependency| dependency.module() != loaded.id())
-                .find_map(|dependency| {
-                    dependency
-                        .exports
-                        .effect_coordinates
-                        .as_ref()
-                        .map(|record| (dependency.module(), record))
-                })
-                .expect("an actual checked dependency supplies a different owner record");
-            assert_eq!(
-                resolved
-                    .retain_effect_coordinates(Arc::clone(donor), &mut TypeWorkBudget::default()),
-                Err(ResolvedBuildFailure::InvalidState),
-            );
-            assert!(resolved.effect_coordinates.is_none());
-            let original_source = Arc::clone(&resolved.defining_sources[0].1);
-            resolved.defining_sources[0].1 = Arc::new(original_source.as_ref().clone());
-            assert_eq!(resolved.defining_sources[0].1.id(), original_source.id());
-            assert_eq!(
-                resolved
-                    .retain_effect_coordinates(Arc::clone(&record), &mut TypeWorkBudget::default()),
-                Err(ResolvedBuildFailure::InvalidState),
-            );
-            assert!(resolved.effect_coordinates.is_none());
-            resolved.defining_sources[0].1 = Arc::clone(&original_source);
-            let original_module = resolved.defining_sources[0].0;
-            resolved.defining_sources[0].0 = donor_module;
-            assert_eq!(
-                resolved
-                    .retain_effect_coordinates(Arc::clone(&record), &mut TypeWorkBudget::default()),
-                Err(ResolvedBuildFailure::InvalidState),
-            );
-            assert!(resolved.effect_coordinates.is_none());
-            resolved.defining_sources[0].0 = original_module;
-            resolved
-                .retain_effect_coordinates(Arc::clone(&record), &mut TypeWorkBudget::default())
-                .unwrap();
-            drop(original_source);
-            drop(record);
-
-            let freeze =
-                |work: &mut TypeWorkBudget,
-                 constraints: &mut crate::interface::InterfaceConstraintBudget| {
-                    ExportSummary::freeze(
-                        &resolved,
-                        &checked.schemes,
-                        &checked.interface_facts,
-                        &checked.checked_implementations,
-                        &checked.implementation_facts,
-                        work,
-                        constraints,
-                    )
-                };
-            let mut measured = TypeWorkBudget::default();
-            let mut summary = freeze(
-                &mut measured,
-                &mut crate::interface::InterfaceConstraintBudget::default(),
-            )
-            .unwrap();
-            let total = measured.used();
-            let record = resolved.effect_coordinates.as_ref().unwrap();
-            let record_count = Arc::strong_count(record);
-            let source_count = Arc::strong_count(loaded.retained_source());
-            for prefix in [0, 17] {
-                let mut short = TypeWorkBudget::with_limit(prefix + total - 1);
-                short.charge(prefix).unwrap();
-                assert!(matches!(
-                    freeze(
-                        &mut short,
-                        &mut crate::interface::InterfaceConstraintBudget::default()
-                    ),
-                    Err(ResolvedBuildFailure::TypeResource)
-                ));
-                assert_eq!(Arc::strong_count(record), record_count);
-                assert_eq!(Arc::strong_count(loaded.retained_source()), source_count);
-                for _ in 0..2 {
-                    let mut exact = TypeWorkBudget::with_limit(prefix + total);
-                    exact.charge(prefix).unwrap();
-                    let retry = freeze(
-                        &mut exact,
-                        &mut crate::interface::InterfaceConstraintBudget::default(),
-                    )
-                    .unwrap();
-                    assert_eq!(exact.used(), prefix + total);
-                    assert!(Arc::ptr_eq(
-                        retry.effect_coordinates.as_ref().unwrap(),
-                        record
-                    ));
-                    drop(retry);
-                    assert_eq!(Arc::strong_count(record), record_count);
-                    assert_eq!(Arc::strong_count(loaded.retained_source()), source_count);
-                }
-            }
-
-            let first = summary
-                .effects
-                .iter()
-                .position(|effect| effect.spelling == "First")
-                .unwrap();
-            let second = summary
-                .effects
-                .iter()
-                .position(|effect| effect.spelling == "Second")
-                .unwrap();
-            let first_id = summary.effects[first].id;
-            let second_id = summary.effects[second].id;
-            let captured = summary
-                .term("invoke")
-                .unwrap()
-                .capture
-                .effects(&mut TypeWorkBudget::default())
-                .unwrap()
-                .collect::<HashSet<_>>();
-            assert!(captured.contains(&first_id) && captured.contains(&second_id));
-            summary
-                .authenticate(
-                    &mut TypeWorkBudget::default(),
-                    &mut crate::interface::InterfaceConstraintBudget::default(),
-                )
-                .unwrap();
-            let mut measured = TypeWorkBudget::default();
-            authenticate_capture(&summary, &mut measured).unwrap();
-            let capture_total = measured.used();
-            for prefix in [0, 17] {
-                let mut short = TypeWorkBudget::with_limit(prefix + capture_total - 1);
-                short.charge(prefix).unwrap();
-                assert_eq!(
-                    authenticate_capture(&summary, &mut short),
-                    Err(ResolvedBuildFailure::TypeResource)
-                );
-                for _ in 0..2 {
-                    let mut exact = TypeWorkBudget::with_limit(prefix + capture_total);
-                    exact.charge(prefix).unwrap();
-                    authenticate_capture(&summary, &mut exact).unwrap();
-                    assert_eq!(exact.used(), prefix + capture_total);
-                }
-            }
-            for mutation in 0..3 {
-                let saved = summary.effects[first].clone();
-                match mutation {
-                    0 => summary.effects[first].spelling = summary.effects[second].spelling.clone(),
-                    1 => summary.effects[first].span = summary.effects[second].span,
-                    _ => summary.effects[first].origin = summary.effects[second].origin.clone(),
-                }
-                assert_eq!(
-                    authenticate_capture(&summary, &mut TypeWorkBudget::default()),
-                    Err(ResolvedBuildFailure::InvalidState)
-                );
-                summary.effects[first] = saved;
-            }
-            let effects = summary.effects.clone();
-            let positions = summary.effect_positions.clone();
-            summary.effects[first].id = second_id;
-            summary.effects[second].id = first_id;
-            for operation in summary.effects[first].operations.iter_mut() {
-                operation.id = OperationId::new(second_id, operation.id.operation());
-            }
-            for operation in summary.effects[second].operations.iter_mut() {
-                operation.id = OperationId::new(first_id, operation.id.operation());
-            }
-            summary.effect_positions.insert(first_id, second);
-            summary.effect_positions.insert(second_id, first);
-            assert_eq!(
-                summary.effects[*summary.effect_positions.get(&first_id).unwrap()].id,
-                first_id
-            );
-            assert_eq!(
-                summary.effects[*summary.effect_positions.get(&second_id).unwrap()].id,
-                second_id
-            );
-            assert_eq!(
-                authenticate_capture(&summary, &mut TypeWorkBudget::default()),
-                Err(ResolvedBuildFailure::InvalidState)
-            );
-            summary.effects = effects;
-            summary.effect_positions = positions;
-
-            let own_source = summary
-                .defining_sources
-                .iter()
-                .position(|(module, _)| *module == summary.module)
-                .unwrap();
-            let source = Arc::clone(&summary.defining_sources[own_source].1);
-            summary.defining_sources[own_source].1 = Arc::new(source.as_ref().clone());
-            assert_eq!(
-                authenticate_capture(&summary, &mut TypeWorkBudget::default()),
-                Err(ResolvedBuildFailure::InvalidState)
-            );
-            summary.defining_sources[own_source].1 = source;
-            let original_record = summary.effect_coordinates.take().unwrap();
-            summary.effect_coordinates = Some(Arc::clone(donor));
-            assert_eq!(
-                authenticate_capture(&summary, &mut TypeWorkBudget::default()),
-                Err(ResolvedBuildFailure::InvalidState)
-            );
-            summary.effect_coordinates = Some(original_record);
-            authenticate_capture(&summary, &mut TypeWorkBudget::default()).unwrap();
-            (summary, source_weak, record_weak)
-        };
-        assert!(source_weak.upgrade().is_some());
-        assert!(record_weak.upgrade().is_some());
-        let source = Arc::clone(
-            &summary
-                .defining_sources
-                .iter()
-                .find(|(module, _)| *module == summary.module)
-                .unwrap()
-                .1,
-        );
-        let record = Arc::clone(summary.effect_coordinates.as_ref().unwrap());
-        drop(summary);
-        assert!(source_weak.upgrade().is_some());
-        assert!(record_weak.upgrade().is_some());
-        drop(source);
-        drop(record);
-        assert!(source_weak.upgrade().is_none());
-        assert!(record_weak.upgrade().is_none());
-    }
-
     fn capture_method_fixture() -> ResolvedImplementationMethodGroup {
         let file = SourceFile::new("capture-work.ash", "x + x + y").expect("source");
         let module = ModuleId::new(42_005);
@@ -22503,7 +19942,6 @@ mod tests {
             kind: ResolvedExprKind::Block(ResolvedBlock {
                 declarations: vec![ResolvedLocalDeclaration::Evidence(Box::new(
                     ResolvedLexicalEvidence {
-                        acquisition: None,
                         checked: crate::interface::LexicalEvidenceSlot::default(),
                         id: crate::interface::LexicalEvidenceId::new(module, 1),
                         application: ResolvedInterfaceApplication {
@@ -22808,7 +20246,6 @@ mod tests {
                 .expect("the lexical facts should publish"),
         );
         let resolved = ResolvedModule::new(ResolvedModuleParts {
-            resources: Vec::new(),
             module,
             registry: Arc::clone(&registry),
             imported: ImportedFacts::default(),
@@ -25058,7 +22495,6 @@ mod tests {
             )
             .expect("the method export candidate should fit");
         let resolved = ResolvedModule::new(ResolvedModuleParts {
-            resources: Vec::new(),
             module,
             registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
             imported: ImportedFacts::default(),
@@ -25187,7 +22623,6 @@ mod tests {
             )
             .expect("the method export candidate should fit");
         let resolved = ResolvedModule::new(ResolvedModuleParts {
-            resources: Vec::new(),
             module,
             registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
             imported: ImportedFacts::default(),
@@ -32067,7 +29502,6 @@ mod tests {
         exports: ExportSummary,
     ) -> CheckedModule {
         let resolved = ResolvedModule::new(ResolvedModuleParts {
-            resources: Vec::new(),
             module,
             registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
             imported: ImportedFacts::default(),
@@ -32239,7 +29673,6 @@ mod tests {
         ]
         .into_boxed_slice();
         let resolved = ResolvedModule::new(ResolvedModuleParts {
-            resources: Vec::new(),
             module,
             registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
             imported: ImportedFacts::default(),
@@ -32286,9 +29719,6 @@ mod tests {
             canonical_representations: HashMap::new(),
 
             native_symbols: HashMap::new(),
-
-            resource_types: HashMap::new(),
-            resource_type_order: Vec::new(),
 
             withheld: HashMap::new(),
             withheld_order: Vec::new(),
@@ -32403,7 +29833,6 @@ mod tests {
                 let module = ModuleId::new(22);
                 let binder_id = BinderId::resolved(module, 0);
                 let raw_module = ResolvedModule::new(ResolvedModuleParts {
-                    resources: Vec::new(),
                     module,
                     registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
                     imported: ImportedFacts::default(),
@@ -32746,7 +30175,6 @@ mod tests {
                     )
                     .expect("the hidden nominal candidate should fit");
                 let resolved = ResolvedModule::new(ResolvedModuleParts {
-                    resources: Vec::new(),
                     module,
                     registry: Arc::new(registry),
                     imported: ImportedFacts::default(),
@@ -32992,7 +30420,6 @@ mod tests {
                 .expect("the imported implementation should become public");
         }
         let resolved = ResolvedModule::new(ResolvedModuleParts {
-            resources: Vec::new(),
             module: facade,
             registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
             imported,
@@ -33257,7 +30684,6 @@ mod tests {
                 .expect("the constructor alias fixture has an unbounded staging budget");
         }
         let resolved = ResolvedModule::new(ResolvedModuleParts {
-            resources: Vec::new(),
             module: facade,
             registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
             imported,
@@ -33387,7 +30813,6 @@ mod tests {
             span,
         };
         let resolved = ResolvedModule::new(ResolvedModuleParts {
-            resources: Vec::new(),
             module,
             registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
             imported: ImportedFacts::default(),
@@ -33495,7 +30920,6 @@ mod tests {
                     )
                     .expect("the public value candidate should fit");
                 let resolved = ResolvedModule::new(ResolvedModuleParts {
-                    resources: Vec::new(),
                     module,
                     registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
                     imported: ImportedFacts::default(),
@@ -33637,7 +31061,6 @@ mod tests {
                     )
                     .expect("the hidden constructor access record should fit");
                 let resolved = ResolvedModule::new(ResolvedModuleParts {
-                    resources: Vec::new(),
                     module,
                     registry: Arc::new(registry),
                     imported: ImportedFacts::default(),
@@ -33769,7 +31192,6 @@ mod tests {
             )
             .expect("the malformed owner still has coherent staging indexes");
         let resolved = ResolvedModule::new(ResolvedModuleParts {
-            resources: Vec::new(),
             module: ModuleId::new(75),
             registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
             imported: ImportedFacts::default(),
@@ -33837,7 +31259,6 @@ mod tests {
             }
         }
         let resolved = ResolvedModule::new(ResolvedModuleParts {
-            resources: Vec::new(),
             module: defining,
             registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
             imported: ImportedFacts::default(),
@@ -33975,7 +31396,6 @@ mod tests {
             )
             .expect("the export candidate fixture has an unbounded budget");
         let resolved = ResolvedModule::new(ResolvedModuleParts {
-            resources: Vec::new(),
             module: middle,
             registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
             imported,
@@ -34156,60 +31576,6 @@ mod tests {
         assert_eq!(route.direct_dependency, first_dependency);
         assert_eq!(route.available_at, first);
         assert!(route.publicly_available);
-    }
-
-    #[test]
-    fn imported_impl_identity_dedup_does_not_compare_deep_fact_payloads() {
-        std::thread::Builder::new()
-            .stack_size(64 * 1024)
-            .spawn(|| {
-                let source = SourceFile::new("deep-imported-impl.ash", "impl")
-                    .expect("the imported fact fixture should fit");
-                let span = source
-                    .span(ByteRange::new(0, 4).expect("the fact range should be ordered"))
-                    .expect("the fact range should belong to the fixture");
-                let module = ModuleId::new(13);
-                let implementation = ImplId::new(module, 0);
-                let mut argument = Type::Int;
-                for _ in 0..20_000 {
-                    argument = Type::Function(Box::new(Type::Unit), Box::new(argument));
-                }
-                let mut imported = ImportedFacts::default();
-                imported
-                    .reserve_implementation()
-                    .expect("one imported fact slot should reserve");
-                imported.insert_implementation(
-                    CheckedImplementationFact {
-                        id: implementation,
-                        application: InterfaceApplication::new(
-                            InterfaceId::new(module, 0),
-                            Box::new([argument]),
-                        ),
-                        head_parameters: Box::new([]),
-                        prerequisites: Box::new([]),
-                        methods: Box::new([]),
-                        origin: Origin::Source(span),
-                        span,
-                    },
-                    ImplementationAuthorization::from_hops(vec![ImplementationRouteHop {
-                        from: ModuleId::new(12),
-                        to: module,
-                        import_span: span,
-                    }]),
-                    None,
-                );
-
-                for _ in 0..2 {
-                    assert_eq!(
-                        imported.implementation(implementation).map(|fact| fact.id),
-                        Some(implementation)
-                    );
-                }
-                drop(imported);
-            })
-            .expect("the small-stack imported fact thread should start")
-            .join()
-            .expect("identity-only dedup and cleanup should remain iterative");
     }
 
     #[test]
@@ -34729,570 +32095,5 @@ mod tests {
             type_accumulate(&mut type_total, 1),
             Err(ResolvedBuildFailure::TypeResource),
         );
-    }
-}
-
-pub use crate::types::ResourceDefinitionId;
-
-/// Resolved experimental provider templates, prior to lifecycle checking.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedResourceDefinition {
-    /// Defining declaration identity, preserved by imports.
-    pub id: ResourceDefinitionId,
-    /// Opaque client-access nominal family.
-    pub family: NominalTypeId,
-    /// Source export visibility.
-    pub public: bool,
-    /// Declaration spelling.
-    pub spelling: String,
-    /// Ordered parameter templates; fresh identity occurs first.
-    pub parameters: Box<[ResolvedTypeVariable]>,
-    /// Initializer type template.
-    pub input: ResolvedType,
-    /// Controlled state type template.
-    pub state: ResolvedType,
-    /// Scope-result type template.
-    pub result: ResolvedType,
-    /// Independent answer parameter scoped over the result template.
-    pub answer: ResolvedTypeVariable,
-    /// Sealed forwarding interface application.
-    pub provider: ResolvedInterfaceApplication,
-    /// Provided effect template.
-    pub provided: ResolvedEffectInstance,
-    /// Interpreted effect template; registration is checked later.
-    pub interpreted: ResolvedEffectInstance,
-    /// Retained source family syntax; this grants no executable family authority.
-    pub family_template: Option<ResolvedResourceFamilyTemplate>,
-    /// Acquisition input binder.
-    pub acquire_binder: Binder,
-    /// Acquisition expression template.
-    pub acquire: ResolvedExpr,
-    /// Completion state binder.
-    pub finish_binder: Binder,
-    /// Completion expression template.
-    pub finish: ResolvedExpr,
-    /// State binder scoped over handler templates.
-    pub handlers_binder: Binder,
-    /// Resolved handler templates.
-    pub handlers: Box<[ResolvedHandlerClause]>,
-    /// Defining source provenance.
-    pub origin: Origin,
-    /// Complete declaration span.
-    pub span: Span,
-}
-
-/// A resolved, nonexecutable source family template.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedResourceFamilyTemplate {
-    /// Rigid payload binder scoped only over this family.
-    pub parameter: ResolvedTypeVariable,
-    /// Written requirements in source order, without checked evidence identities.
-    pub requirements: Box<[ResolvedInterfaceApplication]>,
-    /// Complete forwarding interface application.
-    pub provider: ResolvedInterfaceApplication,
-    /// Provided effect with ordered Type/Row actuals.
-    pub provided: ResolvedEffectInstance,
-    /// Interpreted effect with ordered Type/Row actuals.
-    pub interpreted: ResolvedEffectInstance,
-    /// State binder shared only by these handler clauses.
-    pub handlers_binder: Binder,
-    /// Resolved clauses in written order; bodies are not checked here.
-    pub handlers: Box<[ResolvedHandlerClause]>,
-    /// Defining family provenance.
-    pub origin: Origin,
-    /// Complete written family block.
-    pub span: Span,
-}
-
-impl Drop for ResolvedResourceFamilyTemplate {
-    fn drop(&mut self) {
-        discard_resource_family_header(
-            &mut self.parameter,
-            &mut self.requirements,
-            &mut self.provider,
-            &mut self.provided,
-            &mut self.interpreted,
-            &mut self.origin,
-        );
-        let span = self.handlers_binder.origin.primary_span();
-        discard_origin_iteratively(std::mem::replace(
-            &mut self.handlers_binder.origin,
-            Origin::Source(span),
-        ));
-        for clause in std::mem::take(&mut self.handlers).into_vec() {
-            discard_resolved_pattern_iteratively(clause.pattern);
-            discard_resolved_expression_iteratively(clause.body);
-        }
-    }
-}
-
-/// Body-free family metadata; it grants neither selection nor executable authority.
-#[derive(Debug, Eq, PartialEq)]
-pub struct ResourceFamilyTypeFact {
-    /// Original rigid payload binder.
-    pub parameter: ResolvedTypeVariable,
-    /// Original ordered requirement applications.
-    pub requirements: Box<[ResolvedInterfaceApplication]>,
-    /// Original written forwarding application.
-    pub provider: ResolvedInterfaceApplication,
-    /// Independently retained complete canonical provider actuals.
-    pub(crate) provider_application: crate::interface::InterfaceApplication,
-    /// Original provided effect template.
-    pub provided: ResolvedEffectInstance,
-    /// Original interpreted effect template.
-    pub interpreted: ResolvedEffectInstance,
-    /// Defining provenance, preserved on imports.
-    pub origin: Origin,
-    /// Original family block span.
-    pub span: Span,
-}
-
-fn discard_resource_family_header(
-    parameter: &mut ResolvedTypeVariable,
-    requirements: &mut Box<[ResolvedInterfaceApplication]>,
-    provider: &mut ResolvedInterfaceApplication,
-    provided: &mut ResolvedEffectInstance,
-    interpreted: &mut ResolvedEffectInstance,
-    origin: &mut Origin,
-) {
-    let span = parameter.origin.primary_span();
-    discard_origin_iteratively(std::mem::replace(
-        &mut parameter.origin,
-        Origin::Source(span),
-    ));
-    for requirement in std::mem::take(requirements).into_vec() {
-        discard_resolved_interface_application(requirement);
-    }
-    for argument in std::mem::take(&mut provider.arguments).into_vec() {
-        argument.discard_iteratively();
-    }
-    let span = provider.interface.origin.primary_span();
-    discard_origin_iteratively(std::mem::replace(
-        &mut provider.interface.origin,
-        Origin::Source(span),
-    ));
-    for effect in [provided, interpreted] {
-        discard_origin_iteratively(std::mem::replace(
-            &mut effect.origin,
-            Origin::Source(effect.span),
-        ));
-    }
-    let span = origin.primary_span();
-    discard_origin_iteratively(std::mem::replace(origin, Origin::Source(span)));
-}
-
-impl Drop for ResourceFamilyTypeFact {
-    fn drop(&mut self) {
-        discard_resource_family_header(
-            &mut self.parameter,
-            &mut self.requirements,
-            &mut self.provider,
-            &mut self.provided,
-            &mut self.interpreted,
-            &mut self.origin,
-        );
-    }
-}
-
-impl ResourceFamilyTypeFact {
-    pub(crate) fn contract_arguments(&self) -> impl Iterator<Item = &crate::types::KindedArgument> {
-        self.requirements
-            .iter()
-            .flat_map(|application| application.arguments.iter().map(|argument| &argument.ty))
-            .chain(self.provider_application.arguments())
-            .chain(self.provided.instance.arguments())
-            .chain(self.interpreted.instance.arguments())
-    }
-}
-
-impl ResolvedRegistry {
-    fn authenticate_resource_family_parameter(
-        &self,
-        parameter: &ResolvedTypeVariable,
-        owners: &[ResolvedTypeVariable],
-        answer: &ResolvedTypeVariable,
-        budget: &mut TypeWorkBudget,
-    ) -> Result<(), ResolvedBuildFailure> {
-        authenticate_resource_family_scope(parameter, owners, answer, budget)?;
-        let canonical = self
-            .type_variable(parameter.id)
-            .ok_or(ResolvedBuildFailure::InvalidState)?;
-        if parameter.kind != Kind::Type
-            || !same_checker_type_variable_with_budget(canonical, parameter, budget)
-                .map_err(|()| ResolvedBuildFailure::TypeResource)?
-        {
-            return Err(ResolvedBuildFailure::InvalidState);
-        }
-        Ok(())
-    }
-}
-
-pub(crate) fn authenticate_resource_family_scope(
-    parameter: &ResolvedTypeVariable,
-    owners: &[ResolvedTypeVariable],
-    answer: &ResolvedTypeVariable,
-    budget: &mut TypeWorkBudget,
-) -> Result<(), ResolvedBuildFailure> {
-    budget
-        .charge(
-            owners
-                .len()
-                .checked_add(1)
-                .ok_or(ResolvedBuildFailure::TypeResource)?,
-        )
-        .map_err(|()| ResolvedBuildFailure::TypeResource)?;
-    if parameter.kind != Kind::Type
-        || parameter.id == answer.id
-        || owners.iter().any(|owner| owner.id == parameter.id)
-    {
-        return Err(ResolvedBuildFailure::InvalidState);
-    }
-    Ok(())
-}
-
-/// Disposes experimental templates with iterative expression and type traversal.
-pub(crate) fn discard_resolved_resource_definition(resource: ResolvedResourceDefinition) {
-    for parameter in resource.parameters.into_vec() {
-        discard_resolved_type_variable(parameter);
-    }
-    discard_resolved_type_variable(resource.answer);
-    for ty in [resource.input, resource.state, resource.result] {
-        discard_type_iteratively(ty.ty);
-        discard_origin_iteratively(ty.origin);
-    }
-    discard_resolved_expression_iteratively(resource.acquire);
-    discard_resolved_expression_iteratively(resource.finish);
-    for clause in resource.handlers.into_vec() {
-        discard_resolved_pattern_iteratively(clause.pattern);
-        discard_resolved_expression_iteratively(clause.body);
-    }
-    discard_binder(resource.acquire_binder);
-    discard_binder(resource.finish_binder);
-    discard_binder(resource.handlers_binder);
-    discard_resolved_interface_application(resource.provider);
-    for effect in [resource.provided, resource.interpreted] {
-        drop(effect.instance);
-        discard_origin_iteratively(effect.origin);
-    }
-    discard_origin_iteratively(resource.origin);
-}
-
-/// Body-free experimental resource metadata; this carries no lifecycle authority.
-#[derive(Debug, Eq, PartialEq)]
-pub struct ResourceTypeFact {
-    /// Original declaration identity, preserved across import routes.
-    pub id: ResourceDefinitionId,
-    /// Opaque access-family identity.
-    pub family: NominalTypeId,
-    /// Ordered resource parameters.
-    pub parameters: Box<[ResolvedTypeVariable]>,
-    /// Initializer type template.
-    pub input: ResolvedType,
-    /// Controlled state type template.
-    pub state: ResolvedType,
-    /// Scope-result type template.
-    pub result: ResolvedType,
-    /// Sole result answer parameter.
-    pub answer: ResolvedTypeVariable,
-    /// Forwarding interface template.
-    pub provider: ResolvedInterfaceApplication,
-    /// Complete canonical association actuals, independent of the written mirror.
-    pub(crate) provider_application: crate::interface::InterfaceApplication,
-    /// Provided effect template.
-    pub provided: ResolvedEffectInstance,
-    /// Provider-only interpreted effect template.
-    pub interpreted: ResolvedEffectInstance,
-    /// Nonexecutable body-free family metadata, retained without handler bodies.
-    pub family_template: Option<ResourceFamilyTypeFact>,
-    /// Defining declaration provenance.
-    pub origin: Origin,
-}
-
-impl Drop for ResourceTypeFact {
-    fn drop(&mut self) {
-        for parameter in std::mem::take(&mut self.parameters).into_vec() {
-            discard_resolved_type_variable(parameter);
-        }
-        let answer_span = self.answer.origin.primary_span();
-        discard_origin_iteratively(std::mem::replace(
-            &mut self.answer.origin,
-            Origin::Source(answer_span),
-        ));
-        for ty in [&mut self.input, &mut self.state, &mut self.result] {
-            discard_type_iteratively(std::mem::replace(&mut ty.ty, Type::Unit));
-            discard_origin_iteratively(std::mem::replace(&mut ty.origin, Origin::Source(ty.span)));
-        }
-        for argument in std::mem::take(&mut self.provider.arguments) {
-            argument.discard_iteratively();
-        }
-        let provider_span = self.provider.interface.origin.primary_span();
-        discard_origin_iteratively(std::mem::replace(
-            &mut self.provider.interface.origin,
-            Origin::Source(provider_span),
-        ));
-        for effect in [&mut self.provided, &mut self.interpreted] {
-            discard_origin_iteratively(std::mem::replace(
-                &mut effect.origin,
-                Origin::Source(effect.span),
-            ));
-        }
-        let span = self.origin.primary_span();
-        discard_origin_iteratively(std::mem::replace(&mut self.origin, Origin::Source(span)));
-    }
-}
-
-impl ImportedFacts {}
-
-impl ImportedFacts {
-    /// Returns selected body-free experimental resource facts.
-    pub fn resource_types(&self) -> impl Iterator<Item = (&str, &Arc<ResourceTypeFact>)> {
-        self.resource_type_order.iter().filter_map(|spelling| {
-            self.resource_types
-                .get(spelling)
-                .map(|fact| (spelling.as_str(), fact))
-        })
-    }
-    pub(crate) fn resource_facts(&self) -> impl Iterator<Item = (&str, &Arc<ResourceTypeFact>)> {
-        self.resource_fact_order.iter().filter_map(|family| {
-            self.resource_facts
-                .get(family)
-                .map(|(spelling, fact)| (spelling.as_str(), fact))
-        })
-    }
-    pub(crate) fn resource_fact(&self, family: NominalTypeId) -> Option<&Arc<ResourceTypeFact>> {
-        self.resource_facts.get(&family).map(|(_, fact)| fact)
-    }
-    pub(crate) fn retain_resource_type(
-        &mut self,
-        spelling: String,
-        fact: Arc<ResourceTypeFact>,
-        work: &mut TypeWorkBudget,
-    ) -> Result<(), ResolvedBuildFailure> {
-        work.charge(
-            spelling
-                .len()
-                .checked_mul(2)
-                .and_then(|count| count.checked_add(4))
-                .ok_or(ResolvedBuildFailure::TypeResource)?,
-        )
-        .map_err(|()| ResolvedBuildFailure::TypeResource)?;
-        if let Some((_, canonical)) = self.resource_facts.get(&fact.family)
-            && !Arc::ptr_eq(canonical, &fact)
-        {
-            return Err(ResolvedBuildFailure::InvalidState);
-        }
-        self.resource_types
-            .try_reserve(1)
-            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
-        self.resource_type_order
-            .try_reserve(1)
-            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
-        self.resource_facts
-            .try_reserve(1)
-            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
-        self.resource_fact_order
-            .try_reserve(1)
-            .map_err(|_| ResolvedBuildFailure::TypeResource)?;
-        let canonical_spelling =
-            try_clone_string(&spelling).map_err(|_| ResolvedBuildFailure::TypeResource)?;
-        let order_spelling =
-            try_clone_string(&spelling).map_err(|_| ResolvedBuildFailure::TypeResource)?;
-        if !self.resource_facts.contains_key(&fact.family) {
-            self.resource_fact_order.push(fact.family);
-            self.resource_facts
-                .insert(fact.family, (canonical_spelling, Arc::clone(&fact)));
-        }
-        if !self.resource_types.contains_key(&spelling) {
-            self.resource_type_order.push(order_spelling);
-        }
-        self.resource_types.insert(spelling, fact);
-        Ok(())
-    }
-}
-
-impl ExportSummary {
-    /// Looks up one experimental resource type summary by exported spelling.
-    #[must_use]
-    pub fn resource_type(&self, spelling: &str) -> Option<&Arc<ResourceTypeFact>> {
-        self.resource_types.get(spelling)
-    }
-    /// Returns body-free experimental resource summaries. Production admission is gated until T1.
-    pub fn resource_types(&self) -> impl Iterator<Item = (&str, &Arc<ResourceTypeFact>)> {
-        self.resource_type_order.iter().filter_map(|spelling| {
-            self.resource_types
-                .get(spelling)
-                .map(|fact| (spelling.as_str(), fact))
-        })
-    }
-}
-
-/// Resolver-reserved identities for one later checked forwarding equation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResourceForwardingBinder {
-    /// Defining interface method identity.
-    pub method: MethodId,
-    /// Generated forwarding function binder.
-    pub binder: Binder,
-    /// Generated unary operand binder.
-    pub parameter: Binder,
-}
-
-#[cfg(test)]
-impl ExportedGlobal {
-    pub(crate) fn with_fixture_publication(mut self) -> Self {
-        if self.publication.is_some() {
-            return self;
-        }
-        let mut work = TypeWorkBudget::unbounded();
-        self.publication = Some(Arc::new(CheckedGlobalScheme {
-            binder: self.binder,
-            spelling: String::new(),
-            scheme: self.scheme.clone_with_budget(&mut work).unwrap(),
-            origin: self.origin.clone(),
-            capture: self.capture.clone_with_budget(&mut work).unwrap(),
-        }));
-        self
-    }
-}
-
-#[cfg(test)]
-impl ImportedGlobalScheme {
-    pub(crate) fn with_fixture_publication(mut self) -> Self {
-        if self.publication.is_some() {
-            return self;
-        }
-        let mut work = TypeWorkBudget::unbounded();
-        self.publication = Some(Arc::new(CheckedGlobalScheme {
-            binder: self.binder,
-            spelling: String::new(),
-            scheme: self.scheme.clone_with_budget(&mut work).unwrap(),
-            origin: self.origin.clone(),
-            capture: self.capture.clone_with_budget(&mut work).unwrap(),
-        }));
-        self
-    }
-}
-
-fn is_builtin_address(id: NominalTypeId) -> bool {
-    id.module().is_builtin_foreign() && id.declaration() == 0
-}
-
-pub(crate) struct ResolvedEffectBuffer(pub(crate) Vec<ResolvedEffectDeclaration>);
-impl ResolvedEffectBuffer {
-    pub(crate) fn into_vec(mut self) -> Vec<ResolvedEffectDeclaration> {
-        std::mem::take(&mut self.0)
-    }
-}
-impl Drop for ResolvedEffectBuffer {
-    fn drop(&mut self) {
-        for effect in self.0.drain(..) {
-            discard_resolved_effect_iteratively(effect);
-        }
-    }
-}
-
-impl ExportSummary {
-    pub(crate) fn resource_family_by_id(&self, id: ResourceDefinitionId) -> Option<NominalTypeId> {
-        self.resource_types
-            .values()
-            .find(|fact| fact.id == id)
-            .map(|fact| fact.family)
-    }
-    pub(crate) fn resource_by_family(
-        &self,
-        family: NominalTypeId,
-        work: &mut TypeWorkBudget,
-    ) -> Result<Option<(&str, &Arc<ResourceTypeFact>)>, ResolvedBuildFailure> {
-        work.charge(self.resource_type_order.len())
-            .map_err(|()| ResolvedBuildFailure::TypeResource)?;
-        Ok(self
-            .resource_type_order
-            .iter()
-            .filter_map(|spelling| {
-                self.resource_types
-                    .get(spelling)
-                    .map(|fact| (spelling.as_str(), fact))
-            })
-            .find(|(_, fact)| fact.family == family))
-    }
-}
-
-#[cfg(test)]
-impl ResolvedRegistry {
-    pub(crate) fn set_nominal_usage_for_core_test(
-        &mut self,
-        id: NominalTypeId,
-        usage: crate::types::ValueUsage,
-    ) -> bool {
-        let Some(nominal) = self.nominals.iter_mut().find(|nominal| nominal.id == id) else {
-            return false;
-        };
-        nominal.usage = usage;
-        true
-    }
-    pub(crate) fn erase_nominal_for_closure_core_test(&mut self, id: NominalTypeId) -> bool {
-        let before = self.nominals.len();
-        self.nominals = std::mem::take(&mut self.nominals)
-            .into_vec()
-            .into_iter()
-            .filter(|fact| fact.id != id)
-            .collect();
-        self.nominal_positions = self
-            .nominals
-            .iter()
-            .enumerate()
-            .map(|(index, fact)| (fact.id, index))
-            .collect();
-        self.constructors = std::mem::take(&mut self.constructors)
-            .into_vec()
-            .into_iter()
-            .filter(|fact| fact.id.owner() != id)
-            .collect();
-        self.constructor_positions = self
-            .constructors
-            .iter()
-            .enumerate()
-            .map(|(index, fact)| (fact.id, index))
-            .collect();
-        self.nominal_parameters.remove(&id);
-        before != self.nominals.len()
-    }
-
-    /// Changes one canonical payload only; Core retains its independent body
-    /// annotations. There is no constructor scheme mirror in this registry.
-    pub(crate) fn replace_constructor_payload_for_closure_core_test(
-        &mut self,
-        constructor: ConstructorId,
-        leaf: NominalTypeId,
-        donor: NominalTypeId,
-    ) -> bool {
-        if leaf == donor
-            || leaf.module() != donor.module()
-            || constructor.owner().module() != leaf.module()
-            || self.nominal(leaf).is_none()
-            || self.nominal(donor).is_none()
-            || self
-                .nominal_parameters(leaf)
-                .is_none_or(|parameters| !parameters.is_empty())
-            || self
-                .nominal_parameters(donor)
-                .is_none_or(|parameters| !parameters.is_empty())
-        {
-            return false;
-        }
-        let Some(position) = self.constructor_positions.get(&constructor).copied() else {
-            return false;
-        };
-        let Some(fact) = self.constructors.get_mut(position) else {
-            return false;
-        };
-        if fact.id != constructor
-            || fact.owner != constructor.owner()
-            || fact.payload.as_ref() != Some(&Type::Nominal(leaf))
-        {
-            return false;
-        }
-        fact.payload = Some(Type::Nominal(donor));
-        true
     }
 }

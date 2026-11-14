@@ -35,79 +35,12 @@ dependencies named by its own imports. Checked modules are ordered with every
 dependency before its dependents. Dependency order and import source order
 select the first reported failure deterministically.
 
-### Compiler-owned cell module
+### Compiler-owned modules
 
-`@builtin.cell` denotes one compiler-owned module, without a configured root
-or filesystem source. `builtin` is a reserved root name: configuring it as a
-filesystem root fails with `invocation.reserved-root` before filesystem
-inspection. The modules specified beneath that root are `@builtin.cell`,
-`@builtin.generic_cell`, `@builtin.retained_control`, `@builtin.bytes`,
-`@builtin.string`, `@builtin.integer`, `@builtin.foreign`,
-`@builtin.network`, `@builtin.regions` and `@builtin.compiler.syntax`. Unknown paths,
-including `@builtin.cell.extra`, fail
-with `module.unknown-builtin`.
-
-The module exports exactly `Handle`, `Provider`, `Ops`, `read` and `write`.
-Complete imports, targeted imports, renaming and public re-exports preserve
-their defining identities. Direct and facade routes reach the same module;
-a facade creates no additional provider authority. An ordinary file named
-`cell.ash` or copied API declarations have no compiler-owned origin.
-
-The separate compiler-owned `@builtin.generic_cell` module exports exactly
-`Cell`, `Provider`, `Ops`, `read` and `write`. `Cell<R,T>` has kind
-`Type -> Type -> Type`; both interface and effect retain two kind-`Type`
-arguments. Its hidden constructor and sealed provider follow the same
-origin checks as the integer API. Imports, selective renaming and facade
-reexports preserve all defining identities and arguments.
-
-Named acquisition recognizes the canonical `Cell` family through those paths,
-including a facade with no direct builtin import. It requires exactly two
-arguments. Position zero is a fresh unqualified identity binder; `T` and the
-initializer resolve in the preceding scope. A preceding same-spelled type or
-term still resolves there. The new identity and value binder scope over the
-body only. An ordinary same-spelled type supplies no acquisition authority.
-The [dependency admission rules](static-semantics.md#generic-cell-foundation)
-apply after ordinary checking; imported names alone supply no contents proof.
-
-A module containing a `resource cell` expression must directly import `@builtin.cell`.
-Either a complete or targeted import satisfies this requirement, independently
-of which public names the targeted import selects. Importing only a facade
-does not; resolution reports `resolve.resource-builtin-required`. Helpers that
-do not acquire a resource may use the ordinary re-exported API.
-
-`Handle` has no source-accessible constructor or pattern. Source `impl` and
-local `with` declarations cannot introduce the exact builtin `Provider`
-relation. Acquisition introduces its authenticated lexical evidence; ordinary
-name resolution or copied signatures cannot grant that authority.
-
-### Compiler-owned retained control module
-
-`@builtin.retained_control` is a canonical passive module. It exports opaque
-`Store<N,D>` and `Key<N>`, transparent `Option<A>` with `None` and `Some`,
-the effects `Drive<N>` and `Probe<N>`, and the callables `advance` and
-`advance_with_drive`. Imports, aliases and public re-exports preserve their
-defining identities. Neither opaque type has a source-accessible constructor.
-An ordinary same-spelled declaration supplies no store or control authority.
-
-Named acquisition recognizes the canonical `Store` family through those
-routes. Its first argument is a fresh unqualified identity binder and its
-second is a descriptor in that identity's scope. The initializer still resolves
-in the preceding scope. The handle and identity scope over the body and do not
-escape their lexical owner. The
-[retained-control rules](static-semantics.md#scoped-retained-control)
-authenticate the descriptor and the actual association, not the import route.
-`Drive<N>` may occur in a row, but direct `perform`, `handle`, `hook` or
-`register` of that canonical effect is rejected, including through an alias.
-`Probe<N>` is an ordinary effect and retains normal handler precedence.
-
-### Compiler-owned network module
-
-`@builtin.network` is a canonical passive module. It supplies opaque `Pair<N>`,
-`Worker<N>` and `Registration<N>` types, the sealed effects `IO<N>` and
-`Join<N>`, result constructors, and the send, receive, finish, watch and settle
-functions described by the [network rules](static-semantics.md#pinned-worker-networks).
-Imports, aliases and re-exports preserve these identities; a same-spelled
-ordinary declaration does not create a network owner or endpoint.
+`builtin` is a reserved root name; configuring it as a filesystem root fails
+with `invocation.reserved-root`. Its admitted modules are the integer, Bytes,
+String, foreign and compiler Syntax modules described below. Legacy cell,
+Region, retained-control and worker module paths are not admitted.
 
 ### Compiler-owned integer module
 
@@ -116,7 +49,7 @@ nominal type `SplitResult`, constructors `Parts((Int, Int))` and `Negative`,
 and `split_base256 : Int -> SplitResult`. The `Parts` tuple is quotient first,
 remainder second. Imports, aliases and public re-exports preserve all defining
 identities; an ordinary same-spelled function does not select builtin execution.
-The source function arrow includes the canonical default allocation requirement.
+Its ordinary function arrow introduces no allocation requirement.
 Transparent construction of a value
 with these constructors does not establish that an intrinsic call returned it.
 
@@ -129,12 +62,9 @@ Ordinary string literals use the shared quoted-string syntax.
 `@builtin.bytes` and `@builtin.string` are passive canonical modules. Imports,
 aliases and re-exports preserve their original builtin function and result
 identities. Same-spelled client functions do not select builtin execution.
-`empty`, `append_byte`, `at`, `to_utf8` and `from_utf8` have the canonical default
-allocation requirement. Their signatures below omit that implicit member.
-The canonical `Bytes.length`, `Bytes.equal`, `String.byte_length` and
-`String.equal` callables are non-allocating and have empty rows, including in
-exported schemes. An ordinary client-written function arrow still receives
-default allocation expansion:
+All of these callables have empty computation rows, including in exported
+schemes. Their persistent results use managed storage; ordinary client-written
+function arrows likewise introduce no implicit allocation requirement.
 
 | Module | Function | Result |
 | --- | --- | --- |
@@ -175,15 +105,9 @@ preserve its defining identities. Its service is supplied to checked
 transformers during expansion; importing it does not install a runtime handler
 or make its opaque handles constructible from ordinary data.
 
-### Compiler-owned region bindings
-
-`@builtin.regions` supplies the canonical binding facade for `Request`,
-`Storage<R>`, `usable_bytes`, `alignment` and `from_backing`. A graph retains one
-canonical private region service and its foreign dependency. Its identities
-also supply implicit allocation defaults and generated control. The facade's
-ordinary imports and re-exports expose no constructor, owner creation or release
-authority. The private service and `DefaultAlloc` are not source-importable APIs;
-a same-spelled declaration cannot select them.
+Source region acquisition, allocation selection and `@builtin.regions` are not
+admitted. Ordinary managed construction supplies no importable allocator,
+provider, access value or release authority.
 
 ### Source foreign-library identities
 
@@ -230,18 +154,13 @@ when its source spelling is hidden.
 
 A complete import binds the dependency's public namespaces under its uppercase
 alias. It does not copy declarations or change their identities. Public globals,
-nominal types, resource families, interfaces, effects, methods, operations, and constructors are
+nominal types, interfaces, primitive requirements, methods, operations and constructors are
 available through qualified occurrences such as `List.map`, `List.Option`,
 `List.Equal`, `List.State`, `List.State.get`, `List.equal`, and `List.Some`. A
 source-written qualified occurrence must use an alias bound by an import in
 the same module. Generated qualified syntax resolves its alias in the retained
 identifier context, then selects the member from that module's exports. A
 complete import is private and selects no implementation facts.
-
-Hook and registration targets use these same effect names and defining
-identities, including through renaming and public re-export. There is no
-separate hook namespace or compiler-owned hook module. Importing a hook API or
-transformer makes it available but installs no registration.
 
 A targeted name item binds only the selected public spelling as an unqualified
 name. An `as` clause changes the local spelling without changing the imported
@@ -348,7 +267,7 @@ established for original declaration syntax, coordinates and ordinary/native
 classification. They do not supply callable requirements, introduce dependency
 names, elaborate dependency bodies or provide executable code.
 Exported function values also retain compiler-inferred control summaries for
-capture checking. These summaries describe possible calls, requests and handler
+capture checking. These summaries describe possible calls and primitive request
 control; they do not import dependency source bodies. The defining module checks
 their function identity and retained type and effect identities before publication.
 Nonlexical nominal references in global or selected-method callable type metadata
@@ -486,7 +405,7 @@ declaration order:
 - an `InterfaceId` combines the defining `ModuleId` with the interface
   declaration;
 - a `MethodId` combines its `InterfaceId` with method declaration order;
-- an `EffectId` combines the defining `ModuleId` with effect declaration order;
+- an `EffectId` combines the defining `ModuleId` with authenticated primitive signature order;
 - an `OperationId` combines its `EffectId` with operation declaration order;
 - an `ImplId` combines the defining `ModuleId` with the anonymous
   implementation declaration;
@@ -557,15 +476,7 @@ module-wide sequence when resolution reaches the declaration. These parameters
 scope only over its representation and retain their declared order and kinds.
 The nominal itself is a rigid declaration identity, not a type-variable binder.
 
-A resource acquisition allocates its identity binder in the same module-wide
-type-variable sequence after resolving its initializer. The binder has kind
-`Type` and scopes over the resource body. A retained-control Store also scopes
-that binder over its descriptor. It is distinct from enclosing type parameters
-and other acquisition binders, regardless of spelling.
-
-Nominal and ordinary effect parameters use their written set and order and may be
-phantom. Effect parameters scope over all operation signatures in their
-declaration and cannot have kind `EffectRow`. An interface has a nonempty
+Nominal parameters use their written set and order and may be phantom. An interface has a nonempty
 ordered written parameter vector. A kind annotation fixes its binder's kind;
 an omitted annotation fixes it at `Type`.
 
@@ -877,15 +788,6 @@ name in the global signature must equal the name at every equation head.
 
 ## Local scope
 
-In `region<R> r = provider { body }`, fresh kind-`Type` R is in the provider's
-lexical type context and the body. Both refer to the same prospective activation;
-publishing it does not replace its identity. The term r is available only in the
-body. Provider evaluation occurs once under the preceding allocation selection
-and grants no live r access. Omitting the provider preserves these scopes.
-`using operand { body }` resolves its operand ordinarily in the preceding scope;
-selection acquires no owner and changes no existing value's residency. These
-forms preserve ordinary shadowing and restore the preceding scopes on exit.
-
 A block resolves its bindings from left to right. A local initializer uses the
 scope before its binder, so the binding is nonrecursive. The binder is visible
 in later bindings and in the block result. A local may shadow an earlier local,
@@ -904,31 +806,6 @@ constructor bindings. Both preceding name bindings are restored when the block e
 A local `newtype` cannot be a member of a `let rec` group. A following recursive
 term group may use its nominal name and constructor. Local nominal declarations
 do not form recursive groups.
-
-A resource initializer resolves in the preceding term and type scopes. The
-acquisition's identity and handle binders then enter scope together for its
-body block and may shadow earlier names. Neither binder is visible in its own
-initializer or after the resource expression. Closing the body restores the
-preceding scopes. The handle is an ordinary term binder, not a release owner.
-For a generic cell, resolution checks the complete written argument vector
-against the retained header and identifies the fresh binder at the explicit
-owned position. Its other actual resolves in the preceding type scope. For a
-retained-control Store, the descriptor instead resolves with the fresh identity
-in scope. Neither initializer sees the new identity or handle.
-
-The target of `hook` or `register` resolves as an exact effect instance in the
-preceding type scope. A registration's transformer resolves in the preceding
-term and type scopes, before its body. Resolution retains the generated
-handler's compiler-owned identity and the lexical registration-owner relation;
-neither form introduces a source-visible term or type binder. Their body blocks retain
-the surrounding clause's resume scope. A transformer function is an ordinary
-function and cannot capture that clause's resume capability.
-
-A cleanup action resolves in the preceding term and type scopes, before its
-body block. Resolution retains its hidden callback binding and lexical cleanup
-owner relation; neither introduces a source-visible binder or namespace. The
-body retains the surrounding clause's resume scope. An action function remains
-an ordinary function and cannot capture the enclosing clause's resume capability.
 
 Each local `with` declaration receives its own `LexicalEvidenceId` and hidden
 method binders when resolution reaches it. It creates no source-visible term
@@ -951,20 +828,6 @@ spelling cannot occur twice in one pattern. Match-arm binders are visible only
 in that arm body. Equation-pattern binders are visible only in their clause
 body. A local `let` pattern contributes its binders to the later block
 remainder, not to its initializer.
-
-Each handler clause receives one hidden `ResumeId` owned by that clause. The
-clause's operation pattern and resume capability scope only over its body;
-`resume` or `discard` outside such a scope is
-`effect.resume-outside-clause`. Both forms name that same hidden capability.
-`retain` names the nearest clause's capability only when that clause belongs to
-a private handler associated with a Store; otherwise it is
-`effect.retain-outside-root`. It cannot search past an intervening clause.
-A nested handler's handled expression remains in the outer clause scope.
-Each nested handler clause receives its own resume scope and cannot use the
-outer capability. Nested functions, recursive members, and supplied local
-evidence methods cannot capture a
-resume capability; static semantics owns the non-escape and exactly-once
-checks.
 
 Forward references exist only among globals declared in one module and members
 of one explicit local recursive group. An ordinary `let` does not see itself or

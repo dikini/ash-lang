@@ -248,20 +248,6 @@ impl Encoder<'_> {
                                             depth + 1
                                         );
                                     }
-                                    Type::ResourceApply(id, arguments) => {
-                                        scalar!(11u32);
-                                        let id = self.resource_identity(*id)?;
-                                        scalar!(id.module);
-                                        scalar!(id.local);
-                                        for argument in arguments {
-                                            child!(
-                                                Input::Structural(StructuralInput::Argument(
-                                                    argument
-                                                )),
-                                                depth + 1
-                                            );
-                                        }
-                                    }
 
                                     Type::Inference(_)
                                     | Type::Function(_, _)

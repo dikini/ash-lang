@@ -184,11 +184,6 @@ fn every_expected_form_has_an_exact_translation() {
             "Тук се очаква сигнатура на метод на интерфейса.",
         ),
         (
-            ExpectedForm::EffectOperation,
-            "An effect operation signature is required here.",
-            "Тук се очаква сигнатура на операция на ефекта.",
-        ),
-        (
             ExpectedForm::InterfaceApplication,
             "An interface application is required here.",
             "Тук се очаква прилагане на интерфейс.",

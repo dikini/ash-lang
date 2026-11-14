@@ -484,12 +484,6 @@ fn qualified_type(first: ModuleId, second: ModuleId) -> Type {
                 RequirementOwner::Impl(ImplId::new(first, 2)),
                 1,
             )),
-            SupportAtom::Evidence(RequirementId::new(
-                RequirementOwner::ResourceFamily(crate::types::ResourceDefinitionId::new(
-                    second, 8,
-                )),
-                0,
-            )),
         ],
         &mut TypeWorkBudget::default(),
     )
@@ -1070,22 +1064,6 @@ fn lexical_scope_wire_tag_is_distinct_from_retained_control() {
                 lexical: true
             },
             body: 17,
-        }
-    ));
-    assert!(matches!(
-        round_trip(NodeTag::Continue {
-            store: 1,
-            key: 2,
-            answer: 3,
-            some: 4,
-            none: 5
-        }),
-        NodeTag::Continue {
-            store: 1,
-            key: 2,
-            answer: 3,
-            some: 4,
-            none: 5
         }
     ));
 }

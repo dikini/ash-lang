@@ -56,6 +56,56 @@ fn checked_tool(command: &mut Command) {
 }
 
 #[test]
+fn ordinary_projected_requirements_survive_both_supported_transforms_and_revalidation() {
+    let fixture = Fixture::new();
+    for (name, source) in [
+        (
+            "provider.ash",
+            include_str!("../../tests/fixtures/generic-capture/projected_requirement_provider.ash"),
+        ),
+        (
+            "entry.ash",
+            include_str!("../../tests/fixtures/generic-capture/projected_requirement_entry.ash"),
+        ),
+    ] {
+        fs::write(fixture.0.join(name), source).unwrap();
+    }
+    let compiled = compile_path(RunConfiguration {
+        entry: fixture.0.join("entry.ash"),
+        roots: ModuleRoots::empty(),
+    })
+    .unwrap();
+    let (original, provenance) = compiled.effect_build_input().unwrap();
+    let sources = provenance
+        .iter()
+        .map(|(_, source)| source.as_ref())
+        .collect::<Vec<_>>();
+    let relations = provenance
+        .iter()
+        .map(|(module, source)| (*module, source.id()))
+        .collect::<Vec<_>>();
+    for rebuilt in [
+        crate::core::transform::identity_effect_traversal(original).unwrap(),
+        crate::core::transform::fold_effect_literal_primitives(original).unwrap(),
+    ] {
+        let validated =
+            crate::core::validate_effect_modules(rebuilt, &sources, &relations).unwrap();
+        assert_ne!(validated.root(), original.root());
+        assert!(std::sync::Arc::ptr_eq(
+            validated.registry(),
+            original.registry()
+        ));
+        assert_eq!(
+            crate::eval::evaluate_effect(&validated)
+                .unwrap()
+                .value
+                .to_string(),
+            "42"
+        );
+    }
+}
+
+#[test]
 fn transformed_generic_coroutines_execute_with_actual_view_support_without_source_or_images() {
     let fixture = Fixture::new();
     for (name, source) in [
@@ -205,54 +255,4 @@ fn transformed_generic_coroutines_execute_with_actual_view_support_without_sourc
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"(151, 140, 160, 135, true)\n");
-}
-
-#[test]
-fn ordinary_projected_requirements_survive_both_supported_transforms_and_revalidation() {
-    let fixture = Fixture::new();
-    for (name, source) in [
-        (
-            "provider.ash",
-            include_str!("../../tests/fixtures/generic-capture/projected_requirement_provider.ash"),
-        ),
-        (
-            "entry.ash",
-            include_str!("../../tests/fixtures/generic-capture/projected_requirement_entry.ash"),
-        ),
-    ] {
-        fs::write(fixture.0.join(name), source).unwrap();
-    }
-    let compiled = compile_path(RunConfiguration {
-        entry: fixture.0.join("entry.ash"),
-        roots: ModuleRoots::empty(),
-    })
-    .unwrap();
-    let (original, provenance) = compiled.effect_build_input().unwrap();
-    let sources = provenance
-        .iter()
-        .map(|(_, source)| source.as_ref())
-        .collect::<Vec<_>>();
-    let relations = provenance
-        .iter()
-        .map(|(module, source)| (*module, source.id()))
-        .collect::<Vec<_>>();
-    for rebuilt in [
-        crate::core::transform::identity_effect_traversal(original).unwrap(),
-        crate::core::transform::fold_effect_literal_primitives(original).unwrap(),
-    ] {
-        let validated =
-            crate::core::validate_effect_modules(rebuilt, &sources, &relations).unwrap();
-        assert_ne!(validated.root(), original.root());
-        assert!(std::sync::Arc::ptr_eq(
-            validated.registry(),
-            original.registry()
-        ));
-        assert_eq!(
-            crate::eval::evaluate_effect(&validated)
-                .unwrap()
-                .value
-                .to_string(),
-            "42"
-        );
-    }
 }

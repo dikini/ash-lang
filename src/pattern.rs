@@ -654,9 +654,7 @@ fn charge_types(types: &[Type], budget: &mut UsefulnessBudget) -> Result<(), Use
                         budget.charge(support.atoms().len())?;
                         work.push(Task::Type(shape));
                     }
-                    Type::ResourceApply(_, arguments) => {
-                        work.extend(arguments.iter().map(Task::Argument))
-                    }
+
                     Type::Tuple(elements) => work.push(Task::Slice(elements.iter())),
                     Type::Function(domain, codomain) => {
                         work.push(Task::Type(codomain));
@@ -756,8 +754,7 @@ fn heads_for_type<'a>(ty: &Type, registry: &'a ResolvedRegistry) -> Option<Heads
         | Type::EffectfulFunction(_, _)
         | Type::Variable(_)
         | Type::Inference(_)
-        | Type::Forall(_, _)
-        | Type::ResourceApply(_, _) => None,
+        | Type::Forall(_, _) => None,
     }
 }
 

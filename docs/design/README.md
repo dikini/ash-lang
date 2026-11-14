@@ -69,7 +69,7 @@ and exclusions remain at their linked owners.
 | DN-0030: compiler macros and hooks | Typed Core validation and runtime effect/resource contracts provide the foundation. | Macros, compiler-phase hooks, staged handlers, registration/selection, and specialized kernels are not implemented. |
 | DN-0031–0032: resource composition | Concept maps and [bounded algebraic derivations](DN-0032-algebra-of-scoped-resource-composition.md) relate candidates to current sequencing and scopes. | General contextual provision, composition laws, and combined soundness remain open. |
 | DN-0033–0034: direct effects and verification | The [one-shot formalization](direct-effects/one-shot/README.md#current-proof-status) establishes stated annotated-model admission, preservation, progress, and bounded execution results. | It is not a complete Ash compiler-correctness proof. Core alignment evidence remains branch-local and incomplete. |
-| DN-0035: regions and verified providers | Current resource dependency rules and historical scalar Arena experiments supply distinct evidence. | Arena experiments establish no current storage API. Lexical region storage and fixed allocator pairs are implemented in DN-0054. General borrowing, alternative ownership and native provider verification are not implemented. |
+| DN-0035: regions and verified providers | Current resource dependency rules and historical scalar Arena experiments supply distinct evidence. | Arena experiments establish no current storage API. DN-0054 records completed M2 lexical region storage and fixed allocator pairs, now retired for ordinary managed construction. General borrowing, alternative ownership and native provider verification are not implemented. |
 | DN-0036: foreign/provider experiments | The [earlier delivery record](provider-experiments/main-delivery-2026-10-08/README.md) preserves its pinned SQLite/scalar Arena observations. The experimental provider/owner execution routes are retired from the smaller foreign boundary. | Retention was not product adoption. Historical results supply no current lifecycle/storage API or wider borrowing/graph support. |
 | DN-0037: Ash-authored foreign interfaces | The smaller [foreign boundary](../../spec/static-semantics.md#source-foreign-declarations) uses passive symbols, opaque Address, readonly synchronous Bytes pointers and generated typed pointer/void bridges. [Binding examples](../../libraries/README.md) reuse ordinary handlers and cleanup. | Numeric/out-pointer slots, foreign text/memory interpretation and full SQLite remain gaps; no native lifecycle or compiler policy is inferred from this note. |
 | DN-0038: resource properties and mutation | Scoped cells already distinguish reusable access from scope-owned release. | General linear/unique usage, borrowing, disposal permissions, and mutable syntax remain candidates. |
@@ -318,8 +318,8 @@ and exclusions remain at their linked owners.
   surface syntax and Core semantics, a foreign-library authoring blueprint,
   tooling, and an adoption path into Ash and its standard library.
 - [DN-0035: Region Memory Management and Verified Providers](DN-0035-region-memory-management-and-verified-providers.md)
-  — nested lexical regions, statically selected library policies, immutable
-  sharing, provider verification, and a memory-management reference corpus.
+  — historical lexical-region placement and provider designs, immutable sharing,
+  provider-verification questions and a memory-management reference corpus.
 - [DN-0013: Session and Resource Protocol Stress Tests](DN-0013-session-and-resource-protocol-stress-tests.md) — tests for protocol, multiplicity, continuation, and handler composition machinery.
 - [DN-0014: Finite Kinds and Promotion](DN-0014-finite-kinds-and-promotion.md) — finite nominal static domains and restricted datatype promotion.
 - [DN-0017: Resource Management and Storage Policy](DN-0017-resource-management-and-storage-policy.md) — deterministic cleanup, plural storage policies, transfer, sharing, and cost visibility.
@@ -333,5 +333,7 @@ and exclusions remain at their linked owners.
   records the accepted, implemented generic-cell design and its
   [Main checkpoint evidence](generic-cell/evidence.md).
 - [DN-0054: Base Lexical Region Memory Contracts](DN-0054-base-lexical-region-memory-contracts.md)
-  records the accepted, implemented lexical-region design; its alternative
-  ownership and reclamation extensions are not implemented.
+  records the completed M2 lexical-region design and finite model, now historical
+  after ordinary managed construction retired Source region/allocation-provider selection
+  and implicit allocation rows. Alternative ownership and reclamation
+  extensions remain exploratory.

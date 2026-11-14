@@ -2,10 +2,9 @@
 
 use super::*;
 use crate::resolved::{
-    ResolvedBlock, ResolvedEffectInstance, ResolvedExpr, ResolvedExternalInterface,
-    ResolvedImplementationMethodGroup, ResolvedInlineOperationalHeader,
-    ResolvedInterfaceApplication, ResolvedOwnerArgument, ResolvedQualificationFailure,
-    ResolvedType,
+    ResolvedBlock, ResolvedExpr, ResolvedExternalInterface, ResolvedImplementationMethodGroup,
+    ResolvedInlineOperationalHeader, ResolvedInterfaceApplication, ResolvedOwnerArgument,
+    ResolvedQualificationFailure, ResolvedType,
 };
 use crate::types::{AuthorityContract, KindedArgument};
 
@@ -58,61 +57,6 @@ fn form_argument(
             .require_plain_row_payloads_with_budget(row, work)
             .map_err(|why| failure(why, argument.span)),
     }
-}
-
-fn form_instance(
-    registry: &ResolvedRegistry,
-    instance: &mut ResolvedEffectInstance,
-    work: &mut TypeWorkBudget,
-) -> Result<(), ResolveError> {
-    if instance.argument_provenance.len() != instance.instance.arguments().len() {
-        return Err(failure(
-            ResolvedQualificationFailure::Invalid,
-            instance.span,
-        ));
-    }
-    let mut arguments = Vec::new();
-    work.charge(instance.instance.arguments().len())
-        .map_err(|()| failure(ResolvedQualificationFailure::Resource, instance.span))?;
-    arguments
-        .try_reserve(instance.instance.arguments().len())
-        .map_err(|_| failure(ResolvedQualificationFailure::Resource, instance.span))?;
-    for (argument, provenance) in instance
-        .instance
-        .arguments()
-        .iter()
-        .zip(instance.argument_provenance.iter())
-    {
-        let ty = match argument {
-            KindedArgument::TypeArg(ty) => KindedArgument::TypeArg(
-                registry
-                    .form_type_with_provenance_with_budget(ty, provenance, work)
-                    .map_err(|why| failure(why, instance.span))?,
-            ),
-            KindedArgument::RowArg(row) => {
-                registry
-                    .require_plain_row_payloads_with_budget(row, work)
-                    .map_err(|why| failure(why, instance.span))?;
-                crate::types::clone_kinded_argument_with_budget(argument, work)
-                    .map_err(|()| failure(ResolvedQualificationFailure::Resource, instance.span))?
-            }
-        };
-        arguments.push(crate::types::IterativeArgumentOwner::new(ty));
-    }
-    let mut retained = Vec::new();
-    work.charge(arguments.len())
-        .map_err(|()| failure(ResolvedQualificationFailure::Resource, instance.span))?;
-    retained
-        .try_reserve(arguments.len())
-        .map_err(|_| failure(ResolvedQualificationFailure::Resource, instance.span))?;
-    retained.extend(
-        arguments
-            .into_iter()
-            .map(crate::types::IterativeArgumentOwner::into_inner),
-    );
-    instance.instance =
-        EffectInstance::new_kinded(instance.instance.effect(), retained.into_boxed_slice());
-    Ok(())
 }
 
 fn form_requirement_contract(
@@ -261,7 +205,6 @@ impl Resolver<'_, '_> {
         effects: &mut [ResolvedEffectDeclaration],
         implementations: &mut [ResolvedImplementation],
         definitions: &mut [ResolvedDefinition],
-        resources: &mut [crate::resolved::ResolvedResourceDefinition],
         span: Span,
     ) -> Result<(), ResolveError> {
         registry
@@ -283,7 +226,6 @@ impl Resolver<'_, '_> {
             Type(&'a mut ResolvedType),
             Argument(&'a mut ResolvedOwnerArgument),
             Application(&'a mut ResolvedInterfaceApplication),
-            Instance(&'a mut ResolvedEffectInstance),
             Block(&'a mut ResolvedBlock),
             Expression(&'a mut ResolvedExpr),
             Group(&'a mut ResolvedImplementationMethodGroup),
@@ -334,31 +276,8 @@ impl Resolver<'_, '_> {
                     push!(Work::InlineFinish(&mut global.header));
                     push!(Work::Block(&mut global.body));
                 }
-                ResolvedDefinitionKind::ForeignCallable(_) => {}
-            }
-        }
-        for resource in resources {
-            push!(Work::Type(&mut resource.input));
-            push!(Work::Type(&mut resource.state));
-            push!(Work::Type(&mut resource.result));
-            push!(Work::Application(&mut resource.provider));
-            push!(Work::Instance(&mut resource.provided));
-            push!(Work::Instance(&mut resource.interpreted));
-            push!(Work::Expression(&mut resource.acquire));
-            push!(Work::Expression(&mut resource.finish));
-            for handler in &mut resource.handlers {
-                push!(Work::Expression(&mut handler.body));
-            }
-            if let Some(family) = &mut resource.family_template {
-                for application in &mut family.requirements {
-                    push!(Work::Application(application));
-                }
-                push!(Work::Application(&mut family.provider));
-                push!(Work::Instance(&mut family.provided));
-                push!(Work::Instance(&mut family.interpreted));
-                for handler in &mut family.handlers {
-                    push!(Work::Expression(&mut handler.body));
-                }
+                ResolvedDefinitionKind::ForeignCallable(_)
+                | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {}
             }
         }
         while let Some(item) = pending.pop() {
@@ -379,7 +298,6 @@ impl Resolver<'_, '_> {
                         push!(Work::Argument(argument));
                     }
                 }
-                Work::Instance(instance) => form_instance(&view, instance, &mut self.type_work)?,
                 Work::Group(group) => {
                     for equation in &mut group.equations {
                         push!(Work::Expression(&mut equation.body));
@@ -574,56 +492,12 @@ impl Resolver<'_, '_> {
                             push!(Work::Expression(&mut arm.body));
                         }
                     }
-                    ResolvedExprKind::Perform(request) => {
-                        push!(Work::Instance(&mut request.effect));
-                        push!(Work::Expression(&mut request.operand));
-                    }
-                    ResolvedExprKind::Handle(handler) => {
-                        push!(Work::Instance(&mut handler.effect));
-                        push!(Work::Expression(&mut handler.body));
-                        if let Some(store) = &mut handler.store {
-                            push!(Work::Expression(store));
-                        }
-                        for clause in &mut handler.clauses {
-                            push!(Work::Expression(&mut clause.body));
-                        }
-                    }
-                    ResolvedExprKind::Resume(resume) => push!(Work::Expression(&mut resume.value)),
-                    ResolvedExprKind::Cleanup(cleanup) => {
-                        push!(Work::Expression(&mut cleanup.body));
-                        push!(Work::Expression(&mut cleanup.action));
-                    }
-                    ResolvedExprKind::Resource(resource) => {
-                        push!(Work::Expression(&mut resource.initializer));
-                        push!(Work::Expression(&mut resource.body));
-                    }
-                    ResolvedExprKind::Store(store) => {
-                        push!(Work::Argument(&mut store.descriptor));
-                        push!(Work::Expression(&mut store.initializer));
-                        push!(Work::Expression(&mut store.body));
-                    }
-                    ResolvedExprKind::Network(network) => {
-                        push!(Work::Expression(&mut network.initializer));
-                        push!(Work::Expression(&mut network.body));
-                    }
-                    ResolvedExprKind::Region(region) => {
-                        if let Some(provider) = &mut region.provider {
-                            push!(Work::Expression(provider));
-                        }
-                        push!(Work::Expression(&mut region.body));
-                    }
-                    ResolvedExprKind::RegionSelection(selection) => {
-                        push!(Work::Expression(&mut selection.region));
-                        push!(Work::Expression(&mut selection.body));
-                    }
                     ResolvedExprKind::String(_)
                     | ResolvedExprKind::Integer(_)
                     | ResolvedExprKind::Boolean(_)
                     | ResolvedExprKind::Unit
                     | ResolvedExprKind::Occurrence(_)
-                    | ResolvedExprKind::Constructor(_)
-                    | ResolvedExprKind::Discard(_)
-                    | ResolvedExprKind::Retain(_) => {}
+                    | ResolvedExprKind::Constructor(_) => {}
                 },
             }
         }

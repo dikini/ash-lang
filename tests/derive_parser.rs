@@ -7,7 +7,7 @@ use std::{
 use ash::{
     driver::{RunConfiguration, compile_path, execute},
     lexer::{TokenKind, lex},
-    module::{LoadGraphError, ModuleRoots, load_module_graph},
+    module::{LoadGraphError, ModuleRoots},
     parser::{
         ConcreteElement, ConcreteNode, ConcreteTree, Event, InternalReason, NodeKind, ParseReason,
         ProjectionError, ResourceFailure, STRUCTURAL_DEPTH_LIMIT, parse, project_module,
@@ -370,125 +370,6 @@ fn deriving_uses_the_written_local_import_name() {
 }
 
 #[test]
-fn fixed_derive_fixtures_preserve_subject_refusal_and_definition_packets() {
-    let cases: &[(&str, &str, &[&[&str]])] = &[
-        (
-            "I09 main",
-            include_str!("../docs/design/macros/fixtures/derives/main.ash"),
-            &[&["marker", "tagged"], &["marker", "tagged"]],
-        ),
-        (
-            "I09 renamed",
-            include_str!("../docs/design/macros/fixtures/derives/renamed.ash"),
-            &[&["renamed"]],
-        ),
-        (
-            "I09 generic",
-            include_str!("../docs/design/macros/fixtures/derives/generic.ash"),
-            &[&["generic_marker"]],
-        ),
-        (
-            "I09 opaque subject",
-            include_str!("../docs/design/macros/fixtures/derives/opaque_subject.ash"),
-            &[&["public_marker"]],
-        ),
-        (
-            "I09 duplicate",
-            include_str!("../docs/design/macros/fixtures/derives/duplicate.ash"),
-            &[&["marker", "marker"]],
-        ),
-    ];
-    for (label, text, expected) in cases {
-        let (source, tree) = valid(text);
-        let actual = tree
-            .root()
-            .unwrap()
-            .children
-            .iter()
-            .filter_map(|child| match child {
-                ConcreteElement::Node(node)
-                    if matches!(
-                        node.kind,
-                        NodeKind::TypeDeclaration | NodeKind::NewtypeDeclaration
-                    ) =>
-                {
-                    Some(deriving_clause(node))
-                }
-                _ => None,
-            })
-            .map(|clause| {
-                token_indices(clause)
-                    .into_iter()
-                    .filter_map(|index| match &tree.tokens()[index].kind {
-                        TokenKind::Identifier(name) if name != "deriving" => {
-                            Some(token_text(&source, &tree, index))
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            actual.iter().map(Vec::as_slice).collect::<Vec<_>>(),
-            *expected,
-            "{label}"
-        );
-        assert_eq!(
-            project_module(&source, &tree),
-            Err(ProjectionError::MalformedTree(
-                InternalReason::UnexpectedShape
-            )),
-            "{label}"
-        );
-    }
-    for text in [
-        include_str!("../docs/design/macros/fixtures/derives/empty.ash"),
-        include_str!("../docs/design/macros/fixtures/derives/unsupported.ash"),
-    ] {
-        let (source, tree) = parsed(text);
-        assert!(!tree.parse_diagnostics().is_empty());
-        assert!(project_module(&source, &tree).is_err());
-    }
-    // Projection retains raw packets; template admission validates their declaration syntax.
-    for (text, expected_name) in [
-        (
-            include_str!("../docs/design/macros/fixtures/diagnostics/malformed_derive_forms.ash"),
-            "broken_derive",
-        ),
-        (
-            include_str!("../docs/design/macros/fixtures/diagnostics/free_derive_forms.ash"),
-            "missing_derive_free",
-        ),
-    ] {
-        let (source, tree) = valid(text);
-        let declarations = children(tree.root().unwrap(), NodeKind::SyntaxDeclaration);
-        let [declaration] = declarations.as_slice() else {
-            panic!("expected one original definition packet: {expected_name}");
-        };
-        assert_eq!(children(declaration, NodeKind::TemplateBody).len(), 1);
-        let module = project_module(&source, &tree)
-            .expect("raw derive definitions retain their original template packets");
-        let [syntax] = module.syntax_declarations.as_slice() else {
-            panic!("expected one projected definition packet: {expected_name}");
-        };
-        assert_eq!(syntax.category, SurfaceSyntaxCategory::Derive);
-        assert_eq!(syntax.name.text, expected_name);
-        assert_eq!(syntax.implementation, SurfaceSyntaxImplementation::Template);
-        let [SurfaceSyntaxMatcherPart::Capture { name, kind }] = syntax.matcher.as_slice() else {
-            panic!("expected the fixed target binding: {syntax:?}");
-        };
-        assert_eq!(name.text, "target");
-        assert_eq!(*kind, SurfaceSyntaxCaptureKind::Identifier);
-        assert_eq!(syntax.span.source(), source.id());
-        let range = syntax.span.range();
-        assert_eq!(
-            &source.text()[range.start() as usize..range.end() as usize],
-            node_text(&source, &tree, declaration)
-        );
-    }
-}
-
-#[test]
 fn derive_header_preserves_nested_quote_escape_and_mode_restoration() {
     let text = "pub syntax derive: (marker) $target:ident => {\n\
                 $target () = syntax { ${ syntax { $local } } + $target }\n\
@@ -734,61 +615,6 @@ fn deriving_subject_depth_and_disposal_fit_a_small_stack() {
         ]
     );
     println!("{}", markers.join(", "));
-}
-
-#[test]
-fn unconsumed_clauses_stop_complete_and_staged_loading() {
-    let fixture = Fixture::new();
-    let subject = "type Subject = Subject\n    deriving (marker)\n";
-    let main = "main : Unit -> Int\nmain () = 42\n";
-    fixture.write("entry.ash", &format!("type Subject = Subject\n{main}"));
-    load_module_graph(&fixture.entry(), &ModuleRoots::empty())
-        .expect("the same subject without a clause loads completely");
-    let control = compile_path(fixture.configuration())
-        .expect("the same subject without a clause reaches staged compilation");
-    assert_eq!(execute(&control).unwrap().value_display(), "42");
-    fixture.write("entry.ash", &format!("{subject}{main}"));
-    let failure = load_module_graph(&fixture.entry(), &ModuleRoots::empty())
-        .expect_err("complete loading must not discard the clause");
-    assert!(matches!(
-        failure.failure(),
-        LoadGraphError::Projection { .. }
-    ));
-    let failure = compile_path(fixture.configuration())
-        .expect_err("the staged fast path must not discard the clause");
-    assert_unselected_derive(
-        failure
-            .graph_failure()
-            .expect("the staged loader rejects the clause"),
-        "marker",
-        subject,
-    );
-
-    fixture.write(
-        "forms.ash",
-        "pub syntax declaration: (stamp) $name:ident => {\n\
-             pub $name : Unit -> Int\n\
-             $name () = 42\n\
-         }\n",
-    );
-    let prefix = "import forms (syntax stamp)\nstamp answer\n";
-    let body = "main : Unit -> Int\nmain () = answer(())\n";
-    fixture.write(
-        "entry.ash",
-        &format!("{prefix}type Subject = Subject\n{body}"),
-    );
-    let control = compile_path(fixture.configuration()).expect("stamp reaches staged expansion");
-    assert_eq!(execute(&control).unwrap().value_display(), "42");
-    fixture.write("entry.ash", &format!("{prefix}{subject}{body}"));
-    let failure = compile_path(fixture.configuration())
-        .expect_err("staged collection must not discard the handwritten clause");
-    assert_unselected_derive(
-        failure
-            .graph_failure()
-            .expect("staged collection rejects the clause"),
-        "marker",
-        subject,
-    );
 }
 
 #[test]

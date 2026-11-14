@@ -24,7 +24,6 @@ module_declaration ::=
   | newtype_declaration
   | interface_declaration
   | implementation_declaration
-  | effect_declaration
   | foreign_library_declaration
   | foreign_abstract_declaration
   | syntax_declaration
@@ -115,13 +114,6 @@ newtype_declaration ::=
 usage_modifier ::= "linear" | "affine" ;
 deriving_clause ::= "deriving" "(" identifier { "," identifier } [ "," ] ")" ;
 
-effect_declaration ::=
-  [ "pub" ] "effect" upper_identifier [ type_parameters ]
-  "{" line_end
-  effect_operation { line_end effect_operation } [ line_end ]
-  "}" ;
-effect_operation ::= identifier ":" type ;
-
 foreign_abstract_declaration ::=
   [ "pub" ] "foreign" [ usage_modifier ] "type" upper_identifier
   [ type_parameters ] ":" type ;
@@ -201,28 +193,6 @@ match_expression ::=
   "match" expression "{" line_end
   match_arm { line_end match_arm } [ line_end ] "}" ;
 match_arm ::= pattern "=>" expression ;
-handler_expression ::=
-  "handle" expression "with" effect_instance [ "using" primary_expression ]
-  "{" line_end
-  handler_clause { line_end handler_clause } [ line_end ]
-  "}" ;
-handler_clause ::= identifier pattern "=>" expression ;
-resume_expression ::= "resume" expression ;
-discard_expression ::= "discard" ;
-retain_expression ::= "retain" ;
-resource_expression ::=
-    "resource" "cell" "<" upper_identifier ">" identifier
-      "=" primary_expression block
-  | "resource" nominal_type_reference type_arguments identifier
-      "=" primary_expression block ;
-hook_expression ::= "hook" effect_instance block ;
-registration_expression ::=
-  "register" effect_instance primary_expression block ;
-cleanup_expression ::= "cleanup" expression block ;
-region_expression ::=
-  "region" "<" upper_identifier ">" identifier
-    [ "=" primary_expression ] block ;
-region_selection_expression ::= "using" primary_expression block ;
 scope_expression ::= "scope" "<" upper_identifier ">" block ;
 
 expression ::=
@@ -230,11 +200,6 @@ expression ::=
   | block
   | function_expression
   | match_expression
-  | handler_expression
-  | resume_expression
-  | resource_expression
-  | region_expression
-  | region_selection_expression
   | scope_expression
   | equality_expression ;
 equality_expression ::= additive_expression [ "==" additive_expression ] ;
@@ -250,20 +215,12 @@ primary_expression ::=
   | unit
   | unqualified_term_reference
   | qualified_term_reference
-  | perform_expression
-  | discard_expression
-  | retain_expression
-  | hook_expression
-  | registration_expression
-  | cleanup_expression
   | parenthesized_expression
   | quotation ;
 quotation ::= "syntax" "{" quoted_expression "}" ;
 quoted_expression ::= /one expression with quotation holes and inner escapes/ ;
 unqualified_term_reference ::= identifier | upper_identifier ;
 qualified_term_reference ::= upper_identifier "." import_name ;
-perform_expression ::= "perform" operation_reference primary_expression ;
-operation_reference ::= effect_reference [ effect_arguments ] "." identifier ;
 parenthesized_expression ::=
   "(" expression [ "," expression { "," expression } ] ")" ;
 
@@ -442,13 +399,6 @@ provides no associated declaration, associated-output projection, default
 method, named implementation, general determination graph, or runtime
 dictionary form.
 
-An effect declaration has zero or more ordered parameters and one or more
-operations. Each operation writes one lowercase name and one type with exactly
-one outer function domain. That outer operation result has no effect-row
-annotation; the requested instance comes from the enclosing effect. An
-operation has no parameter list, requirement, visibility modifier, body,
-default, or associated declaration.
-
 A present method `type_parameters` list is nonempty by the existing production
 and uses the same optionally kinded `type_parameter` entries as other
 declarations. An absent list is syntactically distinct. Missing separators,
@@ -459,7 +409,7 @@ Every declaration-level type binder uses `type_parameter`. Its optional kind
 annotation contains `Type`, `Scope`, `EffectRow`, a function kind, or a
 parenthesized kind. Static semantics admits `EffectRow` in complete global and eligible
 generalized-local binders. It forbids `EffectRow` within a written function-kind
-annotation. A resource acquisition identity binder has kind `Type`.
+annotation.
 The spellings
 `Type`, `Scope` and `EffectRow` are contextual: they denote kinds only inside a
 kind annotation and remain ordinary `upper_identifier` spellings elsewhere. For
@@ -524,64 +474,14 @@ no explicit type abstraction or type-application form; `value<Type>` is not an
 expression.
 
 A function result may carry a row of exact effect instances and at most one row
-tail. Source value-function annotations include the purity-compatible allocation
-default, whether the row is omitted or written, including `! {}`. The default
-expands idempotently at every arrow, including nested arrows; other written
-instances remain visible. The outer arrow declaring an effect operation is an
-operation shape, not a value-function annotation. The
-[computation-row rules](static-semantics.md#computation-types-and-effect-rows)
-define this expansion. A row tail is one uppercase
-variable after `|`; name resolution and static semantics require it to denote an
-admitted `EffectRow` binder. Effect arguments use the same nonempty ordered
-`type_arguments` form as named types. Empty rows write `{}`, closed rows list
-instances, and open rows either append `| R` to known instances or write only
-`| R`.
-
-A `region<R> r [= provider] { body }` establishes a lexical region. The optional
-provider is an ordinary primary expression returning the allocate/release pair;
-omission selects the host-backed default pair. `using r { body }` selects live
-access for construction in the body without creating an owner. Their operands
-retain ordinary expression precedence and lexical scope.
-
-`perform` consumes one primary-expression operand. A non-primary operand must be
-parenthesized. A handler contains one or more clauses, each with one operation
-name, one pattern, and one expression body. Its optional `using` operand is a
-primary expression associating the handler with a retained-control store.
-`resume` consumes one expression; `discard` and `retain` are nullary primary
-expressions. Name resolution and static semantics restrict these completion
-forms to their owning operation clause.
-
-A builtin resource expression selects `cell` and writes one fresh uppercase
-identity binder. The named form supports the canonical generic cell and
-retained-control Store families through imports and re-exports:
-`resource Cell.Cell<R, T> c = initializer { body }` and
-`resource Control.Store<N, D> store = initializer { body }`. Each requires its
-complete two-argument application, with a fresh identity in position zero.
-Other named provider instantiation is unsupported.
-
-Both forms write one ordinary value binder, one primary-expression initializer
-and a block body. The value binder is not a pattern or wildcard. A non-primary
-initializer, such as `40 + 1` or `make ()`, must be parenthesized. The initializer
-uses the preceding scope. A generic cell's T also uses that scope; a Store's D
-may refer to its fresh N. The identity and value binder are visible in the body.
-The builtin designator remains an ordinary identifier outside this position.
-[Static semantics](static-semantics.md#generic-cell-foundation) defines cell
-admission. Its [retained-control section](static-semantics.md#scoped-retained-control)
-defines the Store descriptor and admission.
-
-A hook expression names an exact effect instance followed by a block. A
-registration expression names an exact effect instance, one primary-expression
-transformer and a block. A non-primary transformer, such as a function
-expression or application, must be parenthesized. Neither form introduces a
-source-visible binder. Static semantics determines whether the target is a
-hook API and checks the transformer's type.
-
-A cleanup expression contains an action expression followed by its body block.
-Unlike a registration transformer, its action may be an ungrouped application,
-operator expression or function expression. The action ends before the following
-body block; grouping disambiguates an action with a trailing block. Cleanup is
-a primary expression and introduces no source-visible binder or namespace.
-Both action-owned blocks and the cleanup body retain the ordinary line-end rules.
+tail. Each written row attaches only to its own computation codomain, including
+inside nested arrows. Ordinary value-function arrows introduce no implicit
+allocation requirement. The [computation-row rules](static-semantics.md#computation-types-and-effect-rows)
+define row formation and composition. A row tail is one uppercase variable after
+`|`; resolution and static semantics require an admitted `EffectRow` binder.
+Effect arguments use the nonempty ordered `type_arguments` form. Empty rows write
+`{}`, closed rows list instances, and open rows append `| R` to known instances
+or write only `| R`.
 
 The executable test `syntax_local_recursive_group_example_is_executable`
 checks a complete entry module containing a two-member recursive group. The
@@ -612,13 +512,6 @@ addition associate to the left. Equality is non-associative, so `a == b == c`
 is invalid. Function arrows associate to the right, so `Int -> Int -> Int`
 means `Int -> (Int -> Int)`.
 
-`perform` has primary-expression precedence after consuming its single primary
-operand. `handle` and `resume` have the same loose prefix boundary as `match`:
-their operand extends to the handler delimiter or the end of the surrounding
-expression. A handled or resumed expression must be parenthesized to serve as
-an application or infix operand. Therefore `resume x + y` resumes with `x + y`,
-while `(resume x) + y` resumes with `x` and then adds `y`.
-
 An imported syntax invocation also has a loose prefix boundary. Its final
 expression capture extends to the enclosing expression boundary; a non-final
 expression capture stops at its next matcher literal at the current level.
@@ -626,14 +519,6 @@ Complete nested invocations consume their own literals first. Parentheses are
 required to use an invocation as an application or infix operand. Once a
 syntax name is selected, malformed input does not fall back to an ordinary
 application. See [matching and expansion](syntax-expansion.md#matching-and-expansion).
-
-A resource expression ends at its body block. Like a block, it must be
-parenthesized to serve as an application or infix operand. The primary
-initializer rule does not make the complete resource expression primary.
-
-Hook and registration expressions also end at their body blocks, but both are
-primary expressions. Their complete forms can therefore serve as application
-or infix operands without additional parentheses.
 
 `!` attaches to the complete computation codomain immediately to its left after
 parentheses are applied. Thus `A -> B -> C ! {E}` is a pure call from `A` that

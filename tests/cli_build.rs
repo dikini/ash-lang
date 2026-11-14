@@ -55,118 +55,6 @@ fn native_host_cache_uses_the_override_or_repository_default() {
 }
 
 #[test]
-fn cli_links_distinct_static_shared_dependencies_and_preserves_output_on_link_refusal() {
-    let fixture = Fixture::new(
-        r#"import @builtin.foreign as Foreign
-foreign library Native {
-    profile "x86_64-unknown-linux-gnu"
-    symbol Entry : Foreign.Address -> Foreign.Address { name "ash_cli_entry" }
-}
-main : Unit -> Int ! {Entry}
-main () = match Foreign.is_null (perform Entry.call (Foreign.null ())) {
-    true => 0
-    false => 42
-}
-"#,
-    );
-    for (name, code) in [
-        (
-            "first",
-            "extern void *ash_cli_middle(void *); void *ash_cli_entry(void *value) { return ash_cli_middle(value); }\n",
-        ),
-        (
-            "middle",
-            "extern void *ash_cli_last(void *); void *ash_cli_middle(void *value) { return ash_cli_last(value); }\n",
-        ),
-        (
-            "last",
-            "#include <stddef.h>\nvoid *ash_cli_last(void *value) { static unsigned char marker; return value == NULL ? &marker : value; }\n",
-        ),
-    ] {
-        let source = fixture.0.join(format!("{name}.c"));
-        fs::write(&source, code).unwrap();
-        checked_tool(
-            Command::new("cc")
-                .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-c"])
-                .arg(source)
-                .arg("-o")
-                .arg(fixture.0.join(format!("{name}.o"))),
-        );
-    }
-    for name in ["first", "last"] {
-        checked_tool(
-            Command::new("ar")
-                .arg("crs")
-                .arg(fixture.0.join(format!("lib{name} input.a")))
-                .arg(fixture.0.join(format!("{name}.o"))),
-        );
-    }
-    let shared = fixture.0.join("libash_cli_middle.so");
-    checked_tool(
-        Command::new("cc")
-            .args(["-shared", "-Wl,-soname,libash_cli_middle.so"])
-            .arg(fixture.0.join("middle.o"))
-            .arg("-o")
-            .arg(&shared),
-    );
-    let executable = fixture.0.join("linked program");
-    fs::write(&executable, "existing program").unwrap();
-    let cache = native_host_cache(std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from));
-    // First -> middle -> last is a real dependency chain with unique symbols.
-    // Omitting last must fail at linkage without publishing over the old file.
-    for complete in [false, true] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ash"));
-        command
-            .args(["--message-format", "json", "build", "--output"])
-            .arg(&executable)
-            .arg("--cargo-target-dir")
-            .arg(&cache)
-            .arg("--native-static")
-            .arg(fixture.0.join("libfirst input.a"))
-            .arg("--native-shared")
-            .arg(&shared);
-        if complete {
-            command
-                .arg("--native-static")
-                .arg(fixture.0.join("liblast input.a"));
-        }
-        let output = command.arg(fixture.0.join("entry.ash")).output().unwrap();
-        if complete {
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert_eq!(
-                PathBuf::from(String::from_utf8(output.stdout).unwrap().trim()),
-                executable
-            );
-            assert!(output.stderr.is_empty());
-        } else {
-            assert_eq!(output.status.code(), Some(2));
-            let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-            assert_eq!(diagnostic["reason"], "build.native-tool");
-            assert_eq!(fs::read_to_string(&executable).unwrap(), "existing program");
-        }
-    }
-    fs::remove_file(fixture.0.join("entry.ash")).unwrap();
-    let output = Command::new(&executable)
-        .env("LD_LIBRARY_PATH", &fixture.0)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"42\n");
-    assert!(output.stderr.is_empty());
-    println!(
-        "CLI mixed static/shared host returned42 after source removal; missing-last link refused and preserved existing destination"
-    );
-}
-
-#[test]
 fn native_input_refusals_keep_build_diagnostics_and_the_existing_destination() {
     let fixture = Fixture::new("main : Unit -> Int\nmain () = 7\n");
     let destination = fixture.0.join("program");
@@ -283,4 +171,116 @@ fn build_invocation_requires_one_output_and_options_before_the_entry() {
         let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(diagnostic["reason"], "invocation.usage");
     }
+}
+
+#[test]
+fn cli_links_distinct_static_shared_dependencies_and_preserves_output_on_link_refusal() {
+    let fixture = Fixture::new(
+        r#"import @builtin.foreign as Foreign
+foreign library Native {
+    profile "x86_64-unknown-linux-gnu"
+    symbol Entry : Foreign.Address -> Foreign.Address { name "ash_cli_entry" callable entry }
+}
+main : Unit -> Int ! {Entry}
+main () = match Foreign.is_null (entry (Foreign.null ())) {
+    true => 0
+    false => 42
+}
+"#,
+    );
+    for (name, code) in [
+        (
+            "first",
+            "extern void *ash_cli_middle(void *); void *ash_cli_entry(void *value) { return ash_cli_middle(value); }\n",
+        ),
+        (
+            "middle",
+            "extern void *ash_cli_last(void *); void *ash_cli_middle(void *value) { return ash_cli_last(value); }\n",
+        ),
+        (
+            "last",
+            "#include <stddef.h>\nvoid *ash_cli_last(void *value) { static unsigned char marker; return value == NULL ? &marker : value; }\n",
+        ),
+    ] {
+        let source = fixture.0.join(format!("{name}.c"));
+        fs::write(&source, code).unwrap();
+        checked_tool(
+            Command::new("cc")
+                .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-c"])
+                .arg(source)
+                .arg("-o")
+                .arg(fixture.0.join(format!("{name}.o"))),
+        );
+    }
+    for name in ["first", "last"] {
+        checked_tool(
+            Command::new("ar")
+                .arg("crs")
+                .arg(fixture.0.join(format!("lib{name} input.a")))
+                .arg(fixture.0.join(format!("{name}.o"))),
+        );
+    }
+    let shared = fixture.0.join("libash_cli_middle.so");
+    checked_tool(
+        Command::new("cc")
+            .args(["-shared", "-Wl,-soname,libash_cli_middle.so"])
+            .arg(fixture.0.join("middle.o"))
+            .arg("-o")
+            .arg(&shared),
+    );
+    let executable = fixture.0.join("linked program");
+    fs::write(&executable, "existing program").unwrap();
+    let cache = native_host_cache(std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from));
+    // First -> middle -> last is a real dependency chain with unique symbols.
+    // Omitting last must fail at linkage without publishing over the old file.
+    for complete in [false, true] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ash"));
+        command
+            .args(["--message-format", "json", "build", "--output"])
+            .arg(&executable)
+            .arg("--cargo-target-dir")
+            .arg(&cache)
+            .arg("--native-static")
+            .arg(fixture.0.join("libfirst input.a"))
+            .arg("--native-shared")
+            .arg(&shared);
+        if complete {
+            command
+                .arg("--native-static")
+                .arg(fixture.0.join("liblast input.a"));
+        }
+        let output = command.arg(fixture.0.join("entry.ash")).output().unwrap();
+        if complete {
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                PathBuf::from(String::from_utf8(output.stdout).unwrap().trim()),
+                executable
+            );
+            assert!(output.stderr.is_empty());
+        } else {
+            assert_eq!(output.status.code(), Some(2));
+            let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(diagnostic["reason"], "build.native-tool");
+            assert_eq!(fs::read_to_string(&executable).unwrap(), "existing program");
+        }
+    }
+    fs::remove_file(fixture.0.join("entry.ash")).unwrap();
+    let output = Command::new(&executable)
+        .env("LD_LIBRARY_PATH", &fixture.0)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, b"42\n");
+    assert!(output.stderr.is_empty());
+    println!(
+        "CLI mixed static/shared host returned42 after source removal; missing-last link refused and preserved existing destination"
+    );
 }

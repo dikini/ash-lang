@@ -1,5 +1,10 @@
 # Retained-baseline resource calibration, 2026-10-08
 
+The resource-site estimator below is historical. Its tool retires with the
+legacy resource forms under
+[TASK-0065](../../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md);
+the measurements and original model remain evidence at their recorded inputs.
+
 This is isolated [TASK-0035](https://github.com/dikini/ash-lang/blob/ed3764a15f7f00e7059c3eb3eae1f6e74309040f/docs/tasks/TASK-0035-resource-analysis-relevance-and-fusion.md)
 evidence under [DN-0036](../../DN-0036-foreign-library-and-memory-provider-experiments.md).
 It changes neither Ash semantics nor production resource policy. Further
@@ -51,7 +56,7 @@ These quantities remain separate:
 | Admission charges | Six existing ledger endpoints | Counts visits, comparisons, retained records and precharged storage capacity. These are policy charges, not literal operations or physical memory bytes. |
 | Input descriptors | One pre-inference surface graph traversal | Immutable size/complexity predictors; they never substitute for measured execution. |
 
-For example, [evidence indexing](../../../../src/core/capture/value.rs)
+For example, [evidence indexing](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/src/core/capture/value.rs)
 precharges maximum table capacity even when duplicate keys need fewer entries.
 Context path conversion charges `3 * length + 1` for storage, traversal and
 reversal. Other charges closely follow executed kind traversals or comparison
@@ -425,7 +430,7 @@ change occurred.
 ## Initial rough budget procedure
 
 The user selected a simple first procedure. The offline
-[estimator](../../../../tools/resource_budget_estimates.py) uses one fixed form:
+[estimator](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/tools/resource_budget_estimates.py) used one fixed form:
 
 ```text
 budget = a + b*nodes

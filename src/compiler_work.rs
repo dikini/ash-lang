@@ -26,7 +26,7 @@ pub(crate) fn primary_total(bytes: usize) -> Result<usize, ()> {
 pub(crate) fn resolution_total(bytes: usize) -> Result<usize, ()> {
     bytes
         .checked_mul(80)
-        .map(|total| total.max(crate::types::TYPE_WORK_LIMIT))
+        .map(|total| total.max(2 * crate::types::TYPE_WORK_LIMIT))
         .ok_or(())
 }
 
@@ -261,9 +261,16 @@ mod tests {
         assert_eq!(primary_total(first_scaled), Ok(12 * first_scaled));
         assert_eq!(primary_total(398_678), Ok(4_784_136));
         assert!(primary_total(usize::MAX / 12 + 1).is_err());
-        assert_eq!(resolution_total(0), Ok(floor));
-        assert_eq!(resolution_total(floor / 80), Ok(floor));
-        assert_eq!(resolution_total(floor / 80 + 1), Ok(floor + 80));
+        let resolution_floor = 2 * floor;
+        assert_eq!(resolution_total(0), Ok(resolution_floor));
+        assert_eq!(
+            resolution_total(resolution_floor / 80),
+            Ok(resolution_floor)
+        );
+        assert_eq!(
+            resolution_total(resolution_floor / 80 + 1),
+            Ok(resolution_floor + 80)
+        );
         assert_eq!(resolution_total(11_791), Ok(943_280));
         assert!(resolution_total(usize::MAX / 80 + 1).is_err());
         let mut resolution = TypeWorkBudget::with_limit(resolution_total(bytes).unwrap());

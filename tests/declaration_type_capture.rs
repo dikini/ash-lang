@@ -61,39 +61,6 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn generated_global_captures_an_authored_local_effect() {
-    let fixture = Fixture::new();
-    fixture.write(
-        "forms.ash",
-        "pub syntax declaration: (emit) $name:ident for $E:ident => {\n\
-             pub $name : Unit -> Int ! {$E}\n\
-             $name () = perform $E.read ()\n\
-         }\n",
-    );
-    let suffix = "effect Read {\n    read : Unit -> Int\n}\n";
-    let main = "main : Unit -> Int\n\
-                main () = handle (read_number ()) with Read {\n\
-                    read ignored => resume 42\n\
-                }\n";
-    fixture.write(
-        "entry.ash",
-        &format!("import forms (syntax emit)\n{suffix}emit read_number for Read\n{main}"),
-    );
-    let generated = compile_path(fixture.configuration()).expect("generated effect capture");
-    assert_eq!(execute(&generated).unwrap().value_display(), "42");
-
-    fixture.write(
-        "entry.ash",
-        &format!(
-            "{suffix}pub read_number : Unit -> Int ! {{Read}}\n\
-             read_number () = perform Read.read ()\n{main}"
-        ),
-    );
-    let handwritten = compile_path(fixture.configuration()).expect("handwritten effect capture");
-    assert_eq!(execute(&handwritten).unwrap().value_display(), "42");
-}
-
-#[test]
 fn introduced_implementation_heads_reach_method_only_and_nested_derive() {
     for (directory, names) in [
         (
@@ -258,7 +225,6 @@ fn introduced_explicit_parameters_reach_their_declaration_consumers() {
         "implementation",
         "nominal_data",
         "nominal_newtype",
-        "effect",
         "operational",
     ] {
         for name in ["entry.ash", "control.ash"] {
@@ -643,41 +609,6 @@ fn imported_mixed_depth_control_reaches_checking_at_the_limit() {
     fixture.write("entry.ash", &entry(47));
     let failure = compile_path(fixture.configuration())
         .expect_err("one more captured tuple exceeds the combined depth");
-    assert_eq!(failure.reason_code(), "internal.resource.structural-depth");
-}
-
-#[test]
-fn imported_effect_row_combines_all_type_depth_edges() {
-    let fixture = Fixture::new();
-    let generated = format!("{}$T{}", "Layer<(".repeat(40), ")>".repeat(40));
-    fixture.write(
-        "forms.ash",
-        &format!(
-            "pub type Layer<A> = Layer(A)\n\
-             pub effect Read<A> {{\n read : Unit -> A\n }}\n\
-             pub syntax declaration: (emit) $name:ident for $T:type => {{\n\
-                 pub $name : Unit -> Int ! {{Read<{generated}>}}\n\
-                 $name () = 42\n\
-             }}\n"
-        ),
-    );
-    let entry = |height: usize| {
-        let capture = format!("{}Int{}", "(".repeat(height), ", Int)".repeat(height));
-        format!(
-            "import forms (Layer, Read, syntax emit)\n\
-             emit answer for {capture}\n\
-             main : Unit -> Int\n\
-             main () = 42\n"
-        )
-    };
-    fixture.write("entry.ash", &entry(44));
-    let program = compile_path(fixture.configuration())
-        .expect("function, effect row, applications, groups and captured tuple fit");
-    assert_eq!(execute(&program).unwrap().value_display(), "42");
-    drop(program);
-    fixture.write("entry.ash", &entry(45));
-    let failure = compile_path(fixture.configuration())
-        .expect_err("one more captured tuple exceeds the effect-row depth");
     assert_eq!(failure.reason_code(), "internal.resource.structural-depth");
 }
 

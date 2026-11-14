@@ -1,9 +1,7 @@
 use std::{
     cell::RefCell,
-    collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -29,68 +27,6 @@ use super::{
 };
 
 static TEMP_IDS: AtomicU64 = AtomicU64::new(0);
-
-thread_local! {
-    // A graph publishes each compiler-owned service once, just like the file
-    // driver. Rebuilding these summaries per resolve call would give the same
-    // module identity several unrelated completed lowering publications.
-    static IMPLICIT_SERVICES: RefCell<HashMap<ModuleId, Rc<Vec<ExportSummary>>>> =
-        RefCell::new(HashMap::new());
-}
-
-#[test]
-fn generic_cell_duplicate_import_routes_reject_erased_contents_capture_fact() {
-    for erase in [false, true] {
-        let tree = TempTree::create();
-        tree.write("helper.ash", "import @builtin.generic_cell as Cell\npub put<R,T> : (Cell.Cell<R,T>,T) -> Unit ! {Cell.Ops<R,T>} where Cell.Provider<R,T>\nput pair = Cell.write pair\n");
-        tree.write("facade.ash", "pub import helper (put)\n");
-        let graph = load(
-            &tree,
-            "import @builtin.generic_cell as Cell\nimport helper (put as direct)\nimport facade (put as via_facade)\nmain : Unit -> Int\nmain () = resource Cell.Cell<R,Int> c = 41 {\nlet _ = direct (c,42)\nlet _ = via_facade (c,43)\nCell.read c\n}\n",
-            &[],
-        );
-        let mut summaries = Vec::new();
-        for module in graph.modules() {
-            let dependencies = module
-                .dependencies()
-                .iter()
-                .map(|edge| {
-                    DependencyExports::new(
-                        edge,
-                        summaries
-                            .iter()
-                            .find(|(id, _)| *id == edge.target())
-                            .map(|(_, summary)| summary)
-                            .unwrap(),
-                    )
-                    .unwrap()
-                })
-                .collect::<Vec<_>>();
-            let resolved = resolve_module(module, &dependencies);
-            if module.id() == graph.entry() {
-                if erase {
-                    let error = resolved.unwrap_err();
-                    let ResolveModuleError::Resolution(diagnostic) = error else {
-                        panic!("the conflicting route must fail during resolution");
-                    };
-                    assert_eq!(diagnostic.reason, ResolveReason::InternalState);
-                    assert_eq!(
-                        diagnostic.work_state_context(),
-                        Some(("alternate-global-fact", "mismatch"))
-                    );
-                } else {
-                    check_module(resolved.unwrap()).unwrap();
-                }
-                break;
-            }
-            let mut summary = check_module(resolved.unwrap()).unwrap().into_exports();
-            if erase && module.source().display_path().ends_with("facade.ash") {
-                summary.erase_exported_capture_for_test("put");
-            }
-            summaries.push((module.id(), summary));
-        }
-    }
-}
 
 struct TempTree(PathBuf, RefCell<Vec<ModuleId>>);
 
@@ -122,12 +58,6 @@ impl TempTree {
 
 impl Drop for TempTree {
     fn drop(&mut self) {
-        IMPLICIT_SERVICES.with(|services| {
-            let mut services = services.borrow_mut();
-            for graph in self.1.borrow().iter() {
-                services.remove(graph);
-            }
-        });
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -167,73 +97,21 @@ fn resolve_with(
     )
 }
 
-fn implicit_service_summaries(graph: &ModuleGraph) -> Rc<Vec<ExportSummary>> {
-    if let Some(existing) =
-        IMPLICIT_SERVICES.with(|services| services.borrow().get(&graph.entry()).cloned())
-    {
-        return existing;
-    }
-    let mut implicit = Vec::<ExportSummary>::new();
-    for loaded in graph
-        .modules()
-        .iter()
-        .filter(|loaded| loaded.id().is_builtin_foreign() || loaded.id().is_builtin_region())
-    {
-        let dependencies = loaded
-            .dependencies()
-            .iter()
-            .map(|edge| {
-                let summary = implicit
-                    .iter()
-                    .find(|summary| summary.module() == edge.target())
-                    .expect("the implicit service component is dependency ordered");
-                DependencyExports::new(edge, summary)
-                    .expect("the actual implicit edge matches its export")
-            })
-            .collect::<Vec<_>>();
-        implicit.push(
-            check_module(
-                resolve_module(loaded, &dependencies).expect("the implicit service resolves"),
-            )
-            .expect("the implicit service checks")
-            .into_exports(),
-        );
-    }
-    let implicit = Rc::new(implicit);
-    IMPLICIT_SERVICES.with(|services| {
-        assert!(
-            services
-                .borrow_mut()
-                .insert(graph.entry(), Rc::clone(&implicit))
-                .is_none()
-        );
-    });
-    implicit
-}
-
 fn resolve_with_budgets(
-    graph: &ModuleGraph,
+    _graph: &ModuleGraph,
     module: &LoadedModule,
     summaries: &[&ExportSummary],
     type_work: &mut TypeWorkBudget,
     constraint_work: &mut crate::interface::InterfaceConstraintBudget,
 ) -> Result<ResolvedModule, ResolveError> {
-    let implicit = implicit_service_summaries(graph);
     let mut supplied = summaries.iter();
     let dependencies = module
         .dependencies()
         .iter()
         .map(|edge| {
-            let summary = if edge.is_region_service() {
-                implicit
-                    .iter()
-                    .find(|summary| summary.module() == edge.target())
-                    .expect("the generated service summary remains in the graph")
-            } else {
-                *supplied
-                    .next()
-                    .expect("every source edge retains its supplied summary")
-            };
+            let summary = *supplied
+                .next()
+                .expect("every source edge retains its supplied summary");
             DependencyExports::new(edge, summary)
                 .expect("the original source summary matches its exact import edge")
         })
@@ -253,84 +131,6 @@ fn resolve_with_budgets(
             )
         }
     })
-}
-
-#[test]
-fn globals_and_implementation_methods_share_capture_scans_per_import_edge() {
-    let mut dependency = String::from("pub interface Observe<A> {\n");
-    for index in 0..96 {
-        dependency.push_str(&format!("observe{index} : A -> Int\n"));
-    }
-    dependency.push_str("}\n\npub impl Observe<Unit> {\n");
-    for index in 0..96 {
-        dependency.push_str(&format!("observe{index} () = {index}\n"));
-    }
-    dependency.push_str("}\n\n");
-    for index in 0..96 {
-        dependency.push_str(&format!(
-            "pub value{index} : Unit -> Int\nvalue{index} () = {index}\n\n"
-        ));
-    }
-    for methods_first in [false, true] {
-        let mut selected = (0..96)
-            .map(|index| format!("value{index}"))
-            .collect::<Vec<_>>();
-        if methods_first {
-            selected.insert(0, "impl Observe".to_owned());
-        } else {
-            selected.push("impl Observe".to_owned());
-        }
-        let tree = TempTree::create();
-        let graph = load(
-            &tree,
-            &format!("import dependency ({})\n", selected.join(", ")),
-            &[("dependency.ash", &dependency)],
-        );
-        let defining = module_named(&graph, "dependency.ash");
-        let checked = check_module(resolve_with(&graph, defining, &[]).unwrap()).unwrap();
-        let entry = module_named(&graph, "entry.ash");
-        let resolved = resolve_with(&graph, entry, &[checked.exports()])
-            .expect("global and method capture metadata should fit the default import budget");
-        assert_eq!(
-            resolved
-                .imported_facts()
-                .globals()
-                .filter(|global| global.binder.module() == Some(defining.id()))
-                .count(),
-            96
-        );
-        assert_eq!(resolved.imported_facts().implementations().count(), 1);
-
-        let imports = [DependencyExports::new(
-            entry
-                .dependencies()
-                .iter()
-                .find(|edge| edge.target() == defining.id())
-                .expect("the selected user import edge remains present"),
-            checked.exports(),
-        )
-        .unwrap()];
-        let install = |limit| {
-            let mut resolver = Resolver::with_budgets(
-                entry.id(),
-                TypeWorkBudget::with_limit(limit),
-                crate::interface::InterfaceConstraintBudget::default(),
-            );
-            let result = resolver.install_imports(entry.surface(), &imports);
-            (result, resolver.type_work.used())
-        };
-        let (result, exact) = install(TYPE_WORK_LIMIT);
-        result.expect("shared scans should fit the default budget");
-        let (result, used) = install(exact - 1);
-        assert_eq!(
-            result.unwrap_err().reason,
-            ResolveReason::TypeResourceExhausted
-        );
-        assert_eq!(used, exact - 1);
-        let (result, used) = install(exact);
-        result.expect("fresh exact-budget retry should retain every selected fact");
-        assert_eq!(used, exact);
-    }
 }
 
 #[test]
@@ -503,7 +303,7 @@ fn determined_summary_method_seed_has_exact_admission_boundaries() {
     .into_exports();
 
     assert_eq!(summary.module(), dependency.id());
-    assert_eq!(graph.modules().len(), 4);
+    assert_eq!(graph.modules().len(), 2);
     let mut defining = summary
         .defining_sources()
         .iter()
@@ -518,7 +318,7 @@ fn determined_summary_method_seed_has_exact_admission_boundaries() {
     defining.sort_unstable_by_key(|(module, _)| *module);
     expected.sort_unstable_by_key(|(module, _)| *module);
     assert_eq!(defining, expected);
-    assert_eq!(defining.len(), 3);
+    assert_eq!(defining.len(), 1);
     let interface = summary.interface("Collection").unwrap();
     assert_eq!(interface.id.module(), dependency.id());
     let [key, item] = interface.parameters.as_ref() else {
@@ -535,18 +335,14 @@ fn determined_summary_method_seed_has_exact_admission_boundaries() {
         assert_eq!(method.id.interface(), interface.id);
         assert_eq!(method.id.declaration(), ordinal as u32);
         assert_eq!(method.inherited_parameters.len(), 2);
-        let row = method
-            .value_type()
-            .function_view()
-            .unwrap()
-            .effects()
-            .unwrap();
-        let [instance] = row.known() else {
-            panic!("canonical singleton DefaultAlloc")
-        };
-        assert!(instance.effect().module().is_builtin_region());
-        assert!(instance.arguments().is_empty());
-        assert!(row.tail().is_none());
+        assert!(
+            method
+                .value_type()
+                .function_view()
+                .unwrap()
+                .effects()
+                .is_none()
+        );
     }
     assert_eq!(size.spelling, "size");
     assert_eq!(keep.spelling, "keep");
@@ -804,7 +600,7 @@ fn determined_summary_relationship_authentication_has_an_exact_retry_boundary() 
         .expect("the exact relationship fixture should check")
         .into_exports();
         assert_eq!(summary.module(), module.id());
-        assert_eq!(graph.modules().len(), 3);
+        assert_eq!(graph.modules().len(), 1);
         let mut defining = summary
             .defining_sources()
             .iter()
@@ -827,8 +623,8 @@ fn determined_summary_relationship_authentication_has_an_exact_retry_boundary() 
     summary
         .authenticate(&mut measured_type, &mut measured_constraint)
         .expect("the exact relationship fixture should authenticate");
-    // Complete admission includes canonical services and immutable source,
-    // callable and capture publications. Local partition/seed controls remain
+    // Complete admission includes immutable Source, callable and capture
+    // publications. Local partition/seed controls remain
     // separate; this successful same-summary donor defines the two ledgers.
     let exact_constraint_work = measured_constraint.used();
     let exact_type_work = measured_type.used();
@@ -915,13 +711,7 @@ fn determined_summary_relationship_authentication_has_an_exact_retry_boundary() 
     assert_eq!(method.binder.module(), Some(summary.module()));
     let function = method.scheme.value_type.function_view().unwrap();
     assert_eq!(function.value(), &Type::Unit);
-    let row = function.effects().unwrap();
-    let [instance] = row.known() else {
-        panic!("canonical singleton DefaultAlloc")
-    };
-    assert!(instance.effect().module().is_builtin_region());
-    assert!(instance.arguments().is_empty());
-    assert!(row.tail().is_none());
+    assert!(function.effects().is_none());
 }
 
 #[test]
@@ -2530,43 +2320,6 @@ fn a_public_transparent_constructor_is_available_in_terms_and_patterns() {
 }
 
 #[test]
-fn targeting_only_a_transparent_constructor_retains_its_owner_metadata() {
-    let tree = TempTree::create();
-    let graph = load(
-        &tree,
-        concat!(
-            "import dependency (Seal)\n",
-            "main : Unit -> Unit\n",
-            "main () = Seal(1)\n",
-        ),
-        &[("dependency.ash", "pub type Token = Seal(Int)\n")],
-    );
-    let dependency = module_named(&graph, "dependency.ash");
-    let importer = module_named(&graph, "entry.ash");
-    let nominal = NominalTypeId::new(dependency.id(), 0);
-    let constructor = ConstructorId::new(nominal, 0);
-    let origin = Origin::Source(dependency.surface().span);
-    let summary = ExportSummary::test_fixture(
-        dependency.id(),
-        vec![],
-        vec![(
-            "Token",
-            nominal,
-            ExportedTypeAccess::Transparent,
-            origin.clone(),
-        )],
-        vec![("Seal", constructor, Some(Type::Int), origin)],
-        vec![],
-    );
-
-    let resolved = resolve_with(&graph, importer, &[&summary])
-        .expect("a targeted constructor should retain its semantic owner");
-
-    assert!(resolved.imported_facts().nominal(nominal).is_some());
-    assert!(resolved.imported_facts().constructor(constructor).is_some());
-}
-
-#[test]
 fn same_spelled_opaque_type_imports_but_its_constructor_remains_inaccessible() {
     let tree = TempTree::create();
     let graph = load(
@@ -2683,53 +2436,6 @@ fn a_hidden_nominal_in_a_public_scheme_is_retained_without_becoming_nameable() {
         .expect_err("hidden metadata must not add a source type binding");
 
     assert_eq!(error.reason, ResolveReason::UnavailableExport);
-}
-
-#[test]
-fn a_public_transparent_nominal_in_a_targeted_term_scheme_is_hidden() {
-    let tree = TempTree::create();
-    let graph = load(
-        &tree,
-        "import dependency (make)\nmain : Unit -> Unit\nmain () = ()\n",
-        &[(
-            "dependency.ash",
-            "pub type Choice =\nFirst\n| Second\npub make : Unit -> Choice\nmake () = First\n",
-        )],
-    );
-    let dependency = module_named(&graph, "dependency.ash");
-    let importer = module_named(&graph, "entry.ash");
-    let choice = NominalTypeId::new(dependency.id(), 0);
-    let origin = Origin::Source(dependency.surface().span);
-    let summary = ExportSummary::test_fixture(
-        dependency.id(),
-        vec![(
-            "make",
-            BinderId::resolved(dependency.id(), 0),
-            Type::Function(Box::new(Type::Unit), Box::new(Type::Nominal(choice))),
-            origin.clone(),
-        )],
-        vec![(
-            "Choice",
-            choice,
-            ExportedTypeAccess::Transparent,
-            origin.clone(),
-        )],
-        vec![
-            ("First", ConstructorId::new(choice, 0), None, origin.clone()),
-            ("Second", ConstructorId::new(choice, 1), None, origin),
-        ],
-        vec![],
-    );
-
-    let resolved = resolve_with(&graph, importer, &[&summary])
-        .expect("a targeted term should retain its transparent nominal identity");
-    let fact = resolved
-        .imported_facts()
-        .nominal(choice)
-        .expect("the scheme nominal should be retained");
-
-    assert_eq!(fact.access, ImportedTypeAccess::Hidden);
-    assert!(fact.constructors.is_empty());
 }
 
 #[test]
@@ -2904,71 +2610,6 @@ fn direct_nominal_access_upgrades_the_same_identity_reached_hidden_in_either_imp
         assert_eq!(fact.access, ImportedTypeAccess::Transparent);
         assert_eq!(fact.display_spelling.as_deref(), Some("Token"));
     }
-}
-
-#[test]
-fn withheld_type_and_constructor_facts_with_one_spelling_keep_their_namespaces() {
-    let tree = TempTree::create();
-    let graph = load(
-        &tree,
-        "import dependency as Dep\nmain : Dep.Foo -> Unit\nmain _ = ()\n",
-        &[("dependency.ash", "")],
-    );
-    let dependency = module_named(&graph, "dependency.ash");
-    let importer = module_named(&graph, "entry.ash");
-    let owner = NominalTypeId::new(dependency.id(), 0);
-    let owner_origin = Origin::Source(dependency.surface().span);
-    let summary = ExportSummary::test_fixture_with_access(
-        dependency.id(),
-        vec![],
-        vec![(
-            "Token",
-            owner,
-            ExportedTypeAccess::Opaque,
-            owner_origin.clone(),
-        )],
-        vec![],
-        vec!["Foo"],
-        vec![("Foo", owner_origin)],
-        vec![],
-    );
-
-    let type_error = resolve_with(&graph, importer, &[&summary])
-        .expect_err("the private nominal must remain unavailable");
-    assert_eq!(type_error.reason, ResolveReason::UnavailableExport);
-
-    let expression_tree = TempTree::create();
-    let expression_graph = load(
-        &expression_tree,
-        "import dependency as Dep\nmain : Unit -> Unit\nmain () = Dep.Foo\n",
-        &[("dependency.ash", "")],
-    );
-    let expression_dependency = module_named(&expression_graph, "dependency.ash");
-    let expression_importer = module_named(&expression_graph, "entry.ash");
-    let expression_owner = NominalTypeId::new(expression_dependency.id(), 0);
-    let expression_origin = Origin::Source(expression_dependency.surface().span);
-    let expression_summary = ExportSummary::test_fixture_with_access(
-        expression_dependency.id(),
-        vec![],
-        vec![(
-            "Token",
-            expression_owner,
-            ExportedTypeAccess::Opaque,
-            expression_origin.clone(),
-        )],
-        vec![],
-        vec!["Foo"],
-        vec![("Foo", expression_origin)],
-        vec![],
-    );
-
-    let constructor_error = resolve_with(
-        &expression_graph,
-        expression_importer,
-        &[&expression_summary],
-    )
-    .expect_err("the opaque constructor must retain its own denial");
-    assert_eq!(constructor_error.reason, ResolveReason::OpaqueConstructor);
 }
 
 #[test]

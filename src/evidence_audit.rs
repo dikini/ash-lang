@@ -52,7 +52,8 @@ where
             ResolvedDefinitionKind::InlineOperational(global) => {
                 push_block(&mut pending, &global.body, budget)?;
             }
-            ResolvedDefinitionKind::ForeignCallable(_) => {}
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {}
         }
     }
     for implementation in implementations {
@@ -119,52 +120,6 @@ where
                 pending.push(matched.scrutinee.as_ref());
                 pending.extend(matched.arms.iter().map(|arm| &arm.body));
             }
-
-            ResolvedExprKind::Region(region) => {
-                reserve_and_extend(&mut pending, [region.body.as_ref()], budget)?;
-                if let Some(provider) = &region.provider {
-                    reserve_and_extend(&mut pending, [provider.as_ref()], budget)?;
-                }
-            }
-            ResolvedExprKind::RegionSelection(selection) => reserve_and_extend(
-                &mut pending,
-                [selection.region.as_ref(), selection.body.as_ref()],
-                budget,
-            )?,
-            ResolvedExprKind::Resource(resource) => reserve_and_extend(
-                &mut pending,
-                [resource.initializer.as_ref(), resource.body.as_ref()],
-                budget,
-            )?,
-            ResolvedExprKind::Store(store) => reserve_and_extend(
-                &mut pending,
-                [store.initializer.as_ref(), store.body.as_ref()],
-                budget,
-            )?,
-            ResolvedExprKind::Network(network) => reserve_and_extend(
-                &mut pending,
-                [network.initializer.as_ref(), network.body.as_ref()],
-                budget,
-            )?,
-            ResolvedExprKind::Cleanup(cleanup) => reserve_and_extend(
-                &mut pending,
-                [cleanup.body.as_ref(), cleanup.action.as_ref()],
-                budget,
-            )?,
-            ResolvedExprKind::Perform(request) => pending.push(&request.operand),
-            ResolvedExprKind::Handle(handler) => {
-                reserve_and_extend(
-                    &mut pending,
-                    handler.clauses.iter().map(|clause| &clause.body),
-                    budget,
-                )?;
-                reserve_and_extend(&mut pending, std::iter::once(handler.body.as_ref()), budget)?;
-                if let Some(store) = &handler.store {
-                    reserve_and_extend(&mut pending, std::iter::once(store.as_ref()), budget)?;
-                }
-            }
-            ResolvedExprKind::Resume(resume) => pending.push(&resume.value),
-            ResolvedExprKind::Discard(_) | ResolvedExprKind::Retain(_) => {}
         }
     }
     Ok(())
@@ -498,7 +453,6 @@ mod tests {
                 let block = ResolvedBlock {
                     declarations: vec![ResolvedLocalDeclaration::Evidence(Box::new(
                         crate::resolved::ResolvedLexicalEvidence {
-                            acquisition: None,
                             checked: crate::interface::LexicalEvidenceSlot::default(),
                             id: crate::interface::LexicalEvidenceId::new(module, 0),
                             application: template.head.clone(),

@@ -97,28 +97,12 @@ pub(crate) struct MethodEvidenceCatalog {
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct MethodEvidenceLexicalOwner {
-    pub(crate) resource: Option<MethodEvidenceResourceOwner>,
     pub(crate) source_parameters: Box<[TypeVariableId]>,
     pub(crate) source: crate::interface::LexicalEvidenceId,
     pub(crate) method: MethodId,
     pub(crate) binder: BinderId,
     pub(crate) application: InterfaceApplication,
     pub(crate) captures: Box<[BinderId]>,
-}
-
-/// Lexical dictionary ownership is distinct from native resource policy.
-#[derive(Debug, Eq, PartialEq)]
-#[cfg_attr(test, derive(Clone))]
-pub(crate) enum MethodEvidenceResourceOwner {
-    Builtin(crate::resolved::ResourceAcquisition),
-}
-
-impl MethodEvidenceResourceOwner {
-    pub(crate) fn builtin(&self) -> Option<crate::resolved::ResourceAcquisition> {
-        match self {
-            Self::Builtin(acquisition) => Some(*acquisition),
-        }
-    }
 }
 
 impl Default for MethodEvidenceCatalog {
@@ -176,7 +160,6 @@ pub(crate) struct MethodEvidenceOccurrence {
 pub(crate) enum MethodEvidenceOwner {
     Global(BinderId),
     Implementation(ImplMethodId),
-    ResourceFamily(crate::resolved::ResourceDefinitionId),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1636,24 +1619,7 @@ pub trait CoreOperationFamily: Clone + Copy + fmt::Debug + Eq + PartialEq + 'sta
     fn from_operation(operation: Self::Operation) -> Self::Kind;
     /// Borrows an ordinary Core feature when present.
     fn pure(kind: &Self::Kind) -> Option<&PureExprKind>;
-    /// Borrows stored closure metadata without exposing a dialect's operation sum.
-    fn region_closure(_kind: &Self::Kind) -> Option<&super::region::RegionClosureNode> {
-        None
-    }
-    /// Borrows record construction metadata for guarded recursive data.
-    fn region_tuple(_kind: &Self::Kind) -> Option<&super::region::RegionTupleNode> {
-        None
-    }
     /// Borrows the exact request fields; consumers still authenticate its shape.
-    fn request_metadata(
-        _kind: &Self::Kind,
-    ) -> Option<(
-        &crate::types::EffectInstance,
-        crate::types::OperationId,
-        NodeId,
-    )> {
-        None
-    }
     /// Returns an exact authenticated primitive's instantiated authority contract.
     /// `true` reports exhausted work/storage; `false` reports invalid or
     /// unsupported metadata. The kind lookup comes only from actual checked
@@ -1688,16 +1654,6 @@ pub trait CoreOperationFamily: Clone + Copy + fmt::Debug + Eq + PartialEq + 'sta
             }
         }
         Ok(HashMap::new())
-    }
-    /// Checks managed backing for actually interpreted native replies.
-    /// New operation families must supply their own authenticated interpretation.
-    fn check_native_host_backing<'a>(
-        _root: NodeId,
-        _node_count: usize,
-        _kind_at: &dyn Fn(usize) -> Option<&'a Self::Kind>,
-        _charge: &mut dyn FnMut(usize) -> Result<(), ()>,
-    ) -> Result<(), (bool, Option<usize>)> {
-        Err((false, None))
     }
     /// Mutably borrows an ordinary Core feature when present.
     fn pure_mut(kind: &mut Self::Kind) -> Option<&mut PureExprKind>;
@@ -1767,15 +1723,6 @@ impl CoreOperationFamily for PureOperationFamily {
 
     fn pure(kind: &Self::Kind) -> Option<&PureExprKind> {
         Some(kind)
-    }
-
-    fn check_native_host_backing<'a>(
-        _root: NodeId,
-        _node_count: usize,
-        _kind_at: &dyn Fn(usize) -> Option<&'a Self::Kind>,
-        _charge: &mut dyn FnMut(usize) -> Result<(), ()>,
-    ) -> Result<(), (bool, Option<usize>)> {
-        Ok(())
     }
 
     fn pure_mut(kind: &mut Self::Kind) -> Option<&mut PureExprKind> {
@@ -2044,15 +1991,6 @@ impl<F: CoreOperationFamily> UnvalidatedCoreProgram<F> {
         &self,
         work: &mut TypeWorkBudget,
     ) -> Result<(), super::usage::UsageError> {
-        let backing = F::check_native_host_backing(self.root, self.nodes.len(),
-            &|index| self.nodes.get(index).map(|node| &node.kind),
-            &mut |units| work.charge(units)).map_err(|(resource, index)| super::usage::UsageError {
-                resource,
-                node: index.and_then(|index| u32::try_from(index).ok()).map(|index| NodeId::new(self.arena,index)),
-                span: index.and_then(|index| self.nodes.get(index)).and_then(|node| node.origin.as_ref()).map(|origin| origin.primary_span()),
-                message: "native pointer-pair replies require the canonical Host entry without allocation overrides",
-            });
-        backing?;
         let result = super::usage::check(
             &self.nodes,
             &[self.root],
@@ -2078,21 +2016,6 @@ impl<F: CoreOperationFamily> Drop for UnvalidatedCoreProgram<F> {
     }
 }
 
-/// Network launch authority reconstructed from linked Core for this arena.
-#[derive(Debug)]
-pub(crate) struct NetworkAdmission {
-    pub(crate) owner: NodeId,
-    pub(crate) linked_result: NodeId,
-    pub(crate) entries: [NetworkEntryAdmission; 2],
-}
-
-#[derive(Debug)]
-pub(crate) struct NetworkEntryAdmission {
-    pub(crate) binder: crate::resolved::BinderId,
-    pub(crate) parameter: crate::types::TypeVariableId,
-    pub(crate) native_effects: Vec<crate::types::EffectInstance>,
-}
-
 /// A pure Core arena whose graph, types, scope, dialect, and provenance hold.
 #[derive(Debug)]
 pub struct CoreProgram<F: CoreOperationFamily> {
@@ -2104,7 +2027,6 @@ pub struct CoreProgram<F: CoreOperationFamily> {
     nodes: Box<[CoreTypedExpr<F>]>,
     root: NodeId,
     execution_metadata: super::capture::ExecutionMetadata,
-    network_admissions: Vec<NetworkAdmission>,
 }
 
 /// A validated pure Core arena.
@@ -2131,18 +2053,7 @@ impl<F: CoreOperationFamily> CoreProgram<F> {
             nodes: nodes.into_boxed_slice(),
             root,
             execution_metadata,
-            network_admissions: Vec::new(),
         }
-    }
-
-    pub(super) fn set_network_admissions(&mut self, admissions: Vec<NetworkAdmission>) {
-        self.network_admissions = admissions;
-    }
-
-    pub(crate) fn network_admission(&self, owner: NodeId) -> Option<&NetworkAdmission> {
-        self.network_admissions
-            .iter()
-            .find(|admission| admission.owner == owner)
     }
 
     /// Returns the root expression.
@@ -2166,7 +2077,26 @@ impl<F: CoreOperationFamily> CoreProgram<F> {
     /// The table is recomputed at admission and never accepted from an image claim.
     #[must_use]
     pub fn function_capture_binders(&self, id: NodeId) -> Option<&[BinderId]> {
-        if id.arena() != self.arena {
+        if !matches!(
+            F::pure(&self.node(id)?.kind),
+            Some(PureExprKind::Value(PureValue::Function(_)))
+        ) {
+            return None;
+        }
+        self.execution_metadata
+            .get(usize::try_from(id.value()).ok()?)
+    }
+
+    /// Returns independently derived free values of a delayed type abstraction.
+    /// An empty slice certifies closed code; an absent entry is not a certificate.
+    #[must_use]
+    pub fn type_abstraction_capture_binders(&self, id: NodeId) -> Option<&[BinderId]> {
+        if !matches!(
+            F::pure(&self.node(id)?.kind),
+            Some(PureExprKind::Computation(PureComputation::TypeAbstraction(
+                _
+            )))
+        ) {
             return None;
         }
         self.execution_metadata
@@ -2475,9 +2405,6 @@ pub struct CoreBuilder<F: CoreOperationFamily = PureOperationFamily> {
     rewrite_type_work: TypeWorkBudget,
     requires_type_rewrite: bool,
     pub(super) settled_zonk_nodes: Vec<bool>,
-    pub(super) source_resource_finalization_start: Option<usize>,
-    pub(super) contains_network: bool,
-    deferred_cleanup_rows: HashSet<crate::types::InferenceVariableId>,
 }
 
 impl Default for CoreBuilder<PureOperationFamily> {
@@ -2516,11 +2443,14 @@ impl CoreBuilder<PureOperationFamily> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TypeRewriteCheckpoint(usize);
 
+#[cfg(test)]
 impl TypeRewriteCheckpoint {
     pub(crate) const fn index(self) -> usize {
         self.0
     }
 }
+
+impl TypeRewriteCheckpoint {}
 
 /// Captures the builder-owned state that constructor lowering may append.
 #[derive(Clone, Copy, Debug)]
@@ -2529,7 +2459,6 @@ pub(crate) struct CoreBuilderCheckpoint {
     next_binder: u32,
     binder_phase_started: bool,
     requires_type_rewrite: bool,
-    pub(super) source_resource_finalization_start: Option<usize>,
 }
 
 impl<F: CoreOperationFamily> CoreBuilder<F> {
@@ -2545,7 +2474,7 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
     /// Completes the module-local metadata transaction without manufacturing a
     /// closed program root. Linked assembly will relocate these owned records.
     pub(crate) fn finish_module_metadata(&mut self) -> Result<(), BuildError> {
-        if !self.deferred_cleanup_rows.is_empty() || self.requires_type_rewrite() {
+        if self.requires_type_rewrite() {
             return Err(BuildError::InvalidPayload);
         }
         self.type_work
@@ -2632,6 +2561,201 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
                 .insert((anchor.node, anchor.role, anchor.occurrence));
             self.method_evidence_anchors.push(anchor);
         }
+        Ok(())
+    }
+
+    /// Projects completed module evidence onto the physical roots transferred
+    /// into this arena. Referenced producers must have their own kept anchors.
+    pub(crate) fn project_completed_method_evidence(&mut self) -> Result<(), BuildError> {
+        fn positions(
+            length: usize,
+            work: &mut TypeWorkBudget,
+        ) -> Result<Vec<Option<usize>>, BuildError> {
+            work.charge(length)
+                .map_err(|()| BuildError::TypeWorkExceeded)?;
+            let mut positions = Vec::new();
+            positions
+                .try_reserve_exact(length)
+                .map_err(|_| BuildError::TypeWorkExceeded)?;
+            positions.resize(length, None);
+            Ok(positions)
+        }
+        fn compact(positions: &mut [Option<usize>]) {
+            for (next, position) in positions.iter_mut().flatten().enumerate() {
+                *position = next;
+            }
+        }
+        fn projected(positions: &[Option<usize>], old: usize) -> Result<usize, BuildError> {
+            positions
+                .get(old)
+                .copied()
+                .flatten()
+                .ok_or(BuildError::InvalidPayload)
+        }
+        fn anchor_role(
+            role: MethodEvidenceAnchorRole,
+            owners: &[Option<usize>],
+        ) -> Result<MethodEvidenceAnchorRole, BuildError> {
+            Ok(match role {
+                MethodEvidenceAnchorRole::LexicalCaptureUse { owner, ordinal } => {
+                    MethodEvidenceAnchorRole::LexicalCaptureUse {
+                        owner: projected(owners, owner)?,
+                        ordinal,
+                    }
+                }
+                other => other,
+            })
+        }
+
+        let catalog = Arc::get_mut(&mut self.method_evidence).ok_or(BuildError::InvalidPayload)?;
+        let mut expectations = positions(catalog.expectations.len(), &mut self.type_work)?;
+        self.type_work
+            .charge(self.method_evidence_anchors.len())
+            .map_err(|()| BuildError::TypeWorkExceeded)?;
+        for anchor in &self.method_evidence_anchors {
+            if expectations
+                .get_mut(anchor.expectation)
+                .ok_or(BuildError::InvalidPayload)?
+                .replace(0)
+                .is_some()
+            {
+                return Err(BuildError::InvalidPayload);
+            }
+        }
+        compact(&mut expectations);
+        let mut owners = positions(catalog.lexical_owners.len(), &mut self.type_work)?;
+        let mut adapters = positions(catalog.adapters.len(), &mut self.type_work)?;
+        self.type_work
+            .charge(catalog.expectations.len())
+            .map_err(|()| BuildError::TypeWorkExceeded)?;
+        for (old, expected) in catalog.expectations.iter().enumerate() {
+            if expectations[old].is_none() {
+                continue;
+            }
+            match expected.role {
+                MethodEvidenceExpectedRole::LexicalOwner { owner } => {
+                    *owners.get_mut(owner).ok_or(BuildError::InvalidPayload)? = Some(0);
+                }
+                MethodEvidenceExpectedRole::Adapter { adapter }
+                | MethodEvidenceExpectedRole::AdapterEdge { adapter, .. } => {
+                    *adapters
+                        .get_mut(adapter)
+                        .ok_or(BuildError::InvalidPayload)? = Some(0);
+                }
+                _ => {}
+            }
+        }
+        compact(&mut owners);
+        compact(&mut adapters);
+        let count = self.method_evidence_anchors.len();
+        self.type_work
+            .charge(count)
+            .map_err(|()| BuildError::TypeWorkExceeded)?;
+        let mut retained = Vec::new();
+        retained
+            .try_reserve_exact(count)
+            .map_err(|_| BuildError::TypeWorkExceeded)?;
+        for (old, expected) in catalog.expectations.iter().enumerate() {
+            if expectations[old].is_none() {
+                continue;
+            }
+            let mut expected = *expected;
+            match &mut expected.role {
+                MethodEvidenceExpectedRole::LexicalCaptureUse { owner, .. }
+                | MethodEvidenceExpectedRole::LexicalOwner { owner }
+                | MethodEvidenceExpectedRole::LexicalUse { owner, .. } => {
+                    *owner = projected(&owners, *owner)?;
+                }
+                MethodEvidenceExpectedRole::Application { producer, .. }
+                | MethodEvidenceExpectedRole::Instantiation { producer } => {
+                    *producer = projected(&expectations, *producer)?;
+                }
+                MethodEvidenceExpectedRole::Adapter { adapter }
+                | MethodEvidenceExpectedRole::AdapterEdge { adapter, .. } => {
+                    *adapter = projected(&adapters, *adapter)?;
+                }
+                _ => {}
+            }
+            retained.push(expected);
+        }
+        // Keep every prerequisite of a retained adapter, including authenticated
+        // producers which are referenced only through the adapter's row.
+        for (old, adapter) in catalog.adapters.iter().enumerate() {
+            if adapters[old].is_none() {
+                continue;
+            }
+            self.type_work
+                .charge(adapter.prerequisites.len())
+                .map_err(|()| BuildError::TypeWorkExceeded)?;
+            for edge in adapter.prerequisites.iter() {
+                if let MethodEvidenceExpectedProducer::Authenticated(producer) = edge.producer {
+                    projected(&expectations, producer)?;
+                }
+            }
+        }
+        self.type_work
+            .charge(count)
+            .map_err(|()| BuildError::TypeWorkExceeded)?;
+        let mut keys = HashSet::new();
+        keys.try_reserve(count)
+            .map_err(|_| BuildError::TypeWorkExceeded)?;
+        for anchor in &self.method_evidence_anchors {
+            let role = anchor_role(anchor.role, &owners)?;
+            if !keys.insert((anchor.node, role, anchor.occurrence)) {
+                return Err(BuildError::InvalidPayload);
+            }
+        }
+        let mut consumed = Vec::new();
+        consumed
+            .try_reserve_exact(count)
+            .map_err(|_| BuildError::TypeWorkExceeded)?;
+        consumed.resize(count, true);
+        let mut expectation_positions = HashMap::<(Option<usize>, MethodId), Vec<usize>>::new();
+        expectation_positions
+            .try_reserve(count)
+            .map_err(|_| BuildError::TypeWorkExceeded)?;
+        for (position, expected) in retained.iter().enumerate() {
+            let positions = expectation_positions
+                .entry((expected.occurrence, expected.method))
+                .or_default();
+            positions
+                .try_reserve(1)
+                .map_err(|_| BuildError::TypeWorkExceeded)?;
+            positions.push(position);
+        }
+        for (old, adapter) in catalog.adapters.iter_mut().enumerate() {
+            if adapters[old].is_none() {
+                continue;
+            }
+            for edge in adapter.prerequisites.iter_mut() {
+                if let MethodEvidenceExpectedProducer::Authenticated(producer) = edge.producer {
+                    edge.producer = MethodEvidenceExpectedProducer::Authenticated(projected(
+                        &expectations,
+                        producer,
+                    )?);
+                }
+            }
+        }
+        let mut old = 0;
+        catalog.adapters.retain(|_| {
+            let keep = adapters[old].is_some();
+            old += 1;
+            keep
+        });
+        let mut old = 0;
+        catalog.lexical_owners.retain(|_| {
+            let keep = owners[old].is_some();
+            old += 1;
+            keep
+        });
+        catalog.expectations = retained;
+        for anchor in &mut self.method_evidence_anchors {
+            anchor.expectation = projected(&expectations, anchor.expectation)?;
+            anchor.role = anchor_role(anchor.role, &owners)?;
+        }
+        self.consumed_method_evidence = consumed;
+        self.method_evidence_anchor_keys = keys;
+        self.method_evidence_expectation_positions = expectation_positions;
         Ok(())
     }
 
@@ -2725,25 +2849,6 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
         Ok(binders)
     }
 
-    pub(crate) fn cell_dependency_origin(
-        &self,
-        work: &mut TypeWorkBudget,
-    ) -> Result<Option<Span>, ()> {
-        // The source checker has already authenticated the closed registry.
-        // Hidden/imported nominal kinds count as identities too; imported
-        // capture publication remains a separate obligation of the caller.
-        if !self.registry.has_cell_type_identity(work)? {
-            return Ok(None);
-        }
-        for node in &self.nodes {
-            work.charge(1)?;
-            if crate::resolved::cell_dependency_type(&node.ty, work)? {
-                return Ok(node.origin.as_ref().map(Origin::primary_span));
-            }
-        }
-        Ok(None)
-    }
-
     fn from_catalogs(
         registry: Arc<ResolvedRegistry>,
         method_evidence: Arc<MethodEvidenceCatalog>,
@@ -2771,9 +2876,6 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
             rewrite_type_work,
             requires_type_rewrite: false,
             settled_zonk_nodes: Vec::new(),
-            source_resource_finalization_start: None,
-            contains_network: false,
-            deferred_cleanup_rows: HashSet::new(),
         }
     }
 
@@ -3192,22 +3294,6 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
         self.method_evidence_anchor_keys
             .try_reserve(1)
             .map_err(|_| BuildError::TypeWorkExceeded)?;
-        // Prepare the authenticated polymorphic-method prefix row before
-        // publishing its expectation/anchor. Ordinary type views stay pure.
-        let row_node = node.index()?;
-        let computation_row = if !F::REQUIRES_EMPTY_ROWS
-            && matches!(role, MethodEvidenceAnchorRole::Instantiation { .. })
-        {
-            let prefix = self.method_prefix_effects()?;
-            Some(
-                F::effect_row(&self.nodes[row_node].effects)
-                    .union_with_budget(&prefix, &mut self.type_work)
-                    .map_err(|()| BuildError::TypeWorkExceeded)?
-                    .map_err(|_| BuildError::InvalidPayload)?,
-            )
-        } else {
-            None
-        };
         let (interface, arguments) = application.into_parts();
         let admitted = self.admit_owner_arguments(arguments)?;
         self.method_evidence_anchor_keys.insert(anchor_key);
@@ -3222,12 +3308,6 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
             expectation,
         });
         self.consumed_method_evidence[expectation] = true;
-        if let Some(row) = computation_row {
-            F::discard_effects(std::mem::replace(
-                &mut self.nodes[row_node].effects,
-                F::store_effects(row),
-            ));
-        }
         Ok(())
     }
 
@@ -3860,20 +3940,6 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
         }
     }
 
-    pub(super) fn admit_effect_clause_arm(
-        &mut self,
-        arm: CoreMatchArm,
-    ) -> Result<CoreMatchArm, BuildError> {
-        let (arm, requires_type_rewrite) = admit_match_arm(
-            arm,
-            &mut self.type_work,
-            &self.inference_binders,
-            F::ALLOWS_EFFECTFUL_TYPES,
-        )?;
-        self.requires_type_rewrite |= requires_type_rewrite;
-        Ok(arm)
-    }
-
     pub(super) fn charge_effect_metadata(&mut self, cells: usize) -> Result<(), BuildError> {
         self.type_work
             .charge(cells)
@@ -4080,7 +4146,6 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
             next_binder: self.next_binder,
             binder_phase_started: self.binder_phase_started,
             requires_type_rewrite: self.requires_type_rewrite,
-            source_resource_finalization_start: self.source_resource_finalization_start,
         }
     }
 
@@ -4109,7 +4174,6 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
         self.next_binder = checkpoint.next_binder;
         self.binder_phase_started = checkpoint.binder_phase_started;
         self.requires_type_rewrite = checkpoint.requires_type_rewrite;
-        self.source_resource_finalization_start = checkpoint.source_resource_finalization_start;
     }
 
     pub(crate) fn rewrite_types_and_rows<R, Q>(
@@ -4181,9 +4245,6 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
         R: FnMut(&Type) -> Result<Type, BuildError>,
         Q: FnMut(&EffectRow) -> Result<EffectRow, BuildError>,
     {
-        if !self.deferred_cleanup_rows.is_empty() {
-            return self.rewrite_types_and_rows(None, rewrite, rewrite_row);
-        }
         let growth = self
             .nodes
             .len()
@@ -4212,6 +4273,7 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn invalidate_settled_zonk_range(
         &mut self,
         range: std::ops::Range<usize>,
@@ -4377,7 +4439,7 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
 
     /// Reports whether admitted types or pending cleanup-derived rows need rewriting.
     pub(crate) fn requires_type_rewrite(&self) -> bool {
-        self.requires_type_rewrite || !self.deferred_cleanup_rows.is_empty()
+        self.requires_type_rewrite
     }
 
     /// Finishes unchecked construction at `root`.
@@ -4388,9 +4450,6 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
     /// Returns [`BuildError::InvalidPayload`] while source cleanup row equations
     /// remain unfinished.
     pub fn finish(mut self, root: NodeId) -> Result<UnvalidatedCoreProgram<F>, BuildError> {
-        if !self.deferred_cleanup_rows.is_empty() {
-            return Err(BuildError::InvalidPayload);
-        }
         let Some(arena) = self.arena else {
             return Err(BuildError::InvalidNodeId);
         };
@@ -4515,13 +4574,7 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
                     .ok_or(BuildError::InvalidNodeId)?
                     .effects,
             );
-            if self.is_deferred_cleanup_row(&effects) || self.is_deferred_cleanup_row(row) {
-                if self.is_deferred_cleanup_row(row) {
-                    effects = clone_effect_row_with_budget(row, &mut self.type_work)
-                        .map_err(|_| BuildError::TypeWorkExceeded)?;
-                }
-                continue;
-            }
+
             effects = effects
                 .union_with_budget(row, &mut self.type_work)
                 .map_err(|()| BuildError::TypeWorkExceeded)?
@@ -4534,10 +4587,6 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
             let function = application.function().index()?;
             let function = self.nodes.get(function).ok_or(BuildError::InvalidNodeId)?;
             if let Some(latent) = function.ty.function_view().and_then(|view| view.effects()) {
-                if self.is_deferred_cleanup_row(&effects) || self.is_deferred_cleanup_row(latent) {
-                    return clone_effect_row_with_budget(latent, &mut self.type_work)
-                        .map_err(|_| BuildError::TypeWorkExceeded);
-                }
                 effects = effects
                     .union_with_budget(latent, &mut self.type_work)
                     .map_err(|()| BuildError::TypeWorkExceeded)?
@@ -4545,44 +4594,6 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
             }
         }
         Ok(effects)
-    }
-
-    fn is_deferred_cleanup_row(&self, row: &EffectRow) -> bool {
-        row.tail().is_some_and(|tail| match tail.variable() {
-            EffectRowVariable::Inference(id) => self.deferred_cleanup_rows.contains(&id),
-            _ => false,
-        })
-    }
-
-    pub(crate) fn defer_cleanup_row(
-        &mut self,
-        id: crate::types::InferenceVariableId,
-    ) -> Result<(), BuildError> {
-        self.type_work
-            .charge(1)
-            .map_err(|_| BuildError::TypeWorkExceeded)?;
-        self.deferred_cleanup_rows
-            .try_reserve(1)
-            .map_err(|_| BuildError::TypeWorkExceeded)?;
-        self.deferred_cleanup_rows.insert(id);
-        Ok(())
-    }
-
-    pub(crate) fn finish_cleanup_rows(&mut self) {
-        self.deferred_cleanup_rows.clear();
-    }
-
-    pub(crate) fn forget_cleanup_row(&mut self, id: crate::types::InferenceVariableId) {
-        self.deferred_cleanup_rows.remove(&id);
-    }
-
-    /// A committed row solution must rewrite effect metadata even when the
-    /// previous type rewrite found no remaining type inference.
-    #[cfg(test)]
-    pub(crate) fn complete_cleanup_row(&mut self, id: crate::types::InferenceVariableId) {
-        self.settled_zonk_nodes.clear();
-        self.deferred_cleanup_rows.remove(&id);
-        self.requires_type_rewrite = true;
     }
 
     pub(crate) fn push_operation(
@@ -4636,6 +4647,7 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
         Ok(NodeId::new(arena, index))
     }
 
+    #[cfg(test)]
     pub(crate) const fn node_checkpoint(&self) -> usize {
         self.nodes.len()
     }
@@ -4684,122 +4696,6 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
             expected,
             budget,
         ))
-    }
-
-    fn method_prefix_effects(&mut self) -> Result<EffectRow, BuildError> {
-        if F::REQUIRES_EMPTY_ROWS {
-            return Ok(EffectRow::empty());
-        }
-        self.type_work
-            .charge(self.registry.effects().len())
-            .map_err(|()| BuildError::TypeWorkExceeded)?;
-        Ok(self
-            .registry
-            .effects()
-            .iter()
-            .find_map(|effect| crate::resolved::RegionApi::for_module(effect.id.module()))
-            .map_or_else(EffectRow::empty, |api| {
-                EffectRow::singleton(crate::types::EffectInstance::new(
-                    api.default_alloc(),
-                    Box::new([]),
-                ))
-            }))
-    }
-
-    pub(super) fn infer_pure_effects_at(&mut self, index: usize) -> Result<EffectRow, BuildError> {
-        let kind = F::pure(&self.nodes.get(index).ok_or(BuildError::InvalidNodeId)?.kind)
-            .ok_or(BuildError::InvalidPayload)?;
-        if F::REQUIRES_EMPTY_ROWS || !matches!(kind, PureExprKind::Computation(_)) {
-            return Ok(EffectRow::empty());
-        }
-        let type_application = matches!(
-            kind,
-            PureExprKind::Computation(PureComputation::TypeApplication(_))
-        );
-        let child_count = kind.child_count();
-        let application_function = match kind {
-            PureExprKind::Computation(PureComputation::Apply(application)) => {
-                Some(application.function())
-            }
-            _ => None,
-        };
-        let mut effects = EffectRow::empty();
-        for child_index in 0..child_count {
-            let child = F::pure(&self.nodes[index].kind)
-                .and_then(|kind| kind.child_at(child_index))
-                .ok_or(BuildError::InvalidPayload)?;
-            let child = child.index()?;
-            effects = effects
-                .union_with_budget(
-                    F::effect_row(
-                        &self
-                            .nodes
-                            .get(child)
-                            .ok_or(BuildError::InvalidNodeId)?
-                            .effects,
-                    ),
-                    &mut self.type_work,
-                )
-                .map_err(|()| BuildError::TypeWorkExceeded)?
-                .map_err(|_| BuildError::InvalidPayload)?;
-        }
-        if type_application {
-            self.type_work
-                .charge(self.method_evidence_anchors.len())
-                .map_err(|()| BuildError::TypeWorkExceeded)?;
-            if self.method_evidence_anchors.iter().any(|anchor| {
-                anchor.node.index() == Ok(index)
-                    && matches!(anchor.role, MethodEvidenceAnchorRole::Instantiation { .. })
-            }) {
-                let prefix = self.method_prefix_effects()?;
-                effects = effects
-                    .union_with_budget(&prefix, &mut self.type_work)
-                    .map_err(|()| BuildError::TypeWorkExceeded)?
-                    .map_err(|_| BuildError::InvalidPayload)?;
-            }
-        }
-        if let Some(function) = application_function {
-            let function = self
-                .nodes
-                .get(function.index()?)
-                .ok_or(BuildError::InvalidNodeId)?;
-            let mut callable_type = &function.ty;
-            while let Type::Qualified(shape, _, _) = callable_type {
-                self.type_work
-                    .charge(1)
-                    .map_err(|()| BuildError::TypeWorkExceeded)?;
-                callable_type = shape;
-            }
-            if let Some(latent) = callable_type
-                .function_view()
-                .and_then(|view| view.effects())
-            {
-                // Recomputing cleanup-dependent ancestors must not erase the
-                // lexical lacks attached when this application was elaborated.
-                // They are provisional builder facts: independent validation
-                // authenticates them against the enclosing forall contract.
-                let reported = F::effect_row(&self.nodes[index].effects);
-                let callable = match (latent.tail(), reported.tail()) {
-                    (Some(tail), Some(previous)) if tail.variable() == previous.variable() => {
-                        crate::types::rebuild_effect_row_with_budget(
-                            latent.known(),
-                            Some(tail.variable()),
-                            tail.lacks().iter().chain(previous.lacks()),
-                            crate::types::clone_type_with_budget,
-                            &mut self.type_work,
-                        )
-                        .map_err(|()| BuildError::TypeWorkExceeded)?
-                    }
-                    _ => clone_effect_row_with_budget(latent, &mut self.type_work)
-                        .map_err(|()| BuildError::TypeWorkExceeded)?,
-                };
-                effects = effects
-                    .union_with_budget(&callable, &mut self.type_work)
-                    .map_err(|()| BuildError::TypeWorkExceeded)?
-                    .map_err(|_| BuildError::InvalidPayload)?;
-            }
-        }
-        Ok(effects)
     }
 
     fn ensure_arena(&mut self) -> Result<ArenaId, BuildError> {
@@ -5412,11 +5308,7 @@ fn scan_type_admission<'a>(
                     }
                     work.push(TypeAdmissionTask::Visit(body, child_depth));
                 }
-                Type::ResourceApply(_, arguments) => {
-                    let child_depth = depth.saturating_add(1);
-                    exceeded |= child_depth > CORE_PAYLOAD_DEPTH_LIMIT;
-                    work.push(TypeAdmissionTask::Owner(arguments, child_depth));
-                }
+
                 Type::EffectfulFunction(domain, computation) => {
                     if !allow_effectful && !computation.effects().is_empty() {
                         return Err(BuildError::InvalidPayload);
@@ -5912,7 +5804,6 @@ mod tests {
             .collect(),
         );
         catalog.set_lexical_owners(vec![MethodEvidenceLexicalOwner {
-            resource: None,
             source_parameters: Box::new([]),
             source: crate::interface::LexicalEvidenceId::new(ModuleId::new(0), 0),
             method,
@@ -5955,91 +5846,6 @@ mod tests {
                     Ok(0)
                 );
                 assert_eq!(builder.type_work.used(), width);
-            }
-        }
-    }
-
-    #[test]
-    fn lexical_capture_authentication_is_exact_atomic_and_retryable() {
-        let source = SourceFile::new("capture-anchor.ash", "()").expect("source");
-        let catalog = Arc::new(lexical_capture_catalog());
-        // Four expectations retain six charged carrier/visit units each,
-        // including both exact scalar indexes and original ordered positions.
-        assert_eq!(
-            CoreBuilder::with_registry_method_evidence_and_type_work(
-                Arc::new(ResolvedRegistry::default()),
-                Arc::clone(&catalog),
-                TypeWorkBudget::with_limit(23),
-            )
-            .expect_err("one missing carrier unit"),
-            BuildError::TypeWorkExceeded
-        );
-        let prepare = || {
-            let mut builder = CoreBuilder::with_registry_method_evidence_and_type_work(
-                Arc::new(ResolvedRegistry::default()),
-                Arc::clone(&catalog),
-                TypeWorkBudget::with_limit(24),
-            )
-            .expect("exact carriers");
-            assert_eq!(builder.type_work.used(), 24);
-            builder.type_work = TypeWorkBudget::unbounded();
-            let nodes = catalog.lexical_owners[0]
-                .captures
-                .iter()
-                .map(|binder| {
-                    builder
-                        .variable(*binder, Type::Int, generated_origin(&source, 0))
-                        .expect("exact captured variable")
-                })
-                .collect::<Vec<_>>();
-            (builder, nodes)
-        };
-        for fresh in 0..2 {
-            let (mut builder, nodes) = prepare();
-            // Binder, application, lookup, indexed visits, and retained key
-            // are charged independently; every candidate still pays the full
-            // original catalog lookup and role/application comparison.
-            for ordinal in [2, 0, 1] {
-                let reached = match ordinal {
-                    2 => 4,
-                    _ => 2,
-                };
-                let (mut measured, measured_nodes) = prepare();
-                for prior_ordinal in [2, 0, 1].into_iter().take_while(|prior| *prior != ordinal) {
-                    measured
-                        .authenticate_lexical_capture_use(
-                            measured_nodes[prior_ordinal],
-                            0,
-                            prior_ordinal,
-                        )
-                        .unwrap();
-                }
-                let initial_work = measured.type_work.used();
-                measured
-                    .authenticate_lexical_capture_use(measured_nodes[ordinal], 0, ordinal)
-                    .unwrap();
-                let work = measured.type_work.used() - initial_work;
-                // Complete argument tags and catalog authority supplement the predecessor accounting.
-                assert!(work >= 19 + 7 * reached);
-                let prior = builder.method_evidence_anchors.len();
-                let consumed = builder.consumed_method_evidence.clone();
-                let keys = builder.method_evidence_anchor_keys.clone();
-                builder.type_work = TypeWorkBudget::with_limit(work - 1);
-                assert_eq!(
-                    builder.authenticate_lexical_capture_use(nodes[ordinal], 0, ordinal),
-                    Err(BuildError::TypeWorkExceeded),
-                    "fresh {fresh}, ordinal {ordinal}"
-                );
-                assert_eq!(builder.method_evidence_anchors.len(), prior);
-                assert_eq!(builder.consumed_method_evidence, consumed);
-                assert_eq!(builder.method_evidence_anchor_keys, keys);
-                builder.type_work = TypeWorkBudget::with_limit(work);
-                builder
-                    .authenticate_lexical_capture_use(nodes[ordinal], 0, ordinal)
-                    .expect("exact capture authentication");
-                assert_eq!(builder.type_work.used(), work);
-                assert_eq!(builder.method_evidence_anchors.len(), prior + 1);
-                assert!(builder.consumed_method_evidence[ordinal + 1]);
             }
         }
     }
@@ -6280,65 +6086,6 @@ mod tests {
             .expect("small-stack worker")
             .join()
             .expect("late cloned-application failure and catalog disposal are iterative");
-    }
-
-    #[test]
-    fn method_evidence_builder_constructor_precharges_both_exact_carriers() {
-        let interface = InterfaceId::new(ModuleId::new(0), 0);
-        let method = MethodId::new(interface, 0);
-        let catalog = Arc::new(MethodEvidenceCatalog::new(
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            vec![
-                MethodEvidenceExpectation {
-                    occurrence: None,
-                    method,
-                    role: MethodEvidenceExpectedRole::Instantiation { producer: 0 },
-                },
-                MethodEvidenceExpectation {
-                    occurrence: None,
-                    method,
-                    role: MethodEvidenceExpectedRole::Instantiation { producer: 0 },
-                },
-            ],
-        ));
-        const EXPECTATIONS: usize = 2;
-        const EXACT_WORK: usize = 6 * EXPECTATIONS;
-
-        assert_eq!(
-            CoreBuilder::with_registry_method_evidence_and_type_work(
-                Arc::new(ResolvedRegistry::default()),
-                Arc::clone(&catalog),
-                TypeWorkBudget::with_limit(EXACT_WORK - 1),
-            )
-            .expect_err("one missing carrier-capacity unit rejects construction"),
-            BuildError::TypeWorkExceeded,
-        );
-
-        for _ in 0..2 {
-            let builder = CoreBuilder::with_registry_method_evidence_and_type_work(
-                Arc::new(ResolvedRegistry::default()),
-                Arc::clone(&catalog),
-                TypeWorkBudget::with_limit(EXACT_WORK),
-            )
-            .expect("a fresh exact constructor stage retries");
-            assert_eq!(builder.type_work.used(), EXACT_WORK);
-            assert_eq!(builder.consumed_method_evidence.capacity(), EXPECTATIONS);
-            assert_eq!(builder.method_evidence_anchors.capacity(), EXPECTATIONS);
-            assert!(builder.method_evidence_anchor_keys.is_empty());
-            assert_eq!(builder.method_evidence_expectation_positions.len(), 1);
-            assert_eq!(
-                builder
-                    .method_evidence_expectation_positions
-                    .get(&(None, method)),
-                Some(&vec![0, 1]),
-                "candidate positions retain complete original order"
-            );
-        }
     }
 
     #[test]
@@ -7569,116 +7316,6 @@ mod tests {
     }
 
     #[test]
-    fn pending_cleanup_equations_cannot_escape_source_builder() {
-        let source = SourceFile::new("pending-cleanup.ash", "()").unwrap();
-        let mut builder = CoreBuilder::new();
-        let root = builder
-            .unit(Type::Unit, generated_origin(&source, 0))
-            .unwrap();
-        builder
-            .defer_cleanup_row(crate::types::InferenceVariableId::new(0))
-            .unwrap();
-        assert!(matches!(
-            builder.finish(root),
-            Err(BuildError::InvalidPayload)
-        ));
-    }
-
-    #[test]
-    fn pending_cleanup_row_requires_rewrite_without_type_inference() {
-        let mut builder = CoreBuilder::new();
-        assert!(!builder.requires_type_rewrite());
-        builder
-            .defer_cleanup_row(crate::types::InferenceVariableId::new(0))
-            .unwrap();
-        assert!(builder.requires_type_rewrite());
-        builder.rewrite_types(|ty| Ok(ty.clone())).unwrap();
-        assert!(builder.requires_type_rewrite());
-        builder.finish_cleanup_rows();
-        assert!(!builder.requires_type_rewrite());
-    }
-
-    #[test]
-    fn builder_tracks_inference_in_patterns_and_type_arguments_during_admission() {
-        let source = SourceFile::new("rewrite-status.ash", "()").expect("test source");
-        let origin = generated_origin(&source, 0);
-        let inference = crate::types::InferenceVariableId::new(999);
-        let mut builder = CoreBuilder::new();
-        let scrutinee = builder
-            .unit(Type::Unit, origin.clone())
-            .expect("small scrutinee");
-        let body = builder
-            .unit(Type::Unit, origin.clone())
-            .expect("small arm body");
-        assert!(!builder.requires_type_rewrite());
-
-        let pattern = CorePattern::new(
-            Type::Inference(inference),
-            origin.clone(),
-            CorePatternKind::Wildcard,
-        );
-        let matched = builder
-            .match_expression(
-                scrutinee,
-                vec![CoreMatchArm::new(pattern, body, origin.clone())],
-                Type::Unit,
-                origin.clone(),
-            )
-            .expect("unchecked pattern admission should retain the type");
-        assert!(builder.requires_type_rewrite());
-
-        builder
-            .rewrite_types(|ty| match ty {
-                Type::Inference(_) => Ok(Type::Unit),
-                _ => Ok(ty.clone()),
-            })
-            .expect("rewriting should remove the admitted inference type");
-        assert!(!builder.requires_type_rewrite());
-
-        builder
-            .type_application(
-                matched,
-                vec![Type::Inference(inference)],
-                Type::Unit,
-                origin,
-            )
-            .expect("unchecked type argument admission should retain the type");
-        assert!(builder.requires_type_rewrite());
-    }
-
-    #[test]
-    fn storing_an_inference_binder_restores_rewrite_status_after_rewrite() {
-        let source = SourceFile::new("binder-rewrite-status.ash", "()").expect("test source");
-        let origin = generated_origin(&source, 0);
-        let mut builder = CoreBuilder::new();
-        let binder = builder
-            .binder(
-                Type::Inference(crate::types::InferenceVariableId::new(999)),
-                origin.clone(),
-            )
-            .expect("unchecked binder admission should retain the type");
-        let body = builder
-            .unit(Type::Unit, origin.clone())
-            .expect("small function body");
-        assert!(builder.requires_type_rewrite());
-
-        builder
-            .rewrite_types(|ty| Ok(ty.clone()))
-            .expect("the stored body has no inference type");
-        assert!(!builder.requires_type_rewrite());
-
-        builder
-            .function(
-                binder,
-                body,
-                Type::Function(Box::new(Type::Unit), Box::new(Type::Unit)),
-                origin,
-            )
-            .expect("the binder belongs to this arena");
-        assert!(builder.requires_type_rewrite());
-    }
-
-    #[test]
     fn quantifier_failures_dismantle_unadmitted_types_on_a_small_stack() {
         std::thread::Builder::new()
             .name("core-quantifier-boundary".to_owned())
@@ -7966,85 +7603,6 @@ mod tests {
     }
 
     #[test]
-    fn effect_clause_admission_is_exact_atomic_and_retryable() {
-        use crate::{
-            core::effect::{EffectClause, EffectOperationFamily, HandlerId},
-            resolved::ResumeId,
-            types::{EffectId, EffectInstance, EffectRow, OperationId},
-        };
-
-        let source = SourceFile::new("effect-clause-budget.ash", "()").expect("test source");
-        let origin = generated_origin(&source, 0);
-        let effect = EffectId::new(ModuleId::new(0), 0);
-        let prepare = || {
-            let mut builder = CoreBuilder::<EffectOperationFamily>::with_effect_registry(Arc::new(
-                ResolvedRegistry::default(),
-            ));
-            let body = builder
-                .unit(Type::Unit, origin.clone())
-                .expect("handler body should fit");
-            let clause = EffectClause::new(
-                OperationId::new(effect, 0),
-                ResumeId::new(0),
-                CoreMatchArm::new(
-                    CorePattern::new(Type::Unit, origin.clone(), CorePatternKind::Wildcard),
-                    body,
-                    origin.clone(),
-                ),
-            );
-            (builder, body, clause)
-        };
-        let admit = |builder: &mut CoreBuilder<EffectOperationFamily>, body, clause| {
-            builder.handler(
-                HandlerId::new(0),
-                body,
-                EffectInstance::new(effect, Box::new([])),
-                vec![clause],
-                Type::Unit,
-                EffectRow::empty(),
-                origin.clone(),
-            )
-        };
-
-        let (mut measured, body, clause) = prepare();
-        let before = measured.type_work.used();
-        admit(&mut measured, body, clause).expect("measured clause admission should fit");
-        let admission_work = measured.type_work.used() - before;
-        assert_eq!(
-            admission_work, 4,
-            "one clause carrier plus pattern, result-type, and result-row admission"
-        );
-
-        let (mut short, body, clause) = prepare();
-        let retained_before = short.nodes.len();
-        short
-            .charge_type_work_for_test(
-                TYPE_WORK_LIMIT - short.type_work.used() - (admission_work - 1),
-            )
-            .expect("one-short prefix should fit");
-        assert_eq!(
-            admit(&mut short, body, clause),
-            Err(BuildError::TypeWorkExceeded)
-        );
-        assert_eq!(
-            short.nodes.len(),
-            retained_before,
-            "failure publishes no node"
-        );
-
-        for _ in 0..2 {
-            let (mut exact, body, clause) = prepare();
-            exact
-                .charge_type_work_for_test(
-                    TYPE_WORK_LIMIT - exact.type_work.used() - admission_work,
-                )
-                .expect("exact prefix should fit");
-            admit(&mut exact, body, clause).expect("a fresh exact admission should retry");
-            assert_eq!(exact.type_work.used(), TYPE_WORK_LIMIT);
-        }
-    }
-
-    #[test]
     fn effect_row_type_application_admission_is_exact_atomic_and_retryable() {
         use crate::core::effect::EffectOperationFamily;
 
@@ -8095,6 +7653,150 @@ mod tests {
                 .expect("exact prefix");
             admit(&mut exact, function).expect("fresh exact retry");
             assert_eq!(exact.type_work.used(), TYPE_WORK_LIMIT);
+        }
+    }
+
+    #[test]
+    fn lexical_capture_authentication_is_exact_atomic_and_retryable() {
+        let source = SourceFile::new("capture-anchor.ash", "()").expect("source");
+        let catalog = Arc::new(lexical_capture_catalog());
+        // Four expectations retain six charged carrier/visit units each,
+        // including both exact scalar indexes and original ordered positions.
+        assert_eq!(
+            CoreBuilder::with_registry_method_evidence_and_type_work(
+                Arc::new(ResolvedRegistry::default()),
+                Arc::clone(&catalog),
+                TypeWorkBudget::with_limit(23),
+            )
+            .expect_err("one missing carrier unit"),
+            BuildError::TypeWorkExceeded
+        );
+        let prepare = || {
+            let mut builder = CoreBuilder::with_registry_method_evidence_and_type_work(
+                Arc::new(ResolvedRegistry::default()),
+                Arc::clone(&catalog),
+                TypeWorkBudget::with_limit(24),
+            )
+            .expect("exact carriers");
+            assert_eq!(builder.type_work.used(), 24);
+            builder.type_work = TypeWorkBudget::unbounded();
+            let nodes = catalog.lexical_owners[0]
+                .captures
+                .iter()
+                .map(|binder| {
+                    builder
+                        .variable(*binder, Type::Int, generated_origin(&source, 0))
+                        .expect("exact captured variable")
+                })
+                .collect::<Vec<_>>();
+            (builder, nodes)
+        };
+        for fresh in 0..2 {
+            let (mut builder, nodes) = prepare();
+            // Binder, application, lookup, indexed visits, and retained key
+            // are charged independently; every candidate still pays the full
+            // original catalog lookup and role/application comparison.
+            for ordinal in [2, 0, 1] {
+                let reached = match ordinal {
+                    2 => 4,
+                    _ => 2,
+                };
+                let (mut measured, measured_nodes) = prepare();
+                for prior_ordinal in [2, 0, 1].into_iter().take_while(|prior| *prior != ordinal) {
+                    measured
+                        .authenticate_lexical_capture_use(
+                            measured_nodes[prior_ordinal],
+                            0,
+                            prior_ordinal,
+                        )
+                        .unwrap();
+                }
+                let initial_work = measured.type_work.used();
+                measured
+                    .authenticate_lexical_capture_use(measured_nodes[ordinal], 0, ordinal)
+                    .unwrap();
+                let work = measured.type_work.used() - initial_work;
+                // Complete argument tags and catalog authority supplement the predecessor accounting.
+                assert!(work >= 19 + 7 * reached);
+                let prior = builder.method_evidence_anchors.len();
+                let consumed = builder.consumed_method_evidence.clone();
+                let keys = builder.method_evidence_anchor_keys.clone();
+                builder.type_work = TypeWorkBudget::with_limit(work - 1);
+                assert_eq!(
+                    builder.authenticate_lexical_capture_use(nodes[ordinal], 0, ordinal),
+                    Err(BuildError::TypeWorkExceeded),
+                    "fresh {fresh}, ordinal {ordinal}"
+                );
+                assert_eq!(builder.method_evidence_anchors.len(), prior);
+                assert_eq!(builder.consumed_method_evidence, consumed);
+                assert_eq!(builder.method_evidence_anchor_keys, keys);
+                builder.type_work = TypeWorkBudget::with_limit(work);
+                builder
+                    .authenticate_lexical_capture_use(nodes[ordinal], 0, ordinal)
+                    .expect("exact capture authentication");
+                assert_eq!(builder.type_work.used(), work);
+                assert_eq!(builder.method_evidence_anchors.len(), prior + 1);
+                assert!(builder.consumed_method_evidence[ordinal + 1]);
+            }
+        }
+    }
+
+    #[test]
+    fn method_evidence_builder_constructor_precharges_both_exact_carriers() {
+        let interface = InterfaceId::new(ModuleId::new(0), 0);
+        let method = MethodId::new(interface, 0);
+        let catalog = Arc::new(MethodEvidenceCatalog::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            vec![
+                MethodEvidenceExpectation {
+                    occurrence: None,
+                    method,
+                    role: MethodEvidenceExpectedRole::Instantiation { producer: 0 },
+                },
+                MethodEvidenceExpectation {
+                    occurrence: None,
+                    method,
+                    role: MethodEvidenceExpectedRole::Instantiation { producer: 0 },
+                },
+            ],
+        ));
+        const EXPECTATIONS: usize = 2;
+        const EXACT_WORK: usize = 6 * EXPECTATIONS;
+
+        assert_eq!(
+            CoreBuilder::with_registry_method_evidence_and_type_work(
+                Arc::new(ResolvedRegistry::default()),
+                Arc::clone(&catalog),
+                TypeWorkBudget::with_limit(EXACT_WORK - 1),
+            )
+            .expect_err("one missing carrier-capacity unit rejects construction"),
+            BuildError::TypeWorkExceeded,
+        );
+
+        for _ in 0..2 {
+            let builder = CoreBuilder::with_registry_method_evidence_and_type_work(
+                Arc::new(ResolvedRegistry::default()),
+                Arc::clone(&catalog),
+                TypeWorkBudget::with_limit(EXACT_WORK),
+            )
+            .expect("a fresh exact constructor stage retries");
+            assert_eq!(builder.type_work.used(), EXACT_WORK);
+            assert_eq!(builder.consumed_method_evidence.capacity(), EXPECTATIONS);
+            assert_eq!(builder.method_evidence_anchors.capacity(), EXPECTATIONS);
+            assert!(builder.method_evidence_anchor_keys.is_empty());
+            assert_eq!(builder.method_evidence_expectation_positions.len(), 1);
+            assert_eq!(
+                builder
+                    .method_evidence_expectation_positions
+                    .get(&(None, method)),
+                Some(&vec![0, 1]),
+                "candidate positions retain complete original order"
+            );
         }
     }
 }

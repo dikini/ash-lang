@@ -347,15 +347,3 @@ fn foreign_callable_definitions_follow_interleaved_source_global_order() {
         .collect::<Vec<_>>();
     assert_eq!(names, ["before", "read", "after"]);
 }
-
-#[test]
-fn nested_row_qualification_is_refused_before_kind_authentication() {
-    let module = surface(
-        "linear type Ticket<S: Scope> = Ticket(Int @ {S})\neffect Probe<A> {\ncall : Unit -> Unit\n}\nf<S: Scope> : Unit -> Unit ! {Probe<(linear Ticket<S> -> Unit)>}\nf () = ()\n",
-    );
-    let failure = Resolver::new(ModuleId::new(0))
-        .resolve_declarations(&module)
-        .err()
-        .expect("nested new row contracts are an explicit bounded Source refusal");
-    assert_eq!(failure.reason, super::ResolveReason::TypeKind);
-}

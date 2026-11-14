@@ -132,297 +132,6 @@ fn occurrence_range(text: &str, needle: &str) -> (u32, u32) {
 }
 
 #[test]
-fn canonical_source_ids_preserve_repeated_source_relationships() {
-    let first = concat!(
-        "primary: source 41 bytes 0..1: first\n",
-        "related: source 7 bytes 2..3: second\n",
-        "related: source 41 bytes 4..5: third\n",
-    );
-    let second = concat!(
-        "primary: source 9 bytes 0..1: first\n",
-        "related: source 12 bytes 2..3: second\n",
-        "related: source 12 bytes 4..5: third\n",
-    );
-
-    assert_eq!(
-        canonicalize_source_ids(first),
-        concat!(
-            "primary: source _0 bytes 0..1: first\n",
-            "related: source _1 bytes 2..3: second\n",
-            "related: source _0 bytes 4..5: third\n",
-        )
-    );
-    assert_ne!(
-        canonicalize_source_ids(first),
-        canonicalize_source_ids(second),
-    );
-}
-
-#[test]
-fn evaluates_an_entry_through_a_named_absolute_import() {
-    let tree = TempTree::create();
-    let entry = tree.write(
-        "app/entry.ash",
-        concat!(
-            "import @std.answer as Answer\n",
-            "main : Unit -> Int\n",
-            "main () = Answer.value(())\n",
-        ),
-    );
-    let standard = tree.directory("standard");
-    tree.write(
-        "standard/answer.ash",
-        "pub value : Unit -> Int\nvalue () = 42\n",
-    );
-
-    let output = ash([
-        OsString::from("--root"),
-        root_argument("std", &standard),
-        entry.into_os_string(),
-    ]);
-
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"42 : Int\n");
-    assert!(output.stderr.is_empty());
-}
-
-#[test]
-fn accepts_repeated_root_options_with_distinct_names() {
-    let tree = TempTree::create();
-    let entry = tree.write(
-        "app/entry.ash",
-        concat!(
-            "import @left.value as Left\n",
-            "import @right.value as Right\n",
-            "main : Unit -> Int\n",
-            "main () = Left.read(()) + Right.read(())\n",
-        ),
-    );
-    let left = tree.directory("left-root");
-    let right = tree.directory("right-root");
-    tree.write(
-        "left-root/value.ash",
-        "pub read : Unit -> Int\nread () = 20\n",
-    );
-    tree.write(
-        "right-root/value.ash",
-        "pub read : Unit -> Int\nread () = 22\n",
-    );
-
-    let output = ash([
-        OsString::from("--root"),
-        root_argument("left", &left),
-        OsString::from("--root"),
-        root_argument("right", &right),
-        entry.into_os_string(),
-    ]);
-
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"42 : Int\n");
-    assert!(output.stderr.is_empty());
-}
-
-#[test]
-fn same_spelled_imported_effects_are_handled_independently() {
-    let tree = TempTree::create();
-    let entry = tree.write(
-        "entry.ash",
-        concat!(
-            "import left as Left\n",
-            "import right as Right\n\n",
-            "main : Unit -> Int\n",
-            "main () = handle (\n",
-            "handle ({\n",
-            "let left = perform Left.Signal.read ()\n",
-            "let right = perform Right.Signal.read ()\n",
-            "left + right\n",
-            "}) with Right.Signal {\n",
-            "read ignored => resume 22\n",
-            "}\n",
-            ") with Left.Signal {\n",
-            "read ignored => resume 20\n",
-            "}\n",
-        ),
-    );
-    let effect = "pub effect Signal {\nread : Unit -> Int\n}\n";
-    tree.write("left.ash", effect);
-    tree.write("right.ash", effect);
-
-    let output = ash([entry.into_os_string()]);
-
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"42 : Int\n");
-    assert!(output.stderr.is_empty());
-}
-
-#[test]
-fn malformed_root_options_are_usage_failures() {
-    let tree = TempTree::create();
-    let entry = tree.write("entry.ash", "main : Unit -> Unit\nmain value = value\n");
-
-    for arguments in [
-        vec![OsString::from("--root")],
-        vec![
-            OsString::from("--root"),
-            OsString::from("std"),
-            entry.clone().into_os_string(),
-        ],
-        vec![
-            OsString::from("--root"),
-            OsString::from(format!("={}", tree.0.display())),
-            entry.clone().into_os_string(),
-        ],
-        vec![
-            OsString::from("--root"),
-            OsString::from("std="),
-            entry.clone().into_os_string(),
-        ],
-    ] {
-        let output = ash(arguments);
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-        assert_eq!(output.stderr, USAGE_DIAGNOSTIC);
-    }
-}
-
-#[test]
-fn multiple_entry_paths_are_usage_failures() {
-    let tree = TempTree::create();
-    let first = tree.write("first.ash", "main : Unit -> Int\nmain () = 1\n");
-    let second = tree.write("second.ash", "main : Unit -> Int\nmain () = 2\n");
-
-    let output = ash([first.into_os_string(), second.into_os_string()]);
-
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_eq!(output.stderr, USAGE_DIAGNOSTIC);
-}
-
-#[test]
-fn duplicate_root_names_are_invocation_failures() {
-    let tree = TempTree::create();
-    let entry = tree.write("entry.ash", "main : Unit -> Unit\nmain value = value\n");
-    let first = tree.directory("first");
-    let second = tree.directory("second");
-
-    let output = ash([
-        OsString::from("--root"),
-        root_argument("std", &first),
-        OsString::from("--root"),
-        root_argument("std", &second),
-        entry.into_os_string(),
-    ]);
-
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        output.stderr,
-        b"The module root `std` is configured more than once.\nreason: invocation.duplicate-root\n"
-    );
-}
-
-#[test]
-fn invalid_root_names_are_invocation_failures() {
-    let tree = TempTree::create();
-    let entry = tree.write("entry.ash", "main : Unit -> Unit\nmain value = value\n");
-    let root = tree.directory("root");
-
-    let output = ash([
-        OsString::from("--root"),
-        root_argument("Std", &root),
-        entry.into_os_string(),
-    ]);
-
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_eq!(output.stderr, b"`Std` is not a valid lowercase Ash identifier for a module root.\nreason: invocation.invalid-root-name\n");
-}
-
-#[test]
-fn unavailable_root_paths_are_invocation_failures() {
-    let tree = TempTree::create();
-    let entry = tree.write("entry.ash", "main : Unit -> Unit\nmain value = value\n");
-    let unavailable = tree.path("missing-root");
-
-    let output = ash([
-        OsString::from("--root"),
-        root_argument("std", &unavailable),
-        entry.into_os_string(),
-    ]);
-
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        output.stderr,
-        format!(
-            "Cannot use `{}` for module root `std`: the file or directory does not exist.\nreason: invocation.root-unavailable\n",
-            unavailable.display()
-        )
-        .as_bytes()
-    );
-}
-
-#[test]
-fn source_caused_module_failures_use_status_one() {
-    let tree = TempTree::create();
-    let entry = tree.write(
-        "entry.ash",
-        concat!(
-            "import missing as Missing\n",
-            "main : Unit -> Unit\n",
-            "main value = value\n",
-        ),
-    );
-
-    let output = ash([entry.into_os_string()]);
-
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
-    assert!(stderr.ends_with("reason: module.not-found\n"));
-    assert!(stderr.contains("The failure occurred while processing this import."));
-    assert!(stderr.contains(&format!("`{}`", tree.path("missing.ash").display())));
-}
-
-#[test]
-fn imported_input_failures_retain_the_import_cause_and_target_path() {
-    let tree = TempTree::create();
-    let entry = tree.write(
-        "entry.ash",
-        concat!(
-            "import invalid as Invalid\n",
-            "main : Unit -> Unit\n",
-            "main value = value\n",
-        ),
-    );
-    let invalid = tree.path("invalid.ash");
-    fs::write(&invalid, [0xff, 0xfe]).expect("invalid UTF-8 fixture should be writable");
-
-    let output = ash([entry.into_os_string()]);
-
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
-    assert!(stderr.ends_with("reason: input.invalid-utf8\n"));
-    assert!(stderr.contains("The failure occurred while processing this import."));
-    assert!(stderr.contains(&format!("`{}`", invalid.display())));
-}
-
-#[test]
-fn entry_contract_failures_retain_a_causal_source_label() {
-    let tree = TempTree::create();
-    let entry = tree.write("entry.ash", "helper : Unit -> Unit\nhelper value = value\n");
-
-    let output = ash([entry.into_os_string()]);
-
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.ends_with("reason: entry.missing-main\n"));
-    assert!(stderr.contains("This is the entry module."));
-}
-
-#[test]
 fn cli_renders_the_structured_interface_diagnostic_without_reclassifying_it() {
     let tree = TempTree::create();
     let entry = tree.write(
@@ -455,39 +164,6 @@ fn cli_renders_the_structured_interface_diagnostic_without_reclassifying_it() {
         canonicalize_source_ids(&actual),
         canonicalize_source_ids(&expected)
     );
-}
-
-#[test]
-fn linked_polymorphic_method_product_has_exact_library_and_cli_observations() {
-    let tree = TempTree::create();
-    let fixture_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/method-parameters/linked-product");
-    let interface = fs::read_to_string(fixture_directory.join("interface.ash"))
-        .expect("the retained interface fixture should be readable");
-    let implementation = fs::read_to_string(fixture_directory.join("implementation.ash"))
-        .expect("the retained implementation fixture should be readable");
-    let entry_source = fs::read_to_string(fixture_directory.join("entry.ash"))
-        .expect("the retained entry fixture should be readable");
-    // `interface` is reserved in Ash, so the retained plan-mandated filename
-    // stages under the parser-valid module identity imported by `entry.ash`.
-    tree.write("api.ash", &interface);
-    tree.write("carrier.ash", &implementation);
-    let entry = tree.write("entry.ash", &entry_source);
-    let observation = run_path(RunConfiguration {
-        entry: entry.clone(),
-        roots: ModuleRoots::empty(),
-    })
-    .expect("the linked polymorphic method product should evaluate through the library");
-    assert_eq!(observation.value_display(), "(Box(true), Box(42))");
-    assert_eq!(observation.type_display(), "(Box<Bool>, Box<Int>)");
-
-    let output = ash([entry.into_os_string()]);
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        output.stdout,
-        b"(Box(true), Box(42)) : (Box<Bool>, Box<Int>)\n"
-    );
-    assert!(output.stderr.is_empty());
 }
 
 #[test]
@@ -809,4 +485,295 @@ fn cli_renders_each_structured_kind_reason_without_reclassifying_it() {
             case.name,
         );
     }
+}
+
+#[test]
+fn canonical_source_ids_preserve_repeated_source_relationships() {
+    let first = concat!(
+        "primary: source 41 bytes 0..1: first\n",
+        "related: source 7 bytes 2..3: second\n",
+        "related: source 41 bytes 4..5: third\n",
+    );
+    let second = concat!(
+        "primary: source 9 bytes 0..1: first\n",
+        "related: source 12 bytes 2..3: second\n",
+        "related: source 12 bytes 4..5: third\n",
+    );
+
+    assert_eq!(
+        canonicalize_source_ids(first),
+        concat!(
+            "primary: source _0 bytes 0..1: first\n",
+            "related: source _1 bytes 2..3: second\n",
+            "related: source _0 bytes 4..5: third\n",
+        )
+    );
+    assert_ne!(
+        canonicalize_source_ids(first),
+        canonicalize_source_ids(second),
+    );
+}
+
+#[test]
+fn evaluates_an_entry_through_a_named_absolute_import() {
+    let tree = TempTree::create();
+    let entry = tree.write(
+        "app/entry.ash",
+        concat!(
+            "import @std.answer as Answer\n",
+            "main : Unit -> Int\n",
+            "main () = Answer.value(())\n",
+        ),
+    );
+    let standard = tree.directory("standard");
+    tree.write(
+        "standard/answer.ash",
+        "pub value : Unit -> Int\nvalue () = 42\n",
+    );
+
+    let output = ash([
+        OsString::from("--root"),
+        root_argument("std", &standard),
+        entry.into_os_string(),
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"42 : Int\n");
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn accepts_repeated_root_options_with_distinct_names() {
+    let tree = TempTree::create();
+    let entry = tree.write(
+        "app/entry.ash",
+        concat!(
+            "import @left.value as Left\n",
+            "import @right.value as Right\n",
+            "main : Unit -> Int\n",
+            "main () = Left.read(()) + Right.read(())\n",
+        ),
+    );
+    let left = tree.directory("left-root");
+    let right = tree.directory("right-root");
+    tree.write(
+        "left-root/value.ash",
+        "pub read : Unit -> Int\nread () = 20\n",
+    );
+    tree.write(
+        "right-root/value.ash",
+        "pub read : Unit -> Int\nread () = 22\n",
+    );
+
+    let output = ash([
+        OsString::from("--root"),
+        root_argument("left", &left),
+        OsString::from("--root"),
+        root_argument("right", &right),
+        entry.into_os_string(),
+    ]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"42 : Int\n");
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn malformed_root_options_are_usage_failures() {
+    let tree = TempTree::create();
+    let entry = tree.write("entry.ash", "main : Unit -> Unit\nmain value = value\n");
+
+    for arguments in [
+        vec![OsString::from("--root")],
+        vec![
+            OsString::from("--root"),
+            OsString::from("std"),
+            entry.clone().into_os_string(),
+        ],
+        vec![
+            OsString::from("--root"),
+            OsString::from(format!("={}", tree.0.display())),
+            entry.clone().into_os_string(),
+        ],
+        vec![
+            OsString::from("--root"),
+            OsString::from("std="),
+            entry.clone().into_os_string(),
+        ],
+    ] {
+        let output = ash(arguments);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, USAGE_DIAGNOSTIC);
+    }
+}
+
+#[test]
+fn multiple_entry_paths_are_usage_failures() {
+    let tree = TempTree::create();
+    let first = tree.write("first.ash", "main : Unit -> Int\nmain () = 1\n");
+    let second = tree.write("second.ash", "main : Unit -> Int\nmain () = 2\n");
+
+    let output = ash([first.into_os_string(), second.into_os_string()]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, USAGE_DIAGNOSTIC);
+}
+
+#[test]
+fn duplicate_root_names_are_invocation_failures() {
+    let tree = TempTree::create();
+    let entry = tree.write("entry.ash", "main : Unit -> Unit\nmain value = value\n");
+    let first = tree.directory("first");
+    let second = tree.directory("second");
+
+    let output = ash([
+        OsString::from("--root"),
+        root_argument("std", &first),
+        OsString::from("--root"),
+        root_argument("std", &second),
+        entry.into_os_string(),
+    ]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        b"The module root `std` is configured more than once.\nreason: invocation.duplicate-root\n"
+    );
+}
+
+#[test]
+fn invalid_root_names_are_invocation_failures() {
+    let tree = TempTree::create();
+    let entry = tree.write("entry.ash", "main : Unit -> Unit\nmain value = value\n");
+    let root = tree.directory("root");
+
+    let output = ash([
+        OsString::from("--root"),
+        root_argument("Std", &root),
+        entry.into_os_string(),
+    ]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, b"`Std` is not a valid lowercase Ash identifier for a module root.\nreason: invocation.invalid-root-name\n");
+}
+
+#[test]
+fn unavailable_root_paths_are_invocation_failures() {
+    let tree = TempTree::create();
+    let entry = tree.write("entry.ash", "main : Unit -> Unit\nmain value = value\n");
+    let unavailable = tree.path("missing-root");
+
+    let output = ash([
+        OsString::from("--root"),
+        root_argument("std", &unavailable),
+        entry.into_os_string(),
+    ]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        format!(
+            "Cannot use `{}` for module root `std`: the file or directory does not exist.\nreason: invocation.root-unavailable\n",
+            unavailable.display()
+        )
+        .as_bytes()
+    );
+}
+
+#[test]
+fn source_caused_module_failures_use_status_one() {
+    let tree = TempTree::create();
+    let entry = tree.write(
+        "entry.ash",
+        concat!(
+            "import missing as Missing\n",
+            "main : Unit -> Unit\n",
+            "main value = value\n",
+        ),
+    );
+
+    let output = ash([entry.into_os_string()]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    assert!(stderr.ends_with("reason: module.not-found\n"));
+    assert!(stderr.contains("The failure occurred while processing this import."));
+    assert!(stderr.contains(&format!("`{}`", tree.path("missing.ash").display())));
+}
+
+#[test]
+fn imported_input_failures_retain_the_import_cause_and_target_path() {
+    let tree = TempTree::create();
+    let entry = tree.write(
+        "entry.ash",
+        concat!(
+            "import invalid as Invalid\n",
+            "main : Unit -> Unit\n",
+            "main value = value\n",
+        ),
+    );
+    let invalid = tree.path("invalid.ash");
+    fs::write(&invalid, [0xff, 0xfe]).expect("invalid UTF-8 fixture should be writable");
+
+    let output = ash([entry.into_os_string()]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
+    assert!(stderr.ends_with("reason: input.invalid-utf8\n"));
+    assert!(stderr.contains("The failure occurred while processing this import."));
+    assert!(stderr.contains(&format!("`{}`", invalid.display())));
+}
+
+#[test]
+fn entry_contract_failures_retain_a_causal_source_label() {
+    let tree = TempTree::create();
+    let entry = tree.write("entry.ash", "helper : Unit -> Unit\nhelper value = value\n");
+
+    let output = ash([entry.into_os_string()]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.ends_with("reason: entry.missing-main\n"));
+    assert!(stderr.contains("This is the entry module."));
+}
+
+#[test]
+fn linked_polymorphic_method_product_has_exact_library_and_cli_observations() {
+    let tree = TempTree::create();
+    let fixture_directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/method-parameters/linked-product");
+    let interface = fs::read_to_string(fixture_directory.join("interface.ash"))
+        .expect("the retained interface fixture should be readable");
+    let implementation = fs::read_to_string(fixture_directory.join("implementation.ash"))
+        .expect("the retained implementation fixture should be readable");
+    let entry_source = fs::read_to_string(fixture_directory.join("entry.ash"))
+        .expect("the retained entry fixture should be readable");
+    // `interface` is reserved in Ash, so the retained plan-mandated filename
+    // stages under the parser-valid module identity imported by `entry.ash`.
+    tree.write("api.ash", &interface);
+    tree.write("carrier.ash", &implementation);
+    let entry = tree.write("entry.ash", &entry_source);
+    let observation = run_path(RunConfiguration {
+        entry: entry.clone(),
+        roots: ModuleRoots::empty(),
+    })
+    .expect("the linked polymorphic method product should evaluate through the library");
+    assert_eq!(observation.value_display(), "(Box(true), Box(42))");
+    assert_eq!(observation.type_display(), "(Box<Bool>, Box<Int>)");
+
+    let output = ash([entry.into_os_string()]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.stdout,
+        b"(Box(true), Box(42)) : (Box<Bool>, Box<Int>)\n"
+    );
+    assert!(output.stderr.is_empty());
 }

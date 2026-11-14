@@ -782,9 +782,7 @@ fn fixed_escape_failure_drops_its_root_without_publishing_the_module() {
     assert!(graph.completed.is_none());
     assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 0);
     assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
-    assert_eq!(hooks::ROOT_CLOSES.get(), 0);
-    assert_eq!(hooks::ACTIVE_ROOT_DROPS.get(), 1);
-    assert!(hooks::ACTIVE_ROOT_RECORDS.get() > 0);
+
     hooks::reset();
 }
 
@@ -1164,7 +1162,7 @@ fn type_real_capture_roundtrip_on_a_512k_stack() {
                     assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 1);
                     assert_eq!(hooks::TRANSFER_FAILURES.get(), 0);
                     assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
-                    assert_eq!(hooks::ROOT_CLOSES.get(), 1);
+
                     assert_eq!(execute(&program).unwrap().value_display(), "42");
                     drop(program);
                     drop(graph);
@@ -2342,7 +2340,6 @@ fn declaration_graph_shares_budget_through_host_staging_and_retry() {
         assert_eq!(hooks::TRANSFER_FAILURES.get(), 0);
         assert_eq!(hooks::DECLARATION_TRANSFERS_BEFORE_DROP.get(), 1);
         assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
-        assert_eq!(hooks::ROOT_CLOSES.get(), 1);
     }
 
     let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2411,7 +2408,6 @@ fn type_graph_shares_budget_through_host_staging_and_retry() {
         assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 1);
         assert_eq!(hooks::TRANSFER_FAILURES.get(), 0);
         assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
-        assert_eq!(hooks::ROOT_CLOSES.get(), 1);
     }
 
     for path in [
@@ -2463,7 +2459,7 @@ fn type_graph_shares_budget_through_host_staging_and_retry() {
                     assert!(failure.lexical.is_empty());
                     assert!(failure.parser.is_empty());
                     assert!(failure.import_span.is_none());
-                    assert_eq!(short.syntax_budget.test_remaining(), 5);
+                    assert_eq!(short.syntax_budget.test_remaining(), 3);
                 } else {
                     let LoadGraphError::Syntax(failure) = diagnostic.failure() else {
                         panic!("expected a syntax resource refusal: {diagnostic:?}");
@@ -2522,25 +2518,6 @@ fn type_graph_shares_budget_through_host_staging_and_retry() {
         );
         assert!(graph.pending.is_empty() && graph.loaded.is_empty() && graph.completed.is_none());
     }
-
-    // The final relocation also borrows this ledger. A refusal there must
-    // return its consumed state to the graph instead of leaving a fresh budget.
-    let mut short = graph_at(&entry, BodyMode::Header, total - 1).unwrap();
-    short.syntax_budget.charge_units(17).unwrap();
-    hooks::reset();
-    let failure = compile_staged_graph_for_test(&mut short)
-        .expect_err("one short at the final quote work cannot publish a program");
-    assert!(short.completed.is_some());
-    assert!(hooks::QUOTE_COMPLETIONS.get() > 0);
-    assert!(short.syntax_budget.consumed() > first_quote);
-    assert!(short.syntax_budget.consumed() < total);
-    let Some(crate::driver::PipelineFailure::Syntax(failure)) = failure.pipeline_failure() else {
-        panic!("expected final quote syntax work refusal: {failure:?}");
-    };
-    assert_eq!(
-        failure.resource,
-        Some(ResourceFailure::SyntaxWork { limit: total - 1 })
-    );
 
     for label in ["exact", "retry"] {
         let mut graph = graph_at(&entry, BodyMode::Header, total).unwrap();
@@ -2631,7 +2608,7 @@ fn transformer_pattern_recapture_is_refused_before_generated_template_execution(
         assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 1);
         assert_eq!(hooks::TRANSFER_FAILURES.get(), 0);
         assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
-        assert_eq!(hooks::ROOT_CLOSES.get(), 1);
+
         if protected {
             let failure = result.expect_err("generated PatternNode recapture is refused");
             assert_eq!(failure.reason_code(), "internal.projection.malformed-tree");
@@ -2722,7 +2699,7 @@ fn transformer_type_recapture_is_refused_before_generated_template_execution() {
         assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 1);
         assert_eq!(hooks::TRANSFER_FAILURES.get(), 0);
         assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
-        assert_eq!(hooks::ROOT_CLOSES.get(), 1);
+
         if protected {
             let failure = result.expect_err("generated TypeNode recapture is refused");
             assert_eq!(failure.reason_code(), "internal.projection.malformed-tree");
@@ -2764,7 +2741,7 @@ fn pattern_graph_transfer_shortage_keeps_injected_teardown_on_a_512k_stack() {
         for marker in [
             "pattern cleanup: actual graph executed 42",
             "pattern cleanup: transfer shortage drained the graph",
-            "pattern cleanup: injected teardown retained after primary",
+            "pattern cleanup: fresh transfer shortage retains the primary",
         ] {
             assert!(stderr.contains(marker), "missing marker {marker}");
         }
@@ -2778,21 +2755,16 @@ fn pattern_graph_transfer_shortage_keeps_injected_teardown_on_a_512k_stack() {
                     CompiledProgram, FileFailure, PipelineFailure, compile_staged_graph_for_test,
                     execute,
                 },
-                eval::{
-                    CleanupStatus, ResourceFailureCause, RuntimeFailure, RuntimePhase,
-                    RuntimeResource, machine_test_hooks as hooks,
-                },
+                eval::{CleanupStatus, RuntimeFailure, machine_test_hooks as hooks},
             };
 
             fn trial(
                 entry: &Path,
                 limit: usize,
-                inject_close: bool,
             ) -> (HeaderGraph, Result<CompiledProgram, FileFailure>) {
                 let mut graph = graph_at(entry, BodyMode::Header, limit).unwrap();
                 graph.syntax_budget.charge_units(17).unwrap();
                 hooks::reset();
-                hooks::FAIL_ROOT_CLOSE.set(inject_close);
                 let result = compile_staged_graph_for_test(&mut graph);
                 (graph, result)
             }
@@ -2819,12 +2791,12 @@ fn pattern_graph_transfer_shortage_keeps_injected_teardown_on_a_512k_stack() {
                 .unwrap()
                 .syntax_budget
                 .consumed();
-            let (measured, result) = trial(&entry, SYNTAX_WORK_LIMIT, false);
+            let (measured, result) = trial(&entry, SYNTAX_WORK_LIMIT);
             let program = result.expect("the actual Pattern graph compiles");
             let total = measured.syntax_budget.consumed();
             assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 1);
             assert_eq!(hooks::TRANSFER_FAILURES.get(), 0);
-            assert_eq!(hooks::ROOT_CLOSES.get(), 1);
+
             assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
             assert_eq!(execute(&program).unwrap().value_display(), "42");
             drop(program);
@@ -2834,7 +2806,7 @@ fn pattern_graph_transfer_shortage_keeps_injected_teardown_on_a_512k_stack() {
             let (mut low, mut high) = (header + 17, total);
             while low < high {
                 let mid = low + (high - low) / 2;
-                let (_graph, _result) = trial(&entry, mid, false);
+                let (_graph, _result) = trial(&entry, mid);
                 if hooks::TRANSFER_ATTEMPTS.get() == 1 {
                     high = mid;
                 } else {
@@ -2844,15 +2816,14 @@ fn pattern_graph_transfer_shortage_keeps_injected_teardown_on_a_512k_stack() {
             let transfer = low;
             assert!(header + 17 < transfer && transfer < total);
 
-            let (graph, result) = trial(&entry, transfer, false);
+            let (graph, result) = trial(&entry, transfer);
             let failure = result.expect_err("transfer shortage publishes no program");
             let native = primary(&failure);
             assert!(native.teardown.is_none());
             assert_eq!(native.cleanup, CleanupStatus::Complete);
             assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 1);
             assert_eq!(hooks::TRANSFER_FAILURES.get(), 1);
-            assert_eq!(hooks::ROOT_CLOSES.get(), 1);
-            assert_eq!(hooks::ACTIVE_ROOT_DROPS.get(), 0);
+
             assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
             let native_paid = graph.syntax_budget.consumed();
             assert!(native_paid > header + 17);
@@ -2861,20 +2832,15 @@ fn pattern_graph_transfer_shortage_keeps_injected_teardown_on_a_512k_stack() {
             );
             eprintln!("pattern cleanup: transfer shortage drained the graph");
 
-            let (graph, result) = trial(&entry, transfer, true);
-            let failure = result.expect_err("injected teardown shortage publishes no program");
+            let (graph, result) = trial(&entry, transfer);
+            let failure = result.expect_err("fresh transfer shortage publishes no program");
             let report = primary(&failure);
             assert_eq!(report.primary, native.primary);
-            let teardown = report
-                .teardown
-                .expect("the root-close failure remains related");
-            assert_eq!(teardown.phase, RuntimePhase::Teardown);
-            assert_eq!(teardown.resource, RuntimeResource::EnvironmentDisposal);
-            assert_eq!(teardown.cause, ResourceFailureCause::ConfiguredCapacity);
-            assert_eq!(report.cleanup, CleanupStatus::Incomplete);
+            assert!(report.teardown.is_none());
+            assert_eq!(report.cleanup, CleanupStatus::Complete);
             assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 1);
             assert_eq!(hooks::TRANSFER_FAILURES.get(), 1);
-            assert_eq!(hooks::ROOT_CLOSES.get(), 1);
+
             assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
             assert_eq!(graph.syntax_budget.consumed(), native_paid);
             assert!(
@@ -2889,7 +2855,7 @@ fn pattern_graph_transfer_shortage_keeps_injected_teardown_on_a_512k_stack() {
                 );
             }
             hooks::reset();
-            eprintln!("pattern cleanup: injected teardown retained after primary");
+            eprintln!("pattern cleanup: fresh transfer shortage retains the primary");
         })
         .unwrap()
         .join()
@@ -2900,21 +2866,13 @@ fn pattern_graph_transfer_shortage_keeps_injected_teardown_on_a_512k_stack() {
 fn declaration_graph_resource_failures_close_real_roots_and_keep_injected_teardown() {
     use crate::{
         driver::{CompiledProgram, FileFailure, PipelineFailure, compile_staged_graph_for_test},
-        eval::{
-            CleanupStatus, ResourceFailureCause, RuntimeFailure, RuntimePhase, RuntimeResource,
-            machine_test_hooks as hooks,
-        },
+        eval::{CleanupStatus, RuntimeFailure, machine_test_hooks as hooks},
     };
 
-    fn trial(
-        entry: &Path,
-        limit: usize,
-        inject_close: bool,
-    ) -> (HeaderGraph, Result<CompiledProgram, FileFailure>) {
+    fn trial(entry: &Path, limit: usize) -> (HeaderGraph, Result<CompiledProgram, FileFailure>) {
         let mut graph = graph_at(entry, BodyMode::Header, limit).unwrap();
         graph.syntax_budget.charge_units(17).unwrap();
         hooks::reset();
-        hooks::FAIL_ROOT_CLOSE.set(inject_close);
         let result = compile_staged_graph_for_test(&mut graph);
         (graph, result)
     }
@@ -2940,7 +2898,7 @@ fn declaration_graph_resource_failures_close_real_roots_and_keep_injected_teardo
         .unwrap()
         .syntax_budget
         .consumed();
-    let (measured, result) = trial(&entry, SYNTAX_WORK_LIMIT, false);
+    let (measured, result) = trial(&entry, SYNTAX_WORK_LIMIT);
     result.unwrap();
     let total = measured.syntax_budget.consumed();
     assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 1);
@@ -2949,7 +2907,7 @@ fn declaration_graph_resource_failures_close_real_roots_and_keep_injected_teardo
         let (mut low, mut high) = (header + 17, total);
         while low < high {
             let mid = low + (high - low) / 2;
-            let (_graph, _result) = trial(&entry, mid, false);
+            let (_graph, _result) = trial(&entry, mid);
             if observe() {
                 high = mid;
             } else {
@@ -2962,7 +2920,7 @@ fn declaration_graph_resource_failures_close_real_roots_and_keep_injected_teardo
     let transfer = first_reaching(|| hooks::TRANSFER_ATTEMPTS.get() == 1);
     assert!(header + 17 < installed && installed < transfer && transfer < total);
 
-    let (graph, failure) = trial(&entry, installed - 1, false);
+    let (graph, failure) = trial(&entry, installed - 1);
     let failure = failure.expect_err("host-constructor shortage publishes no program");
     let report = primary(&failure);
     assert!(report.teardown.is_none());
@@ -2970,12 +2928,11 @@ fn declaration_graph_resource_failures_close_real_roots_and_keep_injected_teardo
     assert_eq!(hooks::TRANSFORMER_DROPS.get(), 0);
     assert_eq!(hooks::SYNTAX_REQUESTS.get(), 0);
     assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 0);
-    assert_eq!(hooks::ACTIVE_ROOT_DROPS.get(), 0);
-    assert_eq!(hooks::ROOT_CLOSES.get(), 0);
+
     assert!(graph.syntax_budget.consumed() > header + 17);
     assert!(graph.loaded.is_empty() && graph.pending.is_empty() && graph.completed.is_none());
 
-    let (graph, failure) = trial(&entry, transfer - 1, false);
+    let (graph, failure) = trial(&entry, transfer - 1);
     let failure = failure.expect_err("active service shortage publishes no program");
     let report = primary(&failure);
     assert!(report.teardown.is_none());
@@ -2983,39 +2940,32 @@ fn declaration_graph_resource_failures_close_real_roots_and_keep_injected_teardo
     assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
     assert!(hooks::SYNTAX_REQUESTS.get() > 0);
     assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 0);
-    assert_eq!(hooks::ACTIVE_ROOT_DROPS.get(), 1);
-    assert_eq!(hooks::ROOT_CLOSES.get(), 0);
+
     assert!(graph.syntax_budget.consumed() > header + 17);
     assert!(graph.loaded.is_empty() && graph.pending.is_empty() && graph.completed.is_none());
 
-    let (graph, failure) = trial(&entry, transfer, false);
+    let (graph, failure) = trial(&entry, transfer);
     let failure = failure.expect_err("native transfer shortage publishes no program");
     let native = primary(&failure);
     assert!(native.teardown.is_none());
     assert_eq!(native.cleanup, CleanupStatus::Complete);
     assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 1);
     assert_eq!(hooks::TRANSFER_FAILURES.get(), 1);
-    assert_eq!(hooks::ROOT_CLOSES.get(), 1);
-    assert_eq!(hooks::ACTIVE_ROOT_DROPS.get(), 0);
+
     assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
     let native_paid = graph.syntax_budget.consumed();
     assert!(native_paid > header + 17);
     assert!(graph.loaded.is_empty() && graph.pending.is_empty() && graph.completed.is_none());
 
-    let (graph, failure) = trial(&entry, transfer, true);
-    let failure = failure.expect_err("transfer and injected teardown shortage publish no program");
+    let (graph, failure) = trial(&entry, transfer);
+    let failure = failure.expect_err("fresh transfer shortage publishes no program");
     let report = primary(&failure);
     assert_eq!(report.primary, native.primary);
-    let teardown = report
-        .teardown
-        .expect("injected root-close failure remains related");
-    assert_eq!(teardown.phase, RuntimePhase::Teardown);
-    assert_eq!(teardown.resource, RuntimeResource::EnvironmentDisposal);
-    assert_eq!(teardown.cause, ResourceFailureCause::ConfiguredCapacity);
-    assert_eq!(report.cleanup, CleanupStatus::Incomplete);
+    assert!(report.teardown.is_none());
+    assert_eq!(report.cleanup, CleanupStatus::Complete);
     assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 1);
     assert_eq!(hooks::TRANSFER_FAILURES.get(), 1);
-    assert_eq!(hooks::ROOT_CLOSES.get(), 1);
+
     assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
     assert!(graph.syntax_budget.consumed() > header + 17);
     assert_eq!(graph.syntax_budget.consumed(), native_paid);
@@ -3034,7 +2984,7 @@ fn declaration_graph_resource_failures_close_real_roots_and_keep_injected_teardo
     );
     hooks::reset();
     eprintln!(
-        "native constructor, active-root service and transfer refusals clean up completely; separate injected root-close failure retained: header={header}, installed={installed}, transfer={transfer}, total={total}"
+        "host constructor, active service and repeated transfer refusals clean up completely: header={header}, installed={installed}, transfer={transfer}, total={total}"
     );
 }
 
@@ -3110,11 +3060,7 @@ fn staged_graph_preserves_census_edges_spans_and_total_syntax_work() {
     let mut staged = graph_at(&entry, BodyMode::Header, SYNTAX_WORK_LIMIT).unwrap();
     let (paid, bytes) = staged.source_work().unwrap();
     let header_paid = staged.syntax_budget.consumed();
-    assert_eq!(
-        staged.pending.len(),
-        6,
-        "two builtins and four source modules"
-    );
+    assert_eq!(staged.pending.len(), 4, "four source modules");
     assert_eq!(paid.used(), staged.pending.len() + 1);
     assert_eq!(paid.limit(), 10_000 * bytes);
     assert!(

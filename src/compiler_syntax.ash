@@ -42,20 +42,9 @@ pub type TokenKind = Wildcard
     | And
     | Type
     | Newtype
-    | Effect
     | Match
-    | Perform
-    | Handle
     | With
-    | Resume
-    | Resource
-    | Region
     | Using
-    | Hook
-    | Register
-    | Cleanup
-    | Discard
-    | Retain
     | Import
     | As
     | Pub
@@ -104,64 +93,3 @@ pub type Captures = NoCaptures
     | MoreCaptures(Capture, Captures)
 type QuoteHoles = NoQuoteHoles
     | MoreQuoteHoles(ExpressionFragment, QuoteHoles)
-
-pub effect Ops {
-    capture : (Input, Int) -> CaptureResult
-    invocation_origin : Input -> Origin
-    definition_origin : Input -> Origin
-    token_kind : Token -> TokenKind
-    token_spelling : Token -> String
-    identifier_spelling : Identifier -> String
-    expression_syntax : ExpressionFragment -> Syntax
-    make_token : (TokenKind, String) -> TokenResult
-    parse_expression : (Input, Syntax) -> ParseResult
-    fresh_identifier : (Input, String, Origin) -> IdentifierResult
-    definition_identifier : (Input, String, Origin) -> IdentifierResult
-    caller_identifier : (Input, String, Origin) -> IdentifierResult
-    combine_origins : (Input, Origins) -> OriginsResult
-    declaration_syntax : DeclarationFragment -> Syntax
-    type_syntax : TypeFragment -> Syntax
-    parse_type : (Input, Syntax) -> ParseResult
-    pattern_syntax : PatternFragment -> Syntax
-    parse_pattern : (Input, Syntax) -> ParseResult
-    parse_declaration : (Input, Syntax) -> ParseResult
-}
-
-pub capture : (Input, Int) -> CaptureResult ! {Ops}
-capture value = perform Ops.capture value
-pub invocation_origin : Input -> Origin ! {Ops}
-invocation_origin value = perform Ops.invocation_origin value
-pub definition_origin : Input -> Origin ! {Ops}
-definition_origin value = perform Ops.definition_origin value
-pub token_kind : Token -> TokenKind ! {Ops}
-token_kind value = perform Ops.token_kind value
-pub token_spelling : Token -> String ! {Ops}
-token_spelling value = perform Ops.token_spelling value
-pub identifier_spelling : Identifier -> String ! {Ops}
-identifier_spelling value = perform Ops.identifier_spelling value
-pub expression_syntax : ExpressionFragment -> Syntax ! {Ops}
-expression_syntax value = perform Ops.expression_syntax value
-pub make_token : (TokenKind, String) -> TokenResult ! {Ops}
-make_token value = perform Ops.make_token value
-pub parse_expression : (Input, Syntax) -> ParseResult ! {Ops}
-parse_expression value = perform Ops.parse_expression value
-pub fresh_identifier : (Input, String, Origin) -> IdentifierResult ! {Ops}
-fresh_identifier value = perform Ops.fresh_identifier value
-pub definition_identifier : (Input, String, Origin) -> IdentifierResult ! {Ops}
-definition_identifier value = perform Ops.definition_identifier value
-pub caller_identifier : (Input, String, Origin) -> IdentifierResult ! {Ops}
-caller_identifier value = perform Ops.caller_identifier value
-pub combine_origins : (Input, Origins) -> OriginsResult ! {Ops}
-combine_origins value = perform Ops.combine_origins value
-pub declaration_syntax : DeclarationFragment -> Syntax ! {Ops}
-declaration_syntax value = perform Ops.declaration_syntax value
-pub type_syntax : TypeFragment -> Syntax ! {Ops}
-type_syntax value = perform Ops.type_syntax value
-pub parse_type : (Input, Syntax) -> ParseResult ! {Ops}
-parse_type value = perform Ops.parse_type value
-pub pattern_syntax : PatternFragment -> Syntax ! {Ops}
-pattern_syntax value = perform Ops.pattern_syntax value
-pub parse_pattern : (Input, Syntax) -> ParseResult ! {Ops}
-parse_pattern value = perform Ops.parse_pattern value
-pub parse_declaration : (Input, Syntax) -> ParseResult ! {Ops}
-parse_declaration value = perform Ops.parse_declaration value

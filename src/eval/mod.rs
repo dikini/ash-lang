@@ -4,7 +4,6 @@ mod failure;
 mod machine;
 #[cfg(test)]
 pub(crate) use machine::machine_test_hooks;
-mod network_transport;
 mod value;
 
 pub use failure::{
@@ -23,8 +22,7 @@ pub(crate) use machine::{
 };
 #[doc(hidden)]
 pub use value::CompilerSyntaxHandle;
+#[cfg(test)]
 pub(crate) use value::ObservedHeap;
+pub(crate) use value::ObservedHeapOwner;
 pub use value::{Address, Closure, ExecutableNode, ExecutableProgram, ObservedValue, Value};
-
-#[doc(hidden)]
-pub use value::{NativeByteStorage, NativeTupleAdapter, NativeTupleStorage};

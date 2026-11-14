@@ -254,112 +254,6 @@ fn assert_pure_kind(before: &PureExprKind, after: &PureExprKind, work: &mut Vec<
     }
 }
 
-fn assert_public_effect_core(
-    before: &ash::core::ValidatedEffectProgram,
-    after: &ash::core::ValidatedEffectProgram,
-) -> HashMap<NodeId, NodeId> {
-    let mut forward = HashMap::new();
-    let mut reverse = HashMap::new();
-    let mut work = vec![(before.root(), after.root())];
-    while let Some((left, right)) = work.pop() {
-        if let Some(previous) = forward.insert(left, right) {
-            assert_eq!(previous, right);
-            continue;
-        }
-        assert!(reverse.insert(right, left).is_none());
-        let a = before.node(left).unwrap();
-        let b = after.node(right).unwrap();
-        assert_eq!(a.ty, b.ty);
-        assert_eq!(a.effects(), b.effects());
-        assert_eq!(a.origin, b.origin);
-        match (&a.kind, &b.kind) {
-            (EffectExprKind::Pure(a), EffectExprKind::Pure(b)) => assert_pure_kind(a, b, &mut work),
-            (EffectExprKind::Operation(a), EffectExprKind::Operation(b)) => match (a, b) {
-                (EffectOperation::Region(a), EffectOperation::Region(b)) => {
-                    assert_eq!(a.identity(), b.identity())
-                }
-                (EffectOperation::RegionAllocate(_), EffectOperation::RegionAllocate(_))
-                | (
-                    EffectOperation::RegionValueRequest(_),
-                    EffectOperation::RegionValueRequest(_),
-                )
-                | (EffectOperation::RegionBuffer(_), EffectOperation::RegionBuffer(_))
-                | (EffectOperation::RegionTuple(_), EffectOperation::RegionTuple(_))
-                | (EffectOperation::RegionClosure(_), EffectOperation::RegionClosure(_)) => {}
-                (EffectOperation::Request(a), EffectOperation::Request(b)) => {
-                    assert_eq!(a.effect(), b.effect());
-                    assert_eq!(a.operation(), b.operation());
-                }
-                (EffectOperation::Handler(a), EffectOperation::Handler(b)) => {
-                    assert_eq!(a.id(), b.id());
-                    assert_eq!(a.effect(), b.effect());
-                    assert_eq!(a.hook_root(), b.hook_root());
-                    assert_eq!(a.clauses().len(), b.clauses().len());
-                    for (a, b) in a.clauses().iter().zip(b.clauses()) {
-                        assert_eq!(a.operation(), b.operation());
-                        assert_eq!(a.resume(), b.resume());
-                        assert_pattern_identity(a.pattern(), b.pattern());
-                        assert_eq!(a.origin(), b.origin());
-                    }
-                }
-                (EffectOperation::Resume(a), EffectOperation::Resume(b)) => {
-                    assert_eq!(a.handler(), b.handler());
-                    assert_eq!(a.owner(), b.owner());
-                    assert_eq!(a.use_state(), b.use_state());
-                }
-                (EffectOperation::Discard(a), EffectOperation::Discard(b)) => assert_eq!(a, b),
-                _ => panic!("unexpected or changed Effect operation in original identity fixtures"),
-            },
-            _ => panic!("identity changed a Core family"),
-        }
-        let mut a_binders = Vec::new();
-        let mut b_binders = Vec::new();
-        EffectOperationFamily::visit_operation_binders(&a.kind, &mut |binder| {
-            a_binders.push((binder.id(), binder.ty(), binder.origin()))
-        });
-        EffectOperationFamily::visit_operation_binders(&b.kind, &mut |binder| {
-            b_binders.push((binder.id(), binder.ty(), binder.origin()))
-        });
-        assert_eq!(a_binders, b_binders);
-        let mut a_metadata = Vec::new();
-        let mut b_metadata = Vec::new();
-        EffectOperationFamily::visit_operation_type_metadata(&a.kind, &mut |item| {
-            a_metadata.push(item)
-        });
-        EffectOperationFamily::visit_operation_type_metadata(&b.kind, &mut |item| {
-            b_metadata.push(item)
-        });
-        assert_eq!(a_metadata.len(), b_metadata.len());
-        for (a, b) in a_metadata.into_iter().zip(b_metadata) {
-            match (a, b) {
-                (OperationTypeMetadata::Type(a), OperationTypeMetadata::Type(b)) => {
-                    assert_eq!(a, b)
-                }
-                (OperationTypeMetadata::Argument(a), OperationTypeMetadata::Argument(b)) => {
-                    assert_eq!(a, b)
-                }
-                (OperationTypeMetadata::Row(a), OperationTypeMetadata::Row(b)) => assert_eq!(a, b),
-                (OperationTypeMetadata::Pattern(a), OperationTypeMetadata::Pattern(b)) => {
-                    assert_pattern_identity(a, b)
-                }
-                _ => panic!("identity changed metadata kind"),
-            }
-        }
-        assert_eq!(a.kind.child_count(), b.kind.child_count());
-        if matches!(a.kind, EffectExprKind::Operation(_)) {
-            work.extend((0..a.kind.child_count()).map(|index| {
-                (
-                    a.kind.child_at(index).unwrap(),
-                    b.kind.child_at(index).unwrap(),
-                )
-            }));
-        }
-    }
-    assert_eq!(forward.len(), before.node_count());
-    assert_eq!(reverse.len(), after.node_count());
-    forward
-}
-
 fn check_graph(graph: &ModuleGraph) -> Vec<CheckedModule> {
     let mut checked = Vec::<CheckedModule>::new();
     for module in graph.modules() {
@@ -1211,4 +1105,81 @@ fn ten_thousand_nested_additions_grow_explicit_frames_on_a_small_host_stack() {
     assert_eq!(value, ADDITIONS.to_string());
     assert_eq!(trace_len, ADDITIONS * 2 + 1);
     assert_eq!(max_frame_depth, ADDITIONS);
+}
+
+fn assert_public_effect_core(
+    before: &ash::core::ValidatedEffectProgram,
+    after: &ash::core::ValidatedEffectProgram,
+) -> HashMap<NodeId, NodeId> {
+    let mut forward = HashMap::new();
+    let mut reverse = HashMap::new();
+    let mut work = vec![(before.root(), after.root())];
+    while let Some((left, right)) = work.pop() {
+        if let Some(previous) = forward.insert(left, right) {
+            assert_eq!(previous, right);
+            continue;
+        }
+        assert!(reverse.insert(right, left).is_none());
+        let a = before.node(left).unwrap();
+        let b = after.node(right).unwrap();
+        assert_eq!(a.ty, b.ty);
+        assert_eq!(a.effects(), b.effects());
+        assert_eq!(a.origin, b.origin);
+        match (&a.kind, &b.kind) {
+            (EffectExprKind::Pure(a), EffectExprKind::Pure(b)) => assert_pure_kind(a, b, &mut work),
+            (EffectExprKind::Operation(a), EffectExprKind::Operation(b)) => match (a, b) {
+                (EffectOperation::Request(a), EffectOperation::Request(b)) => {
+                    assert_eq!(a.effect(), b.effect());
+                    assert_eq!(a.operation(), b.operation());
+                }
+                _ => panic!("unexpected or changed Effect operation in original identity fixtures"),
+            },
+            _ => panic!("identity changed a Core family"),
+        }
+        let mut a_binders = Vec::new();
+        let mut b_binders = Vec::new();
+        EffectOperationFamily::visit_operation_binders(&a.kind, &mut |binder| {
+            a_binders.push((binder.id(), binder.ty(), binder.origin()))
+        });
+        EffectOperationFamily::visit_operation_binders(&b.kind, &mut |binder| {
+            b_binders.push((binder.id(), binder.ty(), binder.origin()))
+        });
+        assert_eq!(a_binders, b_binders);
+        let mut a_metadata = Vec::new();
+        let mut b_metadata = Vec::new();
+        EffectOperationFamily::visit_operation_type_metadata(&a.kind, &mut |item| {
+            a_metadata.push(item)
+        });
+        EffectOperationFamily::visit_operation_type_metadata(&b.kind, &mut |item| {
+            b_metadata.push(item)
+        });
+        assert_eq!(a_metadata.len(), b_metadata.len());
+        for (a, b) in a_metadata.into_iter().zip(b_metadata) {
+            match (a, b) {
+                (OperationTypeMetadata::Type(a), OperationTypeMetadata::Type(b)) => {
+                    assert_eq!(a, b)
+                }
+                (OperationTypeMetadata::Argument(a), OperationTypeMetadata::Argument(b)) => {
+                    assert_eq!(a, b)
+                }
+                (OperationTypeMetadata::Row(a), OperationTypeMetadata::Row(b)) => assert_eq!(a, b),
+                (OperationTypeMetadata::Pattern(a), OperationTypeMetadata::Pattern(b)) => {
+                    assert_pattern_identity(a, b)
+                }
+                _ => panic!("identity changed metadata kind"),
+            }
+        }
+        assert_eq!(a.kind.child_count(), b.kind.child_count());
+        if matches!(a.kind, EffectExprKind::Operation(_)) {
+            work.extend((0..a.kind.child_count()).map(|index| {
+                (
+                    a.kind.child_at(index).unwrap(),
+                    b.kind.child_at(index).unwrap(),
+                )
+            }));
+        }
+    }
+    assert_eq!(forward.len(), before.node_count());
+    assert_eq!(reverse.len(), after.node_count());
+    forward
 }

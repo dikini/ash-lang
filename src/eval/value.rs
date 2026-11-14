@@ -3,6 +3,7 @@
 use std::{collections::HashSet, fmt, sync::Arc};
 
 use super::machine::Environment;
+pub(crate) type ObservedHeapOwner = triomphe::Arc<ObservedHeap>;
 use crate::{
     core::dialect::CoreProgram,
     core::{EffectExpr, EffectOperationFamily, NodeId, PureProgram, TypedExpr},
@@ -75,9 +76,7 @@ pub(crate) enum HeapCell {
     Uninitialized,
     Alias(Location),
     Tuple(Box<[Value]>),
-    NativeTuple(NativeTupleStorage),
     Bytes(Box<[u8]>, usize, bool),
-    NativeBytes(NativeByteStorage, bool),
     Constructor(ConstructorId, Option<Value>),
 }
 
@@ -85,25 +84,19 @@ impl HeapCell {
     pub(crate) fn byte_fields(&self) -> Option<(&[u8], bool)> {
         match self {
             Self::Bytes(bytes, len, string) => Some((&bytes[..*len], *string)),
-            Self::NativeBytes(bytes, string) => Some(((bytes.adapter.bytes)(bytes), *string)),
             _ => None,
         }
     }
     pub(super) fn stored_fields(&self) -> Option<&[Value]> {
         match self {
             Self::Tuple(fields) => Some(fields),
-            Self::NativeTuple(fields) => Some((fields.adapter.fields)(fields)),
             _ => None,
         }
     }
 
     pub(crate) fn tuple_fields(&self) -> Option<&[Value]> {
         let fields = self.stored_fields()?;
-        (!matches!(
-            fields.first(),
-            Some(Value::ConstructorTag(_) | Value::ClosureCode(_))
-        ))
-        .then_some(fields)
+        (!matches!(fields.first(), Some(Value::ConstructorTag(_)))).then_some(fields)
     }
 
     pub(crate) fn constructor_fields(&self) -> Option<(ConstructorId, Option<&Value>)> {
@@ -118,117 +111,26 @@ impl HeapCell {
     }
 }
 
-/// Passive typed-memory leaves emitted once in the existing native host.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub struct NativeTupleAdapter {
-    pub initialize: fn(&mut NativeTupleStorage, Vec<Value>),
-    pub fields: for<'a> fn(&'a NativeTupleStorage) -> &'a [Value],
-    pub drop_fields: fn(&mut NativeTupleStorage),
-    pub copy_bytes: fn(&NativeByteStorage, &[u8]),
-    pub bytes: for<'a> fn(&'a NativeByteStorage) -> &'a [u8],
-}
-
-/// Unique borrowed-byte metadata; the paired provider owns backing release.
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct NativeByteStorage {
-    address: Address,
-    len: usize,
-    adapter: NativeTupleAdapter,
-}
-impl NativeByteStorage {
-    pub(crate) fn initialize(address: Address, bytes: &[u8], adapter: NativeTupleAdapter) -> Self {
-        let storage = Self {
-            address,
-            len: bytes.len(),
-            adapter,
-        };
-        (adapter.copy_bytes)(&storage, bytes);
-        storage
-    }
-    pub fn address(&self) -> *mut core::ffi::c_void {
-        self.address.as_ptr()
-    }
-    pub const fn len(&self) -> usize {
-        self.len
-    }
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-}
-
-/// Unique metadata for initialized values in module-supplied backing.
-/// Drops Rust representation contents without freeing the module's backing.
-#[doc(hidden)]
-#[derive(Debug)]
-pub struct NativeTupleStorage {
-    address: Address,
-    len: usize,
-    adapter: NativeTupleAdapter,
-    initialized: bool,
-}
-impl NativeTupleStorage {
-    pub(crate) fn initialize(
-        address: Address,
-        values: Vec<Value>,
-        adapter: NativeTupleAdapter,
-    ) -> Self {
-        let mut storage = Self {
-            address,
-            len: values.len(),
-            adapter,
-            initialized: false,
-        };
-        (adapter.initialize)(&mut storage, values);
-        storage.initialized = true;
-        storage
-    }
-    pub fn address(&self) -> *mut core::ffi::c_void {
-        self.address.as_ptr()
-    }
-    pub const fn len(&self) -> usize {
-        self.len
-    }
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-}
-impl Drop for NativeTupleStorage {
-    fn drop(&mut self) {
-        if self.initialized {
-            self.initialized = false;
-            (self.adapter.drop_fields)(self);
-        }
-    }
-}
-
-/// An opaque non-owning registration issued by a worker's network transport.
-#[derive(Clone, Copy, Debug)]
-pub struct NetworkRegistration {
-    pub(super) network: ActivationKey,
-    pub(super) token: super::network_transport::Registration,
-}
-
 /// A heap-backed tuple or nominal observation.
 #[derive(Clone)]
 pub struct ObservedValue {
-    heap: Arc<ObservedHeap>,
+    heap: ObservedHeapOwner,
     root: Location,
     integer_sign: Option<bool>,
 }
 
 pub(crate) struct ObservedHeap {
     registry: Arc<ResolvedRegistry>,
-    cells: Box<[HeapCell]>,
-    root_completion: Option<super::machine::HostRootCompletion>,
+    cells: Vec<HeapCell>,
+    #[cfg(test)]
+    drop_observer: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Drop for ObservedHeap {
     fn drop(&mut self) {
-        if let Some(root) = &mut self.root_completion {
-            root.close(&mut self.cells);
-        }
+        #[cfg(test)]
+        self.drop_observer
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -238,37 +140,48 @@ impl ObservedHeap {
     }
 
     #[cfg(test)]
-    pub(crate) fn new(registry: Arc<ResolvedRegistry>, cells: Vec<HeapCell>) -> Arc<Self> {
-        Self::with_root_completion(registry, cells, None)
+    pub(crate) fn new(registry: Arc<ResolvedRegistry>, cells: Vec<HeapCell>) -> ObservedHeapOwner {
+        Self::with_cells(registry, cells).unwrap()
     }
 
-    pub(super) fn with_root_completion(
+    pub(super) fn with_cells(
         registry: Arc<ResolvedRegistry>,
         cells: Vec<HeapCell>,
-        root_completion: Option<super::machine::HostRootCompletion>,
-    ) -> Arc<Self> {
-        Arc::new(Self {
+    ) -> Result<ObservedHeapOwner, super::RuntimeFailure> {
+        let heap = Self {
             registry,
-            cells: cells.into_boxed_slice(),
-            root_completion,
-        })
+            cells,
+            #[cfg(test)]
+            drop_observer: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        #[cfg(test)]
+        if super::machine_test_hooks::FAIL_OBSERVATION_OWNER.replace(false) {
+            return Err(Self::owner_failure(
+                super::ResourceFailureCause::AllocatorRefused,
+            ));
+        }
+        ObservedHeapOwner::try_new(heap)
+            .map_err(|_| Self::owner_failure(super::ResourceFailureCause::StorageReservationFailed))
+    }
+
+    fn owner_failure(cause: super::ResourceFailureCause) -> super::RuntimeFailure {
+        super::RuntimeFailure::HeapCapacity.with_resource_details(super::ResourceFailure::new(
+            cause,
+            super::RuntimePhase::Evaluation,
+            super::RuntimeResource::ResultHeapCells,
+            Some(1),
+            None,
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drop_observer(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+        Arc::clone(&self.drop_observer)
     }
 
     #[cfg(test)]
     pub(crate) fn cells_for_test(&self) -> &[HeapCell] {
         &self.cells
-    }
-
-    #[cfg(test)]
-    pub(crate) fn cells_mut_for_test(&mut self) -> &mut [HeapCell] {
-        &mut self.cells
-    }
-
-    #[cfg(test)]
-    pub(super) fn take_root_completion_for_test(
-        &mut self,
-    ) -> Option<super::machine::HostRootCompletion> {
-        self.root_completion.take()
     }
 
     #[cfg(test)]
@@ -291,7 +204,7 @@ impl ObservedValue {
         self.root
     }
 
-    pub(crate) fn new(heap: Arc<ObservedHeap>, root: Location) -> Self {
+    pub(crate) fn new(heap: ObservedHeapOwner, root: Location) -> Self {
         Self {
             heap,
             root,
@@ -299,7 +212,7 @@ impl ObservedValue {
         }
     }
 
-    pub(crate) fn integer(heap: Arc<ObservedHeap>, root: Location, negative: bool) -> Self {
+    pub(crate) fn integer(heap: ObservedHeapOwner, root: Location, negative: bool) -> Self {
         Self {
             heap,
             root,
@@ -319,7 +232,7 @@ impl ObservedValue {
         let mut tasks = vec![
             self.integer_sign
                 .map_or(Task::Location(self.root), |negative| {
-                    Task::Value(Value::RegionInteger {
+                    Task::Value(Value::PackedInteger {
                         digits: self.root,
                         negative,
                     })
@@ -333,14 +246,6 @@ impl ObservedValue {
                 }
                 Task::Value(value) => match value {
                     Value::CompilerSyntaxHandle(_) => output.push_str("<compiler-syntax>"),
-                    Value::RegionRequest(_) => output.push_str("<allocation-request>"),
-                    Value::RegionStorage(_) => output.push_str("<storage>"),
-                    Value::RegionBackingFunction(_) => output.push_str("<function>"),
-                    Value::RegionView(_) => output.push_str("<region-view>"),
-                    Value::RegionHostFunction { .. } => output.push_str("<function>"),
-                    Value::ResourceHandle(_) => output.push_str("<resource-handle>"),
-                    Value::RetainedKey(_) => output.push_str("<retained-key>"),
-                    Value::NetworkRegistration(_) => output.push_str("<network-registration>"),
 
                     Value::Intrinsic(_) => output.push_str("<function>"),
                     Value::Address(_) => output.push_str("<address>"),
@@ -348,7 +253,7 @@ impl ObservedValue {
                     Value::String(value) => output.push_str(&format!("{value:?}")),
 
                     Value::SmallInteger(value) => output.push_str(&value.to_string()),
-                    Value::RegionInteger { digits, negative } => {
+                    Value::PackedInteger { digits, negative } => {
                         let bytes = self
                             .heap
                             .cells
@@ -361,9 +266,8 @@ impl ObservedValue {
                     Value::Integer(value) => output.push_str(&value.to_string()),
                     Value::Boolean(value) => output.push_str(if value { "true" } else { "false" }),
                     Value::Unit => output.push_str("()"),
-                    Value::ClosureCode(_) => output.push_str("<private-closure-code>"),
-                    Value::RegionFunction(_)
-                    | Value::Function(_)
+
+                    Value::Function(_)
                     | Value::Polymorphic { .. }
                     | Value::ConstructorFunction(_) => output.push_str("<function>"),
                     Value::ConstructorTag(_) => output.push_str("<private-constructor-tag>"),
@@ -391,13 +295,6 @@ impl ObservedValue {
                                 }
                                 tasks.push(Task::Exit(location));
                                 match cell {
-                                    cell if matches!(
-                                        cell.stored_fields().and_then(|fields| fields.first()),
-                                        Some(Value::ClosureCode(_))
-                                    ) =>
-                                    {
-                                        output.push_str("<function>")
-                                    }
                                     cell if cell.byte_fields().is_some() => {
                                         let (bytes, string) =
                                             cell.byte_fields().expect("byte backing");
@@ -517,25 +414,6 @@ impl fmt::Debug for Closure {
     }
 }
 
-/// A callable view. All captured term Values remain in the supplied record.
-#[doc(hidden)]
-#[derive(Clone, Debug)]
-pub struct RegionFunction {
-    pub(super) record: Location,
-    pub(super) instantiation: Option<super::machine::Instantiation>,
-    pub(super) abstraction: Option<NodeId>,
-}
-
-/// Code and lexical type/row metadata only; captured term Values follow in slots.
-#[doc(hidden)]
-#[derive(Clone, Debug)]
-pub struct ClosureCode {
-    pub(super) abstraction: Option<NodeId>,
-    pub(super) node: NodeId,
-    pub(super) program: ExecutableProgram,
-    pub(super) instantiation: super::machine::Instantiation,
-}
-
 /// An inert foreign address. This value owns no memory behind its pointer.
 ///
 /// Relaxed loads preserve the pointer for ordinary value transport; they do not
@@ -559,30 +437,6 @@ impl fmt::Debug for Address {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("<address>")
     }
-}
-
-/// Immediate request facts; selected invocation metadata is compiler-private.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub struct RegionRequest {
-    pub(crate) usable_bytes: usize,
-    pub(crate) alignment: usize,
-    pub(crate) invocation: Option<RegionInvocation>,
-}
-
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RegionInvocation {
-    pub(crate) owner: ActivationKey,
-    pub(crate) serial: u64,
-}
-
-/// A pending registered allocation; this token does not expose initialized data.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub struct RegionStorage {
-    pub(crate) invocation: RegionInvocation,
-    pub(crate) record: usize,
 }
 
 /// Compiler-issued opaque syntax value, scoped to one transformer invocation.
@@ -616,20 +470,15 @@ pub enum Value {
     #[doc(hidden)]
     CompilerSyntaxHandle(CompilerSyntaxHandle),
     /// Private, nonrecursive allocation request descriptor.
-    RegionRequest(RegionRequest),
+
     /// Private, pending supplied storage token.
-    RegionStorage(RegionStorage),
+
     /// The checked backing adapter bound by lexical type instantiation.
-    RegionBackingFunction(ActivationKey),
+
     /// Non-owning explicit access to one published lexical region.
-    RegionView(ActivationKey),
+
     /// A host member bound to its prospective owner's lexical activation.
-    RegionHostFunction {
-        /// Exact activation reserved before provider evaluation.
-        owner: ActivationKey,
-        /// True for the paired release member.
-        release: bool,
-    },
+
     /// Opaque C data pointer. Copying this value neither owns nor retains its target.
     Address(Address),
     /// Immutable finite bytes in ordinary shared storage.
@@ -640,18 +489,15 @@ pub enum Value {
     Intrinsic(crate::core::packed::IntrinsicNode),
 
     /// An opaque, non-owning access key for a live resource activation.
-    ResourceHandle(ActivationKey),
 
     /// A non-owning locator for one generation in a retained-control store.
-    RetainedKey(RetainedKey),
 
     /// A private registration for one network activation and transport lane.
-    NetworkRegistration(NetworkRegistration),
 
     /// A private genuinely inline mathematical integer representation.
     SmallInteger(i128),
     /// Sign and existing region-owned digit backing; aliases never copy digits.
-    RegionInteger { digits: Location, negative: bool },
+    PackedInteger { digits: Location, negative: bool },
     /// Pure/no-region compatibility representation.
     Integer(Integer),
     /// A Boolean value.
@@ -661,9 +507,9 @@ pub enum Value {
     /// A lexical unary function and its captured Ash environment.
     Function(Closure),
     /// A region-backed callable with an independent lexical instantiation view.
-    RegionFunction(RegionFunction),
+
     /// Private code identity in the first supplied closure slot; never a callable.
-    ClosureCode(ClosureCode),
+
     /// Internal lexical construction retained until validated Effect instantiation.
     Polymorphic {
         /// The admitted abstraction in the current executable arena.
@@ -687,26 +533,12 @@ impl Value {
             .to_i128()
             .map_or_else(|| Self::Integer(value), Self::SmallInteger)
     }
-    pub(crate) fn bytes(&self) -> Option<&[u8]> {
-        match self {
-            Self::Bytes(bytes) => Some(bytes),
-            _ => None,
-        }
-    }
 }
 
 impl fmt::Display for Value {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CompilerSyntaxHandle(_) => formatter.write_str("<compiler-syntax>"),
-            Self::RegionRequest(_) => formatter.write_str("<allocation-request>"),
-            Self::RegionStorage(_) => formatter.write_str("<storage>"),
-            Self::RegionBackingFunction(_) => formatter.write_str("<function>"),
-            Self::RegionView(_) => formatter.write_str("<region-view>"),
-            Self::RegionHostFunction { .. } => formatter.write_str("<function>"),
-            Self::ResourceHandle(_) => formatter.write_str("<resource-handle>"),
-            Self::RetainedKey(_) => formatter.write_str("<retained-key>"),
-            Self::NetworkRegistration(_) => formatter.write_str("<network-registration>"),
 
             Self::Intrinsic(_) => formatter.write_str("<function>"),
             Self::Address(_) => formatter.write_str("<address>"),
@@ -714,12 +546,12 @@ impl fmt::Display for Value {
             Self::String(value) => write!(formatter, "{value:?}"),
 
             Self::SmallInteger(value) => value.fmt(formatter),
-            Self::RegionInteger { .. } => formatter.write_str("<region-integer>"),
+            Self::PackedInteger { .. } => formatter.write_str("<region-integer>"),
             Self::Integer(value) => value.fmt(formatter),
             Self::Boolean(value) => value.fmt(formatter),
             Self::Unit => formatter.write_str("()"),
-            Self::Function(_) | Self::RegionFunction(_) => formatter.write_str("<function>"),
-            Self::ClosureCode(_) => formatter.write_str("<private-closure-code>"),
+            Self::Function(_) => formatter.write_str("<function>"),
+
             Self::Polymorphic { .. } => formatter.write_str("<function>"),
             Self::ConstructorFunction(_) => formatter.write_str("<function>"),
             Self::ConstructorTag(_) => formatter.write_str("<private-constructor-tag>"),
@@ -733,11 +565,3 @@ impl fmt::Display for Value {
 /// It carries no cell payload or ownership edge.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ActivationKey(pub(super) u32);
-
-/// An evaluator-created locator. Copying it does not copy its owned control.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RetainedKey {
-    pub(super) activation: ActivationKey,
-    pub(super) slot: usize,
-    pub(super) generation: u64,
-}

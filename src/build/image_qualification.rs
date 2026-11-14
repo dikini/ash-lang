@@ -111,12 +111,6 @@ impl Encoder<'_> {
                 push(words, module, self.work)?;
                 push(words, owner.declaration(), self.work)?;
             }
-            RequirementOwner::ResourceFamily(owner) => {
-                push(words, 3, self.work)?;
-                let module = self.module(owner.module())?;
-                push(words, module, self.work)?;
-                push(words, owner.ordinal(), self.work)?;
-            }
         }
         push(words, id.declaration(), self.work)?;
         Ok(())
@@ -321,16 +315,14 @@ impl Decoder<'_> {
     ) -> Result<RequirementId, ImageFailure> {
         let tag = self.qualification_word(words, cursor)?;
         let owner = match tag {
-            0 | 2 | 3 => {
+            0 | 2 => {
                 let module = self.qualification_word(words, cursor)?;
                 let local = self.qualification_word(words, cursor)?;
                 let module = *get(&self.modules, module)?;
                 match tag {
                     0 => RequirementOwner::Global(BinderId::Resolved { module, local }),
                     2 => RequirementOwner::Impl(ImplId::new(module, local)),
-                    _ => RequirementOwner::ResourceFamily(
-                        crate::resolved::ResourceDefinitionId::new(module, local),
-                    ),
+                    _ => unreachable!(),
                 }
             }
             1 => RequirementOwner::Global(BinderId::Generated(

@@ -12,17 +12,15 @@ use crate::{
         ApplicationExpr, BinaryExpr, EquationalGlobal, FunctionExpr, FunctionType,
         InlineOperationalGlobal, SurfaceBinder, SurfaceBinding, SurfaceBlock,
         SurfaceConstructorDeclaration, SurfaceDeclarationCapture, SurfaceDeclarationIndex,
-        SurfaceDefinition, SurfaceDefinitionKind, SurfaceDeterminationSide,
-        SurfaceEffectDeclaration, SurfaceEffectInstance, SurfaceEffectOperation, SurfaceEffectRow,
-        SurfaceEquation, SurfaceExpr, SurfaceExprKind, SurfaceExpressionCapture,
-        SurfaceExternalInterface, SurfaceHandleExpr, SurfaceHandlerClause,
-        SurfaceIdentifierCapture, SurfaceImplementation, SurfaceImport, SurfaceImportItem,
-        SurfaceImportSelection, SurfaceInlineOperationalHeader, SurfaceInterfaceDeclaration,
-        SurfaceInterfaceDetermination, SurfaceInterfaceMethod, SurfaceKind, SurfaceKindKind,
-        SurfaceLocalDeclaration, SurfaceMatchArm, SurfaceMatchExpr, SurfaceMatcherContainer,
-        SurfaceMatcherContainerKind, SurfaceModule, SurfaceModulePath, SurfaceName,
-        SurfaceNominalDeclarationKind, SurfacePattern, SurfacePatternCapture, SurfacePatternKind,
-        SurfacePerformExpr, SurfaceQualifiedName, SurfaceRecursiveGroup, SurfaceRecursiveMember,
+        SurfaceDefinition, SurfaceDefinitionKind, SurfaceDeterminationSide, SurfaceEffectInstance,
+        SurfaceEffectRow, SurfaceEquation, SurfaceExpr, SurfaceExprKind, SurfaceExpressionCapture,
+        SurfaceExternalInterface, SurfaceIdentifierCapture, SurfaceImplementation, SurfaceImport,
+        SurfaceImportItem, SurfaceImportSelection, SurfaceInlineOperationalHeader,
+        SurfaceInterfaceDeclaration, SurfaceInterfaceDetermination, SurfaceInterfaceMethod,
+        SurfaceKind, SurfaceKindKind, SurfaceLocalDeclaration, SurfaceMatchArm, SurfaceMatchExpr,
+        SurfaceMatcherContainer, SurfaceMatcherContainerKind, SurfaceModule, SurfaceModulePath,
+        SurfaceName, SurfaceNominalDeclarationKind, SurfacePattern, SurfacePatternCapture,
+        SurfacePatternKind, SurfaceQualifiedName, SurfaceRecursiveGroup, SurfaceRecursiveMember,
         SurfaceReference, SurfaceRepeatedCapture, SurfaceRequirement, SurfaceSyntaxCapture,
         SurfaceSyntaxCaptureKind, SurfaceSyntaxCategory, SurfaceSyntaxDeclaration,
         SurfaceSyntaxImplementation, SurfaceSyntaxMatcherPart, SurfaceType, SurfaceTypeCapture,
@@ -485,10 +483,6 @@ pub(crate) fn structural_weight(node: &ConcreteNode) -> usize {
         NodeKind::Block
         | NodeKind::ScopeExpression
         | NodeKind::QualifiedType
-        | NodeKind::RegionExpression
-        | NodeKind::RegionSelectionExpression
-        | NodeKind::RegistrationExpression
-        | NodeKind::CleanupExpression
         | NodeKind::FunctionExpression
         | NodeKind::EqualityExpression
         | NodeKind::AdditiveExpression
@@ -521,11 +515,8 @@ pub(crate) fn structural_weight(node: &ConcreteNode) -> usize {
         {
             super::PATTERN_STRUCTURAL_WEIGHT
         }
-        NodeKind::MatchExpression | NodeKind::HandlerExpression => super::MATCH_STRUCTURAL_WEIGHT,
-        NodeKind::AtomicType
-        | NodeKind::EffectInstance
-        | NodeKind::InterfaceApplication
-        | NodeKind::OperationReference
+        NodeKind::MatchExpression => super::MATCH_STRUCTURAL_WEIGHT,
+        NodeKind::AtomicType | NodeKind::EffectInstance | NodeKind::InterfaceApplication
             if child_nodes(node).any(|child| child.kind == NodeKind::EffectRow) =>
         {
             1
@@ -620,8 +611,6 @@ fn validate_shallow_shape(
                 || shape.peek_node_is(NodeKind::TypeDeclaration)
                 || shape.peek_node_is(NodeKind::NewtypeDeclaration)
                 || shape.peek_node_is(NodeKind::InterfaceDeclaration)
-                || shape.peek_node_is(NodeKind::ResourceDefinition)
-                || shape.peek_node_is(NodeKind::EffectDeclaration)
                 || shape.peek_node_is(NodeKind::ImplementationDeclaration)
                 || shape.peek_node_is(NodeKind::SyntaxDeclaration)
                 || shape.peek_node_is(NodeKind::DeclarationSyntaxInvocation)
@@ -1165,29 +1154,6 @@ fn validate_shallow_shape(
             shape.token(&TokenKind::Colon)?;
             shape.node(NodeKind::Type)?;
         }
-        NodeKind::EffectDeclaration => {
-            shape.optional_token(&TokenKind::Pub)?;
-            shape.token(&TokenKind::Effect)?;
-            shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
-            if shape.peek_node_is(NodeKind::TypeParameters) {
-                shape.node(NodeKind::TypeParameters)?;
-            }
-            shape.token(&TokenKind::LeftBrace)?;
-            shape.token(&TokenKind::LineEnd)?;
-            shape.node(NodeKind::EffectOperation)?;
-            while shape.peek_token_is(&TokenKind::LineEnd) {
-                shape.token(&TokenKind::LineEnd)?;
-                if shape.peek_node_is(NodeKind::EffectOperation) {
-                    shape.node(NodeKind::EffectOperation)?;
-                }
-            }
-            shape.token(&TokenKind::RightBrace)?;
-        }
-        NodeKind::EffectOperation => {
-            shape.node(NodeKind::Binder)?;
-            shape.token(&TokenKind::Colon)?;
-            shape.node(NodeKind::Type)?;
-        }
         NodeKind::WhereClause => {
             shape.token(&TokenKind::Where)?;
             shape.node(NodeKind::InterfaceApplication)?;
@@ -1393,223 +1359,7 @@ fn validate_shallow_shape(
             shape.token(&TokenKind::FatArrow)?;
             shape.expression()?;
         }
-        NodeKind::HandlerExpression => {
-            shape.token(&TokenKind::Handle)?;
-            shape.expression()?;
-            shape.token(&TokenKind::With)?;
-            shape.node(NodeKind::EffectInstance)?;
-            if shape.peek_token_is(&TokenKind::Using) {
-                shape.token(&TokenKind::Using)?;
-                shape.node(NodeKind::PrimaryExpression)?;
-            }
-            shape.token(&TokenKind::LeftBrace)?;
-            shape.token(&TokenKind::LineEnd)?;
-            shape.node(NodeKind::HandlerClause)?;
-            while shape.peek_token_is(&TokenKind::LineEnd) {
-                shape.token(&TokenKind::LineEnd)?;
-                if shape.peek_node_is(NodeKind::HandlerClause) {
-                    shape.node(NodeKind::HandlerClause)?;
-                }
-            }
-            shape.token(&TokenKind::RightBrace)?;
-        }
-        NodeKind::HandlerClause => {
-            shape.node(NodeKind::Binder)?;
-            shape.node(NodeKind::Pattern)?;
-            shape.token(&TokenKind::FatArrow)?;
-            shape.expression()?;
-        }
-        NodeKind::ResumeExpression => {
-            shape.token(&TokenKind::Resume)?;
-            shape.expression()?;
-        }
-        NodeKind::ResourceDefinition => {
-            if shape.peek_token_is(&TokenKind::Pub) {
-                shape.token(&TokenKind::Pub)?;
-            }
-            shape.token(&TokenKind::Resource)?;
-            shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
-            shape.node(NodeKind::TypeParameters)?;
-            shape.token(&TokenKind::LeftBrace)?;
-            shape.token(&TokenKind::LineEnd)?;
-            for index in 0..9 {
-                if index == 6 && shape.peek_node_is(NodeKind::ResourceFamily) {
-                    shape.node(NodeKind::ResourceFamily)?;
-                    shape.token(&TokenKind::LineEnd)?;
-                }
-                shape.node(NodeKind::ResourceField)?;
-                if index < 8 || shape.peek_token_is(&TokenKind::LineEnd) {
-                    shape.token(&TokenKind::LineEnd)?;
-                }
-            }
-            shape.token(&TokenKind::RightBrace)?;
-        }
-        NodeKind::ResourceFamily => {
-            shape.token_matching(
-                |kind| matches!(kind, TokenKind::Identifier(word) if word == "family"),
-            )?;
-            shape.node(NodeKind::TypeParameters)?;
-            shape.node(NodeKind::WhereClause)?;
-            shape.token(&TokenKind::LeftBrace)?;
-            shape.token(&TokenKind::LineEnd)?;
-            for (index, role) in ["provider", "effect", "interpret", "handlers"]
-                .into_iter()
-                .enumerate()
-            {
-                let field = shape.peek_node().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                let matches_role =
-                    direct_tokens(field, tokens)
-                        .next()
-                        .is_some_and(|token| match &token.kind {
-                            TokenKind::Effect => role == "effect",
-                            TokenKind::Identifier(word) => role != "effect" && word == role,
-                            _ => false,
-                        });
-                if !matches_role {
-                    return malformed(InternalReason::UnexpectedShape);
-                }
-                shape.node(NodeKind::ResourceField)?;
-                if index < 3 || shape.peek_token_is(&TokenKind::LineEnd) {
-                    shape.token(&TokenKind::LineEnd)?;
-                }
-            }
-            shape.token(&TokenKind::RightBrace)?;
-        }
-        NodeKind::ResourceField => {
-            let word = direct_tokens(node, tokens)
-                .next()
-                .ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-            let TokenKind::Identifier(word) = &word.kind else {
-                shape.token(&TokenKind::Effect)?;
-                shape.node(NodeKind::EffectInstance)?;
-                return shape.finish();
-            };
-            shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(_)))?;
-            match word.as_str() {
-                "input" | "state" => {
-                    shape.node(NodeKind::Type)?;
-                }
-                "result" => {
-                    shape.node(NodeKind::Type)?;
-                    shape.token_matching(
-                        |kind| matches!(kind, TokenKind::Identifier(word) if word == "for"),
-                    )?;
-                    shape.node(NodeKind::TypeParameters)?;
-                }
-                "provider" => {
-                    shape.node(NodeKind::InterfaceApplication)?;
-                }
-                "interpret" => {
-                    shape.node(NodeKind::EffectInstance)?;
-                }
-                "acquire" | "finish" => {
-                    shape.node(NodeKind::Binder)?;
-                    shape.token(&TokenKind::FatArrow)?;
-                    shape.expression()?;
-                }
-                "handlers" => {
-                    shape.node(NodeKind::Binder)?;
-                    shape.token(&TokenKind::LeftBrace)?;
-                    shape.token(&TokenKind::LineEnd)?;
-                    shape.node(NodeKind::HandlerClause)?;
-                    while shape.peek_token_is(&TokenKind::LineEnd) {
-                        shape.token(&TokenKind::LineEnd)?;
-                        if !shape.peek_node_is(NodeKind::HandlerClause) {
-                            break;
-                        }
-                        shape.node(NodeKind::HandlerClause)?;
-                    }
-                    shape.token(&TokenKind::RightBrace)?;
-                }
-                _ => return malformed(InternalReason::UnexpectedShape),
-            }
-        }
 
-        NodeKind::ProviderResourceExpression => {
-            shape.token(&TokenKind::Resource)?;
-            let instance = only_child_of_kind(node, NodeKind::EffectInstance)?;
-            if !direct_tokens(instance, tokens).any(|token| token.kind == TokenKind::Less) {
-                return malformed(InternalReason::UnexpectedShape);
-            }
-            shape.node(NodeKind::EffectInstance)?;
-            shape.node(NodeKind::Binder)?;
-            shape.token(&TokenKind::Equal)?;
-            shape.node(NodeKind::PrimaryExpression)?;
-            shape.node(NodeKind::Block)?;
-        }
-        NodeKind::RegionExpression => {
-            shape.token(&TokenKind::Region)?;
-            shape.token(&TokenKind::Less)?;
-            shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
-            shape.token(&TokenKind::Greater)?;
-            shape.node(NodeKind::Binder)?;
-            if shape.peek_token_is(&TokenKind::Equal) {
-                shape.token(&TokenKind::Equal)?;
-                shape.node(NodeKind::PrimaryExpression)?;
-            }
-            shape.node(NodeKind::Block)?;
-        }
-        NodeKind::RegionSelectionExpression => {
-            shape.token(&TokenKind::Using)?;
-            shape.node(NodeKind::PrimaryExpression)?;
-            shape.node(NodeKind::Block)?;
-        }
-        NodeKind::ResourceExpression => {
-            shape.token(&TokenKind::Resource)?;
-            shape.token_matching(
-                |kind| matches!(kind, TokenKind::Identifier(name) if name == "cell"),
-            )?;
-            shape.token(&TokenKind::Less)?;
-            shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
-            shape.token(&TokenKind::Greater)?;
-            shape.node(NodeKind::Binder)?;
-            shape.token(&TokenKind::Equal)?;
-            shape.node(NodeKind::PrimaryExpression)?;
-            shape.node(NodeKind::Block)?;
-        }
-        NodeKind::HookExpression => {
-            shape.token(&TokenKind::Hook)?;
-            shape.node(NodeKind::EffectInstance)?;
-            shape.node(NodeKind::Block)?;
-        }
-        NodeKind::RegistrationExpression => {
-            shape.token(&TokenKind::Register)?;
-            shape.node(NodeKind::EffectInstance)?;
-            shape.node(NodeKind::PrimaryExpression)?;
-            shape.node(NodeKind::Block)?;
-        }
-        NodeKind::CleanupExpression => {
-            shape.token(&TokenKind::Cleanup)?;
-            shape.expression()?;
-            shape.node(NodeKind::Block)?;
-        }
-        NodeKind::PerformExpression => {
-            shape.token(&TokenKind::Perform)?;
-            shape.node(NodeKind::OperationReference)?;
-            shape.node(NodeKind::PrimaryExpression)?;
-        }
-        NodeKind::OperationReference => {
-            if shape.peek_node_is(NodeKind::QualifiedName) {
-                shape.node(NodeKind::QualifiedName)?;
-            } else {
-                shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
-            }
-            if shape.peek_token_is(&TokenKind::Less) {
-                shape.token(&TokenKind::Less)?;
-                shape.owner_argument()?;
-                while shape.peek_token_is(&TokenKind::Comma) {
-                    shape.token(&TokenKind::Comma)?;
-                    shape.owner_argument()?;
-                }
-                shape.token(&TokenKind::Greater)?;
-            }
-            shape.token(&TokenKind::Dot)?;
-            shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(_)))?;
-        }
         NodeKind::EqualityExpression => shape.binary(&TokenKind::EqualEqual)?,
         NodeKind::AdditiveExpression => shape.binary(&TokenKind::Plus)?,
         NodeKind::MultiplicativeExpression => shape.binary(&TokenKind::Star)?,
@@ -1630,14 +1380,6 @@ fn validate_shallow_shape(
                 shape.any_node()?;
             } else if shape.peek_node_is(NodeKind::ParenthesizedExpression) {
                 shape.node(NodeKind::ParenthesizedExpression)?;
-            } else if shape.peek_node_is(NodeKind::PerformExpression) {
-                shape.node(NodeKind::PerformExpression)?;
-            } else if shape.peek_node_is(NodeKind::HookExpression) {
-                shape.node(NodeKind::HookExpression)?;
-            } else if shape.peek_node_is(NodeKind::RegistrationExpression) {
-                shape.node(NodeKind::RegistrationExpression)?;
-            } else if shape.peek_node_is(NodeKind::CleanupExpression) {
-                shape.node(NodeKind::CleanupExpression)?;
             } else if shape.peek_node_is(NodeKind::QualifiedName) {
                 shape.node(NodeKind::QualifiedName)?;
             } else {
@@ -1646,8 +1388,6 @@ fn validate_shallow_shape(
                         kind,
                         TokenKind::Integer(_)
                             | TokenKind::StringLiteral(_)
-                            | TokenKind::Discard
-                            | TokenKind::Retain
                             | TokenKind::True
                             | TokenKind::False
                             | TokenKind::Identifier(_)
@@ -2156,9 +1896,7 @@ struct ModuleProjection {
     declaration_order: Vec<SurfaceDeclarationIndex>,
     type_declarations: Vec<SurfaceTypeDeclaration>,
     interfaces: Vec<SurfaceInterfaceDeclaration>,
-    effects: Vec<SurfaceEffectDeclaration>,
     implementations: Vec<SurfaceImplementation>,
-    resources: Vec<crate::surface::SurfaceResourceDefinition>,
     definitions: Vec<SurfaceDefinition>,
 }
 
@@ -2196,9 +1934,7 @@ impl ModuleProjection {
             declaration_order,
             type_declarations,
             interfaces,
-            effects,
             implementations,
-            resources,
             definitions,
         } = self;
         match child.kind {
@@ -2243,14 +1979,6 @@ impl ModuleProjection {
                 declaration_order.push(SurfaceDeclarationIndex::Interface(interfaces.len()));
                 interfaces.push(project_interface_declaration(source, child, tokens)?);
             }
-            NodeKind::ResourceDefinition => {
-                declaration_order.push(SurfaceDeclarationIndex::Resource(resources.len()));
-                resources.push(project_resource_definition(source, child, tokens)?);
-            }
-            NodeKind::EffectDeclaration => {
-                declaration_order.push(SurfaceDeclarationIndex::Effect(effects.len()));
-                effects.push(project_effect_declaration(source, child, tokens)?);
-            }
             NodeKind::ImplementationDeclaration => {
                 declaration_order.push(SurfaceDeclarationIndex::Implementation(
                     implementations.len(),
@@ -2274,9 +2002,7 @@ impl ModuleProjection {
             declaration_order,
             type_declarations,
             interfaces,
-            effects,
             implementations,
-            resources,
             definitions,
         } = self;
         SurfaceModule {
@@ -2286,10 +2012,8 @@ impl ModuleProjection {
             declaration_order,
             type_declarations,
             interfaces,
-            effects,
             implementations,
             definitions,
-            resources,
             span,
         }
     }
@@ -5760,10 +5484,7 @@ fn charge_projection_preflight_with_expression(
         // Nominal and resource projection retain additional parameter/name copies.
         if matches!(
             node.kind,
-            NodeKind::TypeDeclaration
-                | NodeKind::NewtypeDeclaration
-                | NodeKind::ResourceDefinition
-                | NodeKind::ResourceFamily
+            NodeKind::TypeDeclaration | NodeKind::NewtypeDeclaration
         ) {
             charge_projection_subtree_inner(node, tokens, selected_scratch, budget)?;
         }
@@ -5830,19 +5551,9 @@ fn charge_projection_preflight_with_expression(
                 contexts.charge_selection_search(&name.text, name.introduction, budget)?;
             }
         }
-        if matches!(
-            node.kind,
-            NodeKind::MatchExpression | NodeKind::HandlerExpression
-        ) {
-            for clause in child_nodes(node)
-                .filter(|child| matches!(child.kind, NodeKind::MatchArm | NodeKind::HandlerClause))
+        if matches!(node.kind, NodeKind::MatchExpression) {
+            for clause in child_nodes(node).filter(|child| matches!(child.kind, NodeKind::MatchArm))
             {
-                if clause.kind == NodeKind::HandlerClause
-                    && let Some(operation) =
-                        child_nodes(clause).find(|child| child.kind == NodeKind::Binder)
-                {
-                    charge_projection_subtree_inner(operation, tokens, selected_scratch, budget)?;
-                }
                 if let Some(pattern) =
                     child_nodes(clause).find(|child| child.kind == NodeKind::Pattern)
                 {
@@ -6019,10 +5730,7 @@ fn charge_composed_projection_with_expression(
         let expression_step = if expression_pattern {
             usize::from(matches!(
                 node.kind,
-                NodeKind::ResourceExpression
-                    | NodeKind::ProviderResourceExpression
-                    | NodeKind::HookExpression
-                    | NodeKind::LocalBinding
+                NodeKind::LocalBinding
                     | NodeKind::LexicalEvidenceDeclaration
                     | NodeKind::RecursiveBindingMember
             ))
@@ -6031,11 +5739,6 @@ fn charge_composed_projection_with_expression(
         };
         let owner_edge = if expression_pattern {
             match (parent, node.kind) {
-                (Some(NodeKind::PerformExpression | NodeKind::ResumeExpression), kind)
-                    if is_expression_kind(kind) =>
-                {
-                    1
-                }
                 (Some(NodeKind::SyntaxInvocation), NodeKind::SyntaxArgument) => 1,
                 (Some(NodeKind::TypeParameters), NodeKind::TypeParameter) => 1,
                 (
@@ -6044,11 +5747,7 @@ fn charge_composed_projection_with_expression(
                 ) => 1,
                 (Some(NodeKind::ConstructorDeclaration), NodeKind::Type) => 1,
                 (
-                    Some(
-                        NodeKind::InterfaceApplication
-                        | NodeKind::OperationReference
-                        | NodeKind::EffectInstance,
-                    ),
+                    Some(NodeKind::InterfaceApplication | NodeKind::EffectInstance),
                     NodeKind::Type | NodeKind::EffectRow,
                 ) => 1,
                 (
@@ -6136,7 +5835,6 @@ fn charge_composed_projection_with_expression(
                         node.kind,
                         NodeKind::Pattern
                             | NodeKind::MatchArm
-                            | NodeKind::HandlerClause
                             | NodeKind::LocalBinding
                             | NodeKind::RecursiveBindingGroup
                             | NodeKind::RecursiveBindingMember
@@ -6267,7 +5965,7 @@ fn charge_composed_projection_with_expression(
                         nominal,
                         wrappers,
                         scheduled_pattern
-                            || (matches!(node.kind, NodeKind::MatchArm | NodeKind::HandlerClause)
+                            || (matches!(node.kind, NodeKind::MatchArm)
                                 && child.kind == NodeKind::Pattern),
                         if generated_order && child.kind == NodeKind::TypeParameters {
                             Some(depth)
@@ -6384,7 +6082,7 @@ fn charge_composed_projection_with_expression(
                                 InternalReason::UnexpectedShape,
                             ))?;
                             if scheduled_pattern {
-                                // Match/handler finish tasks clone the projected
+                                // Match finish tasks clone the projected
                                 // pattern after its first frame inheritance.
                                 bridge |= if new_pattern_copy {
                                     crate::syntax::charge_new_scheduled_pattern_copy(
@@ -6426,10 +6124,7 @@ fn charge_composed_projection_with_expression(
                                             | NodeKind::TypeParameter
                                             | NodeKind::ConstructorDeclaration
                                             | NodeKind::EffectInstance
-                                            | NodeKind::OperationReference
                                             | NodeKind::InterfaceApplication
-                                            | NodeKind::ResourceExpression
-                                            | NodeKind::RegionExpression
                                     )) =>
                         {
                             let mut location_depth = crate::syntax::type_depth(depth, 1)?;
@@ -6443,10 +6138,7 @@ fn charge_composed_projection_with_expression(
                                     .max(crate::syntax::type_depth(nominal_depth, 3)?);
                             }
                             let new_pattern_name = new_pattern_copy && !in_type;
-                            let scheduled_name = new_pattern_name
-                                && (scheduled_pattern
-                                    || (parent == Some(NodeKind::HandlerClause)
-                                        && node.kind == NodeKind::Binder));
+                            let scheduled_name = new_pattern_name && scheduled_pattern;
                             if new_type_copy && !new_expression_copy {
                                 crate::syntax::charge_type_origin_copy(
                                     origin,
@@ -6492,7 +6184,7 @@ fn charge_composed_projection_with_expression(
                                     charge_frame_additions(added, previous, budget)?;
                                 }
                                 if scheduled_name {
-                                    // The match/handler finish task clones this name's
+                                    // The match finish task clones this name's
                                     // newly constructed diagnostic once more.
                                     crate::syntax::charge_type_origin_copy(
                                         origin,
@@ -6920,50 +6612,6 @@ fn charge_projection_subtree_inner(
         }
     }
     Ok(())
-}
-
-fn project_effect_declaration(
-    source: &SourceFile,
-    node: &ConcreteNode,
-    tokens: &ProjectionTokens<'_>,
-) -> Result<SurfaceEffectDeclaration, ProjectionError> {
-    require_kind(node, NodeKind::EffectDeclaration)?;
-    let public = direct_tokens(node, tokens).any(|token| token.kind == TokenKind::Pub);
-    let name = direct_tokens(node, tokens)
-        .find(ProjectionToken::is_upper_identifier)
-        .map(surface_name)
-        .transpose()?
-        .ok_or(ProjectionError::MalformedTree(
-            InternalReason::UnexpectedShape,
-        ))?;
-    let parameters = project_optional_type_parameters(source, node, tokens)?.unwrap_or_default();
-    let operations = child_nodes(node)
-        .filter(|child| child.kind == NodeKind::EffectOperation)
-        .map(|operation| project_effect_operation(source, operation, tokens))
-        .collect::<Result<Vec<_>, _>>()?;
-    if operations.is_empty() {
-        return malformed(InternalReason::UnexpectedShape);
-    }
-    Ok(SurfaceEffectDeclaration {
-        public,
-        name,
-        parameters,
-        operations,
-        span: node_span(source, node, tokens)?,
-    })
-}
-
-fn project_effect_operation(
-    source: &SourceFile,
-    node: &ConcreteNode,
-    tokens: &ProjectionTokens<'_>,
-) -> Result<SurfaceEffectOperation, ProjectionError> {
-    require_kind(node, NodeKind::EffectOperation)?;
-    Ok(SurfaceEffectOperation {
-        name: project_binder(only_child_of_kind(node, NodeKind::Binder)?, tokens)?.name,
-        annotation: project_type(source, only_child_of_kind(node, NodeKind::Type)?, tokens)?,
-        span: node_span(source, node, tokens)?,
-    })
 }
 
 fn project_implementation(
@@ -9753,12 +9401,6 @@ pub(super) fn validate_declaration_template(
             NodeKind::InterfaceDeclaration => {
                 project_interface_declaration(source, child, &tokens)?;
             }
-            NodeKind::ResourceDefinition => {
-                project_resource_definition(source, child, &tokens)?;
-            }
-            NodeKind::EffectDeclaration => {
-                project_effect_declaration(source, child, &tokens)?;
-            }
             NodeKind::ImplementationDeclaration => {
                 project_implementation(source, child, &tokens)?;
             }
@@ -10613,26 +10255,6 @@ fn project_expression_with_escape_reads(
                     );
                     push_task!(ExpressionTask::Visit(scrutinee));
                 }
-                NodeKind::PerformExpression => {
-                    let reference = only_child_of_kind(node, NodeKind::OperationReference)?;
-                    let (effect, arguments, operation) =
-                        project_operation_reference(source, reference, tokens)?;
-                    let operand = expression_child(node)?;
-                    push_task!(ExpressionTask::FinishPerform {
-                        effect,
-                        arguments,
-                        operation,
-                        span: node_span(source, node, tokens)?,
-                    });
-                    push_task!(ExpressionTask::Visit(operand));
-                }
-                NodeKind::ResumeExpression => {
-                    let value = expression_child(node)?;
-                    push_task!(ExpressionTask::FinishResume(node_span(
-                        source, node, tokens,
-                    )?));
-                    push_task!(ExpressionTask::Visit(value));
-                }
                 NodeKind::ScopeExpression => {
                     let identity = direct_tokens(node, tokens)
                         .find(ProjectionToken::is_upper_identifier)
@@ -10649,212 +10271,6 @@ fn project_expression_with_escape_reads(
                     )?));
                 }
 
-                NodeKind::ProviderResourceExpression => {
-                    let family = project_effect_instance(
-                        source,
-                        only_child_of_kind(node, NodeKind::EffectInstance)?,
-                        tokens,
-                    )?;
-                    let handle =
-                        project_binder(only_child_of_kind(node, NodeKind::Binder)?, tokens)?;
-                    push_task!(ExpressionTask::FinishProviderResource {
-                        arguments: family.arguments,
-                        family: family.effect,
-                        handle: handle.name,
-                        span: node_span(source, node, tokens)?,
-                    });
-                    push_task!(ExpressionTask::Visit(only_child_of_kind(
-                        node,
-                        NodeKind::Block,
-                    )?));
-                    push_task!(ExpressionTask::Visit(only_child_of_kind(
-                        node,
-                        NodeKind::PrimaryExpression,
-                    )?));
-                }
-                NodeKind::RegionExpression => {
-                    let identity = direct_tokens(node, tokens)
-                        .find(ProjectionToken::is_upper_identifier)
-                        .ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                    let handle =
-                        project_binder(only_child_of_kind(node, NodeKind::Binder)?, tokens)?;
-                    let provider = optional_child_of_kind(node, NodeKind::PrimaryExpression)?;
-                    push_task!(ExpressionTask::FinishRegion {
-                        identity: surface_name(identity)?,
-                        handle: handle.name,
-                        has_provider: provider.is_some(),
-                        span: node_span(source, node, tokens)?,
-                    });
-                    push_task!(ExpressionTask::Visit(only_child_of_kind(
-                        node,
-                        NodeKind::Block,
-                    )?));
-                    if let Some(provider) = provider {
-                        push_task!(ExpressionTask::Visit(provider));
-                    }
-                }
-                NodeKind::RegionSelectionExpression => {
-                    push_task!(ExpressionTask::FinishRegionSelection(node_span(
-                        source, node, tokens,
-                    )?));
-                    push_task!(ExpressionTask::Visit(only_child_of_kind(
-                        node,
-                        NodeKind::Block,
-                    )?));
-                    push_task!(ExpressionTask::Visit(only_child_of_kind(
-                        node,
-                        NodeKind::PrimaryExpression,
-                    )?));
-                }
-                NodeKind::ResourceExpression => {
-                    let identity = direct_tokens(node, tokens)
-                        .find(ProjectionToken::is_upper_identifier)
-                        .ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?;
-                    let handle =
-                        project_binder(only_child_of_kind(node, NodeKind::Binder)?, tokens)?;
-                    push_task!(ExpressionTask::FinishResource {
-                        kind: match direct_tokens(node, tokens).find_map(|token| {
-                            if let TokenKind::Identifier(name) = &token.token.kind {
-                                Some(name.as_str())
-                            } else {
-                                None
-                            }
-                        }) {
-                            Some("cell") => crate::surface::SurfaceResourceKind::Cell,
-                            _ => return malformed(InternalReason::UnexpectedShape),
-                        },
-                        identity: surface_name(identity)?,
-                        handle: handle.name,
-                        span: node_span(source, node, tokens)?,
-                    });
-                    push_task!(ExpressionTask::Visit(only_child_of_kind(
-                        node,
-                        NodeKind::Block,
-                    )?));
-                    push_task!(ExpressionTask::Visit(only_child_of_kind(
-                        node,
-                        NodeKind::PrimaryExpression,
-                    )?));
-                }
-                NodeKind::CleanupExpression => {
-                    let mut children = child_nodes(node);
-                    let action = children.next().ok_or(ProjectionError::MalformedTree(
-                        InternalReason::UnexpectedShape,
-                    ))?;
-                    let body = children.next().ok_or(ProjectionError::MalformedTree(
-                        InternalReason::UnexpectedShape,
-                    ))?;
-                    push_task!(ExpressionTask::FinishCleanup(node_span(
-                        source, node, tokens,
-                    )?));
-                    push_task!(ExpressionTask::Visit(body));
-                    push_task!(ExpressionTask::Visit(action));
-                }
-                NodeKind::HookExpression | NodeKind::RegistrationExpression => {
-                    let effect = project_effect_instance(
-                        source,
-                        only_child_of_kind(node, NodeKind::EffectInstance)?,
-                        tokens,
-                    )?;
-                    let span = node_span(source, node, tokens)?;
-                    push_task!(if node.kind == NodeKind::HookExpression {
-                        ExpressionTask::FinishHook { effect, span }
-                    } else {
-                        ExpressionTask::FinishRegistration { effect, span }
-                    });
-                    push_task!(ExpressionTask::Visit(only_child_of_kind(
-                        node,
-                        NodeKind::Block,
-                    )?));
-                    if node.kind == NodeKind::RegistrationExpression {
-                        push_task!(ExpressionTask::Visit(only_child_of_kind(
-                            node,
-                            NodeKind::PrimaryExpression,
-                        )?));
-                    }
-                }
-                NodeKind::HandlerExpression => {
-                    let mut operands =
-                        child_nodes(node).filter(|child| is_expression_kind(child.kind));
-                    let body = operands.next().ok_or(ProjectionError::MalformedTree(
-                        InternalReason::UnexpectedShape,
-                    ))?;
-                    let store = if direct_tokens(node, tokens)
-                        .any(|token| token.kind == TokenKind::Using)
-                    {
-                        Some(operands.next().ok_or(ProjectionError::MalformedTree(
-                            InternalReason::UnexpectedShape,
-                        ))?)
-                    } else {
-                        None
-                    };
-                    if operands.next().is_some() {
-                        return malformed(InternalReason::UnexpectedShape);
-                    }
-                    let effect = project_effect_instance(
-                        source,
-                        only_child_of_kind(node, NodeKind::EffectInstance)?,
-                        tokens,
-                    )?;
-                    let clauses = collect_expression_scratch(
-                        child_nodes(node)
-                            .filter(|child| child.kind == NodeKind::HandlerClause)
-                            .map(|clause| {
-                                let operation = project_binder(
-                                    only_child_of_kind(clause, NodeKind::Binder)?,
-                                    tokens,
-                                )?
-                                .name;
-                                let pattern = project_pattern(
-                                    source,
-                                    only_child_of_kind(clause, NodeKind::Pattern)?,
-                                    tokens,
-                                )?;
-                                Ok((
-                                    operation,
-                                    pattern,
-                                    expression_child(clause)?,
-                                    node_span(source, clause, tokens)?,
-                                ))
-                            }),
-                        tokens.expression_budget,
-                    )?;
-                    let finish_clauses = if tokens.expression_budget.is_some() {
-                        collect_expression_scratch(
-                            clauses.iter().map(|(operation, pattern, _, span)| {
-                                Ok((operation.clone(), pattern.clone(), *span))
-                            }),
-                            tokens.expression_budget,
-                        )?
-                    } else {
-                        clauses
-                            .iter()
-                            .map(|(operation, pattern, _, span)| {
-                                (operation.clone(), pattern.clone(), *span)
-                            })
-                            .collect()
-                    };
-                    push_task!(ExpressionTask::FinishHandle {
-                        effect,
-                        has_store: store.is_some(),
-                        clauses: finish_clauses,
-                        span: node_span(source, node, tokens)?,
-                    });
-                    extend_tasks!(
-                        clauses
-                            .into_iter()
-                            .rev()
-                            .map(|(_, _, body, _)| ExpressionTask::Visit(body)),
-                    );
-                    push_task!(ExpressionTask::Visit(body));
-                    if let Some(store) = store {
-                        push_task!(ExpressionTask::Visit(store));
-                    }
-                }
                 NodeKind::PrimaryExpression => {
                     if let [ConcreteElement::Token(index)] = node.children.as_slice()
                         && let Some(
@@ -10988,22 +10404,6 @@ fn project_expression_with_escape_reads(
                         optional_child_of_kind(node, NodeKind::ParenthesizedExpression)?
                     {
                         schedule_group(source, group, tokens, &mut tasks, &mut projected)?;
-                    } else if let Some(perform) =
-                        optional_child_of_kind(node, NodeKind::PerformExpression)?
-                    {
-                        push_task!(ExpressionTask::Visit(perform));
-                    } else if let Some(hook) =
-                        optional_child_of_kind(node, NodeKind::HookExpression)?
-                    {
-                        push_task!(ExpressionTask::Visit(hook));
-                    } else if let Some(registration) =
-                        optional_child_of_kind(node, NodeKind::RegistrationExpression)?
-                    {
-                        push_task!(ExpressionTask::Visit(registration));
-                    } else if let Some(cleanup) =
-                        optional_child_of_kind(node, NodeKind::CleanupExpression)?
-                    {
-                        push_task!(ExpressionTask::Visit(cleanup));
                     } else if let Some(name) =
                         optional_child_of_kind(node, NodeKind::QualifiedName)?
                     {
@@ -11291,225 +10691,7 @@ fn project_expression_with_escape_reads(
                     span,
                 });
             }
-            ExpressionTask::FinishPerform {
-                effect,
-                arguments,
-                operation,
-                span,
-            } => {
-                let operand = projected.pop().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Perform(SurfacePerformExpr {
-                        effect,
-                        arguments,
-                        operation,
-                        operand: Box::new(operand),
-                    }),
-                    span,
-                });
-            }
-            ExpressionTask::FinishResume(span) => {
-                let value = projected.pop().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Resume(Box::new(value)),
-                    span,
-                });
-            }
 
-            ExpressionTask::FinishProviderResource {
-                family,
-                arguments,
-                handle,
-                span,
-            } => {
-                let (initializer, body) = take_expression_pair(&mut projected)?;
-                let SurfaceExprKind::Block(body) = body.kind else {
-                    return malformed(InternalReason::UnexpectedShape);
-                };
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::ProviderResource(Box::new(
-                        crate::surface::SurfaceProviderResourceExpr {
-                            family,
-                            arguments,
-                            handle,
-                            initializer,
-                            body,
-                        },
-                    )),
-                    span,
-                });
-            }
-            ExpressionTask::FinishRegion {
-                identity,
-                handle,
-                has_provider,
-                span,
-            } => {
-                let body = projected.pop().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                let SurfaceExprKind::Block(body) = body.kind else {
-                    return malformed(InternalReason::UnexpectedShape);
-                };
-                let provider = if has_provider {
-                    Some(projected.pop().ok_or(ProjectionError::MalformedTree(
-                        InternalReason::UnexpectedShape,
-                    ))?)
-                } else {
-                    None
-                };
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Region(Box::new(crate::surface::SurfaceRegionExpr {
-                        identity,
-                        handle,
-                        provider,
-                        body,
-                    })),
-                    span,
-                });
-            }
-            ExpressionTask::FinishRegionSelection(span) => {
-                let (region, body) = take_expression_pair(&mut projected)?;
-                let SurfaceExprKind::Block(body) = body.kind else {
-                    return malformed(InternalReason::UnexpectedShape);
-                };
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::RegionSelection(Box::new(
-                        crate::surface::SurfaceRegionSelectionExpr { region, body },
-                    )),
-                    span,
-                });
-            }
-            ExpressionTask::FinishResource {
-                kind,
-                identity,
-                handle,
-                span,
-            } => {
-                let (initializer, body) = take_expression_pair(&mut projected)?;
-                let SurfaceExprKind::Block(body) = body.kind else {
-                    return malformed(InternalReason::UnexpectedShape);
-                };
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Resource(Box::new(
-                        crate::surface::SurfaceResourceExpr {
-                            kind,
-                            identity,
-                            handle,
-                            initializer,
-                            body,
-                        },
-                    )),
-                    span,
-                });
-            }
-            ExpressionTask::FinishHook { effect, span } => {
-                let body = projected.pop().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                let SurfaceExprKind::Block(body) = body.kind else {
-                    return malformed(InternalReason::UnexpectedShape);
-                };
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Hook(Box::new(crate::surface::SurfaceHookExpr {
-                        effect,
-                        body,
-                    })),
-                    span,
-                });
-            }
-            ExpressionTask::FinishCleanup(span) => {
-                let (action, body) = take_expression_pair(&mut projected)?;
-                let SurfaceExprKind::Block(body) = body.kind else {
-                    return malformed(InternalReason::UnexpectedShape);
-                };
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Cleanup(Box::new(crate::surface::SurfaceCleanupExpr {
-                        action,
-                        body,
-                    })),
-                    span,
-                });
-            }
-            ExpressionTask::FinishRegistration { effect, span } => {
-                let (transformer, body) = take_expression_pair(&mut projected)?;
-                let SurfaceExprKind::Block(body) = body.kind else {
-                    return malformed(InternalReason::UnexpectedShape);
-                };
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Registration(Box::new(
-                        crate::surface::SurfaceRegistrationExpr {
-                            effect,
-                            transformer,
-                            body,
-                        },
-                    )),
-                    span,
-                });
-            }
-            ExpressionTask::FinishHandle {
-                effect,
-                has_store,
-                clauses,
-                span,
-            } => {
-                let split = projected
-                    .len()
-                    .checked_sub(clauses.len().saturating_add(1 + usize::from(has_store)))
-                    .ok_or(ProjectionError::MalformedTree(
-                        InternalReason::UnexpectedShape,
-                    ))?;
-                charge_expression_move(projected.len() - split, tokens.expression_budget)?;
-                let mut expressions = projected.split_off(split).into_iter();
-                let store = if has_store {
-                    Some(Box::new(expressions.next().ok_or(
-                        ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-                    )?))
-                } else {
-                    None
-                };
-                let body = expressions.next().ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?;
-                let clauses = collect_expression_scratch(
-                    clauses
-                        .into_iter()
-                        .map(|(operation, pattern, clause_span)| {
-                            Ok(SurfaceHandlerClause {
-                                operation,
-                                pattern,
-                                body: expressions.next().ok_or(ProjectionError::MalformedTree(
-                                    InternalReason::UnexpectedShape,
-                                ))?,
-                                span: clause_span,
-                            })
-                        }),
-                    tokens.expression_budget,
-                )?;
-                push_result!(SurfaceExpr {
-                    diagnostic: None,
-                    kind: SurfaceExprKind::Handle(SurfaceHandleExpr {
-                        body: Box::new(body),
-                        effect,
-                        store,
-                        clauses,
-                    }),
-                    span,
-                });
-            }
             ExpressionTask::FinishBlock { declarations, span } => {
                 let required = declarations
                     .iter()
@@ -11734,48 +10916,6 @@ enum ExpressionTask<'a> {
         span: Span,
     },
     FinishApplication(Span),
-    FinishPerform {
-        effect: SurfaceReference,
-        arguments: Vec<SurfaceType>,
-        operation: SurfaceName,
-        span: Span,
-    },
-    FinishResume(Span),
-    FinishCleanup(Span),
-    FinishRegion {
-        identity: SurfaceName,
-        handle: SurfaceName,
-        has_provider: bool,
-        span: Span,
-    },
-    FinishRegionSelection(Span),
-
-    FinishProviderResource {
-        family: SurfaceReference,
-        arguments: Vec<SurfaceType>,
-        handle: SurfaceName,
-        span: Span,
-    },
-    FinishResource {
-        kind: crate::surface::SurfaceResourceKind,
-        identity: SurfaceName,
-        handle: SurfaceName,
-        span: Span,
-    },
-    FinishHook {
-        effect: SurfaceEffectInstance,
-        span: Span,
-    },
-    FinishRegistration {
-        effect: SurfaceEffectInstance,
-        span: Span,
-    },
-    FinishHandle {
-        effect: SurfaceEffectInstance,
-        has_store: bool,
-        clauses: Vec<(SurfaceName, SurfacePattern, Span)>,
-        span: Span,
-    },
     FinishTuple {
         count: usize,
         span: Span,
@@ -12115,8 +11255,6 @@ fn project_primitive(
         TokenKind::StringLiteral(value) => SurfaceExprKind::String(value.clone()),
         TokenKind::True => SurfaceExprKind::Boolean(true),
         TokenKind::False => SurfaceExprKind::Boolean(false),
-        TokenKind::Discard => SurfaceExprKind::Discard,
-        TokenKind::Retain => SurfaceExprKind::Retain,
         TokenKind::Identifier(_) | TokenKind::UpperIdentifier(_) => {
             SurfaceExprKind::Name(SurfaceReference::Unqualified(surface_name(token)?))
         }
@@ -13111,69 +12249,6 @@ fn project_effect_row(
     Ok(row)
 }
 
-fn project_effect_instance(
-    source: &SourceFile,
-    instance: &ConcreteNode,
-    tokens: &ProjectionTokens<'_>,
-) -> Result<SurfaceEffectInstance, ProjectionError> {
-    require_kind(instance, NodeKind::EffectInstance)?;
-    let qualified = optional_child_of_kind(instance, NodeKind::QualifiedName)?
-        .map(|name| project_qualified_name(source, name, tokens))
-        .transpose()?;
-    let effect = if let Some(name) = qualified {
-        SurfaceReference::Qualified(name)
-    } else {
-        let token = direct_tokens(instance, tokens)
-            .find(ProjectionToken::is_upper_identifier)
-            .ok_or(ProjectionError::MalformedTree(
-                InternalReason::UnexpectedShape,
-            ))?;
-        SurfaceReference::Unqualified(surface_name(token)?)
-    };
-    let arguments = collect_expression_scratch(
-        child_nodes(instance)
-            .filter(|child| matches!(child.kind, NodeKind::Type | NodeKind::EffectRow))
-            .map(|argument| project_type(source, argument, tokens)),
-        tokens.expression_budget,
-    )?;
-    Ok(SurfaceEffectInstance {
-        effect,
-        arguments,
-        span: node_span(source, instance, tokens)?,
-    })
-}
-
-fn project_operation_reference(
-    source: &SourceFile,
-    node: &ConcreteNode,
-    tokens: &ProjectionTokens<'_>,
-) -> Result<(SurfaceReference, Vec<SurfaceType>, SurfaceName), ProjectionError> {
-    require_kind(node, NodeKind::OperationReference)?;
-    let effect = if let Some(qualified) = optional_child_of_kind(node, NodeKind::QualifiedName)? {
-        SurfaceReference::Qualified(project_qualified_name(source, qualified, tokens)?)
-    } else {
-        let token = direct_tokens(node, tokens)
-            .find(ProjectionToken::is_upper_identifier)
-            .ok_or(ProjectionError::MalformedTree(
-                InternalReason::UnexpectedShape,
-            ))?;
-        SurfaceReference::Unqualified(surface_name(token)?)
-    };
-    let arguments = collect_expression_scratch(
-        child_nodes(node)
-            .filter(|child| matches!(child.kind, NodeKind::Type | NodeKind::EffectRow))
-            .map(|argument| project_type(source, argument, tokens)),
-        tokens.expression_budget,
-    )?;
-    let operation = direct_tokens(node, tokens)
-        .filter(|token| matches!(token.kind, TokenKind::Identifier(_)))
-        .last()
-        .ok_or(ProjectionError::MalformedTree(
-            InternalReason::UnexpectedShape,
-        ))?;
-    Ok((effect, arguments, surface_name(operation)?))
-}
-
 enum TypeTask<'a> {
     FinishQualified {
         usage: Option<crate::types::ValueUsage>,
@@ -13319,7 +12394,6 @@ const fn is_capturable_declaration(kind: NodeKind) -> bool {
             | NodeKind::NewtypeDeclaration
             | NodeKind::InterfaceDeclaration
             | NodeKind::ImplementationDeclaration
-            | NodeKind::EffectDeclaration
             | NodeKind::ForeignLibrary
             | NodeKind::EquationalGlobal
             | NodeKind::InlineOperationalGlobal
@@ -13334,16 +12408,6 @@ const fn is_expression_kind(kind: NodeKind) -> bool {
             | NodeKind::SyntaxInvocation
             | NodeKind::FunctionExpression
             | NodeKind::MatchExpression
-            | NodeKind::HandlerExpression
-            | NodeKind::ResumeExpression
-            | NodeKind::ProviderResourceExpression
-            | NodeKind::ResourceExpression
-            | NodeKind::RegionExpression
-            | NodeKind::RegionSelectionExpression
-            | NodeKind::HookExpression
-            | NodeKind::RegistrationExpression
-            | NodeKind::CleanupExpression
-            | NodeKind::PerformExpression
             | NodeKind::TupleExpression
             | NodeKind::EqualityExpression
             | NodeKind::AdditiveExpression
@@ -13487,157 +12551,11 @@ fn malformed<T>(reason: InternalReason) -> Result<T, ProjectionError> {
     Err(ProjectionError::MalformedTree(reason))
 }
 
-fn project_resource_definition(
-    source: &SourceFile,
-    node: &ConcreteNode,
-    tokens: &ProjectionTokens<'_>,
-) -> Result<crate::surface::SurfaceResourceDefinition, ProjectionError> {
-    let fields = child_nodes(node)
-        .filter(|child| child.kind == NodeKind::ResourceField)
-        .collect::<Vec<_>>();
-    let [
-        input,
-        state,
-        result,
-        provider,
-        provided,
-        interpreted,
-        acquire,
-        finish,
-        handlers,
-    ] = fields.as_slice()
-    else {
-        return malformed(InternalReason::UnexpectedShape);
-    };
-    let answer_parameters = project_optional_type_parameters(source, result, tokens)?.ok_or(
-        ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-    )?;
-    let [answer] = answer_parameters.as_slice() else {
-        return malformed(InternalReason::UnexpectedShape);
-    };
-    let project_field_type =
-        |field| project_type(source, only_child_of_kind(field, NodeKind::Type)?, tokens);
-    let project_field_binder = |field| {
-        project_binder(only_child_of_kind(field, NodeKind::Binder)?, tokens)
-            .map(|binder| binder.name)
-    };
-    let clauses = project_resource_handler_clauses(source, handlers, tokens)?;
-    Ok(crate::surface::SurfaceResourceDefinition {
-        public: direct_tokens(node, tokens).any(|token| token.kind == TokenKind::Pub),
-        name: surface_name(
-            direct_tokens(node, tokens)
-                .find(ProjectionToken::is_upper_identifier)
-                .ok_or(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape,
-                ))?,
-        )?,
-        parameters: project_optional_type_parameters(source, node, tokens)?.ok_or(
-            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-        )?,
-        input: project_field_type(input)?,
-        state: project_field_type(state)?,
-        result: project_field_type(result)?,
-        answer: answer.clone(),
-        provider: project_interface_application(
-            source,
-            only_child_of_kind(provider, NodeKind::InterfaceApplication)?,
-            tokens,
-        )?,
-        provided: project_effect_instance(
-            source,
-            only_child_of_kind(provided, NodeKind::EffectInstance)?,
-            tokens,
-        )?,
-        interpreted: project_effect_instance(
-            source,
-            only_child_of_kind(interpreted, NodeKind::EffectInstance)?,
-            tokens,
-        )?,
-        family: optional_child_of_kind(node, NodeKind::ResourceFamily)?
-            .map(|family| project_resource_family(source, family, tokens))
-            .transpose()?,
-        acquire_binder: project_field_binder(acquire)?,
-        acquire: project_expression(source, expression_child(acquire)?, tokens)?,
-        finish_binder: project_field_binder(finish)?,
-        finish: project_expression(source, expression_child(finish)?, tokens)?,
-        handlers_binder: project_field_binder(handlers)?,
-        handlers: clauses,
-        span: node_span(source, node, tokens)?,
-    })
-}
-
-fn project_resource_handler_clauses(
-    source: &SourceFile,
-    handlers: &ConcreteNode,
-    tokens: &ProjectionTokens<'_>,
-) -> Result<Vec<SurfaceHandlerClause>, ProjectionError> {
-    child_nodes(handlers)
-        .filter(|child| child.kind == NodeKind::HandlerClause)
-        .map(|clause| {
-            Ok(SurfaceHandlerClause {
-                operation: project_binder(only_child_of_kind(clause, NodeKind::Binder)?, tokens)?
-                    .name,
-                pattern: project_pattern(
-                    source,
-                    only_child_of_kind(clause, NodeKind::Pattern)?,
-                    tokens,
-                )?,
-                body: project_expression(source, expression_child(clause)?, tokens)?,
-                span: node_span(source, clause, tokens)?,
-            })
-        })
-        .collect()
-}
-
-fn project_resource_family(
-    source: &SourceFile,
-    node: &ConcreteNode,
-    tokens: &ProjectionTokens<'_>,
-) -> Result<crate::surface::SurfaceResourceFamily, ProjectionError> {
-    let fields = child_nodes(node)
-        .filter(|child| child.kind == NodeKind::ResourceField)
-        .collect::<Vec<_>>();
-    let [provider, provided, interpreted, handlers] = fields.as_slice() else {
-        return malformed(InternalReason::UnexpectedShape);
-    };
-    let parameters = project_optional_type_parameters(source, node, tokens)?.ok_or(
-        ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
-    )?;
-    let [parameter] = parameters.as_slice() else {
-        return malformed(InternalReason::UnexpectedShape);
-    };
-    Ok(crate::surface::SurfaceResourceFamily {
-        parameter: parameter.clone(),
-        requirements: project_requirements(source, node, tokens)?,
-        provider: project_interface_application(
-            source,
-            only_child_of_kind(provider, NodeKind::InterfaceApplication)?,
-            tokens,
-        )?,
-        provided: project_effect_instance(
-            source,
-            only_child_of_kind(provided, NodeKind::EffectInstance)?,
-            tokens,
-        )?,
-        interpreted: project_effect_instance(
-            source,
-            only_child_of_kind(interpreted, NodeKind::EffectInstance)?,
-            tokens,
-        )?,
-        handlers_binder: project_binder(only_child_of_kind(handlers, NodeKind::Binder)?, tokens)?
-            .name,
-        handlers: project_resource_handler_clauses(source, handlers, tokens)?,
-        span: node_span(source, node, tokens)?,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use crate::{
         lexer::lex,
-        parser::{
-            ExpectedForm, FoundToken, ParseReason, ResourceFailure, STRUCTURAL_DEPTH_LIMIT, parse,
-        },
+        parser::{FoundToken, ParseReason, ResourceFailure, STRUCTURAL_DEPTH_LIMIT, parse},
         source::SourceFile,
     };
 
@@ -16326,7 +15244,7 @@ mod tests {
     }
 
     #[test]
-    fn d5_production_precharge_and_projection_retain_eight_source_categories() {
+    fn d5_production_precharge_and_projection_retain_source_categories() {
         let i19 = include_str!("../../docs/design/macros/fixtures/captures/main.ash");
         let start = i19.find("    passed : Unit -> Int\n").unwrap();
         let end = start + i19[start..].find("\n}").unwrap();
@@ -16340,10 +15258,6 @@ mod tests {
             (
                 NodeKind::ImplementationDeclaration,
                 "impl Marker<Int> {\n    mark _ = true\n}",
-            ),
-            (
-                NodeKind::EffectDeclaration,
-                "effect Ask {\n    ask : Unit -> Int\n}",
             ),
             (
                 NodeKind::ForeignLibrary,
@@ -17966,19 +16880,7 @@ mod tests {
             SurfaceExprKind::Block(_) => "block",
             SurfaceExprKind::Function(_) => "function",
             SurfaceExprKind::Match(_) => "match",
-            SurfaceExprKind::Perform(_) => "perform",
-            SurfaceExprKind::Handle(_) => "handle",
-            SurfaceExprKind::Resume(_) => "resume",
-            SurfaceExprKind::Resource(_) => "resource",
-            SurfaceExprKind::Region(_) => "region",
             SurfaceExprKind::Scope(_) => "scope",
-            SurfaceExprKind::RegionSelection(_) => "using",
-            SurfaceExprKind::ProviderResource(_) => "provider",
-            SurfaceExprKind::Hook(_) => "hook",
-            SurfaceExprKind::Registration(_) => "register",
-            SurfaceExprKind::Cleanup(_) => "cleanup",
-            SurfaceExprKind::Discard => "discard",
-            SurfaceExprKind::Retain => "retain",
         }
     }
 
@@ -18002,21 +16904,6 @@ mod tests {
         ("block", "{\nlet value : Int = 42\nvalue\n}"),
         ("function", "fn(value) {\nvalue\n}"),
         ("match", "match value {\nPair(left, right) => left\n}"),
-        ("perform", "perform State<Int>.read ()"),
-        (
-            "handle",
-            "handle value with State<Int> {\nread value => resume value\n}",
-        ),
-        ("resume", "resume 42"),
-        ("resource", "resource cell<R> cell = 42 {\ncell\n}"),
-        ("region", "region<R> owner = provider {\n42\n}"),
-        ("using", "using owner {\n42\n}"),
-        ("provider", "resource Family<Int> slot = seed {\n42\n}"),
-        ("hook", "hook Event<Int> {\n42\n}"),
-        ("register", "register Event<Int> callback {\n42\n}"),
-        ("cleanup", "cleanup action {\n42\n}"),
-        ("discard", "discard"),
-        ("retain", "retain"),
     ];
 
     const PROTECTED_LOCAL_CASES: &[(&str, &str)] = &[
@@ -19041,23 +17928,16 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_match_and_handler_patterns_reserve_the_second_copy() {
+    fn scheduled_match_patterns_reserve_the_second_copy() {
         use crate::syntax::{ExpansionFrame, MacroOutputNode};
         use crate::syntax_resource::SyntaxBudget;
         use std::{collections::HashMap, sync::Arc};
 
-        for (text, expression_kind, clause_kind) in [
-            (
-                "match value {\nPair(_, other) => 42\n}",
-                NodeKind::MatchExpression,
-                NodeKind::MatchArm,
-            ),
-            (
-                "handle value with State {\nread Pair(_, other) => 42\n}",
-                NodeKind::HandlerExpression,
-                NodeKind::HandlerClause,
-            ),
-        ] {
+        for (text, expression_kind, clause_kind) in [(
+            "match value {\nPair(_, other) => 42\n}",
+            NodeKind::MatchExpression,
+            NodeKind::MatchArm,
+        )] {
             let (source, tree) = parsed(text);
             let (root, _) = validated_root(&source, &tree).unwrap();
             let mut pending = vec![root];
@@ -19911,142 +18791,7 @@ mod tests {
     }
 
     #[test]
-    fn protected_pattern_copies_prepay_origins_and_inherited_frames() {
-        use crate::{
-            syntax::{
-                DiagnosticLocation, ExpansionFrame, MacroOrigin, charge_new_pattern_copy,
-                charge_new_scheduled_pattern_copy,
-            },
-            syntax_resource::{ResourceFailure, SyntaxBudget},
-        };
-        use std::sync::Arc;
-
-        let source = SourceFile::new("protected-copy.ash", "value").unwrap();
-        let span = source.span(ByteRange::new(0, 5).unwrap()).unwrap();
-        let previous = Arc::new(ExpansionFrame {
-            invocation: span,
-            definition: span,
-        });
-        let distinct = Arc::new(ExpansionFrame {
-            invocation: span,
-            definition: span,
-        });
-        let source_origin = MacroOrigin::Source(span);
-        let combined =
-            MacroOrigin::combined(vec![source_origin.clone()], Arc::clone(&previous)).unwrap();
-        let MacroOrigin::Combined { inputs, .. } = &combined else {
-            unreachable!()
-        };
-        let alias = Arc::clone(inputs);
-        let make_pattern = |origin: &MacroOrigin| {
-            let location = || {
-                let mut location = DiagnosticLocation::new(origin.clone());
-                location.related.push(origin.clone());
-                location.frames.push(Arc::clone(&previous));
-                Some(Box::new(location))
-            };
-            SurfacePattern {
-                kind: SurfacePatternKind::Tuple(
-                    (0..4)
-                        .map(|_| SurfacePattern {
-                            kind: SurfacePatternKind::Binder(SurfaceBinder {
-                                name: SurfaceName {
-                                    text: "value".into(),
-                                    span,
-                                    introduction: 0,
-                                    introduced_at: None,
-                                    written: true,
-                                    diagnostic: location(),
-                                },
-                                span,
-                            }),
-                            span,
-                            diagnostic: location(),
-                        })
-                        .collect(),
-                ),
-                span,
-                diagnostic: location(),
-            }
-        };
-        let measure = |pattern: &SurfacePattern, inherited: &Arc<ExpansionFrame>| {
-            let mut budget = SyntaxBudget::default();
-            assert_eq!(
-                charge_new_pattern_copy(pattern, 40, true, &mut budget).unwrap(),
-                Some(false)
-            );
-            let first = budget.consumed();
-            assert_eq!(
-                charge_new_scheduled_pattern_copy(pattern, 40, Some(inherited), &mut budget)
-                    .unwrap(),
-                Some(false)
-            );
-            (first, budget.consumed())
-        };
-        let source_pattern = make_pattern(&source_origin);
-        let pattern = make_pattern(&combined);
-        let (first, total) = measure(&pattern, &previous);
-        let (_, source_total) = measure(&source_pattern, &previous);
-        // Nine locations each retain primary and related origins in two AST
-        // copies. Each Combined origin retains two additional Arcs per copy.
-        assert_eq!(total - source_total, 9 * 2 * 2 * 2);
-        let (distinct_first, distinct_total) = measure(&pattern, &distinct);
-        assert_eq!(distinct_first, first);
-        assert_eq!(distinct_total, total + 9);
-
-        let retained = Arc::strong_count(&alias);
-        let mut first_short = SyntaxBudget::with_limit(17 + first - 1);
-        first_short.charge_units(17).unwrap();
-        assert!(matches!(
-            charge_new_pattern_copy(&pattern, 40, true, &mut first_short),
-            Err(ResourceFailure::SyntaxWork { .. })
-        ));
-        assert_eq!(Arc::strong_count(&alias), retained);
-        let mut second_short = SyntaxBudget::with_limit(17 + total - 1);
-        second_short.charge_units(17).unwrap();
-        charge_new_pattern_copy(&pattern, 40, true, &mut second_short).unwrap();
-        assert!(matches!(
-            charge_new_scheduled_pattern_copy(&pattern, 40, Some(&previous), &mut second_short),
-            Err(ResourceFailure::SyntaxWork { .. })
-        ));
-        assert_eq!(Arc::strong_count(&alias), retained);
-        for _ in 0..2 {
-            let mut exact = SyntaxBudget::with_limit(17 + total);
-            exact.charge_units(17).unwrap();
-            charge_new_pattern_copy(&pattern, 40, true, &mut exact).unwrap();
-            charge_new_scheduled_pattern_copy(&pattern, 40, Some(&previous), &mut exact).unwrap();
-            assert_eq!(exact.consumed(), 17 + total);
-        }
-
-        let mut first_copy = pattern.clone();
-        inherit_pattern_frame(&mut first_copy, &distinct);
-        let second_copy = first_copy.clone();
-        let SurfacePatternKind::Tuple(elements) = &second_copy.kind else {
-            panic!("expected tuple")
-        };
-        let mut locations = vec![second_copy.diagnostic.as_deref().unwrap()];
-        for element in elements {
-            locations.push(element.diagnostic.as_deref().unwrap());
-            let SurfacePatternKind::Binder(binder) = &element.kind else {
-                panic!("expected binder")
-            };
-            locations.push(binder.name.diagnostic.as_deref().unwrap());
-        }
-        assert_eq!(locations.len(), 9);
-        for location in locations {
-            assert_eq!(location.related.as_slice(), std::slice::from_ref(&combined));
-            assert_eq!(location.frames.len(), 2);
-            assert!(Arc::ptr_eq(&location.frames[0], &previous));
-            assert!(Arc::ptr_eq(&location.frames[1], &distinct));
-            let MacroOrigin::Combined { inputs, .. } = &location.primary else {
-                panic!("expected Combined")
-            };
-            assert!(Arc::ptr_eq(inputs, &alias));
-        }
-    }
-
-    #[test]
-    fn scheduled_match_and_handler_keep_combined_names_and_frames() {
+    fn scheduled_match_keep_combined_names_and_frames() {
         use crate::{
             syntax::{DiagnosticLocation, ExpansionFrame, MacroOrigin, MacroOutputNode},
             syntax_resource::{ResourceFailure, SyntaxBudget},
@@ -20067,16 +18812,10 @@ mod tests {
             assert!(Arc::ptr_eq(&location.frames[1], current));
         }
 
-        for (text, expression_kind) in [
-            (
-                "match value {\nPair(left, right) => 42\n}",
-                NodeKind::MatchExpression,
-            ),
-            (
-                "handle value with State {\nread Pair(left, right) => 42\n}",
-                NodeKind::HandlerExpression,
-            ),
-        ] {
+        for (text, expression_kind) in [(
+            "match value {\nPair(left, right) => 42\n}",
+            NodeKind::MatchExpression,
+        )] {
             let (source, tree) = parsed(text);
             let (root, raw) = validated_root(&source, &tree).unwrap();
             let mut pending = vec![root];
@@ -20170,11 +18909,7 @@ mod tests {
                     .unwrap();
             let pattern = match &projected.kind {
                 SurfaceExprKind::Match(value) => &value.arms[0].pattern,
-                SurfaceExprKind::Handle(value) => {
-                    check_name(&value.clauses[0].operation, &origin, &previous, &current);
-                    &value.clauses[0].pattern
-                }
-                _ => panic!("expected match or handler"),
+                _ => panic!("expected match"),
             };
             let SurfacePatternKind::Constructor {
                 name: SurfaceReference::Unqualified(constructor),
@@ -20310,12 +19045,10 @@ mod tests {
                 ))],
             ))],
         );
-        let operation = node(NodeKind::Binder, vec![ConcreteElement::Token(1)]);
         for (plain_node, owner, extra) in [
             (binder, NodeKind::MatchArm, 8),
             (constructor, NodeKind::MatchArm, 8),
             (qualified, NodeKind::MatchArm, 14),
-            (operation, NodeKind::HandlerClause, 6),
         ] {
             let scheduled = node(owner, vec![ConcreteElement::Node(plain_node.clone())]);
             let delta = |root: &ConcreteNode, selected| {
@@ -22996,7 +21729,7 @@ mod tests {
             SourceFile::new("expression.ash", "pub syntax keep $v:expr => {\n$v\n}\n").unwrap();
         let make = SourceFile::new(
             "make.ash",
-            "pub syntax declaration: (make) $name:ident => {\n$name : Unit -> Int\n$name () = handle (match (true, false) {\n(left, right) => keep (keep 42)\n}) with E {\nask (left, right) => resume 42\n}\n}\n",
+            "pub syntax declaration: (make) $name:ident => {\n$name : Unit -> Int\n$name () = match (true, false) {\n(left, right) => keep (keep 42)\n}\n}\n",
         ).unwrap();
         let selected = [h1_selection(&make, 0, None)];
         let imports = [vec![h1_selection(&expression, 1, None)], vec![]];
@@ -23052,12 +21785,10 @@ mod tests {
     }
 
     #[test]
-    fn h1_nominal_and_handler_name_copies_charge_and_preserve_metadata() {
+    fn h1_nominal_name_copies_charge_and_preserve_metadata() {
         use crate::syntax::{DiagnosticLocation, ExpansionFrame, MacroOutputNode, SyntaxContexts};
 
-        let (source, _, output) = structured_declarations(
-            "type Box<T> = Box(T)\nf : Unit -> Int\nf () = handle 42 with E {\nop (left, right) => resume 42\n}\n",
-        );
+        let (source, _, output) = structured_declarations("type Box<T> = Box(T)\n");
         let invocation = source.span(ByteRange::new(0, 0).unwrap()).unwrap();
         let contexts = SyntaxContexts::new(&[], &[], &[]);
         let mut parsed = super::super::parse_macro_tree(
@@ -23105,10 +21836,10 @@ mod tests {
             values
         };
         let before = costs(&parsed);
-        assert_eq!(before.len(), 2);
+        assert_eq!(before.len(), 1);
         for node in parsed.original_nodes.values_mut() {
             if let MacroOutputNode::Identifier(name, origin) = node
-                && matches!(name.text.as_str(), "Box" | "T" | "op")
+                && matches!(name.text.as_str(), "Box" | "T")
             {
                 let mut diagnostic = DiagnosticLocation::new(origin.clone());
                 diagnostic.related.extend((0..4).map(|_| prior_span.into()));
@@ -23120,7 +21851,6 @@ mod tests {
         // Both the ordinary projection and the extra clone reserve both
         // diagnostic vectors for the affected name.
         assert!(after[0] >= before[0] + 24);
-        assert!(after[1] >= before[1] + 24);
         let root = validated_macro_root(&source, &parsed.tree).unwrap();
         let tokens = ProjectionTokens {
             tokens: &parsed.tree.tokens,
@@ -23138,10 +21868,9 @@ mod tests {
         };
         let mut children = child_nodes(root);
         let nominal = children.next().unwrap();
-        let global = children.next().unwrap();
-        let mut short = crate::syntax_resource::SyntaxBudget::with_limit(after[1] - 1);
+        let mut short = crate::syntax_resource::SyntaxBudget::with_limit(after[0] - 1);
         assert!(matches!(
-            charge_generated_projection(global, &tokens, &mut short),
+            charge_generated_projection(nominal, &tokens, &mut short),
             Err(DeclarationExpansionFailure::Syntax {
                 resource: Some(ResourceFailure::SyntaxWork { .. }),
                 ..
@@ -23150,130 +21879,6 @@ mod tests {
         let nominal = project_type_declaration(&source, nominal, &tokens).unwrap();
         let order = nominal.generated_parameters.as_ref().unwrap();
         for name in [&nominal.name, &order.name, &order.parameters[0].name] {
-            let diagnostic = name.diagnostic.as_ref().unwrap();
-            assert_eq!(diagnostic.related.len(), 4);
-            assert!(
-                diagnostic
-                    .frames
-                    .iter()
-                    .any(|frame| std::sync::Arc::ptr_eq(frame, &prior))
-            );
-            assert!(
-                diagnostic
-                    .frames
-                    .iter()
-                    .any(|frame| std::sync::Arc::ptr_eq(frame, &current))
-            );
-        }
-        let definition = project_definition(&source, global, &tokens).unwrap();
-        let SurfaceDefinitionKind::Equational(global) = definition.kind else {
-            panic!("expected equation")
-        };
-        let SurfaceExprKind::Handle(handle) = &global.equations[0].body.kind else {
-            panic!("expected handler")
-        };
-        let diagnostic = handle.clauses[0].operation.diagnostic.as_ref().unwrap();
-        assert_eq!(diagnostic.related.len(), 4);
-        assert!(
-            diagnostic
-                .frames
-                .iter()
-                .any(|frame| std::sync::Arc::ptr_eq(frame, &prior))
-        );
-        assert!(
-            diagnostic
-                .frames
-                .iter()
-                .any(|frame| std::sync::Arc::ptr_eq(frame, &current))
-        );
-    }
-
-    #[test]
-    fn h1_resource_parameter_copies_charge_and_preserve_metadata() {
-        use crate::syntax::{DiagnosticLocation, ExpansionFrame, MacroOutputNode, SyntaxContexts};
-
-        let (source, _, output) = structured_declarations(RESOURCE_FAMILY_SHAPE);
-        let invocation = source.span(ByteRange::new(0, 0).unwrap()).unwrap();
-        let mut parsed = super::super::parse_macro_tree(
-            &source,
-            invocation,
-            output,
-            &SyntaxContexts::new(&[], &[], &[]),
-            &[],
-            super::super::MacroOutputPosition::Declarations,
-        )
-        .unwrap();
-        let prior = std::sync::Arc::new(ExpansionFrame {
-            invocation,
-            definition: invocation,
-        });
-        let current = std::sync::Arc::new(ExpansionFrame {
-            invocation,
-            definition: invocation,
-        });
-        let cost = |parsed: &super::super::ParsedMacroTree| {
-            let root = validated_macro_root(&source, &parsed.tree).unwrap();
-            let tokens = ProjectionTokens {
-                tokens: &parsed.tree.tokens,
-                originals: Some(&parsed.original_nodes),
-                occurrence: Some(invocation),
-                construction: None,
-                construction_extents: false,
-                admission_identifiers: Some(&parsed.admission_identifiers),
-                frame: Some(&current),
-                name_frame: Some(&current),
-                staging_frames: None,
-                preserve_name_diagnostic: true,
-                expression_budget: None,
-                quote_sites: None,
-            };
-            let mut budget = crate::syntax_resource::SyntaxBudget::default();
-            charge_generated_projection(child_nodes(root).next().unwrap(), &tokens, &mut budget)
-                .unwrap();
-            budget.consumed()
-        };
-        let before = cost(&parsed);
-        for node in parsed.original_nodes.values_mut() {
-            if let MacroOutputNode::Identifier(name, origin) = node
-                && name.text == "T"
-            {
-                let mut diagnostic = DiagnosticLocation::new(origin.clone());
-                diagnostic.related.extend((0..4).map(|_| invocation.into()));
-                diagnostic.add_frame(&prior);
-                name.diagnostic = Some(Box::new(diagnostic));
-            }
-        }
-        let after = cost(&parsed);
-        assert!(after >= before + 24);
-        let root = validated_macro_root(&source, &parsed.tree).unwrap();
-        let tokens = ProjectionTokens {
-            tokens: &parsed.tree.tokens,
-            originals: Some(&parsed.original_nodes),
-            occurrence: Some(invocation),
-            construction: None,
-            construction_extents: false,
-            admission_identifiers: Some(&parsed.admission_identifiers),
-            frame: Some(&current),
-            name_frame: Some(&current),
-            staging_frames: None,
-            preserve_name_diagnostic: true,
-            expression_budget: None,
-            quote_sites: None,
-        };
-        let child = child_nodes(root).next().unwrap();
-        let mut short = crate::syntax_resource::SyntaxBudget::with_limit(after - 1);
-        assert!(matches!(
-            charge_generated_projection(child, &tokens, &mut short),
-            Err(DeclarationExpansionFailure::Syntax {
-                resource: Some(ResourceFailure::SyntaxWork { .. }),
-                ..
-            })
-        ));
-        let resource = project_resource_definition(&source, child, &tokens).unwrap();
-        for name in [
-            &resource.answer.name,
-            &resource.family.as_ref().unwrap().parameter.name,
-        ] {
             let diagnostic = name.diagnostic.as_ref().unwrap();
             assert_eq!(diagnostic.related.len(), 4);
             assert!(
@@ -23441,157 +22046,6 @@ mod tests {
         add_derive_subject_cause(&mut exact_name, &origin, &mut exact).unwrap();
         assert_eq!(exact.consumed(), used);
         assert_eq!(exact_name.diagnostic, measured_name.diagnostic);
-    }
-
-    #[test]
-    fn generated_determination_uses_only_complete_ordered_original_extents() {
-        use crate::syntax::{MacroOrigin, MacroOutputNode, SyntaxContexts};
-        use crate::syntax_resource::SyntaxBudget;
-
-        let text = "pub interface Convert<A, B> where A -> B {\n    convert : A -> B\n}\n";
-        let (definition, _, output) = structured_declarations(text);
-        let caller = SourceFile::new("caller.ash", "call\n").unwrap();
-        let occurrence = caller.span(ByteRange::new(0, 4).unwrap()).unwrap();
-        let bound = definition
-            .span(ByteRange::new(0, text.len() as u32).unwrap())
-            .unwrap();
-        let parsed = super::super::parse_macro_tree_inner(
-            &caller,
-            occurrence,
-            output,
-            &SyntaxContexts::new(&[], &[], &[]),
-            &[],
-            super::super::MacroOutputPosition::StagedDeclarations,
-            &mut SyntaxBudget::default(),
-        )
-        .unwrap();
-        let root = validated_macro_root(&caller, &parsed.tree).unwrap();
-        let interface = child_nodes(root).next().unwrap();
-        assert_eq!(interface.kind, NodeKind::InterfaceDeclaration);
-        let direct = interface
-            .children
-            .iter()
-            .filter_map(|child| match child {
-                ConcreteElement::Token(index) => Some(*index),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let where_at = direct
-            .iter()
-            .position(|index| parsed.tree.tokens[*index].kind == TokenKind::Where)
-            .unwrap();
-        let arrow_at = direct
-            .iter()
-            .position(|index| parsed.tree.tokens[*index].kind == TokenKind::Arrow)
-            .unwrap();
-        let determinant = direct[where_at + 1];
-        let dependent = direct[arrow_at + 1];
-        let project = |originals: &std::collections::HashMap<usize, MacroOutputNode>| {
-            let tokens = ProjectionTokens {
-                tokens: &parsed.tree.tokens,
-                originals: Some(originals),
-                occurrence: Some(occurrence),
-                construction: Some((bound, 0)),
-                construction_extents: false,
-                admission_identifiers: Some(&parsed.admission_identifiers),
-                frame: None,
-                name_frame: None,
-                staging_frames: None,
-                preserve_name_diagnostic: false,
-                expression_budget: None,
-                quote_sites: None,
-            };
-            project_interface_determination(interface, &tokens)
-                .unwrap()
-                .unwrap()
-        };
-        let actual = project(&parsed.original_nodes);
-        let start = text.find("where A -> B").unwrap() as u32;
-        let expected = definition
-            .span(ByteRange::new(start, start + "where A -> B".len() as u32).unwrap())
-            .unwrap();
-        assert_eq!(actual.span, expected);
-        assert_eq!(
-            actual.determinant.span,
-            actual.determinant.parameters[0].span
-        );
-        assert_eq!(actual.dependent.span, actual.dependent.parameters[0].span);
-        assert_eq!(actual.determinant.parameters[0].text, "A");
-        assert_eq!(actual.dependent.parameters[0].text, "B");
-
-        let mut captured = parsed.original_nodes.clone();
-        let MacroOutputNode::Identifier(name, _) = captured.get_mut(&determinant).unwrap() else {
-            panic!("determinant is an identifier");
-        };
-        name.introduction = 7;
-        let result = project(&captured);
-        assert_eq!(result.span, occurrence);
-        assert_eq!(result.determinant.span, occurrence);
-        assert_eq!(result.dependent.span, occurrence);
-        assert_eq!(result.determinant.parameters[0].introduction, 7);
-
-        let mut mismatched = parsed.original_nodes.clone();
-        let MacroOutputNode::Identifier(name, _) = mismatched.get_mut(&determinant).unwrap() else {
-            panic!("determinant is an identifier");
-        };
-        name.span = occurrence;
-        let result = project(&mismatched);
-        assert_eq!(result.span, occurrence);
-        assert_eq!(result.determinant.span, occurrence);
-        assert_eq!(result.dependent.span, occurrence);
-
-        let mut reordered = parsed.original_nodes.clone();
-        let (a_span, b_span) = match (
-            reordered.get(&determinant).unwrap(),
-            reordered.get(&dependent).unwrap(),
-        ) {
-            (
-                MacroOutputNode::Identifier(_, MacroOrigin::Source(a)),
-                MacroOutputNode::Identifier(_, MacroOrigin::Source(b)),
-            ) => (*a, *b),
-            _ => panic!("both literals retain source origins"),
-        };
-        for (index, span) in [(determinant, b_span), (dependent, a_span)] {
-            let MacroOutputNode::Identifier(name, origin) = reordered.get_mut(&index).unwrap()
-            else {
-                unreachable!()
-            };
-            name.span = span;
-            *origin = MacroOrigin::Source(span);
-        }
-        let result = project(&reordered);
-        assert_eq!(result.span, occurrence);
-        assert_eq!(result.determinant.span, occurrence);
-        assert_eq!(result.dependent.span, occurrence);
-
-        let tokens = ProjectionTokens {
-            tokens: &parsed.tree.tokens,
-            originals: Some(&parsed.original_nodes),
-            occurrence: Some(occurrence),
-            construction: Some((bound, 0)),
-            construction_extents: false,
-            admission_identifiers: Some(&parsed.admission_identifiers),
-            frame: None,
-            name_frame: None,
-            staging_frames: None,
-            preserve_name_diagnostic: false,
-            expression_budget: None,
-            quote_sites: None,
-        };
-        let mut measured = SyntaxBudget::default();
-        charge_generated_projection(interface, &tokens, &mut measured).unwrap();
-        let used = measured.consumed();
-        let mut short = SyntaxBudget::with_limit(used - 1);
-        assert!(matches!(
-            charge_generated_projection(interface, &tokens, &mut short),
-            Err(DeclarationExpansionFailure::Syntax {
-                resource: Some(ResourceFailure::SyntaxWork { .. }),
-                ..
-            })
-        ));
-        let mut exact = SyntaxBudget::with_limit(used);
-        charge_generated_projection(interface, &tokens, &mut exact).unwrap();
-        assert_eq!(exact.consumed(), used);
     }
 
     fn output_definition_name(definition: &SurfaceDefinition) -> &SurfaceName {
@@ -24445,477 +22899,6 @@ mod tests {
     }
 
     #[test]
-    fn d4_structured_captures_keep_context_origin_and_diagnostic_frames() {
-        use crate::syntax::{
-            DiagnosticLocation, ExpansionFrame, MacroDelimiter, MacroOrigin, MacroOutputNode,
-            SelectedSyntax, SyntaxContexts,
-        };
-        use std::sync::Arc;
-
-        let owner = SourceFile::new(
-            "owner.ash",
-            "pub syntax declaration: (typed) $T:type matching $p:pattern yields $body:expr => {\n    pub actual : $T -> Int\n    actual $p = $body\n}\n",
-        )
-        .unwrap();
-        let definition = project_module_retaining_templates(&owner, &parse(lex(&owner).unwrap()))
-            .unwrap()
-            .syntax_declarations
-            .remove(0);
-        let caller = SourceFile::new("caller.ash", "invoke").unwrap();
-        let invocation = caller.span(ByteRange::new(0, 6).unwrap()).unwrap();
-        let written = SourceFile::new(
-            "written.ash",
-            "typed Model matching (Some(value), flag) yields value",
-        )
-        .unwrap();
-        let span = |start: usize, end: usize| {
-            written
-                .span(ByteRange::new(start as u32, end as u32).unwrap())
-                .unwrap()
-        };
-        let at = |text: &str| {
-            let start = written.text().find(text).unwrap();
-            span(start, start + text.len())
-        };
-        let earlier_frame = Arc::new(ExpansionFrame {
-            invocation: at("typed"),
-            definition: definition.span,
-        });
-        let current_frame = Arc::new(ExpansionFrame {
-            invocation,
-            definition: definition.span,
-        });
-        let related = MacroOrigin::Source(at("matching"));
-        let make_name = |text: &str, introduction: usize, name_span: Span| {
-            let mut diagnostic = DiagnosticLocation::new(MacroOrigin::Source(name_span));
-            diagnostic.related.push(related.clone());
-            diagnostic.add_frame(&earlier_frame);
-            SurfaceName {
-                text: text.into(),
-                span: name_span,
-                introduction,
-                introduced_at: Some(name_span),
-                written: false,
-                diagnostic: Some(Box::new(diagnostic)),
-            }
-        };
-        let typed = make_name("typed", 1, at("typed"));
-        let model = make_name("Model", 7, at("Model"));
-        let constructor = make_name("Some", 6, at("Some"));
-        let binder = make_name("value", 8, at("value"));
-        let flag = make_name("flag", 9, at("flag"));
-        let body_start = written.text().rfind("value").unwrap();
-        let body_name = make_name("value", 8, span(body_start, body_start + 5));
-        let body = SurfaceExpressionCapture {
-            contains_protected_type: false,
-            quote_sites: Default::default(),
-            expression: SurfaceExpr {
-                kind: SurfaceExprKind::Name(SurfaceReference::Unqualified(body_name.clone())),
-                span: body_name.span,
-                diagnostic: None,
-            },
-            contents: Arc::from([MacroOutputNode::Identifier(
-                body_name.clone(),
-                body_name.span.into(),
-            )]),
-        };
-        let selection = SelectedSyntax {
-            name: "typed".into(),
-            declaration: definition,
-            owner: 42,
-            import_span: at("typed"),
-        };
-        let contexts = SyntaxContexts::new(&[], &[vec![selection.clone()]], &[Some(0)]);
-        let pattern_start = written.text().find('(').unwrap();
-        let pattern_end = written.text().rfind(')').unwrap() + 1;
-        let some_start = written.text().find("Some(").unwrap() + "Some".len();
-        let some_end = written.text()[some_start..].find(')').unwrap() + some_start + 1;
-        let output = vec![
-            MacroOutputNode::Identifier(typed.clone(), typed.span.into()),
-            MacroOutputNode::Identifier(model.clone(), model.span.into()),
-            MacroOutputNode::Identifier(
-                make_name("matching", 1, at("matching")),
-                at("matching").into(),
-            ),
-            MacroOutputNode::Group(
-                MacroDelimiter::Parentheses,
-                vec![
-                    MacroOutputNode::Identifier(constructor.clone(), constructor.span.into()),
-                    MacroOutputNode::Group(
-                        MacroDelimiter::Parentheses,
-                        vec![MacroOutputNode::Identifier(
-                            binder.clone(),
-                            binder.span.into(),
-                        )],
-                        span(some_start, some_end).into(),
-                    ),
-                    MacroOutputNode::Token(TokenKind::Comma, ",".into(), at(",").into()),
-                    MacroOutputNode::Identifier(flag.clone(), flag.span.into()),
-                ],
-                span(pattern_start, pattern_end).into(),
-            ),
-            MacroOutputNode::Identifier(make_name("yields", 1, at("yields")), at("yields").into()),
-            MacroOutputNode::ForwardedExpression(body.clone(), body_name.span.into()),
-        ];
-        let mut wrong_pattern = output.clone();
-        wrong_pattern[3] = MacroOutputNode::Expression(body.clone(), body_name.span.into());
-        let mut wrong_type = output.clone();
-        wrong_type[1] = MacroOutputNode::Expression(body.clone(), body_name.span.into());
-        let Err(super::super::MacroParseFailure::Syntax { diagnostics, .. }) =
-            super::super::parse_macro_tree(
-                &caller,
-                invocation,
-                wrong_type,
-                &contexts,
-                &[],
-                super::super::MacroOutputPosition::Declarations,
-            )
-        else {
-            panic!("a protected expression cannot be a type");
-        };
-        assert_eq!(
-            diagnostics[0].expected_form(),
-            Some(super::super::ExpectedForm::Type)
-        );
-        let mut wrong_nested = output.clone();
-        let MacroOutputNode::Group(_, children, _) = &mut wrong_nested[3] else {
-            panic!("expected a pattern group");
-        };
-        let MacroOutputNode::Group(_, payload, _) = &mut children[1] else {
-            panic!("expected a constructor payload");
-        };
-        payload[0] = MacroOutputNode::ForwardedExpression(body.clone(), body_name.span.into());
-        for wrong in [wrong_pattern, wrong_nested] {
-            let Err(super::super::MacroParseFailure::Syntax { diagnostics, .. }) =
-                super::super::parse_macro_tree(
-                    &caller,
-                    invocation,
-                    wrong,
-                    &contexts,
-                    &[],
-                    super::super::MacroOutputPosition::Declarations,
-                )
-            else {
-                panic!("a protected expression cannot be a pattern");
-            };
-            assert_eq!(
-                diagnostics[0].expected_form(),
-                Some(super::super::ExpectedForm::Pattern)
-            );
-        }
-        let parsed = super::super::parse_macro_tree(
-            &caller,
-            invocation,
-            output,
-            &contexts,
-            &[],
-            super::super::MacroOutputPosition::Declarations,
-        )
-        .unwrap();
-        let node = child_nodes(parsed.tree.root().unwrap())
-            .find(|node| node.kind == NodeKind::DeclarationSyntaxInvocation)
-            .unwrap();
-        let mut expression_node = node.clone();
-        expression_node.kind = NodeKind::SyntaxInvocation;
-        assert_eq!(
-            validate_node_shape_with_admission(
-                &expression_node,
-                &parsed.tree.tokens,
-                Some(&parsed.admission_identifiers),
-            ),
-            Err(ProjectionError::MalformedTree(
-                InternalReason::UnexpectedShape
-            ))
-        );
-        let matched = project_macro_declaration_invocation(
-            &caller,
-            invocation,
-            None,
-            &parsed,
-            node,
-            &contexts,
-            Some(&current_frame),
-        )
-        .unwrap();
-        assert_eq!(matched.selection.owner, selection.owner);
-        assert_eq!(matched.selection.import_span, selection.import_span);
-        let [
-            SurfaceSyntaxCapture::Type(ty),
-            SurfaceSyntaxCapture::Pattern(pattern),
-            SurfaceSyntaxCapture::Expression(expression),
-        ] = matched.captures.as_slice()
-        else {
-            panic!("expected ordered type, pattern and expression captures");
-        };
-        let SurfaceTypeKind::Named(SurfaceReference::Unqualified(type_name)) = &ty.ty.kind else {
-            panic!("expected a named type");
-        };
-        assert_eq!(type_name.introduction, 7);
-        assert_eq!(type_name.span, model.span);
-        let diagnostic = type_name.diagnostic.as_ref().unwrap();
-        assert!(diagnostic.related.contains(&related));
-        assert!(
-            diagnostic
-                .frames
-                .iter()
-                .any(|frame| Arc::ptr_eq(frame, &earlier_frame))
-        );
-        assert!(
-            diagnostic
-                .frames
-                .iter()
-                .any(|frame| Arc::ptr_eq(frame, &current_frame))
-        );
-        assert!(
-            matches!(&ty.contents[..], [MacroOutputNode::Identifier(name, origin)] if name.introduction == 7 && origin.primary() == model.span)
-        );
-        let SurfacePatternKind::Tuple(items) = &pattern.pattern.kind else {
-            panic!("expected a tuple pattern");
-        };
-        let SurfacePatternKind::Constructor {
-            payload: Some(payload),
-            ..
-        } = &items[0].kind
-        else {
-            panic!("expected constructor payload");
-        };
-        let SurfacePatternKind::Binder(pattern_binder) = &payload.kind else {
-            panic!("expected captured binder");
-        };
-        assert_eq!(pattern_binder.name.introduction, 8);
-        assert_eq!(pattern_binder.name.span, binder.span);
-        let diagnostic = pattern_binder.name.diagnostic.as_ref().unwrap();
-        assert!(diagnostic.related.contains(&related));
-        assert!(
-            diagnostic
-                .frames
-                .iter()
-                .any(|frame| Arc::ptr_eq(frame, &earlier_frame))
-        );
-        assert!(
-            diagnostic
-                .frames
-                .iter()
-                .any(|frame| Arc::ptr_eq(frame, &current_frame))
-        );
-        assert!(
-            pattern
-                .pattern
-                .diagnostic
-                .as_ref()
-                .unwrap()
-                .frames
-                .iter()
-                .any(|frame| Arc::ptr_eq(frame, &current_frame))
-        );
-        assert!(
-            matches!(&pattern.contents[..], [MacroOutputNode::Group(MacroDelimiter::Parentheses, _, origin)] if origin.primary() == span(pattern_start, pattern_end))
-        );
-        assert!(Arc::ptr_eq(&expression.contents, &body.contents));
-        let SurfaceExprKind::Name(SurfaceReference::Unqualified(body_name)) =
-            &expression.expression.kind
-        else {
-            panic!("expected captured body name");
-        };
-        assert_eq!(body_name.introduction, pattern_binder.name.introduction);
-
-        let capture_names = selection
-            .declaration
-            .matcher
-            .iter()
-            .filter_map(|part| match part {
-                SurfaceSyntaxMatcherPart::Capture { name, .. } => Some(name.clone()),
-                SurfaceSyntaxMatcherPart::Literal { .. }
-                | SurfaceSyntaxMatcherPart::Container(_)
-                | SurfaceSyntaxMatcherPart::LineEnd => None,
-            })
-            .collect::<Vec<_>>();
-        let hop = |captures: &[SurfaceSyntaxCapture], frame: &Arc<ExpansionFrame>| {
-            let mut forwarded = vec![
-                MacroOutputNode::Identifier(typed.clone(), typed.span.into()),
-                MacroOutputNode::Splice(capture_names[0].clone()),
-                MacroOutputNode::Identifier(
-                    make_name("matching", 1, at("matching")),
-                    at("matching").into(),
-                ),
-                MacroOutputNode::Splice(capture_names[1].clone()),
-                MacroOutputNode::Identifier(
-                    make_name("yields", 1, at("yields")),
-                    at("yields").into(),
-                ),
-                MacroOutputNode::Splice(capture_names[2].clone()),
-            ];
-            crate::syntax::substitute_contents(
-                &mut forwarded,
-                &selection.declaration.matcher,
-                captures,
-                0,
-                invocation,
-                None,
-            )
-            .unwrap();
-            let parsed = super::super::parse_macro_tree(
-                &caller,
-                invocation,
-                forwarded,
-                &contexts,
-                &[],
-                super::super::MacroOutputPosition::Declarations,
-            )
-            .unwrap();
-            let node = child_nodes(parsed.tree.root().unwrap())
-                .find(|node| node.kind == NodeKind::DeclarationSyntaxInvocation)
-                .unwrap();
-            project_macro_declaration_invocation(
-                &caller,
-                invocation,
-                None,
-                &parsed,
-                node,
-                &contexts,
-                Some(frame),
-            )
-            .unwrap()
-            .captures
-        };
-        let second_frame = Arc::new(ExpansionFrame {
-            invocation: at("matching"),
-            definition: selection.declaration.span,
-        });
-        let mut template = selection
-            .declaration
-            .template_contents
-            .as_ref()
-            .unwrap()
-            .to_vec();
-        crate::syntax::substitute_contents(
-            &mut template,
-            &selection.declaration.matcher,
-            &matched.captures,
-            0,
-            invocation,
-            None,
-        )
-        .unwrap();
-        let module = super::super::parse_macro_declarations(
-            &caller,
-            invocation,
-            None,
-            template,
-            &contexts,
-            Some(&second_frame),
-        )
-        .unwrap();
-        let SurfaceDefinitionKind::Equational(actual) = &module.definitions[0].kind else {
-            panic!("expected the substituted definition");
-        };
-        let SurfaceTypeKind::Function(actual_type) = &actual.interface.annotation.kind else {
-            panic!("expected the substituted function type");
-        };
-        let SurfaceTypeKind::Named(SurfaceReference::Unqualified(actual_name)) =
-            &actual_type.domain.kind
-        else {
-            panic!("expected the captured type in the substituted template");
-        };
-        assert_eq!(actual_name.introduction, model.introduction);
-        assert_eq!(actual_name.span, model.span);
-        let diagnostic = actual_name.diagnostic.as_ref().unwrap();
-        assert!(diagnostic.related.contains(&related));
-        assert!(
-            diagnostic
-                .frames
-                .iter()
-                .any(|frame| Arc::ptr_eq(frame, &second_frame))
-        );
-        let SurfacePatternKind::Tuple(actual_items) = &actual.equations[0].patterns[0].kind else {
-            panic!("expected the captured tuple pattern in the substituted template");
-        };
-        let SurfacePatternKind::Constructor {
-            payload: Some(actual_payload),
-            ..
-        } = &actual_items[0].kind
-        else {
-            panic!("expected the captured constructor");
-        };
-        let SurfacePatternKind::Binder(actual_binder) = &actual_payload.kind else {
-            panic!("expected the captured binder");
-        };
-        assert_eq!(actual_binder.name.introduction, binder.introduction);
-        assert_eq!(actual_binder.name.span, binder.span);
-        assert!(
-            actual_binder
-                .name
-                .diagnostic
-                .as_ref()
-                .unwrap()
-                .frames
-                .iter()
-                .any(|frame| Arc::ptr_eq(frame, &second_frame))
-        );
-        let third_frame = Arc::new(ExpansionFrame {
-            invocation: at("yields"),
-            definition: selection.declaration.span,
-        });
-        let second = hop(&matched.captures, &second_frame);
-        let third = hop(&second, &third_frame);
-        for (captures, expected_frames) in [
-            (&second, vec![&earlier_frame, &current_frame, &second_frame]),
-            (
-                &third,
-                vec![&earlier_frame, &current_frame, &second_frame, &third_frame],
-            ),
-        ] {
-            let [
-                SurfaceSyntaxCapture::Type(captured_type),
-                SurfaceSyntaxCapture::Pattern(captured_pattern),
-                _,
-            ] = captures.as_slice()
-            else {
-                panic!("forwarding must retain both capture categories");
-            };
-            assert!(Arc::ptr_eq(&ty.contents, &captured_type.contents));
-            assert!(Arc::ptr_eq(&pattern.contents, &captured_pattern.contents));
-            let SurfaceTypeKind::Named(SurfaceReference::Unqualified(name)) =
-                &captured_type.ty.kind
-            else {
-                panic!("forwarding must retain the named type");
-            };
-            let SurfacePatternKind::Tuple(items) = &captured_pattern.pattern.kind else {
-                panic!("forwarding must retain the tuple pattern");
-            };
-            let SurfacePatternKind::Constructor {
-                name: SurfaceReference::Unqualified(constructor_name),
-                payload: Some(payload),
-            } = &items[0].kind
-            else {
-                panic!("forwarding must retain the constructor");
-            };
-            let SurfacePatternKind::Binder(forwarded_binder) = &payload.kind else {
-                panic!("forwarding must retain the binder");
-            };
-            for (actual, original) in [
-                (name, &model),
-                (constructor_name, &constructor),
-                (&forwarded_binder.name, &binder),
-            ] {
-                assert_eq!(actual.introduction, original.introduction);
-                assert_eq!(actual.span, original.span);
-                let diagnostic = actual.diagnostic.as_ref().unwrap();
-                assert_eq!(diagnostic.primary.primary(), original.span);
-                assert!(diagnostic.related.contains(&related));
-                for expected in &expected_frames {
-                    assert!(
-                        diagnostic
-                            .frames
-                            .iter()
-                            .any(|frame| Arc::ptr_eq(frame, expected))
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn structured_declaration_output_parses_i01_and_i07_controls() {
         for text in [
             include_str!("../../docs/design/macros/fixtures/declarations/control_01.ash"),
@@ -24996,10 +22979,8 @@ mod tests {
             include_str!("../../docs/design/macros/fixtures/declarations/control_02.ash"),
             include_str!("../../docs/design/macros/fixtures/declarations/control_03.ash"),
             include_str!("../../docs/design/macros/fixtures/declarations/control_04.ash"),
-            include_str!("../../docs/design/macros/fixtures/declarations/control_05.ash"),
             include_str!("../../docs/design/macros/fixtures/declarations/control_06.ash"),
             include_str!("../../docs/design/macros/fixtures/declarations/control_07.ash"),
-            RESOURCE_FAMILY_SHAPE,
         ] {
             let (_, tree, mut output) = structured_declarations(text);
             if child_nodes(tree.root().unwrap())
@@ -25419,7 +23400,6 @@ mod tests {
             include_str!("../../docs/design/macros/fixtures/declarations/control_02.ash"),
             include_str!("../../docs/design/macros/fixtures/declarations/control_03.ash"),
             include_str!("../../docs/design/macros/fixtures/declarations/control_04.ash"),
-            include_str!("../../docs/design/macros/fixtures/declarations/control_05.ash"),
             include_str!("../../docs/design/macros/fixtures/declarations/control_06.ash"),
         ] {
             let (source, tree, mut output) = structured_declarations(text);
@@ -25448,9 +23428,6 @@ mod tests {
             for (actual, expected) in actual.interfaces.iter().zip(&expected.interfaces) {
                 assert_eq!(actual.name, expected.name);
             }
-            for (actual, expected) in actual.effects.iter().zip(&expected.effects) {
-                assert_eq!(actual.name, expected.name);
-            }
             for (actual, expected) in actual
                 .foreign_libraries
                 .iter()
@@ -25467,107 +23444,6 @@ mod tests {
                 assert_eq!(actual.name, expected.name);
             }
         }
-    }
-
-    #[test]
-    fn structured_declaration_output_preserves_expression_fragments_and_contexts() {
-        use crate::syntax::{MacroOrigin, MacroOutputNode, SyntaxContexts};
-
-        let (source, _, output) = structured_declarations(include_str!(
-            "../../docs/design/macros/fixtures/declarations/control_07.ash"
-        ));
-        let (captured_source, captured_tree) = parsed("40 + 2");
-        let captured = project_module(&captured_source, &captured_tree).unwrap();
-        let SurfaceDefinitionKind::Equational(captured) = &captured.definitions[0].kind else {
-            panic!("expected a captured expression");
-        };
-        let expression = captured.equations[0].body.clone();
-        let capture = SurfaceExpressionCapture {
-            contains_protected_type: false,
-            quote_sites: Default::default(),
-            expression: expression.clone(),
-            contents: std::sync::Arc::from([]),
-        };
-        let caller = SourceFile::new("invocation.ash", "invoke").unwrap();
-        let invocation = caller.span(ByteRange::new(0, 6).unwrap()).unwrap();
-        let contexts = SyntaxContexts::new(&[], &[], &[]);
-        for forwarded in [false, true] {
-            let mut output = output.clone();
-            let binder = output
-                .iter_mut()
-                .find_map(|node| match node {
-                    MacroOutputNode::Identifier(name, _) if name.text == "id" => Some(name),
-                    _ => None,
-                })
-                .unwrap();
-            let original_span = binder.span;
-            binder.introduction = 3;
-            binder.introduced_at = Some(invocation);
-            binder.written = false;
-            let index = output
-                .iter()
-                .rposition(|node| {
-                    matches!(
-                        node, MacroOutputNode::Identifier(name, _) if name.text == "value"
-                    )
-                })
-                .unwrap();
-            output[index] = if forwarded {
-                MacroOutputNode::ForwardedExpression(capture.clone(), expression.span.into())
-            } else {
-                MacroOutputNode::Expression(capture.clone(), expression.span.into())
-            };
-            let actual = super::super::parse_macro_declarations(
-                &caller, invocation, None, output, &contexts, None,
-            )
-            .expect("structured declarations retain protected expressions");
-            let SurfaceDefinitionKind::Equational(global) = &actual.definitions[0].kind else {
-                panic!("expected the first equation");
-            };
-            assert_eq!(global.equations[0].body, expression);
-            let name = &global.interface.name;
-            assert_eq!(name.span, original_span);
-            assert_eq!(name.span.source(), source.id());
-            assert_eq!(name.introduction, 3);
-            assert_eq!(name.introduced_at, Some(invocation));
-            assert!(!name.written);
-            assert!(
-                matches!(name.diagnostic.as_deref().map(|location| &location.primary),
-                Some(MacroOrigin::Source(span)) if *span == original_span)
-            );
-        }
-        let mut inline_output = output;
-        let children = inline_output
-            .iter_mut()
-            .find_map(|node| match node {
-                MacroOutputNode::Group(crate::syntax::MacroDelimiter::Braces, children, _) => {
-                    Some(children)
-                }
-                _ => None,
-            })
-            .expect("the inline global has a body group");
-        let result = children
-            .iter()
-            .position(|node| {
-                matches!(
-                    node, MacroOutputNode::Identifier(name, _) if name.text == "value"
-                )
-            })
-            .unwrap();
-        children[result] = MacroOutputNode::Expression(capture, expression.span.into());
-        let actual = super::super::parse_macro_declarations(
-            &caller,
-            invocation,
-            None,
-            inline_output,
-            &contexts,
-            None,
-        )
-        .expect("inline declarations retain nested protected expressions");
-        let SurfaceDefinitionKind::InlineOperational(inline) = &actual.definitions[1].kind else {
-            panic!("expected the inline global");
-        };
-        assert_eq!(*inline.body.result, expression);
     }
 
     #[test]
@@ -26119,37 +23995,6 @@ mod tests {
         assert_eq!(nominal.name.introduction, 2);
     }
 
-    #[test]
-    fn resource_instance_projection_rechecks_actual_argument_shape() {
-        let source = SourceFile::new(
-            "resource-instance-shape.ash",
-            "main : Unit -> Int\nmain () = resource Lib.Test<R> state = 0 {\n    42\n}\n",
-        )
-        .expect("fixture source");
-        let mut tree = parse(lex(&source).expect("fixture lexes"));
-        assert!(
-            tree.parse_diagnostics().is_empty(),
-            "{:?}",
-            tree.parse_diagnostics()
-        );
-        assert!(project_module(&source, &tree).is_ok());
-        let instance = find_node_mut(
-            tree.root.as_mut().expect("fixture root"),
-            NodeKind::EffectInstance,
-        )
-        .expect("fixture instance");
-        instance.children.retain(|child| {
-            matches!(child,
-            ConcreteElement::Node(name) if name.kind == NodeKind::QualifiedName)
-        });
-        assert_eq!(
-            project_module(&source, &tree),
-            Err(ProjectionError::MalformedTree(
-                InternalReason::UnexpectedShape
-            ))
-        );
-    }
-
     fn find_node_mut(node: &mut ConcreteNode, kind: NodeKind) -> Option<&mut ConcreteNode> {
         if node.kind == kind {
             return Some(node);
@@ -26160,231 +24005,6 @@ mod tests {
             | ConcreteElement::Missing { .. }
             | ConcreteElement::Error(_) => None,
         })
-    }
-
-    const RESOURCE_FAMILY_SHAPE: &str = "pub resource Arena<R> {
-input ArenaConfig
-state Native.ArenaState<R>
-result Provider.Scope<InitError, FinishError, T> for <T>
-provider ArenaProvider<R>
-effect ArenaOps<R>
-interpret Native.Arena<R>
-family<T> where Native.Layout<T> {
-provider StorageProvider<R, T>
-effect StorageOps<R, T>
-interpret Native.Storage<R, T>
-handlers state {
-allocate operand => resume operand
-load operand => resume operand
-}
-}
-acquire config => perform Native.Arena<R>.acquire config
-finish state => perform Native.Arena<R>.finish state
-handlers state {
-usage arena => resume arena
-}
-}
-";
-
-    #[test]
-    fn family_projection_rejects_recovery_free_field_role_mutations() {
-        for field_slot in [1, 2] {
-            let source = SourceFile::new("family-shape.ash", RESOURCE_FAMILY_SHAPE)
-                .expect("the family fixture should fit");
-            let mut tree = parse(lex(&source).expect("the family fixture should lex"));
-            assert!(tree.parse_diagnostics.is_empty());
-            let keyword = {
-                let root = tree.root.as_mut().expect("the fixture has a root");
-                let family = find_node_mut(root, NodeKind::ResourceFamily)
-                    .expect("the fixture has a family");
-                let field = child_nodes(family)
-                    .filter(|child| child.kind == NodeKind::ResourceField)
-                    .nth(field_slot)
-                    .expect("the family has the selected effect field");
-                let ConcreteElement::Token(index) = &field.children[0] else {
-                    panic!("the resource field starts with its keyword");
-                };
-                *index
-            };
-            tree.tokens[keyword].kind = if field_slot == 1 {
-                TokenKind::Identifier("interpret".into())
-            } else {
-                TokenKind::Effect
-            };
-            let root = tree.root.as_ref().expect("the fixture still has its root");
-            assert!(!has_recovery(root));
-            assert_eq!(validate_tokens(&source, &tree.tokens), Ok(()));
-            assert_eq!(
-                validate_concrete_token_coverage(root, tree.tokens.len()),
-                Ok(())
-            );
-
-            assert_eq!(
-                project_module(&source, &tree),
-                Err(ProjectionError::MalformedTree(
-                    InternalReason::UnexpectedShape
-                ))
-            );
-        }
-    }
-
-    #[test]
-    fn family_projection_rejects_empty_handlers_after_expected_recovery_is_removed() {
-        let text = RESOURCE_FAMILY_SHAPE.replace(
-            "allocate operand => resume operand\nload operand => resume operand\n",
-            "",
-        );
-        let source = SourceFile::new("empty-family-handlers.ash", text)
-            .expect("the empty family fixture should fit");
-        let mut tree = parse(lex(&source).expect("the empty family fixture should lex"));
-        assert_eq!(tree.parse_diagnostics.len(), 1);
-        assert_eq!(
-            tree.parse_diagnostics[0].expected_form(),
-            Some(ExpectedForm::Identifier)
-        );
-        assert_eq!(
-            tree.parse_diagnostics[0].found_token(),
-            Some(FoundToken::Spelling("}"))
-        );
-        let root = tree.root.as_mut().expect("the fixture has a root");
-        let family =
-            find_node_mut(root, NodeKind::ResourceFamily).expect("the fixture has a family");
-        let handlers = family
-            .children
-            .iter_mut()
-            .filter_map(|child| match child {
-                ConcreteElement::Node(child) if child.kind == NodeKind::ResourceField => {
-                    Some(child)
-                }
-                _ => None,
-            })
-            .nth(3)
-            .expect("the family has a handlers field");
-        let mut errors = 0;
-        let mut missing = 0;
-        // Remove only the empty-handler report and its zero-token markers.
-        handlers.children.retain(|child| match child {
-            ConcreteElement::Error(ParseReason::ExpectedForm) => {
-                errors += 1;
-                false
-            }
-            ConcreteElement::Missing {
-                expected: ExpectedForm::Identifier,
-                ..
-            } => {
-                missing += 1;
-                false
-            }
-            _ => true,
-        });
-        assert_eq!((errors, missing), (1, 1));
-        tree.parse_diagnostics.clear();
-        let root = tree.root.as_ref().expect("the fixture still has its root");
-        assert!(!has_recovery(root));
-        assert_eq!(validate_tokens(&source, &tree.tokens), Ok(()));
-        assert_eq!(
-            validate_concrete_token_coverage(root, tree.tokens.len()),
-            Ok(())
-        );
-
-        assert_eq!(
-            project_module(&source, &tree),
-            Err(ProjectionError::MalformedTree(
-                InternalReason::UnexpectedShape
-            ))
-        );
-    }
-
-    #[test]
-    fn family_projection_rejects_a_missing_handler_separator_with_complete_token_coverage() {
-        let source = SourceFile::new("family-separator.ash", RESOURCE_FAMILY_SHAPE)
-            .expect("the family fixture should fit");
-        let mut tree = parse(lex(&source).expect("the family fixture should lex"));
-        assert!(tree.parse_diagnostics.is_empty());
-        let removed = {
-            let tokens = &tree.tokens;
-            let root = tree.root.as_mut().expect("the fixture has a root");
-            let family =
-                find_node_mut(root, NodeKind::ResourceFamily).expect("the fixture has a family");
-            let handlers = family
-                .children
-                .iter_mut()
-                .filter_map(|child| match child {
-                    ConcreteElement::Node(child) if child.kind == NodeKind::ResourceField => {
-                        Some(child)
-                    }
-                    _ => None,
-                })
-                .nth(3)
-                .expect("the family has a handlers field");
-            let separator = handlers
-                .children
-                .windows(3)
-                .position(|children| {
-                    matches!(&children[0], ConcreteElement::Node(node) if node.kind == NodeKind::HandlerClause)
-                        && matches!(&children[1], ConcreteElement::Token(index) if tokens[*index].kind == TokenKind::LineEnd)
-                        && matches!(&children[2], ConcreteElement::Node(node) if node.kind == NodeKind::HandlerClause)
-                })
-                .map(|index| index + 1)
-                .expect("the family clauses have a separator");
-            let ConcreteElement::Token(index) = handlers.children.remove(separator) else {
-                panic!("the separator is a retained token");
-            };
-            index
-        };
-        // Remove both representations and reindex every retained token, so a
-        // coverage failure cannot mask the missing logical-line shape.
-        assert_eq!(tree.tokens.remove(removed).kind, TokenKind::LineEnd);
-        let mut pending = vec![tree.root.as_mut().expect("the fixture still has its root")];
-        while let Some(node) = pending.pop() {
-            for child in &mut node.children {
-                match child {
-                    ConcreteElement::Node(child) => pending.push(child),
-                    ConcreteElement::Token(index) => {
-                        assert_ne!(*index, removed);
-                        if *index > removed {
-                            *index -= 1;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let root = tree.root.as_ref().expect("the fixture still has its root");
-        assert!(!has_recovery(root));
-        assert_eq!(validate_tokens(&source, &tree.tokens), Ok(()));
-        assert_eq!(
-            validate_concrete_token_coverage(root, tree.tokens.len()),
-            Ok(())
-        );
-
-        assert_eq!(
-            project_module(&source, &tree),
-            Err(ProjectionError::MalformedTree(
-                InternalReason::UnexpectedShape
-            ))
-        );
-    }
-
-    #[test]
-    fn cleanup_projection_rejects_missing_duplicate_and_reordered_parts() {
-        for mutation in 0..3 {
-            let (source, mut tree) = parsed("cleanup action {\n42\n}");
-            let root = tree.root.as_mut().expect("parsed root");
-            let cleanup =
-                find_node_mut(root, NodeKind::CleanupExpression).expect("cleanup expression");
-            // The checked shape is exactly keyword, action expression, body block.
-            match mutation {
-                0 => {
-                    cleanup.children.remove(1);
-                }
-                1 => {
-                    cleanup.children.push(cleanup.children[1].clone());
-                }
-                _ => cleanup.children.swap(1, 2),
-            }
-            assert!(project_module(&source, &tree).is_err());
-        }
     }
 
     #[test]
@@ -27613,7 +25233,7 @@ usage arena => resume arena
                 expression = SurfaceExpr {
                     diagnostic: None,
                     span,
-                    kind: SurfaceExprKind::Resume(Box::new(expression)),
+                    kind: SurfaceExprKind::Tuple(vec![expression]),
                 };
             }
             let contents: Arc<[MacroOutputNode]> = Arc::from([MacroOutputNode::ForwardedType(

@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fs,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
@@ -6,7 +7,8 @@ use std::{
 
 use ash::{
     core::{
-        EffectExprKind, EffectOperation, PureComputation, PureExprKind,
+        CorePatternKind, EffectExprKind, NewtypeConversionDirection, PureComputation, PureExprKind,
+        PureValue,
         transform::{fold_effect_literal_primitives, identity_effect_traversal},
         validate_effect_modules,
     },
@@ -146,6 +148,14 @@ main () = {{
     };
     let saved = saved.id;
     let method_binder = source.method_groups[0].binder.id;
+    let method_span = source.method_groups[0].span;
+    let method_body_span = source.method_groups[0].equations[0].body.span;
+    let ResolvedPatternKind::Binder(parameter) =
+        &source.method_groups[0].equations[0].patterns[0].kind
+    else {
+        panic!("the supplied method has one named parameter");
+    };
+    let parameter = parameter.id;
     let linked = link_modules(modules, graph.entry()).expect("fixture should link");
     let linked = validate_interface_evidence(linked)
         .expect("linked lexical selection should independently authenticate");
@@ -173,6 +183,7 @@ main () = {{
         .expect("identity Core should revalidate");
     let folded = validate_effect_modules(folded, &sources, &relation)
         .expect("folded Core should revalidate");
+    let method_type = Type::function(Type::Nominal(token), Type::Int);
     for program in [program, identity, folded] {
         let mut pending = vec![program.root()];
         let mut method_initializer = None;
@@ -183,6 +194,7 @@ main () = {{
             match &node.kind {
                 EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Bind(binding))) => {
                     if binding.binder().id() == method_binder {
+                        assert_eq!(binding.binder().ty(), &method_type);
                         assert!(method_initializer.replace(binding.initializer()).is_none());
                     }
                     if binding.binder().id() == saved {
@@ -198,30 +210,84 @@ main () = {{
         }
         assert_eq!(token_scopes, 1);
         assert_eq!(saved_type, Some(Type::Nominal(token)));
-        let mut pending =
-            vec![method_initializer.expect("the exact lexical method retains its binding")];
-        let mut captures_saved = 0;
+        let initializer = method_initializer.expect("the exact lexical method retains its binding");
+        let method = program.node(initializer).unwrap();
+        let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) = &method.kind
+        else {
+            panic!("the actual lexical method initializer is a common function");
+        };
+        assert_eq!(method.ty, method_type);
+        assert!(method.effects().is_empty());
+        assert_eq!(method.origin.primary_span(), method_span);
+        assert_eq!(function.parameter().id(), parameter);
+        assert_eq!(function.parameter().ty(), &Type::Nominal(token));
+        let body = program.node(function.body()).unwrap();
+        assert_eq!(body.ty, Type::Int);
+        assert!(body.effects().is_empty());
+        assert_eq!(body.origin.primary_span(), method_body_span);
+
+        // This is a structural witness for this fixture's actual method body,
+        // not access to the evaluator's private capture certificate.
+        let mut bound = HashSet::from([function.parameter().id()]);
+        let mut variables = Vec::new();
+        let mut pending = vec![function.body()];
         while let Some(id) = pending.pop() {
             let node = program.node(id).unwrap();
-            if matches!(
-                node.kind,
-                EffectExprKind::Operation(EffectOperation::RegionClosure(_))
-            ) {
-                let captures = (0..node.kind.child_count()).filter_map(|i| node.kind.child_at(i))
-                    .filter(|id| matches!(program.node(*id).unwrap().kind,
-                        EffectExprKind::Pure(PureExprKind::Variable(variable)) if variable.binder() == saved))
-                    .collect::<Vec<_>>();
-                for capture in captures {
-                    assert_eq!(program.node(capture).unwrap().ty, Type::Nominal(token));
-                    captures_saved += 1;
+            assert!(node.effects().is_empty());
+            match &node.kind {
+                EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Match(
+                    matching,
+                ))) => {
+                    let [arm] = matching.arms() else {
+                        panic!("the method's nested newtype matches each have one arm");
+                    };
+                    let CorePatternKind::Binder(binder) = &arm.pattern().kind else {
+                        panic!("the lowered newtype matches bind their actual values");
+                    };
+                    assert_eq!(&arm.pattern().ty, binder.ty());
+                    assert_ne!(binder.id(), saved);
+                    assert!(bound.insert(binder.id()));
                 }
+                EffectExprKind::Pure(PureExprKind::Computation(
+                    PureComputation::NewtypeConversion(conversion),
+                )) => {
+                    assert_eq!(conversion.owner(), token);
+                    assert_eq!(conversion.direction(), NewtypeConversionDirection::Unwrap);
+                    assert_eq!(
+                        program.node(conversion.child()).unwrap().ty,
+                        Type::Nominal(token)
+                    );
+                    assert_eq!(node.ty, Type::Int);
+                }
+                EffectExprKind::Pure(PureExprKind::Variable(variable)) => {
+                    variables.push((variable.binder(), &node.ty));
+                }
+                EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Primitive(_)))
+                | EffectExprKind::Pure(PureExprKind::Value(PureValue::Integer(_))) => {
+                    assert_eq!(node.ty, Type::Int);
+                }
+                _ => panic!("unexpected node in the fixture's lexical method body"),
             }
             pending.extend((0..node.kind.child_count()).filter_map(|i| node.kind.child_at(i)));
         }
+        let free = variables
+            .iter()
+            .map(|(binder, _)| *binder)
+            .filter(|binder| !bound.contains(binder))
+            .collect::<HashSet<_>>();
+        assert_eq!(free, HashSet::from([saved]));
         assert_eq!(
-            captures_saved, 1,
-            "the lexical method record retains the exact saved Token"
+            variables
+                .iter()
+                .filter(|(binder, _)| *binder == saved)
+                .count(),
+            1
         );
+        for (binder, ty) in variables {
+            if binder == saved {
+                assert_eq!(ty, &Type::Nominal(token));
+            }
+        }
         assert!(
             matches!(evaluate_effect(&program).expect("ordinary method closure should execute").value, Value::SmallInteger(value) if value.to_string() == "42")
         );

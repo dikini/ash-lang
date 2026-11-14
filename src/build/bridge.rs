@@ -147,36 +147,3 @@ pub(super) fn render_bridge_named(
         ),
     }
 }
-#[cfg(test)]
-pub(super) fn emit_rust_bridge_named(
-    plan: &TargetResolvedForeignBridge,
-    name: &impl fmt::Display,
-    name_bytes: usize,
-    work: &mut TypeWorkBudget,
-) -> Result<String, ForeignBridgeFailure> {
-    struct Length(usize);
-    impl Write for Length {
-        fn write_str(&mut self, value: &str) -> fmt::Result {
-            self.0 = self.0.checked_add(value.len()).ok_or(fmt::Error)?;
-            Ok(())
-        }
-    }
-    admit_render_inspection_named(plan, name_bytes, work)?;
-    let mut length = Length(0);
-    render_bridge_named(&mut length, plan, name)
-        .map_err(|_| failure(ForeignBridgeReason::Resource, plan.span))?;
-    work.charge(
-        length
-            .0
-            .checked_mul(2)
-            .ok_or_else(|| failure(ForeignBridgeReason::Resource, plan.span))?,
-    )
-    .map_err(|()| failure(ForeignBridgeReason::Resource, plan.span))?;
-    let mut output = String::new();
-    output
-        .try_reserve_exact(length.0)
-        .map_err(|_| failure(ForeignBridgeReason::Resource, plan.span))?;
-    render_bridge_named(&mut output, plan, name)
-        .map_err(|_| failure(ForeignBridgeReason::Resource, plan.span))?;
-    Ok(output)
-}

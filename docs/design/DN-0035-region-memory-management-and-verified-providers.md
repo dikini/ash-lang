@@ -6,8 +6,10 @@
 
 > This design note is informative. It consolidates a proposed memory-management
 > direction and its reference cases. It does not define current Ash, accept an
-> architecture or authorize implementation. The accepted lexical-region design
-> is implemented in [DN-0054](DN-0054-base-lexical-region-memory-contracts.md).
+> architecture or authorize implementation. The completed lexical-region design
+> in [DN-0054](DN-0054-base-lexical-region-memory-contracts.md) is now historical:
+> ordinary managed construction retired Source region/allocation-provider
+> selection and implicit allocation rows. Region scenarios below remain informative studies.
 > Alternative ownership and reclamation schemes, general borrowing and native
 > provider verification are not implemented.
 
@@ -22,8 +24,8 @@ composition's guarantees and costs explicit?
 The design direction assigns placement and allocation to regions. Ownership,
 lifetimes, reclamation, and mutation remain separate concepts whose contracts
 must compose with the selected storage. Lexical scope is the first ownership
-scheme implemented, among other unimplemented schemes. In that scheme the enclosing
-scope owns the region and determines its lifetime; resource machinery can
+scheme completed by M2, among other unimplemented schemes. In that scheme the
+enclosing scope owns the region and determines its lifetime; resource machinery can
 enforce the associated backing and completion obligations.
 
 Ownership of a region includes ownership of the objects allocated in it.
@@ -36,10 +38,10 @@ still required by admitted ownership or access.
 Each region type may specify its own object reclamation policy. Region-specific
 garbage collection is one such policy, requiring its own liveness and
 reclamation rules. This policy can reclaim individual objects earlier; it does
-not determine the region's owner or extend its lifetime. Current ordinary
-construction uses the caller-selected live region, with explicit `using`
-selection and the host-backed root default. Usage/lifetime-based placement
-inference is not implemented.
+not determine the region's owner or extend its lifetime. The completed lexical
+product used caller-selected storage, explicit `using` and a host-backed root.
+Current ordinary construction instead uses managed backing without a Source
+allocation service. Usage/lifetime-based placement inference is not implemented.
 
 [DN-0055](DN-0055-algebra-of-regions-lifetimes-and-ownership.md) develops a
 candidate algebra for these relationships, with lifetime containment,
@@ -66,25 +68,27 @@ or relocating its represented data. A binding scope and a storage lifetime are
 therefore already distinct concepts. The ordinary lambda-calculus discipline
 of binding and application does not require physical stack allocation.
 
-[Scoped resources](../../spec/static-semantics.md#scoped-cells-and-resource-dependencies)
+[Scoped resources](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#scoped-cells-and-resource-dependencies)
 separate duplicable, non-owning access handles from scope-owned release
 obligations. Inferred dependencies follow handles, aggregate contents, closure
 captures, selected methods, and operation metadata. A result cannot retain a
 dependency on a closing owner merely because its exposed type omits the identity.
 Requests cannot export that dependency to an interpreter outside the owner.
 
-[Resource execution](../../spec/dynamic-semantics.md#scoped-cell-execution)
+[Resource execution](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/dynamic-semantics.md#scoped-cell-execution)
 creates a fresh activation on each successful acquisition. Capture and resume
 move ownership; they do not duplicate it. Checked discard closes the owned
-abandoned scopes. [Cleanup](../../spec/dynamic-semantics.md#scoped-cleanup-actions)
+abandoned scopes. [Cleanup](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/dynamic-semantics.md#scoped-cleanup-actions)
 preserves required invocation and structural completion order. Internal
 termination does not promise source cleanup, and divergence does not promise
 eventual release.
 
-Current cells use sealed builtin provider relations. Lexical regions use a
-fixed ordinary allocate/release pair and actual selected storage for aggregates,
-closures, Bytes, String and large integers. Construction carries explicit
-allocation requirements in Core. Native-buffer provider execution is retired.
+Current cells use sealed builtin provider relations. Ordinary aggregates,
+closures, evidence, Bytes, String and large integers use actual managed
+persistent backing, with no implicit allocation row or source-selected release.
+Initialization precedes publication, and supported evaluation/observation
+ownership retains result backing. Actual fields/captures and explicit foreign
+Scope dependencies remain. Native-buffer provider execution is retired.
 General resource declarations, individual ownership transfer, borrowing and
 alternative object reclamation schemes are not implemented.
 
@@ -125,9 +129,9 @@ authority; the specification supplies that boundary.
   is outside the initial comparison.
 - Begin with lexical scope as the ownership scheme. Its nontransportable owners
   and nested lifetimes constrain that composition, not every possible region.
-- Preserve implemented default and explicit allocation contexts. Aliasing an
-  existing value preserves its allocation and dependencies; selecting a region
-  changes fresh construction only.
+- In the historical region comparison, preserve the distinction between fresh
+  construction and aliasing: selecting storage does not relocate existing
+  values. This is not a current Source allocation-selection requirement.
 - Preserve ordinary immutable sharing, persistent structures, and closure use.
   Restrictions follow storage dependencies and authority, not allocation alone.
 - Keep lexical name scope, storage lifetime, access authority, and resource
@@ -210,12 +214,14 @@ interpretation and resource authority.
 
 ### Default allocation and nested lifetimes
 
-Ordinary code uses the caller-selected live region without naming an allocator
-at every construction. `using` selects another live region for fresh
-construction. Lexical ownership determines validity and required completion;
-selection does not relocate existing values. The host-backed root retains entry
-result storage through observation. These contracts are implemented and defined
-by the [region rules](../../spec/dynamic-semantics.md#region-construction-and-close-steps).
+The completed lexical design used the caller-selected live region without
+naming an allocator at every construction. Allocation `using` selected another
+live region for fresh construction without relocating existing values. Its
+host-backed root retained result storage through observation. These historical
+contracts are recorded by the
+[region rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/dynamic-semantics.md#region-construction-and-close-steps).
+The following scenarios compare that design; they do not describe current
+Source syntax or a required managed-storage policy.
 
 An ordinary binding or function call does not automatically acquire a region.
 The following scoped-arena scenario uses lexical ownership and bulk release;
@@ -244,16 +250,18 @@ of younger or incomparable dependencies. Admitting temporary references from
 longer-lived mutable storage into a shorter-lived region through proof of
 removal before completion is an unimplemented extension.
 
-Current calls use the caller-selected allocation context for fresh construction.
+Calls in the historical lexical design used the caller-selected context for
+fresh construction.
 Closures retain their lexical values and type context, including their storage
 dependencies, but do not implicitly select a captured region for fresh body construction.
 Existing values retain their original storage.
 
-Current implicit construction carries the canonical `DefaultAlloc` requirement;
-explicit selection supplies a named region and restores the previous selection
-after its body. The [static rules](../../spec/static-semantics.md#lexical-regions-and-construction-dependencies)
-define these dependencies and effect rows. Alternative allocation or generic
-provider contracts would require a semantic change.
+The historical design expanded implicit construction with `DefaultAlloc`;
+explicit selection supplied a named region and restored the previous selection
+after its body. The [historical static rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#lexical-regions-and-construction-dependencies)
+record those dependencies and rows. Current ordinary arrows have no implicit
+allocation requirement. Reintroducing source-selected allocation or generic
+providers would require a semantic change.
 
 ### Reusable values, heap storage, and restricted authority
 
@@ -488,9 +496,10 @@ architecture without the appropriate proposal or decision and authorized task.
   composition, and how do alternatives reuse the region allocation contract
   after the initial lexical ownership scheme?
 - Which additional ownership or reclamation schemes preserve the implemented
-  sharing, cyclic-data, caller-selection and entry-observation contracts?
+  sharing, cyclic-data and entry-observation contracts, and which require
+  changing the historical caller-selection model?
 - Which additional callback or provider effects should a future extension admit
-  beyond the implemented fixed allocate/release pair and allocation rows?
+  beyond the historical fixed allocate/release pair and allocation rows?
 - What dependency abstraction covers ordinary heap graphs without prohibiting
   safe projections or making every value explicitly region-annotated?
 - When can temporary references in outer mutable storage be proved absent at

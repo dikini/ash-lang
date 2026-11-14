@@ -42,11 +42,51 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 "checking this native authority contract requires its actual effect request",
             ));
         }
+        self.elaborate_operation_callable(header, callable.operation, Origin::Source(callable.span))
+    }
+
+    pub(super) fn compiler_syntax_callable_provenanced_type(
+        &mut self,
+        callable: &crate::resolved::ResolvedCompilerSyntaxCallable,
+    ) -> Result<ProvenancedType, TypeError> {
+        let ty = IterativeTypeOwner::new(
+            crate::compiler_syntax::callable_type(&self.registry, callable, &mut self.type_work)
+                .map_err(|why| {
+                    if why == crate::resolved::ResolvedBuildFailure::TypeResource {
+                        type_resource()
+                    } else {
+                        invalid_state()
+                    }
+                })?,
+        );
+        let provenance = self.at_span_provenance(&ty, callable.span)?;
+        Ok(ProvenancedType {
+            ty: ty.into_inner(),
+            provenance,
+        })
+    }
+
+    pub(super) fn elaborate_compiler_syntax_callable(
+        &mut self,
+        callable: &crate::resolved::ResolvedCompilerSyntaxCallable,
+    ) -> Result<TypedNode, TypeError> {
+        let header =
+            ProvenancedTypeOwner::new(self.compiler_syntax_callable_provenanced_type(callable)?);
+        self.elaborate_operation_callable(header, callable.operation, callable.name.origin.clone())
+    }
+
+    fn elaborate_operation_callable(
+        &mut self,
+        header: ProvenancedTypeOwner,
+        operation: crate::types::OperationId,
+        origin: Origin,
+    ) -> Result<TypedNode, TypeError> {
+        let function = header.ty.function_view().ok_or_else(invalid_state)?;
         let row = function.effects().ok_or_else(invalid_state)?;
         let [instance] = row.known() else {
             return Err(invalid_state());
         };
-        if row.tail().is_some() || instance.effect() != callable.operation.owner() {
+        if row.tail().is_some() || instance.effect() != operation.owner() {
             return Err(invalid_state());
         }
         let instance = clone_effect_instance_with_budget(instance, &mut self.type_work)
@@ -56,7 +96,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let result_type = IterativeTypeOwner::new(self.pure_core_type(function.value())?);
         let function_type = IterativeTypeOwner::new(self.pure_core_type(&header.ty)?);
         let row = self.core_effect_row(row)?;
-        let origin = Origin::Source(callable.span);
         let parameter = self.builder.binder(domain.into_inner(), origin.clone())?;
         let operand =
             self.builder
@@ -65,7 +104,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             result_type.into_inner(),
             row,
             origin.clone(),
-            EffectOperation::Request(RequestNode::new(instance, callable.operation, operand)),
+            EffectOperation::Request(RequestNode::new(instance, operation, operand)),
         )?;
         let node = self.construct_function(parameter, body, function_type.into_inner(), origin)?;
         let effects = self
@@ -86,7 +125,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
 mod tests {
     use super::*;
     use crate::{
-        core::{PureComputation, PureExprKind, PureValue},
+        core::{PureExprKind, PureValue},
         module::{ModuleRoots, load_module_graph},
         resolve::{DependencyExports, resolve_module},
         types::{KindedArgument, ScopeAtom, ScopePhase},
@@ -204,35 +243,22 @@ mod tests {
             .clone_node_effects_with_budget(lowered.node, &mut elaborator.type_work)
             .unwrap();
         assert_eq!(lowered.effects, actual_creation);
-        let [allocation] = lowered.effects.known() else {
-            panic!("the module uses its ordinary managed callable construction");
-        };
-        let api = crate::resolved::RegionApi::for_module(allocation.effect().module()).unwrap();
-        assert_eq!(allocation.effect(), api.default_alloc());
-        assert!(allocation.arguments().is_empty());
-        assert!(lowered.effects.tail().is_none());
-        let mut cursor = lowered.node;
-        let (parameter, body) = loop {
+        assert!(lowered.effects.is_empty());
+        let (parameter, body) = {
             let node = elaborator
                 .builder
-                .checked_fragment_node(cursor, &mut elaborator.type_work)
+                .checked_fragment_node(lowered.node, &mut elaborator.type_work)
                 .unwrap();
-            match node.kind {
-                EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Bind(binding))) => {
-                    cursor = binding.body();
-                }
-                EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) => {
-                    break (function.parameter().id(), function.body());
-                }
-                EffectExprKind::Operation(EffectOperation::RegionClosure(closure)) => {
-                    let crate::core::region::RegionClosureCode::Function(function) = &closure.code
-                    else {
-                        panic!("the ordinary callable keeps its Function code");
-                    };
-                    break (function.parameter().id(), function.body());
-                }
-                _ => panic!("the wrapper is an ordinary callable, with managed backing"),
-            }
+            let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) =
+                node.kind
+            else {
+                panic!("the wrapper is the actual common Function");
+            };
+            assert_eq!(node.ty, &lowered.ty);
+            assert_eq!(node.origin, &Origin::Source(callable.span));
+            assert_eq!(function.parameter().ty(), &Type::Unit);
+            assert_eq!(function.parameter().origin(), node.origin);
+            (function.parameter().id(), function.body())
         };
         let operand = {
             let node = elaborator
@@ -242,6 +268,8 @@ mod tests {
             let EffectExprKind::Operation(EffectOperation::Request(request)) = node.kind else {
                 panic!("the body must keep an actual native Request");
             };
+            assert_eq!(node.ty, &Type::Unit);
+            assert_eq!(node.origin, &Origin::Source(callable.span));
             assert_eq!(request.operation(), callable.operation);
             assert_eq!(
                 request.effect(),
@@ -262,6 +290,8 @@ mod tests {
         let EffectExprKind::Pure(PureExprKind::Variable(variable)) = node.kind else {
             panic!("the exact wrapper parameter is passed once");
         };
+        assert_eq!(node.ty, &Type::Unit);
+        assert_eq!(node.origin, &Origin::Source(callable.span));
         assert_eq!(variable.binder(), parameter);
     }
 

@@ -5,19 +5,6 @@ type TransformerEvaluationObserver =
     fn(&crate::core::validate::ValidatedMacroEntry, &super::Evaluation);
 type IdentifierCaptureObserver = fn(usize, &mut super::Value);
 type AdvanceCallableObserver = fn(&crate::source::Origin);
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct AdvanceCaptureObservation {
-    pub selected: usize,
-    pub depth: usize,
-    pub first_direct_guard: Option<usize>,
-    pub live_guards: usize,
-    pub captured_guards: usize,
-    pub handler_effect: Option<crate::types::EffectId>,
-    pub operation: crate::types::OperationId,
-    pub canonical_default: bool,
-}
-type CaptureRangeObserver = fn(AdvanceCaptureObservation);
-type AdvanceTraceObserver = fn(&'static str, usize, usize, usize);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AdvanceCutPoint {
@@ -47,8 +34,6 @@ std::thread_local! {
     pub(crate) static TRANSFORMER_EVALUATION_OBSERVER: Cell<Option<TransformerEvaluationObserver>> = const { Cell::new(None) };
     pub(crate) static IDENTIFIER_CAPTURE_OBSERVER: Cell<Option<IdentifierCaptureObserver>> = const { Cell::new(None) };
     pub(crate) static ADVANCE_CALLABLE_OBSERVER: Cell<Option<AdvanceCallableObserver>> = const { Cell::new(None) };
-    pub(crate) static CAPTURE_RANGE_OBSERVER: Cell<Option<CaptureRangeObserver>> = const { Cell::new(None) };
-    pub(crate) static ADVANCE_TRACE_OBSERVER: Cell<Option<AdvanceTraceObserver>> = const { Cell::new(None) };
     pub(crate) static ADVANCE_CUT: Cell<Option<(AdvanceCutPoint, usize)>> = const { Cell::new(None) };
     pub(crate) static ADVANCE_CUT_BEFORE: Cell<Option<usize>> = const { Cell::new(None) };
     pub(crate) static ADVANCE_STAGES: Cell<u32> = const { Cell::new(0) };
@@ -57,12 +42,10 @@ std::thread_local! {
     pub(crate) static FAIL_ADVANCE_TRANSFER: Cell<bool> = const { Cell::new(false) };
     pub(crate) static ADVANCE_GUARD_DROPS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static FAIL_DISPOSAL_GROWTH: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static FAIL_RUNTIME_RESERVATION_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
+    pub(crate) static FAIL_OBSERVATION_OWNER: Cell<bool> = const { Cell::new(false) };
     pub(crate) static FAIL_CONTROL_RESERVATION: Cell<Option<crate::eval::ResourceFailureCause>> = const { Cell::new(None) };
-    pub(crate) static ROOT_CLOSES: Cell<usize> = const { Cell::new(0) };
-    pub(crate) static FAIL_ROOT_CLOSE: Cell<bool> = const { Cell::new(false) };
     pub(crate) static TRANSFORMER_DROPS: Cell<usize> = const { Cell::new(0) };
-    pub(crate) static ACTIVE_ROOT_DROPS: Cell<usize> = const { Cell::new(0) };
-    pub(crate) static ACTIVE_ROOT_RECORDS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static SYNTAX_REQUESTS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static QUOTE_REACHES: Cell<usize> = const { Cell::new(0) };
     pub(crate) static QUOTE_COMPLETIONS: Cell<usize> = const { Cell::new(0) };
@@ -78,11 +61,11 @@ std::thread_local! {
 }
 
 pub(crate) fn reset() {
+    FAIL_OBSERVATION_OWNER.set(false);
+    FAIL_RUNTIME_RESERVATION_AFTER.set(None);
     TRANSFORMER_EVALUATION_OBSERVER.set(None);
     IDENTIFIER_CAPTURE_OBSERVER.set(None);
     ADVANCE_CALLABLE_OBSERVER.set(None);
-    CAPTURE_RANGE_OBSERVER.set(None);
-    ADVANCE_TRACE_OBSERVER.set(None);
     ADVANCE_CUT.set(None);
     ADVANCE_CUT_BEFORE.set(None);
     ADVANCE_STAGES.set(0);
@@ -92,11 +75,7 @@ pub(crate) fn reset() {
     ADVANCE_GUARD_DROPS.set(0);
     FAIL_DISPOSAL_GROWTH.set(false);
     FAIL_CONTROL_RESERVATION.set(None);
-    ROOT_CLOSES.set(0);
-    FAIL_ROOT_CLOSE.set(false);
     TRANSFORMER_DROPS.set(0);
-    ACTIVE_ROOT_DROPS.set(0);
-    ACTIVE_ROOT_RECORDS.set(0);
     SYNTAX_REQUESTS.set(0);
     QUOTE_REACHES.set(0);
     QUOTE_COMPLETIONS.set(0);

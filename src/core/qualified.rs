@@ -1012,16 +1012,7 @@ fn captures<'a, F: CoreOperationFamily>(
             super::capture::function_capture_binders(nodes, function, work),
             false,
         ),
-        _ => {
-            let closure = F::region_closure(&stored.kind)
-                .ok_or_else(|| UsageError::rule("missing closure layout"))?;
-            (
-                closure.code.body(),
-                closure.code.function().map(|function| function.parameter()),
-                super::capture::closure_capture_binders(nodes, &closure.code, &[], work),
-                true,
-            )
-        }
+        _ => return Err(UsageError::rule("missing function body")),
     };
     let captured = captured.map_err(|error| match error {
         super::capture::Failure::Resource => UsageError::resource(),
@@ -1437,24 +1428,7 @@ pub(super) fn check<F: CoreOperationFamily>(
                             )?;
                         }
                         _ => {
-                            let count = if let Some(closure) = F::region_closure(&stored.kind) {
-                                captures(
-                                    nodes,
-                                    node,
-                                    &binder_types,
-                                    &metadata,
-                                    &mut state,
-                                    &mut jobs,
-                                    work,
-                                )?;
-                                closure
-                                    .captures
-                                    .len()
-                                    .checked_add(2)
-                                    .ok_or_else(UsageError::resource)?
-                            } else {
-                                F::child_count(&stored.kind)
-                            };
+                            let count = F::child_count(&stored.kind);
                             push(
                                 &mut tasks,
                                 Task::Children {

@@ -151,7 +151,7 @@ fn fresh_gate_checks_default_features_without_linking_duplicate_test_harnesses()
             "check --workspace --all-targets --locked",
             "build --workspace --lib --bins --examples --locked",
             "clippy --workspace --all-targets --all-features --locked -- -D warnings",
-            "test --workspace --all-targets --all-features --locked",
+            "test --workspace --all-targets --all-features --locked --no-fail-fast",
             "doc --workspace --no-deps --locked",
         ]
     );

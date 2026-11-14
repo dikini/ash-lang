@@ -9,7 +9,6 @@ pub mod function;
 pub mod literal;
 pub mod packed;
 pub mod primitive;
-pub mod region;
 
 pub mod recursion;
 
@@ -32,10 +31,9 @@ pub use dialect::{
     UnvalidatedProgram, ValidatedProgram,
 };
 pub use effect::{
-    AshEffectDialect, DiscardNode, EffectClause, EffectCoreBuilder, EffectExpr, EffectExprKind,
-    EffectOperation, EffectOperationFamily, HandlerId, HandlerNode, NativeInterpretNode,
-    NativeInterpretation, RequestNode, ResumeNode, ResumeUse, UnvalidatedEffectProgram,
-    ValidatedEffectProgram, validate_effect, validate_effect_modules,
+    AshEffectDialect, EffectCoreBuilder, EffectExpr, EffectExprKind, EffectOperation,
+    EffectOperationFamily, NativeInterpretNode, NativeInterpretation, RequestNode,
+    UnvalidatedEffectProgram, ValidatedEffectProgram, validate_effect, validate_effect_modules,
 };
 pub use primitive::Primitive;
 pub use recursion::{RecursiveBindingMember, RecursiveBindingNode};

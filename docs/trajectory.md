@@ -10,21 +10,21 @@ records implementation and execution support.
 | Work | Current status | Accepted design and evidence |
 | --- | --- | --- |
 | Passive modules, interfaces, explicit kinds, method parameters and relational determination | Implemented | [Modular closure](design/modular-ash/closure.md) and [Lib Ash evidence](design/lib-ash/relational-interfaces-evidence.md) |
-| Module/local newtypes, scoped evidence, exact effects, one-shot resume/discard, legacy cells, hooks and cleanup | Implemented | [Effect Ash closure](design/effect-ash/milestone-closure-evidence.md) |
+| Module/local newtypes, scoped evidence and exact primitive requirements | Implemented | [Specification](../spec/README.md) |
 | Human/localized diagnostics and JSON output | Implemented | [AD-0010](decisions/AD-0010-human-diagnostic-presentation-and-localization.md) and [tool guide](tools/ash.md) |
 | Passive pointer/void foreign declarations, Address and synchronous readonly Bytes | Accepted and implemented | [DN-0037](design/DN-0037-ash-authored-foreign-library-interfaces.md); [M1 Main integration](https://github.com/dikini/ash-lang/pull/143) |
 | Generated Rust bridges and evaluator hosts with explicit static/shared linkage | Accepted and implemented | [AD-0013](decisions/AD-0013-generated-native-bridges-and-program-builds.md); [native tests](../tests/program_build_native.rs) |
-| Generic cells, snapshots and retained-payload dependencies | Accepted and implemented | [DN-0053](design/DN-0053-scoped-generic-cells-without-native-owners.md); [checkpoint evidence](design/generic-cell/evidence.md) |
-| Lexical regions, default and explicit construction placement, supplied storage, closures, recursive graphs and bulk release | Accepted and implemented | [DN-0054](design/DN-0054-base-lexical-region-memory-contracts.md); [M2 Main integration](https://github.com/dikini/ash-lang/pull/157); [R5 product evidence](https://github.com/dikini/ash-lang/issues/70) |
-| Scoped retained continuations, exact restoration, current Probe facts and checked Store release | Accepted and implemented | [DN-0056](design/DN-0056-scoped-continuation-retention-and-library-scheduling.md); [C1-C5 evidence](design/retained-control/README.md); [M3 Main integration](https://github.com/dikini/ash-lang/pull/167) |
-| Coroutine selection, recursive drain, cooperative FIFO scheduling and explicit gas safe points | Accepted and implemented | [Scheduling library](../libraries/scheduling.ash); [tests](../tests/scheduling.rs) |
-| Two pinned workers, independent roots, copied FIFO byte channels, watches, endpoint settlement and terminal failure retention | Accepted and implemented | [DN-0058](design/DN-0058-pinned-worker-host-and-channel.md); [AD-0017](decisions/AD-0017-pinned-worker-host-and-transport.md); [M4 delivery](https://github.com/dikini/ash-lang/issues/55) |
-| Ordinary Work/Ack protocol, codec, producing cleanup and error handling | Implemented | [Source libraries](../libraries/README.md); [protocol tests](../tests/pinned_network.rs); [codec tests](../tests/network_codec.rs) |
+| Ordinary managed construction, actual closure/evidence environments, recursive graphs, Bytes/String and unbounded integer backing | Implemented | [Specification](../spec/README.md); [construction tests](../tests/region_scope_runtime.rs), [managed/native storage](../tests/region_native_storage.rs) |
+| Qualified captures, fresh lexical Scope, live authority and explicit continuation protocols | Bounded foundation implemented; wholesale legacy deletion candidate awaiting verification | [TASK-0065](tasks/TASK-0065-effects-through-ordinary-interface-composition.md); [removal plan](tasks/foundation-acceptance-and-legacy-removal-plan.md) |
+| Resource-free network data and codec | Implemented | [Source libraries](../libraries/README.md); [codec tests](../tests/network_codec.rs) |
 
 Source-native interpretation supports the complete current dialect with admitted
-native callbacks. Generated executable images support cells, regions, retained
-control, scheduling and pointer/void bridges. They do not encode Network scopes
-or operations.
+native callbacks. Generated executable images support ordinary managed
+construction, explicit continuation protocols and the supported
+pointer/void/pair bridges. Checked Pure and Effect images have their admitted
+paths; supported generic and method-evidence metadata is retained by Effect
+images. Legacy cells, Store, workers, handlers, hooks and automatic cleanup are
+retired by the pending wholesale-removal checkpoint.
 
 ## Not implemented
 
@@ -46,6 +46,19 @@ These extensions have no implied execution order. A later change names its
 dependencies and updates implementation, tests and specification together.
 
 ## Retired and superseded work
+
+M2 lexical regions were completed and integrated in
+[PR #157](https://github.com/dikini/ash-lang/pull/157), with
+[R5 product evidence](https://github.com/dikini/ash-lang/issues/70). Source
+`region`, allocation-selection `using`, public `@builtin.regions` and implicit
+`DefaultAlloc` requirements are now retired in favor of ordinary managed
+backing. [DN-0054](design/DN-0054-base-lexical-region-memory-contracts.md) and
+its finite model retain that historical scope; M2 is not pending work. Actual
+fields/captures and explicit foreign Scope facts retain their dependencies.
+Handler Store association and the current Cell, Store, control, cleanup and
+Network APIs remain. Later typed compiler-host replacement and blanket legacy
+deletion remain proposed under
+[CP-0032](proposals/CP-0032-row-indexed-handler-contexts.md#foundation-acceptance-and-wholesale-removal-checkpoint).
 
 The earlier ffi-ash programme delivered a wider foreign policy API and copying
 SQLite, native-buffer and Arena libraries. Its

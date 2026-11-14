@@ -77,35 +77,6 @@ fn assert_exact_parser_diagnostics(
     }
 }
 
-fn assert_token_complete(case: &str, tree: &ash::parser::ConcreteTree) {
-    assert_eq!(
-        tree.events()
-            .iter()
-            .filter_map(|event| match event {
-                Event::Token(index) => Some(*index),
-                _ => None,
-            })
-            .collect::<Vec<_>>(),
-        (0..tree.tokens().len()).collect::<Vec<_>>(),
-        "{case} should retain every lexer token exactly once"
-    );
-}
-
-fn assert_balanced_events(case: &str, tree: &ash::parser::ConcreteTree) {
-    let mut depth = 0_u32;
-    for event in tree.events() {
-        match event {
-            Event::Start(_) => depth += 1,
-            Event::Finish => {
-                assert!(depth > 0, "{case} has an unmatched finish");
-                depth -= 1;
-            }
-            Event::Token(_) | Event::Missing { .. } | Event::Error(_) => {}
-        }
-    }
-    assert_eq!(depth, 0, "{case} should retain balanced events");
-}
-
 #[test]
 fn modular_reserved_words_and_path_punctuation_are_closed_tokens() {
     let source = SourceFile::new(
@@ -257,406 +228,6 @@ fn reserved_newtype_spelling_cannot_be_used_as_a_value_identifier() {
         project_module(&source, &tree),
         Err(ProjectionError::RecoveryNodesPresent)
     );
-}
-
-#[test]
-fn module_newtype_projects_visibility_kinded_parameters_and_distinct_constructor_spelling() {
-    let text = "newtype PrivateId = PrivateId(Int)\n\npub newtype PublicId = PublicId(Int)\n\npub opaque newtype OpaqueId = OpaqueId(Int)\n\npub newtype Wrapped<F : Type -> Type, A> = Wraps(F<A>)\n\npub type Box = Box(Int)\n";
-    let source = SourceFile::new("newtypes.ash", text).expect("newtype source should fit");
-    let module = parse_valid_source(&source);
-
-    assert_eq!(
-        module.declaration_order,
-        vec![
-            SurfaceDeclarationIndex::Type(0),
-            SurfaceDeclarationIndex::Type(1),
-            SurfaceDeclarationIndex::Type(2),
-            SurfaceDeclarationIndex::Type(3),
-            SurfaceDeclarationIndex::Type(4),
-        ]
-    );
-    assert_eq!(
-        module
-            .type_declarations
-            .iter()
-            .map(|declaration| declaration.declaration_kind)
-            .collect::<Vec<_>>(),
-        vec![
-            SurfaceNominalDeclarationKind::Newtype,
-            SurfaceNominalDeclarationKind::Newtype,
-            SurfaceNominalDeclarationKind::Newtype,
-            SurfaceNominalDeclarationKind::Newtype,
-            SurfaceNominalDeclarationKind::Data,
-        ]
-    );
-    assert_eq!(
-        module
-            .type_declarations
-            .iter()
-            .map(|declaration| declaration.visibility)
-            .collect::<Vec<_>>(),
-        vec![
-            SurfaceTypeVisibility::Private,
-            SurfaceTypeVisibility::PublicTransparent,
-            SurfaceTypeVisibility::PublicOpaque,
-            SurfaceTypeVisibility::PublicTransparent,
-            SurfaceTypeVisibility::PublicTransparent,
-        ]
-    );
-
-    let wrapped = &module.type_declarations[3];
-    assert_eq!(wrapped.name.text, "Wrapped");
-    assert_eq!(
-        spanned_text(&source, wrapped.span),
-        "pub newtype Wrapped<F : Type -> Type, A> = Wraps(F<A>)"
-    );
-    let [constructor] = wrapped.constructors.as_slice() else {
-        panic!("expected one projected constructor");
-    };
-    assert_eq!(constructor.name.text, "Wraps");
-    assert_eq!(spanned_text(&source, constructor.span), "Wraps(F<A>)");
-    let [higher, element] = wrapped.parameters.as_slice() else {
-        panic!("expected two newtype type parameters");
-    };
-    assert_eq!(higher.name.text, "F");
-    let kind = higher
-        .kind
-        .as_ref()
-        .expect("F should have a kind annotation");
-    let SurfaceKindKind::Function { domain, codomain } = &kind.kind else {
-        panic!("expected a function kind");
-    };
-    assert!(matches!(domain.kind, SurfaceKindKind::Type));
-    assert!(matches!(codomain.kind, SurfaceKindKind::Type));
-    assert_eq!(element.name.text, "A");
-    assert!(element.kind.is_none());
-    let [field] = constructor.fields.as_slice() else {
-        panic!("expected the one representation field");
-    };
-    let SurfaceTypeKind::Application {
-        constructor: representation_constructor,
-        arguments,
-    } = &field.kind
-    else {
-        panic!("expected the representation field to retain F<A>");
-    };
-    assert_eq!(representation_constructor.member().text, "F");
-    let [argument] = arguments.as_slice() else {
-        panic!("expected one type argument");
-    };
-    assert!(matches!(
-        &argument.kind,
-        SurfaceTypeKind::Named(SurfaceReference::Unqualified(name)) if name.text == "A"
-    ));
-
-    let ordinary = &module.type_declarations[4];
-    assert_eq!(ordinary.name.text, "Box");
-    assert_eq!(
-        ordinary.declaration_kind,
-        SurfaceNominalDeclarationKind::Data
-    );
-}
-
-#[test]
-fn malformed_module_newtypes_recover_with_token_complete_following_declarations() {
-    let cases = [
-        (
-            "missing constructor",
-            "newtype Missing =\nmain : Unit -> Int\nmain () = 0\n",
-            ParseReason::ExpectedForm,
-            Some("an identifier"),
-            Some("line end"),
-            17,
-            18,
-            "\n",
-            None,
-        ),
-        (
-            "nullary constructor",
-            "newtype Empty = Empty\nmain : Unit -> Int\nmain () = 0\n",
-            ParseReason::ExpectedForm,
-            Some("("),
-            Some("line end"),
-            21,
-            22,
-            "\n",
-            None,
-        ),
-        (
-            "missing representation field",
-            "newtype Empty = Empty()\nmain : Unit -> Int\nmain () = 0\n",
-            ParseReason::ExpectedForm,
-            Some("a type"),
-            Some(")"),
-            22,
-            23,
-            ")",
-            None,
-        ),
-        (
-            "second field",
-            "newtype Pair = Pair(Int, Int)\nmain : Unit -> Int\nmain () = 0\n",
-            ParseReason::ExpectedForm,
-            Some(")"),
-            Some(","),
-            23,
-            24,
-            ",",
-            Some((SynchronizationBoundary::ParenthesisClosing, 28, 29)),
-        ),
-        (
-            "second constructor",
-            "newtype Choice = Choice(Int)\n| Other(Int)\nmain : Unit -> Int\nmain () = 0\n",
-            ParseReason::ExpectedForm,
-            Some("a logical line end"),
-            Some("|"),
-            29,
-            30,
-            "|",
-            Some((SynchronizationBoundary::LogicalLineEnd, 41, 42)),
-        ),
-    ];
-
-    for (case, text, reason, expected, found, start, end, offending, synchronization) in cases {
-        let source = SourceFile::new("malformed-newtype.ash", text)
-            .expect("malformed newtype source should fit");
-        let lexed = lex(&source).expect("malformed newtype source should lex");
-        assert!(
-            lexed.diagnostics.is_empty(),
-            "{case}: {:?}",
-            lexed.diagnostics
-        );
-        let tree = parse(lexed);
-
-        let [diagnostic] = tree.parse_diagnostics() else {
-            panic!(
-                "{case} should retain exactly one parser diagnostic: {:?}",
-                tree.parse_diagnostics()
-            );
-        };
-        assert_eq!(diagnostic.reason, reason, "{case}");
-        assert_eq!(diagnostic.expected.as_deref(), expected, "{case}");
-        assert_eq!(diagnostic.found.as_deref(), found, "{case}");
-        assert_eq!(diagnostic.primary.span().range().start(), start, "{case}");
-        assert_eq!(diagnostic.primary.span().range().end(), end, "{case}");
-        assert_eq!(
-            spanned_text(&source, diagnostic.primary.span()),
-            offending,
-            "{case}"
-        );
-        if let Some((boundary, sync_start, sync_end)) = synchronization {
-            let [
-                ParseContext::Synchronization {
-                    boundary: actual,
-                    span,
-                },
-            ] = diagnostic.context.as_slice()
-            else {
-                panic!("{case} should retain one synchronization context");
-            };
-            assert_eq!(*actual, boundary, "{case}");
-            assert_eq!(span.source(), source.id(), "{case}");
-            assert_eq!(span.range().start(), sync_start, "{case}");
-            assert_eq!(span.range().end(), sync_end, "{case}");
-            let [related] = diagnostic.related.as_slice() else {
-                panic!("{case} should retain one synchronization label");
-            };
-            assert_eq!(related.span().source(), source.id(), "{case}");
-            assert_eq!(related.span().range().start(), sync_start, "{case}");
-            assert_eq!(related.span().range().end(), sync_end, "{case}");
-        }
-        assert!(
-            tree.events()
-                .iter()
-                .any(|event| matches!(event, Event::Start(NodeKind::NewtypeDeclaration))),
-            "{case} should enter the newtype declaration grammar"
-        );
-        assert!(
-            tree.events()
-                .iter()
-                .any(|event| matches!(event, Event::Start(NodeKind::EquationalGlobal))),
-            "{case} should parse the following valid declaration"
-        );
-        assert_token_complete(case, &tree);
-        assert_balanced_events(case, &tree);
-        assert_eq!(
-            project_module(&source, &tree),
-            Err(ProjectionError::RecoveryNodesPresent),
-            "{case} should stop at parser recovery before projection"
-        );
-    }
-}
-
-#[test]
-fn module_newtype_missing_right_delimiter_reports_causal_opening_and_retains_tokens() {
-    let text = "newtype Broken = Broken(Int\nmain : Unit -> Int\nmain () = 0\n";
-    let source = SourceFile::new("malformed-newtype.ash", text)
-        .expect("malformed newtype source should fit");
-    let lexed = lex(&source).expect("malformed newtype source should lex");
-    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
-    let tree = parse(lexed);
-
-    let [unclosed, boundary] = tree.parse_diagnostics() else {
-        panic!(
-            "missing right delimiter should retain two parser diagnostics: {:?}",
-            tree.parse_diagnostics()
-        );
-    };
-    assert_eq!(unclosed.reason, ParseReason::UnclosedGroup);
-    assert_eq!(unclosed.expected.as_deref(), Some(")"));
-    assert_eq!(unclosed.found.as_deref(), Some("identifier"));
-    assert_eq!(spanned_text(&source, unclosed.primary.span()), "(");
-    assert_eq!(unclosed.primary.span().range().start(), 23);
-    assert_eq!(unclosed.primary.span().range().end(), 24);
-    let [related] = unclosed.related.as_slice() else {
-        panic!("the unclosed group should point at the next retained token");
-    };
-    assert_eq!(spanned_text(&source, related.span()), "main");
-    assert_eq!(related.span().range().start(), 28);
-    assert_eq!(related.span().range().end(), 32);
-    assert!(unclosed.context.is_empty());
-
-    assert_eq!(boundary.reason, ParseReason::ExpectedForm);
-    assert_eq!(boundary.expected.as_deref(), Some("a logical line end"));
-    assert_eq!(boundary.found.as_deref(), Some("identifier"));
-    assert_eq!(spanned_text(&source, boundary.primary.span()), "main");
-    assert_eq!(boundary.primary.span().range().start(), 28);
-    assert_eq!(boundary.primary.span().range().end(), 32);
-    assert!(boundary.related.is_empty());
-    assert!(boundary.context.is_empty());
-
-    assert!(
-        tree.events()
-            .iter()
-            .any(|event| matches!(event, Event::Start(NodeKind::NewtypeDeclaration)))
-    );
-    assert_token_complete("missing right delimiter", &tree);
-    assert_balanced_events("missing right delimiter", &tree);
-    assert_eq!(
-        project_module(&source, &tree),
-        Err(ProjectionError::RecoveryNodesPresent)
-    );
-}
-
-#[test]
-fn public_inline_operational_global_is_exact_through_projection() {
-    let text = "pub fn increment(value : Int) -> Int {\n    value + 1\n}\n";
-    let source = SourceFile::new("public-operational.ash", text).expect("source should fit");
-    let lexed = lex(&source).expect("source should lex");
-
-    assert!(lexed.diagnostics.is_empty());
-    assert_eq!(
-        lexed
-            .tokens
-            .iter()
-            .map(|token| (token.kind.clone(), spanned_text(&source, token.span)))
-            .collect::<Vec<_>>(),
-        vec![
-            (TokenKind::Pub, "pub"),
-            (TokenKind::Fn, "fn"),
-            (TokenKind::Identifier("increment".into()), "increment"),
-            (TokenKind::LeftParen, "("),
-            (TokenKind::Identifier("value".into()), "value"),
-            (TokenKind::Colon, ":"),
-            (TokenKind::IntType, "Int"),
-            (TokenKind::RightParen, ")"),
-            (TokenKind::Arrow, "->"),
-            (TokenKind::IntType, "Int"),
-            (TokenKind::LeftBrace, "{"),
-            (TokenKind::LineEnd, "\n"),
-            (TokenKind::Identifier("value".into()), "value"),
-            (TokenKind::Plus, "+"),
-            (
-                TokenKind::Integer(Integer::parse_decimal("1").expect("one is an integer")),
-                "1",
-            ),
-            (TokenKind::LineEnd, "\n"),
-            (TokenKind::RightBrace, "}"),
-            (TokenKind::LineEnd, "\n"),
-            (TokenKind::EndOfFile, ""),
-        ]
-    );
-
-    let tree = parse(lexed);
-    assert!(tree.lexical_diagnostics().is_empty());
-    assert!(tree.parse_diagnostics().is_empty());
-    let root = tree
-        .root()
-        .expect("the parser should retain one module root");
-    assert_eq!(root.kind, NodeKind::Module);
-    let [
-        ConcreteElement::Node(definition_node),
-        ConcreteElement::Token(line_end),
-        ConcreteElement::Token(end_of_file),
-    ] = root.children.as_slice()
-    else {
-        panic!("the module CST should contain one declaration and its boundaries");
-    };
-    assert_eq!(definition_node.kind, NodeKind::InlineOperationalGlobal);
-    let [
-        ConcreteElement::Token(public),
-        ConcreteElement::Node(header),
-        ConcreteElement::Node(body),
-    ] = definition_node.children.as_slice()
-    else {
-        panic!("the operational CST should retain pub, its header, and its body");
-    };
-    assert_eq!(tree.tokens()[*public].kind, TokenKind::Pub);
-    assert_eq!(header.kind, NodeKind::InlineOperationalHeader);
-    assert_eq!(body.kind, NodeKind::Block);
-    assert_eq!(tree.tokens()[*line_end].kind, TokenKind::LineEnd);
-    assert_eq!(tree.tokens()[*end_of_file].kind, TokenKind::EndOfFile);
-    assert_eq!(
-        tree.events()
-            .iter()
-            .filter_map(|event| match event {
-                Event::Start(kind) => Some(*kind),
-                _ => None,
-            })
-            .filter(|kind| {
-                matches!(
-                    kind,
-                    NodeKind::InlineOperationalGlobal | NodeKind::InlineOperationalHeader
-                )
-            })
-            .collect::<Vec<_>>(),
-        vec![
-            NodeKind::InlineOperationalGlobal,
-            NodeKind::InlineOperationalHeader,
-        ]
-    );
-    assert_eq!(
-        tree.events()
-            .iter()
-            .filter_map(|event| match event {
-                Event::Token(index) => Some(*index),
-                _ => None,
-            })
-            .collect::<Vec<_>>(),
-        (0..tree.tokens().len()).collect::<Vec<_>>()
-    );
-
-    let module = project_module(&source, &tree).expect("public operational source should project");
-    assert!(module.imports.is_empty());
-    assert!(module.type_declarations.is_empty());
-    let [definition] = module.definitions.as_slice() else {
-        panic!("expected exactly one projected definition");
-    };
-    assert!(definition.public);
-    assert_eq!(spanned_text(&source, definition.span), text.trim_end());
-    let SurfaceDefinitionKind::InlineOperational(operational) = &definition.kind else {
-        panic!("expected an inline operational definition");
-    };
-    assert_eq!(operational.header.name.text, "increment");
-    assert_eq!(operational.header.parameters.len(), 1);
-    assert!(matches!(
-        operational.header.result_type.kind,
-        SurfaceTypeKind::Int
-    ));
-    assert!(matches!(
-        operational.body.result.kind,
-        SurfaceExprKind::Add(_)
-    ));
 }
 
 #[test]
@@ -1097,6 +668,445 @@ fn rejects_qualifications_without_an_uppercase_module_alias() {
 }
 
 #[test]
+fn projects_ash_transformer_syntax_declaration() {
+    let module = parse_valid("pub syntax twice $value:expr => using expand_twice\n");
+    assert!(matches!(
+        &module.syntax_declarations[0].implementation,
+        ash::surface::SurfaceSyntaxImplementation::Transformer(name)
+            if name.text == "expand_twice"
+    ));
+}
+
+fn assert_token_complete(case: &str, tree: &ash::parser::ConcreteTree) {
+    assert_eq!(
+        tree.events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::Token(index) => Some(*index),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        (0..tree.tokens().len()).collect::<Vec<_>>(),
+        "{case} should retain every lexer token exactly once"
+    );
+}
+
+fn assert_balanced_events(case: &str, tree: &ash::parser::ConcreteTree) {
+    let mut depth = 0_u32;
+    for event in tree.events() {
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::Finish => {
+                assert!(depth > 0, "{case} has an unmatched finish");
+                depth -= 1;
+            }
+            Event::Token(_) | Event::Missing { .. } | Event::Error(_) => {}
+        }
+    }
+    assert_eq!(depth, 0, "{case} should retain balanced events");
+}
+
+#[test]
+fn module_newtype_projects_visibility_kinded_parameters_and_distinct_constructor_spelling() {
+    let text = "newtype PrivateId = PrivateId(Int)\n\npub newtype PublicId = PublicId(Int)\n\npub opaque newtype OpaqueId = OpaqueId(Int)\n\npub newtype Wrapped<F : Type -> Type, A> = Wraps(F<A>)\n\npub type Box = Box(Int)\n";
+    let source = SourceFile::new("newtypes.ash", text).expect("newtype source should fit");
+    let module = parse_valid_source(&source);
+
+    assert_eq!(
+        module.declaration_order,
+        vec![
+            SurfaceDeclarationIndex::Type(0),
+            SurfaceDeclarationIndex::Type(1),
+            SurfaceDeclarationIndex::Type(2),
+            SurfaceDeclarationIndex::Type(3),
+            SurfaceDeclarationIndex::Type(4),
+        ]
+    );
+    assert_eq!(
+        module
+            .type_declarations
+            .iter()
+            .map(|declaration| declaration.declaration_kind)
+            .collect::<Vec<_>>(),
+        vec![
+            SurfaceNominalDeclarationKind::Newtype,
+            SurfaceNominalDeclarationKind::Newtype,
+            SurfaceNominalDeclarationKind::Newtype,
+            SurfaceNominalDeclarationKind::Newtype,
+            SurfaceNominalDeclarationKind::Data,
+        ]
+    );
+    assert_eq!(
+        module
+            .type_declarations
+            .iter()
+            .map(|declaration| declaration.visibility)
+            .collect::<Vec<_>>(),
+        vec![
+            SurfaceTypeVisibility::Private,
+            SurfaceTypeVisibility::PublicTransparent,
+            SurfaceTypeVisibility::PublicOpaque,
+            SurfaceTypeVisibility::PublicTransparent,
+            SurfaceTypeVisibility::PublicTransparent,
+        ]
+    );
+
+    let wrapped = &module.type_declarations[3];
+    assert_eq!(wrapped.name.text, "Wrapped");
+    assert_eq!(
+        spanned_text(&source, wrapped.span),
+        "pub newtype Wrapped<F : Type -> Type, A> = Wraps(F<A>)"
+    );
+    let [constructor] = wrapped.constructors.as_slice() else {
+        panic!("expected one projected constructor");
+    };
+    assert_eq!(constructor.name.text, "Wraps");
+    assert_eq!(spanned_text(&source, constructor.span), "Wraps(F<A>)");
+    let [higher, element] = wrapped.parameters.as_slice() else {
+        panic!("expected two newtype type parameters");
+    };
+    assert_eq!(higher.name.text, "F");
+    let kind = higher
+        .kind
+        .as_ref()
+        .expect("F should have a kind annotation");
+    let SurfaceKindKind::Function { domain, codomain } = &kind.kind else {
+        panic!("expected a function kind");
+    };
+    assert!(matches!(domain.kind, SurfaceKindKind::Type));
+    assert!(matches!(codomain.kind, SurfaceKindKind::Type));
+    assert_eq!(element.name.text, "A");
+    assert!(element.kind.is_none());
+    let [field] = constructor.fields.as_slice() else {
+        panic!("expected the one representation field");
+    };
+    let SurfaceTypeKind::Application {
+        constructor: representation_constructor,
+        arguments,
+    } = &field.kind
+    else {
+        panic!("expected the representation field to retain F<A>");
+    };
+    assert_eq!(representation_constructor.member().text, "F");
+    let [argument] = arguments.as_slice() else {
+        panic!("expected one type argument");
+    };
+    assert!(matches!(
+        &argument.kind,
+        SurfaceTypeKind::Named(SurfaceReference::Unqualified(name)) if name.text == "A"
+    ));
+
+    let ordinary = &module.type_declarations[4];
+    assert_eq!(ordinary.name.text, "Box");
+    assert_eq!(
+        ordinary.declaration_kind,
+        SurfaceNominalDeclarationKind::Data
+    );
+}
+
+#[test]
+fn malformed_module_newtypes_recover_with_token_complete_following_declarations() {
+    let cases = [
+        (
+            "missing constructor",
+            "newtype Missing =\nmain : Unit -> Int\nmain () = 0\n",
+            ParseReason::ExpectedForm,
+            Some("an identifier"),
+            Some("line end"),
+            17,
+            18,
+            "\n",
+            None,
+        ),
+        (
+            "nullary constructor",
+            "newtype Empty = Empty\nmain : Unit -> Int\nmain () = 0\n",
+            ParseReason::ExpectedForm,
+            Some("("),
+            Some("line end"),
+            21,
+            22,
+            "\n",
+            None,
+        ),
+        (
+            "missing representation field",
+            "newtype Empty = Empty()\nmain : Unit -> Int\nmain () = 0\n",
+            ParseReason::ExpectedForm,
+            Some("a type"),
+            Some(")"),
+            22,
+            23,
+            ")",
+            None,
+        ),
+        (
+            "second field",
+            "newtype Pair = Pair(Int, Int)\nmain : Unit -> Int\nmain () = 0\n",
+            ParseReason::ExpectedForm,
+            Some(")"),
+            Some(","),
+            23,
+            24,
+            ",",
+            Some((SynchronizationBoundary::ParenthesisClosing, 28, 29)),
+        ),
+        (
+            "second constructor",
+            "newtype Choice = Choice(Int)\n| Other(Int)\nmain : Unit -> Int\nmain () = 0\n",
+            ParseReason::ExpectedForm,
+            Some("a logical line end"),
+            Some("|"),
+            29,
+            30,
+            "|",
+            Some((SynchronizationBoundary::LogicalLineEnd, 41, 42)),
+        ),
+    ];
+
+    for (case, text, reason, expected, found, start, end, offending, synchronization) in cases {
+        let source = SourceFile::new("malformed-newtype.ash", text)
+            .expect("malformed newtype source should fit");
+        let lexed = lex(&source).expect("malformed newtype source should lex");
+        assert!(
+            lexed.diagnostics.is_empty(),
+            "{case}: {:?}",
+            lexed.diagnostics
+        );
+        let tree = parse(lexed);
+
+        let [diagnostic] = tree.parse_diagnostics() else {
+            panic!(
+                "{case} should retain exactly one parser diagnostic: {:?}",
+                tree.parse_diagnostics()
+            );
+        };
+        assert_eq!(diagnostic.reason, reason, "{case}");
+        assert_eq!(diagnostic.expected.as_deref(), expected, "{case}");
+        assert_eq!(diagnostic.found.as_deref(), found, "{case}");
+        assert_eq!(diagnostic.primary.span().range().start(), start, "{case}");
+        assert_eq!(diagnostic.primary.span().range().end(), end, "{case}");
+        assert_eq!(
+            spanned_text(&source, diagnostic.primary.span()),
+            offending,
+            "{case}"
+        );
+        if let Some((boundary, sync_start, sync_end)) = synchronization {
+            let [
+                ParseContext::Synchronization {
+                    boundary: actual,
+                    span,
+                },
+            ] = diagnostic.context.as_slice()
+            else {
+                panic!("{case} should retain one synchronization context");
+            };
+            assert_eq!(*actual, boundary, "{case}");
+            assert_eq!(span.source(), source.id(), "{case}");
+            assert_eq!(span.range().start(), sync_start, "{case}");
+            assert_eq!(span.range().end(), sync_end, "{case}");
+            let [related] = diagnostic.related.as_slice() else {
+                panic!("{case} should retain one synchronization label");
+            };
+            assert_eq!(related.span().source(), source.id(), "{case}");
+            assert_eq!(related.span().range().start(), sync_start, "{case}");
+            assert_eq!(related.span().range().end(), sync_end, "{case}");
+        }
+        assert!(
+            tree.events()
+                .iter()
+                .any(|event| matches!(event, Event::Start(NodeKind::NewtypeDeclaration))),
+            "{case} should enter the newtype declaration grammar"
+        );
+        assert!(
+            tree.events()
+                .iter()
+                .any(|event| matches!(event, Event::Start(NodeKind::EquationalGlobal))),
+            "{case} should parse the following valid declaration"
+        );
+        assert_token_complete(case, &tree);
+        assert_balanced_events(case, &tree);
+        assert_eq!(
+            project_module(&source, &tree),
+            Err(ProjectionError::RecoveryNodesPresent),
+            "{case} should stop at parser recovery before projection"
+        );
+    }
+}
+
+#[test]
+fn module_newtype_missing_right_delimiter_reports_causal_opening_and_retains_tokens() {
+    let text = "newtype Broken = Broken(Int\nmain : Unit -> Int\nmain () = 0\n";
+    let source = SourceFile::new("malformed-newtype.ash", text)
+        .expect("malformed newtype source should fit");
+    let lexed = lex(&source).expect("malformed newtype source should lex");
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let tree = parse(lexed);
+
+    let [unclosed, boundary] = tree.parse_diagnostics() else {
+        panic!(
+            "missing right delimiter should retain two parser diagnostics: {:?}",
+            tree.parse_diagnostics()
+        );
+    };
+    assert_eq!(unclosed.reason, ParseReason::UnclosedGroup);
+    assert_eq!(unclosed.expected.as_deref(), Some(")"));
+    assert_eq!(unclosed.found.as_deref(), Some("identifier"));
+    assert_eq!(spanned_text(&source, unclosed.primary.span()), "(");
+    assert_eq!(unclosed.primary.span().range().start(), 23);
+    assert_eq!(unclosed.primary.span().range().end(), 24);
+    let [related] = unclosed.related.as_slice() else {
+        panic!("the unclosed group should point at the next retained token");
+    };
+    assert_eq!(spanned_text(&source, related.span()), "main");
+    assert_eq!(related.span().range().start(), 28);
+    assert_eq!(related.span().range().end(), 32);
+    assert!(unclosed.context.is_empty());
+
+    assert_eq!(boundary.reason, ParseReason::ExpectedForm);
+    assert_eq!(boundary.expected.as_deref(), Some("a logical line end"));
+    assert_eq!(boundary.found.as_deref(), Some("identifier"));
+    assert_eq!(spanned_text(&source, boundary.primary.span()), "main");
+    assert_eq!(boundary.primary.span().range().start(), 28);
+    assert_eq!(boundary.primary.span().range().end(), 32);
+    assert!(boundary.related.is_empty());
+    assert!(boundary.context.is_empty());
+
+    assert!(
+        tree.events()
+            .iter()
+            .any(|event| matches!(event, Event::Start(NodeKind::NewtypeDeclaration)))
+    );
+    assert_token_complete("missing right delimiter", &tree);
+    assert_balanced_events("missing right delimiter", &tree);
+    assert_eq!(
+        project_module(&source, &tree),
+        Err(ProjectionError::RecoveryNodesPresent)
+    );
+}
+
+#[test]
+fn public_inline_operational_global_is_exact_through_projection() {
+    let text = "pub fn increment(value : Int) -> Int {\n    value + 1\n}\n";
+    let source = SourceFile::new("public-operational.ash", text).expect("source should fit");
+    let lexed = lex(&source).expect("source should lex");
+
+    assert!(lexed.diagnostics.is_empty());
+    assert_eq!(
+        lexed
+            .tokens
+            .iter()
+            .map(|token| (token.kind.clone(), spanned_text(&source, token.span)))
+            .collect::<Vec<_>>(),
+        vec![
+            (TokenKind::Pub, "pub"),
+            (TokenKind::Fn, "fn"),
+            (TokenKind::Identifier("increment".into()), "increment"),
+            (TokenKind::LeftParen, "("),
+            (TokenKind::Identifier("value".into()), "value"),
+            (TokenKind::Colon, ":"),
+            (TokenKind::IntType, "Int"),
+            (TokenKind::RightParen, ")"),
+            (TokenKind::Arrow, "->"),
+            (TokenKind::IntType, "Int"),
+            (TokenKind::LeftBrace, "{"),
+            (TokenKind::LineEnd, "\n"),
+            (TokenKind::Identifier("value".into()), "value"),
+            (TokenKind::Plus, "+"),
+            (
+                TokenKind::Integer(Integer::parse_decimal("1").expect("one is an integer")),
+                "1",
+            ),
+            (TokenKind::LineEnd, "\n"),
+            (TokenKind::RightBrace, "}"),
+            (TokenKind::LineEnd, "\n"),
+            (TokenKind::EndOfFile, ""),
+        ]
+    );
+
+    let tree = parse(lexed);
+    assert!(tree.lexical_diagnostics().is_empty());
+    assert!(tree.parse_diagnostics().is_empty());
+    let root = tree
+        .root()
+        .expect("the parser should retain one module root");
+    assert_eq!(root.kind, NodeKind::Module);
+    let [
+        ConcreteElement::Node(definition_node),
+        ConcreteElement::Token(line_end),
+        ConcreteElement::Token(end_of_file),
+    ] = root.children.as_slice()
+    else {
+        panic!("the module CST should contain one declaration and its boundaries");
+    };
+    assert_eq!(definition_node.kind, NodeKind::InlineOperationalGlobal);
+    let [
+        ConcreteElement::Token(public),
+        ConcreteElement::Node(header),
+        ConcreteElement::Node(body),
+    ] = definition_node.children.as_slice()
+    else {
+        panic!("the operational CST should retain pub, its header, and its body");
+    };
+    assert_eq!(tree.tokens()[*public].kind, TokenKind::Pub);
+    assert_eq!(header.kind, NodeKind::InlineOperationalHeader);
+    assert_eq!(body.kind, NodeKind::Block);
+    assert_eq!(tree.tokens()[*line_end].kind, TokenKind::LineEnd);
+    assert_eq!(tree.tokens()[*end_of_file].kind, TokenKind::EndOfFile);
+    assert_eq!(
+        tree.events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::Start(kind) => Some(*kind),
+                _ => None,
+            })
+            .filter(|kind| {
+                matches!(
+                    kind,
+                    NodeKind::InlineOperationalGlobal | NodeKind::InlineOperationalHeader
+                )
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            NodeKind::InlineOperationalGlobal,
+            NodeKind::InlineOperationalHeader,
+        ]
+    );
+    assert_eq!(
+        tree.events()
+            .iter()
+            .filter_map(|event| match event {
+                Event::Token(index) => Some(*index),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        (0..tree.tokens().len()).collect::<Vec<_>>()
+    );
+
+    let module = project_module(&source, &tree).expect("public operational source should project");
+    assert!(module.imports.is_empty());
+    assert!(module.type_declarations.is_empty());
+    let [definition] = module.definitions.as_slice() else {
+        panic!("expected exactly one projected definition");
+    };
+    assert!(definition.public);
+    assert_eq!(spanned_text(&source, definition.span), text.trim_end());
+    let SurfaceDefinitionKind::InlineOperational(operational) = &definition.kind else {
+        panic!("expected an inline operational definition");
+    };
+    assert_eq!(operational.header.name.text, "increment");
+    assert_eq!(operational.header.parameters.len(), 1);
+    assert!(matches!(
+        operational.header.result_type.kind,
+        SurfaceTypeKind::Int
+    ));
+    assert!(matches!(
+        operational.body.result.kind,
+        SurfaceExprKind::Add(_)
+    ));
+}
+
+#[test]
 fn malformed_qualified_members_retain_exact_parser_recovery() {
     let cases = [
         (
@@ -1242,14 +1252,4 @@ fn lowercase_qualifiers_never_enter_the_qualified_name_grammar() {
             "{case} should stop at the parser recovery boundary"
         );
     }
-}
-
-#[test]
-fn projects_ash_transformer_syntax_declaration() {
-    let module = parse_valid("pub syntax twice $value:expr => using expand_twice\n");
-    assert!(matches!(
-        &module.syntax_declarations[0].implementation,
-        ash::surface::SurfaceSyntaxImplementation::Transformer(name)
-            if name.text == "expand_twice"
-    ));
 }

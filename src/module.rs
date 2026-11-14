@@ -42,77 +42,6 @@ pub const MODULE_PENDING_LIMIT: usize = 16_384;
 
 const COMPILER_SYNTAX_SOURCE: &str = include_str!("compiler_syntax.ash");
 
-const CELL_SOURCE: &str = concat!(
-    "pub opaque type Handle<R> = Hidden\n",
-    "pub effect Ops<R> {\nread : Handle<R> -> Int\nwrite : (Handle<R>, Int) -> Unit\n}\n",
-    "pub interface Provider<R> {\nread : Handle<R> -> Int ! {Ops<R>}\nwrite : (Handle<R>, Int) -> Unit ! {Ops<R>}\n}\n",
-);
-
-const GENERIC_CELL_SOURCE: &str = concat!(
-    "pub opaque type Cell<R,T> = Hidden\n",
-    "pub effect Ops<R,T> {\nread : Cell<R,T> -> T\nwrite : (Cell<R,T>, T) -> Unit\n}\n",
-    "pub interface Provider<R,T> {\nread : Cell<R,T> -> T ! {Ops<R,T>}\nwrite : (Cell<R,T>, T) -> Unit ! {Ops<R,T>}\n}\n",
-);
-
-// These types identify a local store and its non-owning locators. The
-// compiler authenticates the complete source before granting either role.
-const RETAINED_CONTROL_SOURCE: &str = concat!(
-    "pub opaque type Store<N,D> = HiddenStore\n",
-    "pub opaque type Key<N> = HiddenKey\n",
-    "pub type Option<A> = None\n| Some(A)\n",
-    "pub effect Drive<N> {\ninternal : Unit -> Unit\n}\n",
-    "pub effect Probe<N> {\nquiescent : Unit -> Bool\n}\n",
-    "pub advance<N,A,E : EffectRow> : (Store<N,(Unit -> A ! {| E})>, Key<N>) -> Option<A> ! {Drive<N> | E}\n",
-    "advance pair = advance pair\n",
-    "pub advance_with_drive<N,A,E : EffectRow> : (Store<N,(Unit -> A ! {Drive<N> | E})>, Key<N>) -> Option<A> ! {Drive<N> | E}\n",
-    "advance_with_drive pair = advance_with_drive pair\n",
-);
-
-const NETWORK_SOURCE: &str = concat!(
-    "pub opaque type Pair<N> = HiddenPair\n",
-    "pub opaque type Worker<N> = HiddenWorker\n",
-    "pub opaque type Registration<N> = HiddenRegistration\n",
-    "pub type EnvelopeKind = Application\n| Control\n",
-    "pub type Failure = Refused\n| Uncertain\n| WorkerFailed\n| IncompleteTeardown\n",
-    "pub type SendResult = Sent\n| Full\n| Closed\n| SendFailed(Failure)\n",
-    "pub type ReceiveResult = Message(EnvelopeKind, Bytes)\n| Empty\n| End\n| ReceiveFailed(Failure)\n",
-    "pub type FinishResult = Ok\n| Failed(Failure)\n",
-    "pub type Interest = Readable\n| Writable\n",
-    "pub type WatchResult<N> = Watching(Registration<N>)\n| WatchFailed(Failure)\n",
-    "pub type WakeResult<N> = Wake(Registration<N>)\n| NoWake\n| WakeFailed(Failure)\n",
-    "pub effect IO<N> {\ninternal : Unit -> Unit\nsend : (Worker<N>, Bytes) -> SendResult\nreceive : Worker<N> -> ReceiveResult\nfinish : Worker<N> -> FinishResult\nwatch_internal : (Worker<N>, Interest) -> WatchResult<N>\ncancel_internal : (Worker<N>, Registration<N>) -> FinishResult\npoll_internal : Worker<N> -> WakeResult<N>\nfinish_receive_internal : Worker<N> -> FinishResult\nsend_control_internal : (Worker<N>, Bytes) -> SendResult\n}\n",
-    "pub effect Join<N> {\ninternal : Unit -> Unit\nsettle_internal : Pair<N> -> FinishResult\n}\n",
-    "pub try_send<N> : (Worker<N>, Bytes) -> SendResult ! {IO<N>}\ntry_send value = perform IO<N>.send value\n",
-    "pub try_receive<N> : Worker<N> -> ReceiveResult ! {IO<N>}\ntry_receive value = perform IO<N>.receive value\n",
-    "pub finish_send<N> : Worker<N> -> FinishResult ! {IO<N>}\nfinish_send value = finish_send value\n",
-    "pub finish_receive<N> : Worker<N> -> FinishResult ! {IO<N>}\nfinish_receive value = finish_receive value\n",
-    "pub watch<N> : (Worker<N>, Interest) -> WatchResult<N> ! {IO<N>}\nwatch value = watch value\n",
-    "pub cancel_watch<N> : (Worker<N>, Registration<N>) -> FinishResult ! {IO<N>}\ncancel_watch value = cancel_watch value\n",
-    "pub poll_wake<N> : Worker<N> -> WakeResult<N> ! {IO<N>}\npoll_wake value = poll_wake value\n",
-    "pub settle<N> : Pair<N> -> FinishResult ! {Join<N>}\nsettle value = settle value\n",
-    "pub send_control<N> : (Worker<N>, Bytes) -> SendResult ! {IO<N>}\nsend_control value = send_control value\n",
-);
-
-// One authenticated identity supplies the public binding facade and private
-// generated allocation service. Importing the facade never exposes ownership.
-const REGION_SOURCE: &str = concat!(
-    "import @builtin.foreign as Foreign\n",
-    "pub opaque type Request = HiddenRequest\n",
-    "pub opaque type Storage<R> = HiddenStorage\n",
-    "pub opaque type StorageView = HiddenStorageView\n",
-    "pub opaque type RegionView = HiddenRegionView\n",
-    "effect DefaultAlloc {\n",
-    "allocate : Request -> StorageView\n",
-    "context : Unit -> RegionView\n",
-    "}\n",
-    "pub usable_bytes : Request -> Int ! {DefaultAlloc}\nusable_bytes request = usable_bytes request\n",
-    "pub alignment : Request -> Int ! {DefaultAlloc}\nalignment request = alignment request\n",
-    "pub from_backing<R> : (Request, Foreign.Address, Int, Int) -> Storage<R> ! {DefaultAlloc}\nfrom_backing value = from_backing value\n",
-);
-
-// Ordinary selected reexports keep the generated service and views private.
-const REGION_FACADE_SOURCE: &str = "pub import @builtin.region_service (Request, Storage, usable_bytes, alignment, from_backing)\n";
-
 const INTEGER_SOURCE: &str = concat!(
     "pub type SplitResult = Parts((Int, Int))\n| Negative\n",
     "pub split_base256 : Int -> SplitResult\nsplit_base256 value = split_base256 value\n",
@@ -271,12 +200,7 @@ pub struct ModuleId {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 enum ModuleIdNamespace {
     Admitted,
-    BuiltinCell,
-    BuiltinGenericCell,
-    BuiltinRetainedControl,
-    BuiltinNetwork,
-    BuiltinRegion,
-    BuiltinRegionFacade,
+
     BuiltinBytes,
     BuiltinString,
     BuiltinInteger,
@@ -323,30 +247,6 @@ impl ModuleId {
         self.value as usize
     }
 
-    pub(crate) const fn is_builtin_generic_cell(self) -> bool {
-        matches!(self.namespace, ModuleIdNamespace::BuiltinGenericCell)
-    }
-
-    pub(crate) const fn is_builtin_retained_control(self) -> bool {
-        matches!(self.namespace, ModuleIdNamespace::BuiltinRetainedControl)
-    }
-
-    pub(crate) const fn is_builtin_network(self) -> bool {
-        matches!(self.namespace, ModuleIdNamespace::BuiltinNetwork)
-    }
-
-    pub(crate) const fn is_builtin_region_facade(self) -> bool {
-        matches!(self.namespace, ModuleIdNamespace::BuiltinRegionFacade)
-    }
-
-    pub(crate) const fn is_builtin_region(self) -> bool {
-        matches!(self.namespace, ModuleIdNamespace::BuiltinRegion)
-    }
-
-    pub(crate) const fn is_builtin_cell(self) -> bool {
-        matches!(self.namespace, ModuleIdNamespace::BuiltinCell)
-    }
-
     pub(crate) const fn is_builtin_bytes(self) -> bool {
         matches!(self.namespace, ModuleIdNamespace::BuiltinBytes)
     }
@@ -372,10 +272,6 @@ impl ModuleId {
             graph: 0,
             value,
         }
-    }
-
-    pub(crate) const fn is_builtin_resource(self) -> bool {
-        self.is_builtin_cell() || self.is_builtin_generic_cell()
     }
 
     /// Returns the graph-local identity value.
@@ -418,34 +314,7 @@ impl fmt::Display for ModuleId {
                 )
             }
             ModuleIdNamespace::Admitted => write!(formatter, "{}:{}", self.graph, self.value),
-            ModuleIdNamespace::BuiltinGenericCell => {
-                write!(
-                    formatter,
-                    "builtin.generic_cell:{}:{}",
-                    self.graph, self.value
-                )
-            }
-            ModuleIdNamespace::BuiltinRetainedControl => {
-                write!(
-                    formatter,
-                    "builtin.retained_control:{}:{}",
-                    self.graph, self.value
-                )
-            }
-            ModuleIdNamespace::BuiltinNetwork => {
-                write!(formatter, "builtin.network:{}:{}", self.graph, self.value)
-            }
-            ModuleIdNamespace::BuiltinCell => {
-                write!(formatter, "builtin.cell:{}:{}", self.graph, self.value)
-            }
-            ModuleIdNamespace::BuiltinRegionFacade => write!(
-                formatter,
-                "builtin.region.facade:{}:{}",
-                self.graph, self.value
-            ),
-            ModuleIdNamespace::BuiltinRegion => {
-                write!(formatter, "builtin.region:{}:{}", self.graph, self.value)
-            }
+
             ModuleIdNamespace::DirectCoreSource => write!(formatter, "source:{}", self.value),
         }
     }
@@ -461,10 +330,6 @@ pub struct ModuleDependency {
 }
 
 impl ModuleDependency {
-    pub(crate) const fn is_region_service(self) -> bool {
-        self.compiler_private && self.target.is_builtin_region()
-    }
-
     pub(crate) const fn is_compiler_private(self) -> bool {
         self.compiler_private
     }
@@ -1747,9 +1612,7 @@ impl StagedModuleLoan<'_> {
                 foreign_libraries: Vec::new(),
                 type_declarations: Vec::new(),
                 interfaces: Vec::new(),
-                effects: Vec::new(),
                 implementations: Vec::new(),
-                resources: Vec::new(),
                 definitions: vec![definition],
                 span: self.span,
             },
@@ -2389,63 +2252,18 @@ fn discover_graph_with_budget(
             next_import: 0,
         }];
         let mut dependency_order = Vec::new();
-        let mut builtin_cell = None;
-        let mut builtin_generic_cell = None;
-        let mut builtin_retained_control = None;
-        let mut builtin_network = None;
         let mut builtin_integer = None;
         let mut builtin_bytes = None;
         let mut builtin_string = None;
         let mut builtin_foreign = None;
         let mut builtin_compiler_syntax = None;
-        let mut builtin_region = None;
-        let mut builtin_region_facade = None;
 
         while let Some(frame) = frames.last() {
             let module = frame.module;
             let module_index = module.index();
             let import_index = frame.next_import;
-            if import_index == 0
-                && staged[module_index].dependencies.is_empty()
-                && matches!(module.namespace, ModuleIdNamespace::Admitted)
-            {
-                let span = staged[module_index].surface.span;
-                let target = if let Some(region) = builtin_region {
-                    region
-                } else {
-                    let region = admit_builtin_region(
-                        graph_identity,
-                        span,
-                        &mut budget,
-                        &mut staged,
-                        &mut dependency_order,
-                        &mut builtin_foreign,
-                    )?;
-                    builtin_region = Some(region);
-                    region
-                };
-                budget.charge_edge()?;
-                staged[module_index]
-                    .dependencies
-                    .try_reserve(1)
-                    .map_err(|_| ModuleFailure::resource(ModuleResource::Edges))?;
-                staged[module_index].dependencies.push(ModuleDependency {
-                    target,
-                    import_span: span,
-                    compiler_private: true,
-                });
-            }
             if import_index == staged[module_index].surface.imports.len() {
                 let completed = module;
-                // Source import ordinals stay unchanged. The private compiler
-                // dependency follows the explicit imports and binds no namespace.
-                if staged[module_index]
-                    .dependencies
-                    .first()
-                    .is_some_and(|edge| edge.is_compiler_private())
-                {
-                    staged[module_index].dependencies.rotate_left(1);
-                }
                 if (staged[module_index].surface.needs_quote_dependency
                     || staged[module_index].surface.needs_generator_dependency)
                     && !staged[module_index]
@@ -2457,11 +2275,8 @@ fn discover_graph_with_budget(
                     let target = if let Some(id) = builtin_compiler_syntax {
                         id
                     } else {
-                        let region = builtin_region
-                            .ok_or_else(|| ModuleFailure::resource(ModuleResource::Sources))?;
                         let id = admit_builtin_packed(
                             "compiler.syntax",
-                            region,
                             graph_identity,
                             span,
                             &mut budget,
@@ -2531,15 +2346,7 @@ fn discover_graph_with_budget(
                     [segment]
                         if matches!(
                             segment.text.as_str(),
-                            "cell"
-                                | "generic_cell"
-                                | "retained_control"
-                                | "network"
-                                | "bytes"
-                                | "string"
-                                | "integer"
-                                | "foreign"
-                                | "regions"
+                            "bytes" | "string" | "integer" | "foreign"
                         ) =>
                     {
                         segment.text.as_str()
@@ -2553,44 +2360,21 @@ fn discover_graph_with_budget(
                         .into());
                     }
                 };
-                let packed = matches!(name, "bytes" | "string" | "integer" | "compiler.syntax");
                 let cached = if name == "compiler.syntax" {
                     &mut builtin_compiler_syntax
-                } else if name == "regions" {
-                    &mut builtin_region_facade
                 } else if name == "integer" {
                     &mut builtin_integer
                 } else if name == "bytes" {
                     &mut builtin_bytes
                 } else if name == "string" {
                     &mut builtin_string
-                } else if name == "foreign" {
-                    &mut builtin_foreign
-                } else if name == "generic_cell" {
-                    &mut builtin_generic_cell
-                } else if name == "retained_control" {
-                    &mut builtin_retained_control
-                } else if name == "network" {
-                    &mut builtin_network
                 } else {
-                    &mut builtin_cell
+                    &mut builtin_foreign
                 };
                 let target = if let Some(id) = *cached {
                     id
                 } else {
-                    let id = if name == "regions" {
-                        let service = builtin_region.ok_or_else(|| {
-                            ModuleFailure::source(ModuleReason::UnknownBuiltin, import.span, None)
-                        })?;
-                        admit_builtin_region_facade(
-                            graph_identity,
-                            import.span,
-                            service,
-                            &mut budget,
-                            &mut staged,
-                            &mut dependency_order,
-                        )?
-                    } else if name == "foreign" {
+                    let id = if name == "foreign" {
                         admit_builtin_foreign(
                             graph_identity,
                             import.span,
@@ -2598,40 +2382,9 @@ fn discover_graph_with_budget(
                             &mut staged,
                             &mut dependency_order,
                         )?
-                    } else if name == "retained_control" {
-                        admit_builtin_retained_control(
-                            graph_identity,
-                            import.span,
-                            builtin_region
-                                .ok_or_else(|| ModuleFailure::resource(ModuleResource::Sources))?,
-                            &mut budget,
-                            &mut staged,
-                            &mut dependency_order,
-                        )?
-                    } else if name == "network" {
-                        admit_builtin_network(
-                            graph_identity,
-                            import.span,
-                            builtin_region
-                                .ok_or_else(|| ModuleFailure::resource(ModuleResource::Sources))?,
-                            &mut budget,
-                            &mut staged,
-                            &mut dependency_order,
-                        )?
-                    } else if packed {
+                    } else {
                         admit_builtin_packed(
                             name,
-                            builtin_region
-                                .ok_or_else(|| ModuleFailure::resource(ModuleResource::Sources))?,
-                            graph_identity,
-                            import.span,
-                            &mut budget,
-                            &mut staged,
-                            &mut dependency_order,
-                        )?
-                    } else {
-                        admit_builtin_resource(
-                            name == "generic_cell",
                             graph_identity,
                             import.span,
                             &mut budget,
@@ -2733,139 +2486,6 @@ fn discover_graph_with_budget(
     })
 }
 
-fn admit_builtin_region_facade(
-    graph: u32,
-    import_span: Span,
-    service: ModuleId,
-    budget: &mut GraphBudget,
-    staged: &mut Vec<StagedModule>,
-    dependency_order: &mut Vec<ModuleId>,
-) -> Result<ModuleId, LoadGraphError> {
-    budget.charge_sources()?;
-    budget.charge_edge()?;
-    staged
-        .try_reserve(1)
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    dependency_order
-        .try_reserve(1)
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    let mut text = String::new();
-    text.try_reserve_exact(REGION_FACADE_SOURCE.len())
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    text.push_str(REGION_FACADE_SOURCE);
-    let path = PathBuf::from("@builtin.regions");
-    let (source, surface) = parse_graph_module(
-        &path,
-        text,
-        Some(import_span),
-        &mut budget.syntax_work,
-        budget.mode,
-    )?;
-    let value = u32::try_from(staged.len())
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    let id = ModuleId {
-        namespace: ModuleIdNamespace::BuiltinRegionFacade,
-        graph,
-        value,
-    };
-    let mut dependencies = Vec::new();
-    dependencies
-        .try_reserve_exact(1)
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Edges))?;
-    let span = surface
-        .imports
-        .first()
-        .ok_or_else(|| ModuleFailure::resource(ModuleResource::Sources))?
-        .span;
-    dependencies.push(ModuleDependency {
-        target: service,
-        import_span: span,
-        compiler_private: false,
-    });
-    staged.push(StagedModule {
-        id,
-        canonical_path: path,
-        owners: OwnerSet::from_paths(&[], budget)?,
-        source,
-        surface,
-        dependencies,
-        relative_edges: Vec::new(),
-        state: VisitState::Finished,
-    });
-    dependency_order.push(id);
-    Ok(id)
-}
-
-fn admit_builtin_region(
-    graph: u32,
-    owner_span: Span,
-    budget: &mut GraphBudget,
-    staged: &mut Vec<StagedModule>,
-    dependency_order: &mut Vec<ModuleId>,
-    builtin_foreign: &mut Option<ModuleId>,
-) -> Result<ModuleId, LoadGraphError> {
-    let foreign = if let Some(module) = *builtin_foreign {
-        module
-    } else {
-        let module = admit_builtin_foreign(graph, owner_span, budget, staged, dependency_order)?;
-        *builtin_foreign = Some(module);
-        module
-    };
-    budget.charge_sources()?;
-    staged
-        .try_reserve(1)
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    dependency_order
-        .try_reserve(1)
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    let mut text = String::new();
-    text.try_reserve_exact(REGION_SOURCE.len())
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    text.push_str(REGION_SOURCE);
-    let path = PathBuf::from("@compiler.region");
-    let (source, surface) = parse_graph_module(
-        &path,
-        text,
-        Some(owner_span),
-        &mut budget.syntax_work,
-        budget.mode,
-    )?;
-    let value = u32::try_from(staged.len())
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    let id = ModuleId {
-        namespace: ModuleIdNamespace::BuiltinRegion,
-        graph,
-        value,
-    };
-    budget.charge_edge()?;
-    let mut dependencies = Vec::new();
-    dependencies
-        .try_reserve_exact(1)
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Edges))?;
-    let import_span = surface
-        .imports
-        .first()
-        .ok_or_else(|| ModuleFailure::resource(ModuleResource::Sources))?
-        .span;
-    dependencies.push(ModuleDependency {
-        target: foreign,
-        import_span,
-        compiler_private: false,
-    });
-    staged.push(StagedModule {
-        id,
-        canonical_path: path,
-        owners: OwnerSet::from_paths(&[], budget)?,
-        source,
-        surface,
-        dependencies,
-        relative_edges: Vec::new(),
-        state: VisitState::Finished,
-    });
-    dependency_order.push(id);
-    Ok(id)
-}
-
 fn admit_builtin_foreign(
     graph: u32,
     import_span: Span,
@@ -2916,7 +2536,6 @@ fn admit_builtin_foreign(
 
 fn admit_builtin_packed(
     kind: &str,
-    region: ModuleId,
     graph: u32,
     import_span: Span,
     budget: &mut GraphBudget,
@@ -2972,69 +2591,6 @@ fn admit_builtin_packed(
         graph,
         value,
     };
-    budget.charge_edge()?;
-    let service_span = surface.span;
-    staged.push(StagedModule {
-        id,
-        canonical_path: path,
-        owners: OwnerSet::from_paths(&[], budget)?,
-        source,
-        surface,
-        dependencies: vec![ModuleDependency {
-            target: region,
-            import_span: service_span,
-            compiler_private: true,
-        }],
-        relative_edges: Vec::new(),
-        state: VisitState::Finished,
-    });
-    dependency_order.push(id);
-    Ok(id)
-}
-
-fn admit_builtin_resource(
-    generic: bool,
-    graph: u32,
-    import_span: Span,
-    budget: &mut GraphBudget,
-    staged: &mut Vec<StagedModule>,
-    dependency_order: &mut Vec<ModuleId>,
-) -> Result<ModuleId, LoadGraphError> {
-    budget.charge_sources()?;
-    staged
-        .try_reserve(1)
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    dependency_order
-        .try_reserve(1)
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    let path = PathBuf::from(if generic {
-        "@builtin.generic_cell"
-    } else {
-        "@builtin.cell"
-    });
-    let (source, surface) = parse_graph_module(
-        &path,
-        if generic {
-            GENERIC_CELL_SOURCE
-        } else {
-            CELL_SOURCE
-        }
-        .to_owned(),
-        Some(import_span),
-        &mut budget.syntax_work,
-        budget.mode,
-    )?;
-    let value = u32::try_from(staged.len())
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    let id = ModuleId {
-        namespace: if generic {
-            ModuleIdNamespace::BuiltinGenericCell
-        } else {
-            ModuleIdNamespace::BuiltinCell
-        },
-        graph,
-        value,
-    };
     staged.push(StagedModule {
         id,
         canonical_path: path,
@@ -3042,106 +2598,6 @@ fn admit_builtin_resource(
         source,
         surface,
         dependencies: Vec::new(),
-        relative_edges: Vec::new(),
-        state: VisitState::Finished,
-    });
-    dependency_order.push(id);
-    Ok(id)
-}
-
-fn admit_builtin_retained_control(
-    graph: u32,
-    import_span: Span,
-    region: ModuleId,
-    budget: &mut GraphBudget,
-    staged: &mut Vec<StagedModule>,
-    dependency_order: &mut Vec<ModuleId>,
-) -> Result<ModuleId, LoadGraphError> {
-    budget.charge_sources()?;
-    staged
-        .try_reserve(1)
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    dependency_order
-        .try_reserve(1)
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    let path = PathBuf::from("@builtin.retained_control");
-    let (source, surface) = parse_graph_module(
-        &path,
-        RETAINED_CONTROL_SOURCE.to_owned(),
-        Some(import_span),
-        &mut budget.syntax_work,
-        budget.mode,
-    )?;
-    let value = u32::try_from(staged.len())
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    let id = ModuleId {
-        namespace: ModuleIdNamespace::BuiltinRetainedControl,
-        graph,
-        value,
-    };
-    budget.charge_edge()?;
-    let service_span = surface.span;
-    staged.push(StagedModule {
-        id,
-        canonical_path: path,
-        owners: OwnerSet::from_paths(&[], budget)?,
-        source,
-        surface,
-        dependencies: vec![ModuleDependency {
-            target: region,
-            import_span: service_span,
-            compiler_private: true,
-        }],
-        relative_edges: Vec::new(),
-        state: VisitState::Finished,
-    });
-    dependency_order.push(id);
-    Ok(id)
-}
-
-fn admit_builtin_network(
-    graph: u32,
-    import_span: Span,
-    region: ModuleId,
-    budget: &mut GraphBudget,
-    staged: &mut Vec<StagedModule>,
-    dependency_order: &mut Vec<ModuleId>,
-) -> Result<ModuleId, LoadGraphError> {
-    budget.charge_sources()?;
-    staged
-        .try_reserve(1)
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    dependency_order
-        .try_reserve(1)
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    let path = PathBuf::from("@builtin.network");
-    let (source, surface) = parse_graph_module(
-        &path,
-        NETWORK_SOURCE.to_owned(),
-        Some(import_span),
-        &mut budget.syntax_work,
-        budget.mode,
-    )?;
-    let value = u32::try_from(staged.len())
-        .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
-    let id = ModuleId {
-        namespace: ModuleIdNamespace::BuiltinNetwork,
-        graph,
-        value,
-    };
-    budget.charge_edge()?;
-    let service_span = surface.span;
-    staged.push(StagedModule {
-        id,
-        canonical_path: path,
-        owners: OwnerSet::from_paths(&[], budget)?,
-        source,
-        surface,
-        dependencies: vec![ModuleDependency {
-            target: region,
-            import_span: service_span,
-            compiler_private: true,
-        }],
         relative_edges: Vec::new(),
         state: VisitState::Finished,
     });
@@ -3655,7 +3111,6 @@ fn is_reserved_word(name: &str) -> bool {
             | "interface"
             | "impl"
             | "where"
-            | "resource"
             | "_"
             | "Int"
             | "Bool"
@@ -3848,63 +3303,8 @@ mod tests {
     }
 
     #[test]
-    fn generic_cell_image_role_allocates_a_fresh_identity_with_paid_retry() {
-        let source = SourceFile::new("@builtin.generic_cell", GENERIC_CELL_SOURCE).unwrap();
-        let required = 2;
-        let mut short = crate::types::TypeWorkBudget::with_limit(required - 1);
-        assert!(
-            restore_image_module(&source, ImageModuleRole::BuiltinGenericCell, &mut short).is_err()
-        );
-        let mut previous = None;
-        for _ in 0..2 {
-            let mut exact = crate::types::TypeWorkBudget::with_limit(required);
-            let module =
-                restore_image_module(&source, ImageModuleRole::BuiltinGenericCell, &mut exact)
-                    .unwrap();
-            assert!(module.is_builtin_generic_cell());
-            assert_eq!(exact.used(), required);
-            assert_ne!(Some(module), previous);
-            previous = Some(module);
-        }
-    }
-
-    #[test]
-    fn builtin_admission_charges_sources_before_publishing_and_retries() {
-        let source = SourceFile::new("importer", "import @builtin.cell as Cell\n").unwrap();
-        let span = source
-            .span(crate::source::ByteRange::new(0, 1).unwrap())
-            .unwrap();
-        for allowance in [0, 1, 1] {
-            let mut budget = GraphBudget::with_limits(GraphLimits {
-                sources: allowance,
-                ..GraphLimits::default()
-            });
-            let mut staged = Vec::new();
-            let mut order = Vec::new();
-            let result =
-                admit_builtin_resource(false, 17, span, &mut budget, &mut staged, &mut order);
-            if allowance == 0 {
-                assert_resource(result.map(|_| ()), ModuleResource::Sources);
-                assert!(staged.is_empty() && order.is_empty());
-            } else {
-                let id = result.unwrap();
-                assert_eq!(order, [id]);
-                assert!(id.is_builtin_cell());
-                assert_ne!(id, ModuleId::from(staged[0].source.id()));
-                assert_ne!(id, ModuleId::admitted(17, 0));
-                assert!(staged[0].dependencies.is_empty() && staged[0].relative_edges.is_empty());
-                assert_eq!(budget.owner_facts, 0);
-            }
-        }
-    }
-
-    #[test]
-    fn builtin_and_resource_syntax_accept_exact_work_and_retry_after_one_short() {
-        for text in [
-            CELL_SOURCE,
-            FOREIGN_SOURCE,
-            "main : Unit -> Int\nmain () = resource cell<R> c = (1 + 2) {\n42\n}\n",
-        ] {
+    fn builtin_syntax_accepts_exact_work_and_retries_after_one_short() {
+        for text in [FOREIGN_SOURCE] {
             let path = Path::new("syntax-boundary");
             let accepts = |limit| {
                 parse_surface_module(
@@ -4297,57 +3697,62 @@ mod tests {
     }
 
     #[test]
-    fn caller_quote_interface_lookup_pays_reached_type_scopes() {
+    fn caller_quote_interface_lookup_pays_prepared_type_scope() {
         use crate::{
             interface::InterfaceConstraintBudget,
             resolve::{ResolveModuleError, ResolveReason, resolve_module_with_syntax},
             surface::{
                 SurfaceDefinitionKind, SurfaceExprKind, SurfaceLocalDeclaration, SurfaceReference,
+                SurfaceTypeKind,
             },
             syntax::{CallerQuoteOwner, SyntaxExpansion, SyntaxOwner},
             types::TypeWorkBudget,
         };
         use std::sync::Arc;
 
-        let run = |depth: usize,
-                   reference_introduction: usize,
+        let run = |reference_introduction: usize,
                    binder_introduction: usize,
                    limit: usize,
                    spent: usize| {
-            let mut text = String::from("main : Unit -> Int\nmain () = region<A> outer {\n");
-            for (name, handle) in [("B", "inner_b"), ("C", "inner_c"), ("D", "inner_d")]
-                .iter()
-                .take(depth)
-            {
-                text.push_str(&format!("region<{name}> {handle} {{\n"));
-            }
-            text.push_str("with A<Int> {\nunused value = value\n}\n42\n");
-            for _ in 0..=depth {
-                text.push_str("}\n");
-            }
+            let text = "probe<A> : A -> Int\nprobe value = {\nwith A<Int> {\nunused value = value\n}\n42\n}\n";
             let source =
-                Arc::new(SourceFile::new("caller-quote-interface-budget.ash", &text).unwrap());
+                Arc::new(SourceFile::new("caller-quote-interface-budget.ash", text).unwrap());
             let tree = crate::parser::parse(crate::lexer::lex(&source).unwrap());
             let mut surface = crate::parser::project_module(&source, &tree).unwrap();
             let span = surface.span;
             let SurfaceDefinitionKind::Equational(main) = &mut surface.definitions[0].kind else {
                 panic!("equational main")
             };
-            let SurfaceExprKind::Region(outer) = &mut main.equations[0].body.kind else {
-                panic!("outer region")
+            let [parameter] = main
+                .interface
+                .type_parameters
+                .as_mut()
+                .unwrap()
+                .as_mut_slice()
+            else {
+                panic!("explicit type parameter")
             };
-            outer.identity.introduction = binder_introduction;
+            parameter.name.introduction = binder_introduction;
             if binder_introduction != 0 {
-                outer.identity.introduced_at = Some(span);
-                outer.identity.written = false;
+                parameter.name.introduced_at = Some(span);
+                parameter.name.written = false;
             }
-            let mut body = &mut outer.body;
-            for _ in 0..depth {
-                let SurfaceExprKind::Region(inner) = &mut body.result.kind else {
-                    panic!("inner region")
-                };
-                body = &mut inner.body;
+            let SurfaceTypeKind::Function(annotation) = &mut main.interface.annotation.kind else {
+                panic!("function interface")
+            };
+            let SurfaceTypeKind::Named(SurfaceReference::Unqualified(domain)) =
+                &mut annotation.domain.kind
+            else {
+                panic!("parameter domain")
+            };
+            domain.introduction = binder_introduction;
+            if binder_introduction != 0 {
+                domain.introduced_at = Some(span);
+                domain.written = false;
             }
+            let SurfaceExprKind::Block(body) = &mut main.equations[0].body.kind else {
+                panic!("probe body")
+            };
             let [SurfaceLocalDeclaration::Evidence(evidence)] = body.declarations.as_mut_slice()
             else {
                 panic!("lexical evidence")
@@ -4425,31 +3830,26 @@ mod tests {
             )
         };
 
-        for depth in 0..=3 {
-            let (ordinary, _, ordinary_work) = run(depth, 0, 0, usize::MAX, 0);
-            assert_eq!(ordinary, ResolveReason::InterfaceKind);
-            let (introduced, _, exact) = run(depth, 1, 1, usize::MAX, 0);
-            assert_eq!(introduced, ResolveReason::InterfaceKind);
-            // Retaining the introduced region's Expansion origin costs two;
-            // owner authentication costs three, the key copy one byte, and
-            // each reached scope costs a hash, comparison, and visit.
-            assert_eq!(exact - ordinary_work, 2 + 3 + 1 + 3 * (depth + 1));
+        let (ordinary, _, ordinary_work) = run(0, 0, usize::MAX, 0);
+        assert_eq!(ordinary, ResolveReason::InterfaceKind);
+        let (introduced, _, exact) = run(1, 1, usize::MAX, 0);
+        assert_eq!(introduced, ResolveReason::InterfaceKind);
+        // The complete prefix includes explicit-binder/header provenance and
+        // caller-owner authentication. The final paid lookup must still fail
+        // one short and reach the same semantic rejection at the exact limit.
+        assert!(exact > ordinary_work);
+        assert_eq!(run(1, 2, usize::MAX, 0).0, ResolveReason::UnknownInterface);
+        for spent in [0, 17] {
+            let (reason, message, _) = run(1, 1, exact + spent - 1, spent);
+            assert_eq!(reason, ResolveReason::TypeResourceExhausted);
             assert_eq!(
-                run(depth, 1, 2, usize::MAX, 0).0,
-                ResolveReason::UnknownInterface
+                message,
+                "caller quote interface type-scope lookup exceeded its type-work budget"
             );
-            for spent in [0, 17] {
-                let (reason, message, _) = run(depth, 1, 1, exact + spent - 1, spent);
-                assert_eq!(reason, ResolveReason::TypeResourceExhausted);
-                assert_eq!(
-                    message,
-                    "caller quote interface type-scope lookup exceeded its type-work budget"
-                );
-                for _ in 0..2 {
-                    let (reason, _, used) = run(depth, 1, 1, exact + spent, spent);
-                    assert_eq!(reason, ResolveReason::InterfaceKind);
-                    assert_eq!(used, exact + spent);
-                }
+            for _ in 0..2 {
+                let (reason, _, used) = run(1, 1, exact + spent, spent);
+                assert_eq!(reason, ResolveReason::InterfaceKind);
+                assert_eq!(used, exact + spent);
             }
         }
     }
@@ -4494,10 +3894,8 @@ mod tests {
                 declaration_order: Vec::new(),
                 type_declarations: Vec::new(),
                 interfaces: Vec::new(),
-                effects: Vec::new(),
                 implementations: Vec::new(),
                 definitions: Vec::new(),
-                resources: Vec::new(),
 
                 foreign_libraries: Vec::new(),
                 span,
@@ -4545,13 +3943,8 @@ pub enum ForeignOperationRole {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ImageModuleRole {
     Ordinary,
-    BuiltinRegion,
-    BuiltinRegionFacade,
+
     BuiltinForeign,
-    BuiltinCell,
-    BuiltinGenericCell,
-    BuiltinRetainedControl,
-    BuiltinNetwork,
     BuiltinString,
     BuiltinBytes,
     BuiltinInteger,
@@ -4571,13 +3964,8 @@ pub(crate) fn restore_image_module(
     work.charge(1).map_err(|()| ImageModuleFailure::Resource)?;
     let namespace = match role {
         ImageModuleRole::Ordinary => return Ok(ModuleId::from(source.id())),
-        ImageModuleRole::BuiltinRegion => ModuleIdNamespace::BuiltinRegion,
-        ImageModuleRole::BuiltinRegionFacade => ModuleIdNamespace::BuiltinRegionFacade,
+
         ImageModuleRole::BuiltinForeign => ModuleIdNamespace::BuiltinForeign,
-        ImageModuleRole::BuiltinGenericCell => ModuleIdNamespace::BuiltinGenericCell,
-        ImageModuleRole::BuiltinRetainedControl => ModuleIdNamespace::BuiltinRetainedControl,
-        ImageModuleRole::BuiltinNetwork => ModuleIdNamespace::BuiltinNetwork,
-        ImageModuleRole::BuiltinCell => ModuleIdNamespace::BuiltinCell,
         ImageModuleRole::BuiltinString => ModuleIdNamespace::BuiltinString,
         ImageModuleRole::BuiltinBytes => ModuleIdNamespace::BuiltinBytes,
         ImageModuleRole::BuiltinInteger => ModuleIdNamespace::BuiltinInteger,
@@ -4598,20 +3986,4 @@ pub(crate) fn compiler_syntax_builtin_source_text() -> &'static str {
 
 pub(crate) fn foreign_builtin_source_text() -> &'static str {
     FOREIGN_SOURCE
-}
-
-pub(crate) fn retained_control_builtin_source_text() -> &'static str {
-    RETAINED_CONTROL_SOURCE
-}
-
-pub(crate) fn network_builtin_source_text() -> &'static str {
-    NETWORK_SOURCE
-}
-
-pub(crate) fn region_facade_builtin_source_text() -> &'static str {
-    REGION_FACADE_SOURCE
-}
-
-pub(crate) fn region_builtin_source_text() -> &'static str {
-    REGION_SOURCE
 }

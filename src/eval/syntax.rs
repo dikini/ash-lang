@@ -10,7 +10,8 @@ use std::{
 use triomphe::Arc as FallibleArc;
 
 use super::{
-    HeapCell, RuntimeFailure, Value, allocate_heap, borrowed_bytes, read_integer, resolve_location,
+    HeapCell, RuntimeFailure, RuntimeResource, Value, allocate_heap, borrowed_bytes, read_integer,
+    reserve_managed, resolve_location,
 };
 use crate::eval::value::{CompilerSyntaxHandle, CompilerSyntaxHandleKind};
 use crate::{
@@ -68,6 +69,15 @@ fn reserve_type_push<T>(
             .map_err(|_| RuntimeFailure::HeapCapacity)?;
     }
     Ok(())
+}
+
+fn prepare_syntax_fields<const N: usize>(
+    fields: [Value; N],
+) -> Result<Box<[Value]>, RuntimeFailure> {
+    let mut prepared = Vec::new();
+    reserve_managed(&mut prepared, N, RuntimeResource::ResultHeapCells, true)?;
+    prepared.extend(fields);
+    Ok(prepared.into_boxed_slice())
 }
 
 fn type_retention_failure(failure: crate::parser::MacroParseFailure) -> RuntimeFailure {
@@ -913,12 +923,26 @@ impl<'inv> SyntaxHost<'inv> {
 
     // Prepay the known literal copy and the generated constructor/tuple storage
     // before the ordinary application evaluates any of its operands.
-    pub(super) fn reach_quote(&mut self, node: NodeId) -> Result<(), RuntimeFailure> {
+    pub(super) fn reach_quote(&mut self, node: NodeId) -> Result<bool, RuntimeFailure> {
+        let mut application = None;
+        let mut result = false;
+        // Pay the complete site scan: the application and its constructor result
+        // are distinct nodes, and either may occur before the other in the table.
         for index in 0..self.quote_sites.len() {
             self.charge(1)?;
-            if self.quote_sites[index].nodes.application != node {
-                continue;
+            if self.quote_sites[index].nodes.application == node
+                && application.replace(index).is_some()
+            {
+                return Err(RuntimeFailure::InvalidControlState);
             }
+            if self.quote_sites[index].nodes.constructor_result == node {
+                if result {
+                    return Err(RuntimeFailure::InvalidControlState);
+                }
+                result = true;
+            }
+        }
+        if let Some(index) = application {
             #[cfg(test)]
             super::machine_test_hooks::QUOTE_REACHES
                 .set(super::machine_test_hooks::QUOTE_REACHES.get() + 1);
@@ -979,9 +1003,8 @@ impl<'inv> SyntaxHost<'inv> {
                     _ => return Err(RuntimeFailure::InvalidControlState),
                 }
             }
-            return Ok(());
         }
-        Ok(())
+        Ok(result)
     }
 
     pub(super) fn finish_quote(
@@ -1349,7 +1372,7 @@ impl<'inv> SyntaxHost<'inv> {
                 let index = self.identifiers.len();
                 self.identifiers.push(name);
                 let identifier = self.handle(CompilerSyntaxHandleKind::Identifier(index));
-                let fields = vec![identifier, origin].into_boxed_slice();
+                let fields = prepare_syntax_fields([identifier, origin])?;
                 let fields = Value::Location(allocate_heap(heap, HeapCell::Tuple(fields))?);
                 self.construct(heap, "IdentifierCapture", Some(fields))
             }
@@ -1427,7 +1450,7 @@ impl<'inv> SyntaxHost<'inv> {
         heap: &mut Vec<HeapCell>,
     ) -> Result<Value, RuntimeFailure> {
         self.charge(3)?; // tuple cell and its two fields
-        let fields = vec![capture, rest].into_boxed_slice();
+        let fields = prepare_syntax_fields([capture, rest])?;
         let fields = Value::Location(allocate_heap(heap, HeapCell::Tuple(fields))?);
         self.construct(heap, "MoreCaptures", Some(fields))
     }
@@ -1760,7 +1783,7 @@ impl<'inv> SyntaxHost<'inv> {
                             }
                             identifier
                         };
-                        let fields = vec![identifier, origin].into_boxed_slice();
+                        let fields = prepare_syntax_fields([identifier, origin])?;
                         let fields = Value::Location(allocate_heap(heap, HeapCell::Tuple(fields))?);
                         let capture = self.construct(heap, "IdentifierCapture", Some(fields))?;
                         self.construct(heap, "Captured", Some(capture))
@@ -1827,7 +1850,9 @@ impl<'inv> SyntaxHost<'inv> {
                         .charge_units(name.text.len())
                         .map_err(syntax_failure)?;
                 }
-                Ok(Value::String(Arc::from(name.text.as_str())))
+                let cell =
+                    super::managed_values::prepare_bytes(name.text.as_bytes(), None, true, work)?;
+                Ok(Value::Location(allocate_heap(heap, cell)?))
             }
             "fresh_identifier" | "definition_identifier" | "caller_identifier" => {
                 let (input, spelling, origin) = triple(&argument, heap)?;
@@ -2739,10 +2764,10 @@ impl<'inv> SyntaxHost<'inv> {
                     self.expressions.push(expression.clone());
                     (
                         "ExpressionNode",
-                        vec![
+                        prepare_syntax_fields([
                             self.handle(CompilerSyntaxHandleKind::Expression(index)),
                             self.issue_origin_inner(origin.clone(), type_accounting || selected)?,
-                        ],
+                        ])?,
                     )
                 }
                 Some(MacroOutputNode::Identifier(name, origin)) => {
@@ -2766,10 +2791,10 @@ impl<'inv> SyntaxHost<'inv> {
                     self.identifiers.push(name.clone());
                     (
                         "IdentifierNode",
-                        vec![
+                        prepare_syntax_fields([
                             self.handle(CompilerSyntaxHandleKind::Identifier(index)),
                             self.issue_origin_inner(origin.clone(), type_accounting)?,
-                        ],
+                        ])?,
                     )
                 }
                 Some(MacroOutputNode::ForwardedType(capture, origin)) => {
@@ -2798,10 +2823,10 @@ impl<'inv> SyntaxHost<'inv> {
                     self.types.push(capture.clone());
                     (
                         "TypeNode",
-                        vec![
+                        prepare_syntax_fields([
                             self.handle(CompilerSyntaxHandleKind::Type(index)),
                             self.issue_origin_inner(origin.clone(), type_accounting)?,
-                        ],
+                        ])?,
                     )
                 }
                 Some(MacroOutputNode::ForwardedPattern(capture, origin)) => {
@@ -2830,10 +2855,10 @@ impl<'inv> SyntaxHost<'inv> {
                     self.patterns.push(capture.clone());
                     (
                         "PatternNode",
-                        vec![
+                        prepare_syntax_fields([
                             self.handle(CompilerSyntaxHandleKind::Pattern(index)),
                             self.issue_origin_inner(origin.clone(), type_accounting)?,
-                        ],
+                        ])?,
                     )
                 }
                 Some(MacroOutputNode::Token(kind, spelling, origin)) => {
@@ -2856,10 +2881,10 @@ impl<'inv> SyntaxHost<'inv> {
                     });
                     (
                         "TokenNode",
-                        vec![
+                        prepare_syntax_fields([
                             self.handle(CompilerSyntaxHandleKind::Token(index)),
                             self.issue_origin_inner(origin.clone(), type_accounting)?,
-                        ],
+                        ])?,
                     )
                 }
                 Some(MacroOutputNode::Group(delimiter, children, origin)) => {
@@ -2910,24 +2935,21 @@ impl<'inv> SyntaxHost<'inv> {
                     self.charge(3)?;
                     (
                         "GroupNode",
-                        vec![
+                        prepare_syntax_fields([
                             delimiter,
                             children,
                             self.issue_origin_inner(origin.clone(), type_accounting)?,
-                        ],
+                        ])?,
                     )
                 }
             };
             self.charge(1)?;
-            let fields = Value::Location(allocate_heap(
-                heap,
-                HeapCell::Tuple(fields.into_boxed_slice()),
-            )?);
+            let fields = Value::Location(allocate_heap(heap, HeapCell::Tuple(fields))?);
             let node = self.construct(heap, constructor, Some(fields))?;
             self.charge(3)?;
             let pair = Value::Location(allocate_heap(
                 heap,
-                HeapCell::Tuple(vec![node, rest].into_boxed_slice()),
+                HeapCell::Tuple(prepare_syntax_fields([node, rest])?),
             )?);
             rest = self.construct(heap, "MoreNodes", Some(pair))?;
         }
@@ -2949,20 +2971,13 @@ fn token_kind_name(kind: &TokenKind) -> Option<&'static str> {
         TokenKind::And => "And",
         TokenKind::Type => "Type",
         TokenKind::Newtype => "Newtype",
-        TokenKind::Effect => "Effect",
+
         TokenKind::Match => "Match",
-        TokenKind::Perform => "Perform",
-        TokenKind::Handle => "Handle",
+
         TokenKind::With => "With",
-        TokenKind::Resume => "Resume",
-        TokenKind::Resource => "Resource",
-        TokenKind::Region => "Region",
+
         TokenKind::Using => "Using",
-        TokenKind::Hook => "Hook",
-        TokenKind::Register => "Register",
-        TokenKind::Cleanup => "Cleanup",
-        TokenKind::Discard => "Discard",
-        TokenKind::Retain => "Retain",
+
         TokenKind::Import => "Import",
         TokenKind::As => "As",
         TokenKind::Pub => "Pub",
@@ -3116,14 +3131,12 @@ mod tests {
         }
     }
 
-    fn i16_counters() -> [usize; 5] {
+    fn i16_counters() -> [usize; 3] {
         use super::super::machine_test_hooks as hooks;
         [
             hooks::TRANSFER_ATTEMPTS.get(),
             hooks::TRANSFER_FAILURES.get(),
-            hooks::ROOT_CLOSES.get(),
             hooks::TRANSFORMER_DROPS.get(),
-            hooks::ACTIVE_ROOT_DROPS.get(),
         ]
     }
 
@@ -3138,84 +3151,6 @@ mod tests {
         handle
     }
 
-    fn i16_capture_identifier(slot: usize, identifier: &mut crate::eval::Value) {
-        use crate::driver::{PipelineFailure, compile_path};
-        use std::sync::Arc;
-
-        assert_eq!(slot, 1, "the indexed target is the real second capture");
-        I16_CAPTURE_VISITS.set(I16_CAPTURE_VISITS.get() + 1);
-        match I16_CAPTURE_PHASE.get() {
-            I16CapturePhase::SameHost => {
-                let _ = i16_identifier(identifier);
-            }
-            I16CapturePhase::Donor => {
-                let donor_invocation = Arc::clone(&i16_identifier(identifier).invocation);
-                I16_DONOR_IDENTIFIER.with(|slot| {
-                    assert!(slot.borrow().is_none());
-                    *slot.borrow_mut() = Some(identifier.clone());
-                });
-                let before = i16_counters();
-                assert_eq!(before, [0, 0, 0, 0, 0], "donor host remains live");
-                I16_CAPTURE_PHASE.set(I16CapturePhase::Recipient);
-                // No hook-state borrow is held across this independent compilation.
-                let recipient = compile_path(i16_integrated_configuration());
-                assert_eq!(I16_CAPTURE_PHASE.get(), I16CapturePhase::Injected);
-                let failure =
-                    recipient.expect_err("the foreign identifier must not publish a module");
-                assert_eq!(failure.reason_code(), "syntax.transformer-failed");
-                let Some(PipelineFailure::SyntaxRuntime(runtime)) = failure.pipeline_failure()
-                else {
-                    panic!("the real recipient must retain its transformer failure: {failure:?}");
-                };
-                assert!(matches!(
-                    runtime.cause(),
-                    crate::eval::RuntimeFailure::InvalidControlState
-                ));
-                let invocation = failure
-                    .sources()
-                    .iter()
-                    .find(|source| source.id() == runtime.invocation.source())
-                    .expect("the recipient invocation source is retained");
-                let definition = failure
-                    .sources()
-                    .iter()
-                    .find(|source| source.id() == runtime.definition.source())
-                    .expect("the recipient definition source is retained");
-                assert!(invocation.display_path().ends_with("exported.ash"));
-                assert!(definition.display_path().ends_with("derives.ash"));
-                let after = i16_counters();
-                assert_eq!(after, [1, 1, 1, 1, 0]);
-                assert!(Arc::ptr_eq(
-                    &donor_invocation,
-                    &i16_identifier(identifier).invocation
-                ));
-                I16_DONOR_IDENTIFIER.with(|slot| drop(slot.borrow_mut().take()));
-                I16_CAPTURE_PHASE.set(I16CapturePhase::Finished);
-                eprintln!(
-                    "I16 recipient: slot 1 foreign invocation refused during transfer; \
-                     invocation={}, definition={}, counters={after:?}; donor callback remains live",
-                    invocation.display_path(),
-                    definition.display_path()
-                );
-            }
-            I16CapturePhase::Recipient => {
-                let donor = I16_DONOR_IDENTIFIER.with(|slot| {
-                    slot.borrow()
-                        .as_ref()
-                        .expect("the live donor supplied its issued handle")
-                        .clone()
-                });
-                assert!(!Arc::ptr_eq(
-                    &i16_identifier(identifier).invocation,
-                    &i16_identifier(&donor).invocation
-                ));
-                *identifier = donor;
-                I16_CAPTURE_PHASE.set(I16CapturePhase::Injected);
-            }
-            phase => panic!("unexpected I16 capture phase {phase:?}"),
-        }
-    }
-
     #[test]
     fn i16_integrated_same_host_identifier_transfers_and_executes() {
         use super::super::machine_test_hooks as hooks;
@@ -3223,7 +3158,7 @@ mod tests {
         hooks::reset();
         let original = crate::driver::compile_path(i16_integrated_configuration())
             .expect("the unmodified integrated graph compiles");
-        assert_eq!(i16_counters(), [1, 0, 1, 1, 0]);
+        assert_eq!(i16_counters(), [1, 0, 1]);
         assert_eq!(
             crate::driver::execute(&original).unwrap().value_display(),
             "42"
@@ -3238,7 +3173,7 @@ mod tests {
         let same = crate::driver::compile_path(i16_integrated_configuration())
             .expect("the unchanged same-host identifier transfers");
         assert_eq!(I16_CAPTURE_VISITS.get(), 1);
-        assert_eq!(i16_counters(), [1, 0, 1, 1, 0]);
+        assert_eq!(i16_counters(), [1, 0, 1]);
         assert_eq!(hooks::DECLARATION_TRANSFERS_BEFORE_DROP.get(), 1);
         drop(restore);
         assert_eq!(crate::driver::execute(&same).unwrap().value_display(), "42");
@@ -3259,7 +3194,7 @@ mod tests {
             .expect("the live donor completes after the recipient refuses");
         assert_eq!(I16_CAPTURE_PHASE.get(), I16CapturePhase::Finished);
         assert_eq!(I16_CAPTURE_VISITS.get(), 2);
-        assert_eq!(i16_counters(), [2, 1, 2, 2, 0]);
+        assert_eq!(i16_counters(), [2, 1, 2]);
         assert_eq!(hooks::DECLARATION_CAPTURES.get(), 2);
         assert_eq!(hooks::DECLARATION_UNWRAPS.get(), 2);
         drop(restore);
@@ -3515,151 +3450,404 @@ mod tests {
     }
 
     #[test]
-    fn pattern_syntax_rejects_foreign_stale_wrong_and_out_of_range_handles() {
-        use super::{RuntimeFailure, Value};
+    fn identifier_capture_tuple_fields_and_heap_are_fallible() {
+        use super::{HeapCell, RuntimeFailure, Value, constructor_fields, pair};
         use crate::{
             eval::value::CompilerSyntaxHandleKind,
-            surface::{SurfacePattern, SurfacePatternCapture, SurfacePatternKind},
-            syntax::MacroOutputNode,
-            syntax_resource::SyntaxBudget,
-            types::{OperationId, TypeWorkBudget},
-        };
-        use std::sync::Arc;
-
-        let fixture = DeclarationHostFixture::new();
-        let contents: Arc<[MacroOutputNode]> = Arc::from([]);
-        let capture = SurfacePatternCapture {
-            pattern: SurfacePattern {
-                kind: SurfacePatternKind::Wildcard,
-                span: fixture.caller.span,
-                diagnostic: None,
+            eval::{
+                ResourceFailureCause, RuntimePhase, RuntimeResource, machine_test_hooks as hooks,
             },
-            contents: Arc::clone(&contents),
+            syntax_resource::SyntaxBudget,
+            types::TypeWorkBudget,
         };
-        let mut budget = SyntaxBudget::default();
-        let mut host = fixture.host(&[], &mut budget).unwrap();
-        let operation = OperationId::new(host.ops, 40);
-        host.operations.insert(operation, "pattern_syntax".into());
-        host.patterns.push(capture.clone());
-        let local = host.handle(CompilerSyntaxHandleKind::Pattern(0));
-
-        let mut foreign_budget = SyntaxBudget::default();
-        let mut foreign = fixture.host(&[], &mut foreign_budget).unwrap();
-        foreign.patterns.push(capture.clone());
-        let foreign_handle = foreign.handle(CompilerSyntaxHandleKind::Pattern(0));
-        let stale_handle = {
-            let mut stale_budget = SyntaxBudget::default();
-            let mut stale = fixture.host(&[], &mut stale_budget).unwrap();
-            stale.patterns.push(capture);
-            stale.handle(CompilerSyntaxHandleKind::Pattern(0))
-        };
-        let invalid = [
-            foreign_handle,
-            stale_handle,
-            host.handle(CompilerSyntaxHandleKind::Type(0)),
-            host.handle(CompilerSyntaxHandleKind::Pattern(1)),
-            Value::Unit,
-        ];
-        let mut heap = Vec::new();
-        let retained = Arc::strong_count(&contents);
-        for handle in invalid {
-            assert!(matches!(
-                host.request(
-                    operation,
-                    handle,
-                    &mut heap,
-                    &mut TypeWorkBudget::unbounded()
-                ),
-                Err(RuntimeFailure::InvalidControlState)
-            ));
-            assert_eq!(host.patterns.len(), 1);
-            assert_eq!(Arc::strong_count(&contents), retained);
-            assert!(heap.is_empty());
+        fn trial(
+            fixture: &DeclarationHostFixture,
+            repeated_leaf: bool,
+            limit: Option<usize>,
+            prefix: usize,
+            fault: Option<usize>,
+        ) -> (Result<Value, RuntimeFailure>, Vec<HeapCell>, usize) {
+            let capture = repeated_test_identifier(fixture, "picked".into());
+            let captures = [capture.clone()];
+            let mut setup = SyntaxBudget::default();
+            let mut host = fixture.host(&captures, &mut setup).unwrap();
+            let mut heap = vec![HeapCell::Bytes(Box::new([99]), 1, false)];
+            let argument = (!repeated_leaf).then(|| repeated_test_argument(&host, &mut heap));
+            *host.syntax_work.as_deref_mut().unwrap() = limit
+                .map_or_else(SyntaxBudget::default, |limit| {
+                    SyntaxBudget::with_limit(prefix + limit)
+                });
+            host.syntax_work
+                .as_deref_mut()
+                .unwrap()
+                .charge_units(prefix)
+                .unwrap();
+            let mut runtime = TypeWorkBudget::unbounded();
+            hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(fault);
+            let result = if repeated_leaf {
+                host.repeated_capture_leaf(&capture, 0, &mut heap)
+            } else {
+                host.request(fixture.capture, argument.unwrap(), &mut heap, &mut runtime)
+            };
+            hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+            assert_eq!(runtime.used(), 0, "tuple backing adds no Runtime tariff");
+            assert_eq!(heap[0].byte_fields().unwrap(), (&[99][..], false));
+            if let Ok(value) = &result {
+                let capture = if repeated_leaf {
+                    value
+                } else {
+                    let (tag, Some(capture)) = constructor_fields(value, &heap).unwrap() else {
+                        panic!("Captured envelope");
+                    };
+                    assert_eq!(tag, host.constructor("Captured").unwrap());
+                    capture
+                };
+                let (tag, Some(fields)) = constructor_fields(capture, &heap).unwrap() else {
+                    panic!("IdentifierCapture envelope");
+                };
+                assert_eq!(tag, host.constructor("IdentifierCapture").unwrap());
+                let (identifier, origin) = pair(fields, &heap).unwrap();
+                let CompilerSyntaxHandleKind::Identifier(index) =
+                    host.admitted_handle(identifier).unwrap()
+                else {
+                    panic!("identifier is the first actual field");
+                };
+                assert_eq!(host.identifiers[index].text, "picked");
+                let CompilerSyntaxHandleKind::Origin(index) = host.admitted_handle(origin).unwrap()
+                else {
+                    panic!("Origin is the second actual field");
+                };
+                assert_eq!(host.origins[index].primary(), fixture.caller.span);
+            }
+            let used = host.syntax_work.as_deref().unwrap().consumed();
+            (result, heap, used)
         }
-        for _ in 0..2 {
-            host.request(
-                operation,
-                local.clone(),
-                &mut heap,
-                &mut TypeWorkBudget::unbounded(),
-            )
-            .expect("a local Pattern handle is reusable");
-            assert_eq!(Arc::strong_count(&contents), retained);
+        let fixture = DeclarationHostFixture::new();
+        for repeated_leaf in [false, true] {
+            let required = trial(&fixture, repeated_leaf, None, 0, None).2;
+            assert!(required > 0);
+            for prefix in [0, 17] {
+                for remaining in 0..required {
+                    let (result, _, used) =
+                        trial(&fixture, repeated_leaf, Some(remaining), prefix, None);
+                    assert!(matches!(result, Err(RuntimeFailure::Report(report))
+                        if report.primary.reason_code() == "internal.resource.syntax-work"));
+                    assert!(used >= prefix && used <= prefix + remaining);
+                }
+                for _ in 0..2 {
+                    let (result, _, used) =
+                        trial(&fixture, repeated_leaf, Some(required), prefix, None);
+                    result.unwrap();
+                    assert_eq!(used, prefix + required);
+                }
+            }
+            for ordinal in 0..2 {
+                let (result, heap, _) = trial(&fixture, repeated_leaf, None, 17, Some(ordinal));
+                let Err(RuntimeFailure::Report(report)) = result else {
+                    panic!("actual tuple admission refusal")
+                };
+                let details = report.primary.resource().unwrap();
+                assert_eq!(details.cause, ResourceFailureCause::AllocatorRefused);
+                assert_eq!(details.phase, RuntimePhase::Evaluation);
+                assert_eq!(
+                    details.resource,
+                    if ordinal == 0 {
+                        RuntimeResource::ResultHeapCells
+                    } else {
+                        RuntimeResource::HeapCells
+                    }
+                );
+                assert_eq!(details.requested, Some(if ordinal == 0 { 2 } else { 1 }));
+                assert_eq!(
+                    heap.len(),
+                    if repeated_leaf { 1 } else { 2 },
+                    "neither field nor heap refusal appends the result tuple"
+                );
+            }
         }
     }
 
     #[test]
-    fn declaration_syntax_checks_handle_ownership_and_releases_contents() {
-        use super::{RuntimeFailure, Value};
+    fn repeated_capture_prepend_tuple_fields_and_heap_are_fallible() {
+        use super::{HeapCell, RuntimeFailure, Value, constructor_fields, pair};
         use crate::{
-            eval::value::CompilerSyntaxHandleKind, surface::SurfaceDeclarationCapture,
-            syntax::MacroOutputNode, syntax_resource::SyntaxBudget, types::TypeWorkBudget,
+            eval::{
+                ResourceFailureCause, RuntimePhase, RuntimeResource, machine_test_hooks as hooks,
+            },
+            syntax_resource::SyntaxBudget,
         };
-        use std::sync::Arc;
+        fn trial(
+            fixture: &DeclarationHostFixture,
+            limit: Option<usize>,
+            prefix: usize,
+            fault: Option<usize>,
+        ) -> (Result<Value, RuntimeFailure>, Vec<HeapCell>, usize) {
+            let mut setup = SyntaxBudget::default();
+            let mut host = fixture.host(&[], &mut setup).unwrap();
+            let capture = repeated_test_identifier(fixture, "picked".into());
+            let mut heap = vec![HeapCell::Bytes(Box::new([99]), 1, false)];
+            let capture = host.repeated_capture_leaf(&capture, 0, &mut heap).unwrap();
+            let rest = host.construct(&mut heap, "NoCaptures", None).unwrap();
+            let original_capture = capture.clone();
+            let original_rest = rest.clone();
+            *host.syntax_work.as_deref_mut().unwrap() = limit
+                .map_or_else(SyntaxBudget::default, |limit| {
+                    SyntaxBudget::with_limit(prefix + limit)
+                });
+            host.syntax_work
+                .as_deref_mut()
+                .unwrap()
+                .charge_units(prefix)
+                .unwrap();
+            hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(fault);
+            let result = host.prepend_capture(capture, rest, &mut heap);
+            hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+            assert_eq!(heap[0].byte_fields().unwrap(), (&[99][..], false));
+            let mut shape = Vec::new();
+            repeated_test_shape(&host, &heap, &original_capture, &mut shape);
+            assert_eq!(shape, vec!["picked".to_owned()]);
+            let (tag, payload) = constructor_fields(&original_rest, &heap).unwrap();
+            assert_eq!(tag, host.constructor("NoCaptures").unwrap());
+            assert!(payload.is_none());
+            if let Ok(value) = &result {
+                let (tag, Some(fields)) = constructor_fields(value, &heap).unwrap() else {
+                    panic!("MoreCaptures envelope");
+                };
+                assert_eq!(tag, host.constructor("MoreCaptures").unwrap());
+                let (capture, rest) = pair(fields, &heap).unwrap();
+                assert!(matches!((capture, &original_capture),
+                    (Value::Location(actual), Value::Location(expected)) if actual == expected));
+                assert!(matches!((rest, &original_rest),
+                    (Value::Location(actual), Value::Location(expected)) if actual == expected));
+            }
+            let used = host.syntax_work.as_deref().unwrap().consumed();
+            (result, heap, used)
+        }
+        let fixture = repeated_test_fixture();
+        const REQUIRED: usize = 4; // two fields, tuple cell and MoreCaptures cell
+        for prefix in [0, 17] {
+            for remaining in 0..REQUIRED {
+                let (result, _, used) = trial(&fixture, Some(remaining), prefix, None);
+                assert!(matches!(result, Err(RuntimeFailure::Report(report))
+                    if report.primary.reason_code() == "internal.resource.syntax-work"));
+                assert!(used >= prefix && used <= prefix + remaining);
+            }
+            for _ in 0..2 {
+                let (result, _, used) = trial(&fixture, Some(REQUIRED), prefix, None);
+                result.unwrap();
+                assert_eq!(used, prefix + REQUIRED);
+            }
+        }
+        for ordinal in 0..2 {
+            let (result, heap, _) = trial(&fixture, None, 17, Some(ordinal));
+            let Err(RuntimeFailure::Report(report)) = result else {
+                panic!("actual list tuple admission")
+            };
+            let details = report.primary.resource().unwrap();
+            assert_eq!(details.cause, ResourceFailureCause::AllocatorRefused);
+            assert_eq!(details.phase, RuntimePhase::Evaluation);
+            assert_eq!(
+                details.resource,
+                if ordinal == 0 {
+                    RuntimeResource::ResultHeapCells
+                } else {
+                    RuntimeResource::HeapCells
+                }
+            );
+            assert_eq!(details.requested, Some(if ordinal == 0 { 2 } else { 1 }));
+            assert_eq!(
+                heap.len(),
+                4,
+                "the existing capture and list tail remain intact"
+            );
+        }
+    }
 
+    #[test]
+    fn syntax_node_and_group_tuple_fields_and_heap_are_fallible() {
+        use super::{HeapCell, RuntimeFailure, Value};
+        use crate::{
+            eval::{
+                ResourceFailureCause, RuntimePhase, RuntimeResource, machine_test_hooks as hooks,
+            },
+            syntax::{MacroDelimiter, MacroOutputNode},
+            syntax_resource::SyntaxBudget,
+        };
+        fn trial(
+            fixture: &DeclarationHostFixture,
+            group: bool,
+            limit: Option<usize>,
+            prefix: usize,
+            fault: Option<usize>,
+        ) -> (Result<Value, RuntimeFailure>, Vec<HeapCell>, usize) {
+            let mut setup = SyntaxBudget::default();
+            let mut host = fixture.host(&[], &mut setup).unwrap();
+            let origin = fixture.caller.span.into();
+            let nodes = if group {
+                vec![MacroOutputNode::Group(
+                    MacroDelimiter::Parentheses,
+                    Vec::new(),
+                    origin,
+                )]
+            } else {
+                vec![MacroOutputNode::Identifier(fixture.caller.clone(), origin)]
+            };
+            let mut heap = vec![HeapCell::Bytes(Box::new([99]), 1, false)];
+            *host.syntax_work.as_deref_mut().unwrap() = limit
+                .map_or_else(SyntaxBudget::default, |limit| {
+                    SyntaxBudget::with_limit(prefix + limit)
+                });
+            host.syntax_work
+                .as_deref_mut()
+                .unwrap()
+                .charge_units(prefix)
+                .unwrap();
+            hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(fault);
+            let result = host.syntax_value(&nodes, &mut heap, 0);
+            hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+            assert_eq!(heap[0].byte_fields().unwrap(), (&[99][..], false));
+            let used = host.syntax_work.as_deref().unwrap().consumed();
+            if let Ok(value) = &result {
+                // Use the actual consumer to check node, group and MoreNodes field order.
+                *host.syntax_work.as_deref_mut().unwrap() = SyntaxBudget::default();
+                assert_eq!(host.transfer_syntax(value, &heap, 0).unwrap(), nodes);
+            }
+            (result, heap, used)
+        }
         let fixture = DeclarationHostFixture::new();
-        let contents: Arc<[MacroOutputNode]> = Arc::from([]);
-        let weak = Arc::downgrade(&contents);
-        let mut budget = SyntaxBudget::default();
-        let mut host = fixture.host(&[], &mut budget).unwrap();
-        host.declarations.push(SurfaceDeclarationCapture {
-            contents: Arc::clone(&contents),
-        });
-        let local = host.handle(CompilerSyntaxHandleKind::Declaration(0));
+        for group in [false, true] {
+            let required = trial(&fixture, group, None, 0, None).2;
+            assert!(required > 0);
+            for prefix in [0, 17] {
+                for remaining in 0..required {
+                    let (result, _, used) = trial(&fixture, group, Some(remaining), prefix, None);
+                    assert!(matches!(result, Err(RuntimeFailure::Report(report))
+                        if report.primary.reason_code() == "internal.resource.syntax-work"));
+                    assert!(used >= prefix && used <= prefix + remaining);
+                }
+                for _ in 0..2 {
+                    let (result, _, used) = trial(&fixture, group, Some(required), prefix, None);
+                    result.unwrap();
+                    assert_eq!(used, prefix + required);
+                }
+            }
+            // Actual field/heap admissions follow already initialized private
+            // NoNodes, delimiter and Syntax cells. They are not host rollback.
+            let faults = if group {
+                [(4, 3, 5), (5, 0, 5), (7, 2, 7), (8, 0, 7)]
+            } else {
+                [(1, 2, 2), (2, 0, 2), (4, 2, 4), (5, 0, 4)]
+            };
+            for (ordinal, fields, expected_heap) in faults {
+                let (result, heap, _) = trial(&fixture, group, None, 17, Some(ordinal));
+                let Err(RuntimeFailure::Report(report)) = result else {
+                    panic!("actual syntax tuple admission")
+                };
+                let details = report.primary.resource().unwrap();
+                assert_eq!(details.cause, ResourceFailureCause::AllocatorRefused);
+                assert_eq!(details.phase, RuntimePhase::Evaluation);
+                assert_eq!(
+                    details.resource,
+                    if fields == 0 {
+                        RuntimeResource::HeapCells
+                    } else {
+                        RuntimeResource::ResultHeapCells
+                    }
+                );
+                assert_eq!(
+                    details.requested,
+                    Some(if fields == 0 { 1 } else { fields })
+                );
+                assert_eq!(
+                    heap.len(),
+                    expected_heap,
+                    "the refused result tuple is absent; prior private cells remain"
+                );
+            }
+        }
+    }
 
-        let mut foreign_budget = SyntaxBudget::default();
-        let mut foreign = fixture.host(&[], &mut foreign_budget).unwrap();
-        foreign.declarations.push(SurfaceDeclarationCapture {
-            contents: Arc::clone(&contents),
-        });
-        let foreign_handle = foreign.handle(CompilerSyntaxHandleKind::Declaration(0));
-        let stale_handle = {
-            let mut stale_budget = SyntaxBudget::default();
-            let mut stale = fixture.host(&[], &mut stale_budget).unwrap();
-            stale.declarations.push(SurfaceDeclarationCapture {
-                contents: Arc::clone(&contents),
-            });
-            stale.handle(CompilerSyntaxHandleKind::Declaration(0))
+    #[test]
+    fn identifier_spelling_persistent_result_uses_fallible_managed_backing() {
+        use super::{HeapCell, RuntimeFailure, Value};
+        use crate::{
+            eval::value::CompilerSyntaxHandleKind,
+            eval::{ResourceFailureCause, RuntimeResource, machine_test_hooks as hooks},
+            syntax_resource::SyntaxBudget,
+            types::{OperationId, TypeWorkBudget},
         };
-        let invalid = [
-            foreign_handle,
-            stale_handle,
-            host.handle(CompilerSyntaxHandleKind::Type(0)),
-            host.handle(CompilerSyntaxHandleKind::Declaration(1)),
-            Value::Unit,
-        ];
-        let mut heap = Vec::new();
-        let retained = Arc::strong_count(&contents);
-        for handle in invalid {
-            assert!(matches!(
-                host.request(
-                    fixture.unwrap,
-                    handle,
-                    &mut heap,
-                    &mut TypeWorkBudget::unbounded(),
-                ),
-                Err(RuntimeFailure::InvalidControlState)
-            ));
-            assert_eq!(host.declarations.len(), 1);
-            assert_eq!(Arc::strong_count(&contents), retained);
-            assert!(heap.is_empty());
-        }
-        for _ in 0..2 {
-            host.request(
-                fixture.unwrap,
-                local.clone(),
-                &mut heap,
-                &mut TypeWorkBudget::unbounded(),
+        fn trial(
+            limit: usize,
+            prefix: usize,
+            fault: Option<usize>,
+        ) -> (Result<Value, RuntimeFailure>, Vec<HeapCell>, usize, usize) {
+            let mut syntax = SyntaxBudget::default();
+            let mut host = scalar_host(&mut syntax);
+            let operation = OperationId::new(host.ops, 99);
+            host.operations
+                .insert(operation, "identifier_spelling".into());
+            host.identifiers.push(host.caller.clone());
+            let handle = host.handle(CompilerSyntaxHandleKind::Identifier(0));
+            let mut heap = vec![HeapCell::Uninitialized];
+            let mut work = TypeWorkBudget::with_limit(prefix + limit);
+            work.charge(prefix).unwrap();
+            hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(fault);
+            let result = host.request(operation, handle, &mut heap, &mut work);
+            hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+            (
+                result,
+                heap,
+                work.used(),
+                host.syntax_work.as_deref().unwrap().consumed(),
             )
-            .expect("the local declaration handle remains reusable");
-            assert_eq!(Arc::strong_count(&contents), retained);
         }
-        drop(heap);
-        drop(host);
-        drop(foreign);
-        assert_eq!(Arc::strong_count(&contents), 1);
-        drop(contents);
-        assert!(weak.upgrade().is_none());
+        let cost = "name".len() + 1;
+        let syntax_cost = 1 + "identifier_spelling".len() + 1 + "name".len();
+        for ordinal in 0..2 {
+            let (result, heap, used, syntax_used) = trial(cost, 17, Some(ordinal));
+            let failure = result.expect_err("actual byte or heap admission must refuse");
+            let RuntimeFailure::Report(report) = failure else {
+                panic!("structured storage refusal");
+            };
+            let details = report.primary.resource.unwrap();
+            assert_eq!(details.cause, ResourceFailureCause::AllocatorRefused);
+            assert_eq!(
+                details.resource,
+                if ordinal == 0 {
+                    RuntimeResource::PackedBytes
+                } else {
+                    RuntimeResource::HeapCells
+                }
+            );
+            assert_eq!(used, 17 + cost);
+            assert_eq!(syntax_used, syntax_cost);
+            assert_eq!(heap.len(), 1);
+            assert!(matches!(heap[0], HeapCell::Uninitialized));
+        }
+        for prefix in [0, 17] {
+            for cut in 0..cost {
+                let (result, heap, used, _) = trial(cut, prefix, None);
+                let RuntimeFailure::Report(report) = result.unwrap_err() else {
+                    panic!("structured work refusal");
+                };
+                let details = report.primary.resource.unwrap();
+                assert_eq!(details.cause, ResourceFailureCause::WorkBudgetExhausted);
+                assert_eq!(details.resource, RuntimeResource::WorkUnits);
+                assert_eq!(details.phase, crate::eval::RuntimePhase::Evaluation);
+                assert_eq!(used, prefix);
+                assert_eq!(heap.len(), 1);
+            }
+            for _ in 0..2 {
+                let (result, heap, used, syntax_used) = trial(cost, prefix, None);
+                let Value::Location(location) = result.unwrap() else {
+                    panic!("managed string location");
+                };
+                assert_eq!(location, 1);
+                assert_eq!(heap[1].byte_fields(), Some((&b"name"[..], true)));
+                assert_eq!(used, prefix + cost);
+                assert_eq!(syntax_used, syntax_cost);
+            }
+        }
     }
 
     #[test]
@@ -4943,17 +5131,7 @@ mod tests {
                 use super::{
                     HeapCell, RuntimeFailure, SyntaxHost, Value, allocate_heap, constructor_fields,
                 };
-                use crate::{
-                    eval::value::CompilerSyntaxHandleKind,
-                    integer::Integer,
-                    lexer::TokenKind,
-                    module::ModuleId,
-                    parser::ResourceFailure,
-                    surface::{SurfaceExprKind, SurfaceSyntaxCapture},
-                    syntax::{MacroOutputNode, charge_new_expression_retention},
-                    syntax_resource::SyntaxBudget,
-                    types::{ConstructorId, NominalTypeId, OperationId, TypeWorkBudget},
-                };
+                use crate::{eval::value::CompilerSyntaxHandleKind, integer::Integer, lexer::TokenKind, module::ModuleId, parser::ResourceFailure, syntax::{MacroOutputNode, charge_new_expression_retention}, syntax_resource::SyntaxBudget, types::{ConstructorId, NominalTypeId, OperationId, TypeWorkBudget}};
                 use std::sync::Arc;
 
                 fn tuple(heap: &mut Vec<HeapCell>, fields: Vec<Value>) -> Value {
@@ -5217,135 +5395,7 @@ mod tests {
                 assert!(weak.upgrade().is_none());
                 eprintln!("expression stack: final contents alias dropped");
 
-                // These are parser-built Resume ASTs, not nested contents
-                // wrappers. Their leaf diagnostic adds one retained edge.
-                for (height, succeeds) in [(124usize, true), (125, false)] {
-                    let mut budget = SyntaxBudget::default();
-                    let mut host = scalar_host(&mut budget);
-                    host.type_accounting = true;
-                    let parse_op = OperationId::new(host.ops, 0);
-                    let unwrap_op = OperationId::new(host.ops, 1);
-                    host.operations.insert(parse_op, "parse_expression".into());
-                    host.operations.insert(unwrap_op, "expression_syntax".into());
-                    let owner = NominalTypeId::new(ModuleId::new(0), 0);
-                    for (index, name) in (0u32..).zip([
-                        "Syntax", "NoNodes", "MoreNodes", "GroupNode", "Parentheses",
-                        "PatternNode", "TypeNode", "TokenNode", "IdentifierNode",
-                        "ExpressionNode", "Parsed", "ParseRejected",
-                    ]) {
-                        host.constructors.insert(name.into(), ConstructorId::new(owner, index));
-                    }
-                    let span = host.caller.span;
-                    let mut raw = (0..height)
-                        .map(|_| MacroOutputNode::Token(TokenKind::Resume, "resume".into(), span.into()))
-                        .collect::<Vec<_>>();
-                    raw.push(MacroOutputNode::Token(
-                        TokenKind::Integer(Integer::from_i64(1)), "1".into(), span.into(),
-                    ));
-                    let mut heap = Vec::new();
-                    let input = host.syntax_value_inner(&raw, &mut heap, 0, true).unwrap();
-                    let parsed = parse(&mut host, &mut heap, parse_op, input).unwrap();
-                    let (tag, Some(handle)) = constructor_fields(&parsed, &heap).unwrap() else {
-                        panic!("expected the raw Expression result")
-                    };
-                    assert_eq!(tag, host.constructor("Parsed").unwrap());
-                    let handle = handle.clone();
-                    let CompilerSyntaxHandleKind::Expression(index) = host.admitted_handle(&handle).unwrap() else {
-                        panic!("expected an Expression handle")
-                    };
-                    let mut expression = &host.expressions[index].expression;
-                    for _ in 0..height {
-                        let SurfaceExprKind::Resume(value) = &expression.kind else {
-                            panic!("expected parsed Resume AST")
-                        };
-                        expression = value;
-                    }
-                    assert!(matches!(expression.kind, SurfaceExprKind::Integer(_)));
-                    assert!(expression.diagnostic.is_some());
-                    let alias = Arc::clone(&host.expressions[index].contents);
-                    let weak = Arc::downgrade(&alias);
-                    // Move the parsed capture into a validated Some host and
-                    // issue it through the real capture service.
-                    assert_eq!(index + 1, host.expressions.len());
-                    let source_capture = host.expressions.pop().unwrap();
-                    let captures = [SurfaceSyntaxCapture::Expression(source_capture)];
-                    let fixture = DeclarationHostFixture::new();
-                    let mut intake_budget = SyntaxBudget::default();
-                    let mut intake = SyntaxHost::new(
-                        &fixture.entry, &captures, &host.source, &host.caller, 0,
-                        Arc::clone(host.contexts.as_ref().unwrap()), Arc::clone(&host.frame), Some(&mut intake_budget),
-                    ).unwrap();
-                    assert_eq!(Arc::strong_count(&alias), 3);
-                    intake.constructors.insert(
-                        "ExpressionCapture".into(),
-                        ConstructorId::new(fixture.constructors["Expanded"].owner(), 100),
-                    );
-                    let mut intake_heap = Vec::new();
-                    let input = tuple(&mut intake_heap, vec![intake.input(), Value::integer(Integer::from_i64(0))]);
-                    let result = intake.request(fixture.capture, input, &mut intake_heap, &mut TypeWorkBudget::unbounded()).unwrap();
-                    let (tag, Some(capture)) = constructor_fields(&result, &intake_heap).unwrap() else {
-                        panic!("expected Captured")
-                    };
-                    assert_eq!(tag, intake.constructor("Captured").unwrap());
-                    let (tag, Some(intake_handle)) = constructor_fields(capture, &intake_heap).unwrap() else {
-                        panic!("expected ExpressionCapture")
-                    };
-                    assert_eq!(tag, intake.constructor("ExpressionCapture").unwrap());
-                    let intake_handle = intake_handle.clone();
-                    assert_eq!(intake.expressions.len(), 1);
-                    assert_eq!(Arc::strong_count(&alias), 4);
-                    let intake_syntax = intake.request(fixture.expression_syntax, intake_handle, &mut intake_heap, &mut TypeWorkBudget::unbounded()).unwrap();
-                    let output = intake.transfer_syntax_inner(&intake_syntax, &intake_heap, 0, true).unwrap();
-                    assert_eq!(output.len(), height + 1);
-                    drop(output);
-                    drop(intake_heap);
-                    drop(intake);
-                    let [SurfaceSyntaxCapture::Expression(source_capture)] = captures else {
-                        unreachable!()
-                    };
-                    host.expressions.push(source_capture);
-                    assert_eq!(Arc::strong_count(&alias), 2);
-                    let unwrapped = host.request(unwrap_op, handle.clone(), &mut heap, &mut TypeWorkBudget::unbounded()).unwrap();
-                    let unwrapped = host.transfer_syntax_inner(&unwrapped, &heap, 0, true).unwrap();
-                    assert_eq!(unwrapped.len(), height + 1);
-                    drop(unwrapped);
-                    let origin = host.issue_origin(span.into()).unwrap();
-                    let protected = node(&mut host, &mut heap, "ExpressionNode", vec![handle, origin]);
-                    let input = syntax(&mut host, &mut heap, vec![protected]);
-                    let transferred = host.transfer_syntax_inner(&input, &heap, 0, true).unwrap();
-                    assert!(matches!(transferred.as_slice(), [MacroOutputNode::Expression(..)]));
-                    let copy = crate::syntax::copy_fragment_output_with_type(&transferred, &mut SyntaxBudget::default());
-                    if succeeds {
-                        drop(copy.unwrap());
-                    } else {
-                        assert!(matches!(copy, Err(crate::parser::MacroParseFailure::Syntax {
-                            resource: Some(ResourceFailure::StructuralDepth { limit: 128 }), ..
-                        })));
-                    }
-                    drop(transferred);
-                    let before = host.expressions.len();
-                    let result = parse(&mut host, &mut heap, parse_op, input).unwrap();
-                    let (tag, Some(handle)) = constructor_fields(&result, &heap).unwrap() else {
-                        panic!("expected protected Expression result")
-                    };
-                    if succeeds {
-                        assert_eq!(tag, host.constructor("Parsed").unwrap());
-                        assert_eq!(host.expressions.len(), before + 1);
-                    } else {
-                        assert_eq!(tag, host.constructor("ParseRejected").unwrap());
-                        assert_eq!(host.expressions.len(), before);
-                        let CompilerSyntaxHandleKind::ParseFailure(index) = host.admitted_handle(handle).unwrap() else {
-                            panic!("expected a failure handle")
-                        };
-                        assert_eq!(host.parse_failures[index].1, Some(ResourceFailure::StructuralDepth { limit: 128 }));
-                    }
-                    drop(raw);
-                    drop(heap);
-                    drop(host);
-                    assert_eq!(Arc::strong_count(&alias), 1);
-                    drop(alias);
-                    assert!(weak.upgrade().is_none());
-                }
+
                 eprintln!("expression stack: parsed AST reached validated intake and capture");
                 eprintln!("expression stack: parsed owned AST copy boundary and aliases checked");
             })
@@ -6886,172 +6936,6 @@ mod tests {
                 let syntax = input_syntax(&mut exact_host, &mut heap, valid);
                 parse_type(&mut exact_host, operation, &syntax, &mut heap).unwrap();
                 parse_type(&mut exact_host, operation, &syntax, &mut heap).unwrap();
-                assert_eq!(exact_host.syntax_work.as_deref().unwrap().consumed(), total);
-            }
-        }
-    }
-
-    #[test]
-    fn declaration_parse_result_and_failure_work_have_exact_retry_boundaries() {
-        use super::{
-            HeapCell, RuntimeFailure, SyntaxHost, Value, allocate_heap, constructor_fields,
-        };
-        use crate::{
-            lexer::{TokenKind, lex},
-            module::ModuleId,
-            source::{ByteRange, SourceFile},
-            syntax::{ExpansionFrame, MacroOutputNode},
-            syntax_resource::SyntaxBudget,
-            types::{ConstructorId, NominalTypeId, OperationId, TypeWorkBudget},
-        };
-        use std::sync::Arc;
-
-        fn host(budget: &mut SyntaxBudget) -> (SyntaxHost<'_>, OperationId) {
-            let mut host = scalar_host(budget);
-            let operation = OperationId::new(host.ops, 0);
-            host.operations
-                .insert(operation, "parse_declaration".into());
-            let owner = NominalTypeId::new(ModuleId::new(0), 0);
-            for (index, name) in (0u32..).zip([
-                "Syntax",
-                "NoNodes",
-                "MoreNodes",
-                "GroupNode",
-                "DeclarationNode",
-                "TypeNode",
-                "PatternNode",
-                "ExpressionNode",
-                "IdentifierNode",
-                "TokenNode",
-                "ParsedDeclaration",
-                "ParseRejected",
-            ]) {
-                host.constructors
-                    .insert(name.into(), ConstructorId::new(owner, index));
-            }
-            let source = SourceFile::new(
-                "parse-declaration-component.ash",
-                "answer : Int -> Int\nanswer _ = 42",
-            )
-            .unwrap();
-            let span = source
-                .span(ByteRange::new(0, source.text().len() as u32).unwrap())
-                .unwrap();
-            host.source = source;
-            host.frame = Arc::new(ExpansionFrame {
-                invocation: span,
-                definition: span,
-            });
-            host.caller.span = span;
-            (host, operation)
-        }
-
-        fn syntax(host: &mut SyntaxHost<'_>, heap: &mut Vec<HeapCell>, valid: bool) -> Value {
-            let nodes = if valid {
-                let lexed = lex(&host.source).unwrap();
-                assert!(lexed.diagnostics.is_empty());
-                lexed
-                    .tokens
-                    .into_iter()
-                    .filter(|token| token.kind != TokenKind::EndOfFile)
-                    .map(|token| {
-                        let range = token.span.range();
-                        let spelling =
-                            &host.source.text()[range.start() as usize..range.end() as usize];
-                        MacroOutputNode::Token(token.kind, spelling.into(), token.span.into())
-                    })
-                    .collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            };
-            host.syntax_value(&nodes, heap, 0).unwrap()
-        }
-
-        fn parse(
-            host: &mut SyntaxHost<'_>,
-            operation: OperationId,
-            syntax: Value,
-            heap: &mut Vec<HeapCell>,
-        ) -> Result<Value, RuntimeFailure> {
-            let fields = vec![host.input(), syntax].into_boxed_slice();
-            let argument = Value::Location(allocate_heap(heap, HeapCell::Tuple(fields)).unwrap());
-            host.request(operation, argument, heap, &mut TypeWorkBudget::unbounded())
-        }
-
-        // These synthetic constructors exercise the actual host, parser and
-        // continuing work ledger; imported public consumers are checked separately.
-        for valid in [true, false] {
-            let mut measured = SyntaxBudget::default();
-            measured.charge_units(17).unwrap();
-            let (mut measured_host, operation) = host(&mut measured);
-            let mut heap = Vec::new();
-            let input = syntax(&mut measured_host, &mut heap, valid);
-            let result = parse(&mut measured_host, operation, input, &mut heap).unwrap();
-            let (tag, _) = constructor_fields(&result, &heap).unwrap();
-            assert_eq!(
-                tag,
-                measured_host
-                    .constructor(if valid {
-                        "ParsedDeclaration"
-                    } else {
-                        "ParseRejected"
-                    })
-                    .unwrap()
-            );
-            assert_eq!(measured_host.declarations.len(), usize::from(valid));
-            assert_eq!(measured_host.parse_failures.len(), usize::from(!valid));
-            if !valid {
-                assert!(measured_host.parse_failures[0].1.is_none());
-            }
-            let total = measured_host.syntax_work.as_deref().unwrap().consumed();
-            drop(measured_host);
-
-            // The last unit constructs the public result. A one-unit-short
-            // request may retain a private arena entry, but returns no handle;
-            // dropping the host disposes that entry before the fresh retry.
-            let mut short = SyntaxBudget::with_limit(total - 1);
-            short.charge_units(17).unwrap();
-            let (mut short_host, operation) = host(&mut short);
-            let mut heap = Vec::new();
-            let input = syntax(&mut short_host, &mut heap, valid);
-            let heap_before = heap.len();
-            assert!(matches!(
-                parse(&mut short_host, operation, input, &mut heap),
-                Err(RuntimeFailure::Report(report))
-                    if report.primary.reason == "internal.resource.syntax-work"
-            ));
-            // The input pair is private to the call; no result constructor was added.
-            assert_eq!(heap.len(), heap_before + 1);
-            assert_eq!(short_host.declarations.len(), usize::from(valid));
-            assert_eq!(short_host.parse_failures.len(), usize::from(!valid));
-            let retained = short_host
-                .declarations
-                .first()
-                .map(|capture| Arc::downgrade(&capture.contents));
-            drop(heap);
-            drop(short_host);
-            if let Some(retained) = retained {
-                assert!(retained.upgrade().is_none());
-            }
-
-            for _ in 0..2 {
-                let mut exact = SyntaxBudget::with_limit(total);
-                exact.charge_units(17).unwrap();
-                let (mut exact_host, operation) = host(&mut exact);
-                let mut heap = Vec::new();
-                let input = syntax(&mut exact_host, &mut heap, valid);
-                let result = parse(&mut exact_host, operation, input, &mut heap).unwrap();
-                let (tag, _) = constructor_fields(&result, &heap).unwrap();
-                assert_eq!(
-                    tag,
-                    exact_host
-                        .constructor(if valid {
-                            "ParsedDeclaration"
-                        } else {
-                            "ParseRejected"
-                        })
-                        .unwrap()
-                );
                 assert_eq!(exact_host.syntax_work.as_deref().unwrap().consumed(), total);
             }
         }
@@ -9020,338 +8904,6 @@ mod tests {
     }
 
     #[test]
-    fn declaration_host_refuses_foreign_handles_and_protected_bridges_before_copy() {
-        use super::{HeapCell, RuntimeFailure, Value, allocate_heap, constructor_fields};
-        use crate::{
-            eval::value::CompilerSyntaxHandleKind,
-            integer::Integer,
-            parser::{ExpectedForm, FoundToken, ParseReason},
-            surface::{
-                SurfaceDeclarationCapture, SurfaceExpr, SurfaceExprKind, SurfaceExpressionCapture,
-                SurfacePattern, SurfacePatternCapture, SurfacePatternKind, SurfaceSyntaxCapture,
-            },
-            syntax::{MacroOrigin, MacroOutputNode},
-            syntax_resource::SyntaxBudget,
-            types::{ConstructorId, TypeWorkBudget},
-        };
-        use std::sync::Arc;
-
-        let fixture = DeclarationHostFixture::new();
-        let span = fixture.caller.span;
-        let nested: Arc<[MacroOutputNode]> = Arc::from([]);
-        let expression = SurfaceExpressionCapture {
-            contains_protected_type: false,
-            quote_sites: Default::default(),
-            expression: SurfaceExpr {
-                kind: SurfaceExprKind::Unit,
-                span,
-                diagnostic: None,
-            },
-            contents: Arc::clone(&nested),
-        };
-        let flat_expression = SurfaceSyntaxCapture::Expression(expression.clone());
-        let pattern = SurfaceSyntaxCapture::Pattern(SurfacePatternCapture {
-            pattern: SurfacePattern {
-                kind: SurfacePatternKind::Wildcard,
-                span,
-                diagnostic: None,
-            },
-            contents: Arc::clone(&nested),
-        });
-        let before = Arc::strong_count(&nested);
-        let mut expression_budget = SyntaxBudget::default();
-        let expression_host = fixture
-            .host(
-                std::slice::from_ref(&flat_expression),
-                &mut expression_budget,
-            )
-            .expect("the Some host admits a flat Expression capture");
-        assert_eq!(Arc::strong_count(&nested), before + 1);
-        drop(expression_host);
-        assert_eq!(Arc::strong_count(&nested), before);
-        let mut pattern_budget = SyntaxBudget::default();
-        let pattern_host = fixture
-            .host(std::slice::from_ref(&pattern), &mut pattern_budget)
-            .expect("the Some host admits a flat Pattern capture");
-        assert_eq!(Arc::strong_count(&nested), before + 1);
-        drop(pattern_host);
-        assert_eq!(Arc::strong_count(&nested), before);
-        {
-            let packet: Arc<[MacroOutputNode]> =
-                Arc::from([MacroOutputNode::Expression(expression.clone(), span.into())]);
-            let captures = [SurfaceSyntaxCapture::Declaration(
-                SurfaceDeclarationCapture {
-                    contents: Arc::clone(&packet),
-                },
-            )];
-            let retained = Arc::strong_count(&packet);
-            let mut budget = SyntaxBudget::default();
-            let host = fixture
-                .host(&captures, &mut budget)
-                .expect("an unbridged nested expression is retained");
-            assert_eq!(Arc::strong_count(&packet), retained + 1);
-            assert_eq!(Arc::strong_count(&nested), before + 1);
-            drop(host);
-            assert_eq!(Arc::strong_count(&packet), retained);
-            assert_eq!(Arc::strong_count(&nested), before + 1);
-        }
-        assert_eq!(Arc::strong_count(&nested), before);
-        let mut expression = expression;
-        expression.expression.kind = SurfaceExprKind::SyntaxInvocation {
-            name: fixture.caller.clone(),
-            captures: Vec::new(),
-        };
-        let nested_packet: Arc<[MacroOutputNode]> =
-            Arc::from([MacroOutputNode::Expression(expression, span.into())]);
-        let invalid = [SurfaceSyntaxCapture::Declaration(
-            SurfaceDeclarationCapture {
-                contents: Arc::clone(&nested_packet),
-            },
-        )];
-        let retained = Arc::strong_count(&nested_packet);
-        let mut budget = SyntaxBudget::default();
-        assert!(matches!(
-            fixture.host(&invalid, &mut budget),
-            Err(RuntimeFailure::InvalidControlState)
-        ));
-        assert_eq!(Arc::strong_count(&nested_packet), retained);
-        assert_eq!(Arc::strong_count(&nested), before);
-
-        let contents: Arc<[MacroOutputNode]> = Arc::from([]);
-        let captures = [SurfaceSyntaxCapture::Declaration(
-            SurfaceDeclarationCapture {
-                contents: Arc::clone(&contents),
-            },
-        )];
-        let mut budget = SyntaxBudget::default();
-        let mut host = fixture.host(&captures, &mut budget).unwrap();
-        let rejected = ConstructorId::new(fixture.constructors["Expanded"].owner(), 100);
-        host.constructors.insert("ParseRejected".into(), rejected);
-        let mut heap = Vec::new();
-        let argument = Value::Location(
-            allocate_heap(
-                &mut heap,
-                HeapCell::Tuple(vec![host.input(), Value::integer(Integer::from_i64(0))].into()),
-            )
-            .unwrap(),
-        );
-        let captured = host
-            .request(
-                fixture.capture,
-                argument,
-                &mut heap,
-                &mut TypeWorkBudget::unbounded(),
-            )
-            .unwrap();
-        let (_, capture) = constructor_fields(&captured, &heap).unwrap();
-        let (_, fragment) = constructor_fields(capture.unwrap(), &heap).unwrap();
-        let fragment = fragment.unwrap().clone();
-        let mut other_budget = SyntaxBudget::default();
-        let other = fixture.host(&captures, &mut other_budget).unwrap();
-        let foreign = other.handle(CompilerSyntaxHandleKind::Declaration(0));
-        let stale = {
-            let mut stale_budget = SyntaxBudget::default();
-            let stale_host = fixture.host(&captures, &mut stale_budget).unwrap();
-            stale_host.handle(CompilerSyntaxHandleKind::Declaration(0))
-        };
-        let retained = Arc::strong_count(&contents);
-        for invalid in [
-            foreign,
-            stale,
-            host.input(),
-            host.handle(CompilerSyntaxHandleKind::Declaration(999)),
-        ] {
-            assert!(matches!(
-                host.request(
-                    fixture.unwrap,
-                    invalid,
-                    &mut heap,
-                    &mut TypeWorkBudget::unbounded()
-                ),
-                Err(RuntimeFailure::InvalidControlState)
-            ));
-            assert_eq!(Arc::strong_count(&contents), retained);
-        }
-        let syntax = host
-            .request(
-                fixture.unwrap,
-                fragment.clone(),
-                &mut heap,
-                &mut TypeWorkBudget::unbounded(),
-            )
-            .unwrap();
-        host.request(
-            fixture.unwrap,
-            fragment,
-            &mut heap,
-            &mut TypeWorkBudget::unbounded(),
-        )
-        .unwrap();
-        assert_eq!(Arc::strong_count(&contents), retained);
-        let bridge = Value::Location(
-            allocate_heap(
-                &mut heap,
-                HeapCell::Tuple(vec![host.input(), syntax].into()),
-            )
-            .unwrap(),
-        );
-        let expressions_before = host.expressions.len();
-        let failures_before = host.parse_failures.len();
-        let result = host
-            .request(
-                fixture.parse_expression,
-                bridge,
-                &mut heap,
-                &mut TypeWorkBudget::unbounded(),
-            )
-            .unwrap();
-        let (tag, Some(failure)) = constructor_fields(&result, &heap).unwrap() else {
-            panic!("expected a parse rejection")
-        };
-        assert_eq!(tag, rejected);
-        assert_eq!(host.expressions.len(), expressions_before);
-        assert_eq!(host.parse_failures.len(), failures_before + 1);
-        let CompilerSyntaxHandleKind::ParseFailure(index) = host.admitted_handle(failure).unwrap()
-        else {
-            panic!("expected a parse failure handle")
-        };
-        assert_eq!(index, failures_before);
-        let (diagnostics, resource) = &host.parse_failures[index];
-        assert!(resource.is_none());
-        assert_eq!(diagnostics[0].reason, ParseReason::ExpectedOperand);
-        assert_eq!(diagnostics[0].expected_form(), Some(ExpectedForm::Operand));
-        assert_eq!(diagnostics[0].found_token(), Some(FoundToken::EndOfFile));
-
-        // This indexed expression is seeded to check repeated unwrapping
-        // independently of the parser.
-        host.expressions.push(SurfaceExpressionCapture {
-            contains_protected_type: false,
-            quote_sites: Default::default(),
-            expression: SurfaceExpr {
-                kind: SurfaceExprKind::Unit,
-                span,
-                diagnostic: None,
-            },
-            contents: Arc::clone(&nested),
-        });
-        let mut foreign_expression_budget = SyntaxBudget::default();
-        let mut foreign_expression = fixture
-            .host(&captures, &mut foreign_expression_budget)
-            .unwrap();
-        foreign_expression
-            .expressions
-            .push(host.expressions[0].clone());
-        let foreign_expression_handle =
-            foreign_expression.handle(CompilerSyntaxHandleKind::Expression(0));
-        let stale_expression_handle = {
-            let mut stale_budget = SyntaxBudget::default();
-            let mut stale = fixture.host(&captures, &mut stale_budget).unwrap();
-            stale.expressions.push(host.expressions[0].clone());
-            stale.handle(CompilerSyntaxHandleKind::Expression(0))
-        };
-        let nested_retained = Arc::strong_count(&nested);
-        let heap_before = heap.len();
-        for invalid in [
-            foreign_expression_handle,
-            stale_expression_handle,
-            host.input(),
-            host.handle(CompilerSyntaxHandleKind::Type(0)),
-            host.handle(CompilerSyntaxHandleKind::Expression(999)),
-            Value::Unit,
-        ] {
-            assert!(matches!(
-                host.request(
-                    fixture.expression_syntax,
-                    invalid,
-                    &mut heap,
-                    &mut TypeWorkBudget::unbounded(),
-                ),
-                Err(RuntimeFailure::InvalidControlState)
-            ));
-            assert_eq!(host.expressions.len(), 1);
-            assert_eq!(heap.len(), heap_before);
-            assert_eq!(Arc::strong_count(&nested), nested_retained);
-        }
-        for _ in 0..2 {
-            let syntax = host
-                .request(
-                    fixture.expression_syntax,
-                    host.handle(CompilerSyntaxHandleKind::Expression(0)),
-                    &mut heap,
-                    &mut TypeWorkBudget::unbounded(),
-                )
-                .unwrap();
-            assert_eq!(
-                constructor_fields(&syntax, &heap).unwrap().0,
-                fixture.constructors["Syntax"]
-            );
-            assert_eq!(Arc::strong_count(&nested), nested_retained);
-        }
-
-        let combined =
-            MacroOrigin::combined(vec![span.into()], Arc::clone(&fixture.frame)).unwrap();
-        let MacroOrigin::Combined { inputs, .. } = &combined else {
-            unreachable!()
-        };
-        let origin = host.issue_origin(combined.clone()).unwrap();
-        let retained = Arc::strong_count(inputs);
-        for protected in ["ExpressionNode", "PatternNode", "DeclarationNode"] {
-            let fields = Value::Location(
-                allocate_heap(
-                    &mut heap,
-                    HeapCell::Tuple(vec![Value::Unit, origin.clone()].into()),
-                )
-                .unwrap(),
-            );
-            let node = Value::Location(
-                allocate_heap(
-                    &mut heap,
-                    HeapCell::Constructor(fixture.constructors[protected], Some(fields)),
-                )
-                .unwrap(),
-            );
-            let empty = Value::Location(
-                allocate_heap(
-                    &mut heap,
-                    HeapCell::Constructor(fixture.constructors["NoNodes"], None),
-                )
-                .unwrap(),
-            );
-            let pair = Value::Location(
-                allocate_heap(&mut heap, HeapCell::Tuple(vec![node, empty].into())).unwrap(),
-            );
-            let nodes = Value::Location(
-                allocate_heap(
-                    &mut heap,
-                    HeapCell::Constructor(fixture.constructors["MoreNodes"], Some(pair)),
-                )
-                .unwrap(),
-            );
-            let syntax = Value::Location(
-                allocate_heap(
-                    &mut heap,
-                    HeapCell::Constructor(fixture.constructors["Syntax"], Some(nodes)),
-                )
-                .unwrap(),
-            );
-            let paid_before = host.syntax_work.as_ref().unwrap().consumed();
-            assert!(matches!(
-                host.transfer_syntax(&syntax, &heap, 0),
-                Err(RuntimeFailure::InvalidControlState)
-            ));
-            assert_eq!(
-                host.syntax_work.as_ref().unwrap().consumed() - paid_before,
-                5,
-                "{protected}: loop and tag check precede origin copy"
-            );
-            assert_eq!(Arc::strong_count(inputs), retained);
-        }
-        eprintln!(
-            "flat Expression and Pattern captures admitted; foreign handles and nested bridges refused; empty expression rejected; valid handle remains reusable"
-        );
-    }
-
-    #[test]
     fn declaration_scalar_reservation_grows_with_real_payloads() {
         use crate::syntax_resource::SyntaxBudget;
 
@@ -10050,7 +9602,7 @@ mod tests {
                 };
                 for _ in 0..48 {
                     expression = SurfaceExpr {
-                        kind: SurfaceExprKind::Resume(Box::new(expression)),
+                        kind: SurfaceExprKind::Tuple(vec![expression]),
                         span,
                         diagnostic: None,
                     };
@@ -10665,7 +10217,7 @@ mod tests {
     }
 
     #[test]
-    fn s3_final_transfer_depth_failure_closes_the_host_root() {
+    fn s3_final_transfer_depth_failure_disposes_the_transformer() {
         use super::super::machine_test_hooks as hooks;
         use crate::driver::PipelineFailure;
 
@@ -10678,14 +10230,13 @@ mod tests {
         assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 1);
         assert_eq!(hooks::TRANSFER_FAILURES.get(), 1);
         assert_eq!(hooks::TRANSFER_GROUPS_COMPLETED.get(), 5);
-        assert_eq!(hooks::ROOT_CLOSES.get(), 1);
-        assert_eq!(hooks::ACTIVE_ROOT_DROPS.get(), 0);
+
         assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
         hooks::reset();
     }
 
     #[test]
-    fn s3_parse_service_depth_failure_disposes_the_active_host_root() {
+    fn s3_parse_service_depth_failure_disposes_the_transformer() {
         use super::super::machine_test_hooks as hooks;
         use crate::driver::PipelineFailure;
 
@@ -10698,8 +10249,7 @@ mod tests {
         assert_eq!(hooks::TRANSFER_ATTEMPTS.get(), 0);
         assert_eq!(hooks::TRANSFER_FAILURES.get(), 0);
         assert_eq!(hooks::TRANSFER_GROUPS_COMPLETED.get(), 4);
-        assert_eq!(hooks::ROOT_CLOSES.get(), 0);
-        assert_eq!(hooks::ACTIVE_ROOT_DROPS.get(), 1);
+
         assert_eq!(hooks::TRANSFORMER_DROPS.get(), 1);
         hooks::reset();
     }
@@ -10718,20 +10268,9 @@ mod tests {
             ("And", "and"),
             ("Type", "type"),
             ("Newtype", "newtype"),
-            ("Effect", "effect"),
             ("Match", "match"),
-            ("Perform", "perform"),
-            ("Handle", "handle"),
             ("With", "with"),
-            ("Resume", "resume"),
-            ("Resource", "resource"),
-            ("Region", "region"),
             ("Using", "using"),
-            ("Hook", "hook"),
-            ("Register", "register"),
-            ("Cleanup", "cleanup"),
-            ("Discard", "discard"),
-            ("Retain", "retain"),
             ("Import", "import"),
             ("As", "as"),
             ("Pub", "pub"),
@@ -10798,5 +10337,415 @@ mod tests {
                 "{spelling:?}"
             );
         }
+    }
+
+    fn i16_capture_identifier(slot: usize, identifier: &mut crate::eval::Value) {
+        use crate::driver::{PipelineFailure, compile_path};
+        use std::sync::Arc;
+
+        assert_eq!(slot, 1, "the indexed target is the real second capture");
+        I16_CAPTURE_VISITS.set(I16_CAPTURE_VISITS.get() + 1);
+        match I16_CAPTURE_PHASE.get() {
+            I16CapturePhase::SameHost => {
+                let _ = i16_identifier(identifier);
+            }
+            I16CapturePhase::Donor => {
+                let donor_invocation = Arc::clone(&i16_identifier(identifier).invocation);
+                I16_DONOR_IDENTIFIER.with(|slot| {
+                    assert!(slot.borrow().is_none());
+                    *slot.borrow_mut() = Some(identifier.clone());
+                });
+                let before = i16_counters();
+                assert_eq!(before, [0, 0, 0], "donor host remains live");
+                I16_CAPTURE_PHASE.set(I16CapturePhase::Recipient);
+                // No hook-state borrow is held across this independent compilation.
+                let recipient = compile_path(i16_integrated_configuration());
+                assert_eq!(I16_CAPTURE_PHASE.get(), I16CapturePhase::Injected);
+                let failure =
+                    recipient.expect_err("the foreign identifier must not publish a module");
+                assert_eq!(failure.reason_code(), "syntax.transformer-failed");
+                let Some(PipelineFailure::SyntaxRuntime(runtime)) = failure.pipeline_failure()
+                else {
+                    panic!("the real recipient must retain its transformer failure: {failure:?}");
+                };
+                assert!(matches!(
+                    runtime.cause(),
+                    crate::eval::RuntimeFailure::InvalidControlState
+                ));
+                let invocation = failure
+                    .sources()
+                    .iter()
+                    .find(|source| source.id() == runtime.invocation.source())
+                    .expect("the recipient invocation source is retained");
+                let definition = failure
+                    .sources()
+                    .iter()
+                    .find(|source| source.id() == runtime.definition.source())
+                    .expect("the recipient definition source is retained");
+                assert!(invocation.display_path().ends_with("exported.ash"));
+                assert!(definition.display_path().ends_with("derives.ash"));
+                let after = i16_counters();
+                assert_eq!(after, [1, 1, 1]);
+                assert!(Arc::ptr_eq(
+                    &donor_invocation,
+                    &i16_identifier(identifier).invocation
+                ));
+                I16_DONOR_IDENTIFIER.with(|slot| drop(slot.borrow_mut().take()));
+                I16_CAPTURE_PHASE.set(I16CapturePhase::Finished);
+                eprintln!(
+                    "I16 recipient: slot 1 foreign invocation refused during transfer; \
+                     invocation={}, definition={}, counters={after:?}; donor callback remains live",
+                    invocation.display_path(),
+                    definition.display_path()
+                );
+            }
+            I16CapturePhase::Recipient => {
+                let donor = I16_DONOR_IDENTIFIER.with(|slot| {
+                    slot.borrow()
+                        .as_ref()
+                        .expect("the live donor supplied its issued handle")
+                        .clone()
+                });
+                assert!(!Arc::ptr_eq(
+                    &i16_identifier(identifier).invocation,
+                    &i16_identifier(&donor).invocation
+                ));
+                *identifier = donor;
+                I16_CAPTURE_PHASE.set(I16CapturePhase::Injected);
+            }
+            phase => panic!("unexpected I16 capture phase {phase:?}"),
+        }
+    }
+
+    #[test]
+    fn declaration_host_refuses_foreign_handles_and_protected_bridges_before_copy() {
+        use super::{HeapCell, RuntimeFailure, Value, allocate_heap, constructor_fields};
+        use crate::{
+            eval::value::CompilerSyntaxHandleKind,
+            integer::Integer,
+            parser::{ExpectedForm, FoundToken, ParseReason},
+            surface::{
+                SurfaceDeclarationCapture, SurfaceExpr, SurfaceExprKind, SurfaceExpressionCapture,
+                SurfacePattern, SurfacePatternCapture, SurfacePatternKind, SurfaceSyntaxCapture,
+            },
+            syntax::{MacroOrigin, MacroOutputNode},
+            syntax_resource::SyntaxBudget,
+            types::{ConstructorId, TypeWorkBudget},
+        };
+        use std::sync::Arc;
+
+        let fixture = DeclarationHostFixture::new();
+        let span = fixture.caller.span;
+        let nested: Arc<[MacroOutputNode]> = Arc::from([]);
+        let expression = SurfaceExpressionCapture {
+            contains_protected_type: false,
+            quote_sites: Default::default(),
+            expression: SurfaceExpr {
+                kind: SurfaceExprKind::Unit,
+                span,
+                diagnostic: None,
+            },
+            contents: Arc::clone(&nested),
+        };
+        let flat_expression = SurfaceSyntaxCapture::Expression(expression.clone());
+        let pattern = SurfaceSyntaxCapture::Pattern(SurfacePatternCapture {
+            pattern: SurfacePattern {
+                kind: SurfacePatternKind::Wildcard,
+                span,
+                diagnostic: None,
+            },
+            contents: Arc::clone(&nested),
+        });
+        let before = Arc::strong_count(&nested);
+        let mut expression_budget = SyntaxBudget::default();
+        let expression_host = fixture
+            .host(
+                std::slice::from_ref(&flat_expression),
+                &mut expression_budget,
+            )
+            .expect("the Some host admits a flat Expression capture");
+        assert_eq!(Arc::strong_count(&nested), before + 1);
+        drop(expression_host);
+        assert_eq!(Arc::strong_count(&nested), before);
+        let mut pattern_budget = SyntaxBudget::default();
+        let pattern_host = fixture
+            .host(std::slice::from_ref(&pattern), &mut pattern_budget)
+            .expect("the Some host admits a flat Pattern capture");
+        assert_eq!(Arc::strong_count(&nested), before + 1);
+        drop(pattern_host);
+        assert_eq!(Arc::strong_count(&nested), before);
+        {
+            let packet: Arc<[MacroOutputNode]> =
+                Arc::from([MacroOutputNode::Expression(expression.clone(), span.into())]);
+            let captures = [SurfaceSyntaxCapture::Declaration(
+                SurfaceDeclarationCapture {
+                    contents: Arc::clone(&packet),
+                },
+            )];
+            let retained = Arc::strong_count(&packet);
+            let mut budget = SyntaxBudget::default();
+            let host = fixture
+                .host(&captures, &mut budget)
+                .expect("an unbridged nested expression is retained");
+            assert_eq!(Arc::strong_count(&packet), retained + 1);
+            assert_eq!(Arc::strong_count(&nested), before + 1);
+            drop(host);
+            assert_eq!(Arc::strong_count(&packet), retained);
+            assert_eq!(Arc::strong_count(&nested), before + 1);
+        }
+        assert_eq!(Arc::strong_count(&nested), before);
+        let mut expression = expression;
+        expression.expression.kind = SurfaceExprKind::SyntaxInvocation {
+            name: fixture.caller.clone(),
+            captures: Vec::new(),
+        };
+        let nested_packet: Arc<[MacroOutputNode]> =
+            Arc::from([MacroOutputNode::Expression(expression, span.into())]);
+        let invalid = [SurfaceSyntaxCapture::Declaration(
+            SurfaceDeclarationCapture {
+                contents: Arc::clone(&nested_packet),
+            },
+        )];
+        let retained = Arc::strong_count(&nested_packet);
+        let mut budget = SyntaxBudget::default();
+        assert!(matches!(
+            fixture.host(&invalid, &mut budget),
+            Err(RuntimeFailure::InvalidControlState)
+        ));
+        assert_eq!(Arc::strong_count(&nested_packet), retained);
+        assert_eq!(Arc::strong_count(&nested), before);
+
+        let contents: Arc<[MacroOutputNode]> = Arc::from([]);
+        let captures = [SurfaceSyntaxCapture::Declaration(
+            SurfaceDeclarationCapture {
+                contents: Arc::clone(&contents),
+            },
+        )];
+        let mut budget = SyntaxBudget::default();
+        let mut host = fixture.host(&captures, &mut budget).unwrap();
+        let rejected = ConstructorId::new(fixture.constructors["Expanded"].owner(), 100);
+        host.constructors.insert("ParseRejected".into(), rejected);
+        let mut heap = Vec::new();
+        let argument = Value::Location(
+            allocate_heap(
+                &mut heap,
+                HeapCell::Tuple(vec![host.input(), Value::integer(Integer::from_i64(0))].into()),
+            )
+            .unwrap(),
+        );
+        let captured = host
+            .request(
+                fixture.capture,
+                argument,
+                &mut heap,
+                &mut TypeWorkBudget::unbounded(),
+            )
+            .unwrap();
+        let (_, capture) = constructor_fields(&captured, &heap).unwrap();
+        let (_, fragment) = constructor_fields(capture.unwrap(), &heap).unwrap();
+        let fragment = fragment.unwrap().clone();
+        let mut other_budget = SyntaxBudget::default();
+        let other = fixture.host(&captures, &mut other_budget).unwrap();
+        let foreign = other.handle(CompilerSyntaxHandleKind::Declaration(0));
+        let stale = {
+            let mut stale_budget = SyntaxBudget::default();
+            let stale_host = fixture.host(&captures, &mut stale_budget).unwrap();
+            stale_host.handle(CompilerSyntaxHandleKind::Declaration(0))
+        };
+        let retained = Arc::strong_count(&contents);
+        for invalid in [
+            foreign,
+            stale,
+            host.input(),
+            host.handle(CompilerSyntaxHandleKind::Declaration(999)),
+        ] {
+            assert!(matches!(
+                host.request(
+                    fixture.unwrap,
+                    invalid,
+                    &mut heap,
+                    &mut TypeWorkBudget::unbounded()
+                ),
+                Err(RuntimeFailure::InvalidControlState)
+            ));
+            assert_eq!(Arc::strong_count(&contents), retained);
+        }
+        let syntax = host
+            .request(
+                fixture.unwrap,
+                fragment.clone(),
+                &mut heap,
+                &mut TypeWorkBudget::unbounded(),
+            )
+            .unwrap();
+        host.request(
+            fixture.unwrap,
+            fragment,
+            &mut heap,
+            &mut TypeWorkBudget::unbounded(),
+        )
+        .unwrap();
+        assert_eq!(Arc::strong_count(&contents), retained);
+        let bridge = Value::Location(
+            allocate_heap(
+                &mut heap,
+                HeapCell::Tuple(vec![host.input(), syntax].into()),
+            )
+            .unwrap(),
+        );
+        let expressions_before = host.expressions.len();
+        let failures_before = host.parse_failures.len();
+        let result = host
+            .request(
+                fixture.parse_expression,
+                bridge,
+                &mut heap,
+                &mut TypeWorkBudget::unbounded(),
+            )
+            .unwrap();
+        let (tag, Some(failure)) = constructor_fields(&result, &heap).unwrap() else {
+            panic!("expected a parse rejection")
+        };
+        assert_eq!(tag, rejected);
+        assert_eq!(host.expressions.len(), expressions_before);
+        assert_eq!(host.parse_failures.len(), failures_before + 1);
+        let CompilerSyntaxHandleKind::ParseFailure(index) = host.admitted_handle(failure).unwrap()
+        else {
+            panic!("expected a parse failure handle")
+        };
+        assert_eq!(index, failures_before);
+        let (diagnostics, resource) = &host.parse_failures[index];
+        assert!(resource.is_none());
+        assert_eq!(diagnostics[0].reason, ParseReason::ExpectedOperand);
+        assert_eq!(diagnostics[0].expected_form(), Some(ExpectedForm::Operand));
+        assert_eq!(diagnostics[0].found_token(), Some(FoundToken::EndOfFile));
+
+        // This indexed expression is seeded to check repeated unwrapping
+        // independently of the parser.
+        host.expressions.push(SurfaceExpressionCapture {
+            contains_protected_type: false,
+            quote_sites: Default::default(),
+            expression: SurfaceExpr {
+                kind: SurfaceExprKind::Unit,
+                span,
+                diagnostic: None,
+            },
+            contents: Arc::clone(&nested),
+        });
+        let mut foreign_expression_budget = SyntaxBudget::default();
+        let mut foreign_expression = fixture
+            .host(&captures, &mut foreign_expression_budget)
+            .unwrap();
+        foreign_expression
+            .expressions
+            .push(host.expressions[0].clone());
+        let foreign_expression_handle =
+            foreign_expression.handle(CompilerSyntaxHandleKind::Expression(0));
+        let stale_expression_handle = {
+            let mut stale_budget = SyntaxBudget::default();
+            let mut stale = fixture.host(&captures, &mut stale_budget).unwrap();
+            stale.expressions.push(host.expressions[0].clone());
+            stale.handle(CompilerSyntaxHandleKind::Expression(0))
+        };
+        let nested_retained = Arc::strong_count(&nested);
+        let heap_before = heap.len();
+        for invalid in [
+            foreign_expression_handle,
+            stale_expression_handle,
+            host.input(),
+            host.handle(CompilerSyntaxHandleKind::Type(0)),
+            host.handle(CompilerSyntaxHandleKind::Expression(999)),
+            Value::Unit,
+        ] {
+            assert!(matches!(
+                host.request(
+                    fixture.expression_syntax,
+                    invalid,
+                    &mut heap,
+                    &mut TypeWorkBudget::unbounded(),
+                ),
+                Err(RuntimeFailure::InvalidControlState)
+            ));
+            assert_eq!(host.expressions.len(), 1);
+            assert_eq!(heap.len(), heap_before);
+            assert_eq!(Arc::strong_count(&nested), nested_retained);
+        }
+        for _ in 0..2 {
+            let syntax = host
+                .request(
+                    fixture.expression_syntax,
+                    host.handle(CompilerSyntaxHandleKind::Expression(0)),
+                    &mut heap,
+                    &mut TypeWorkBudget::unbounded(),
+                )
+                .unwrap();
+            assert_eq!(
+                constructor_fields(&syntax, &heap).unwrap().0,
+                fixture.constructors["Syntax"]
+            );
+            assert_eq!(Arc::strong_count(&nested), nested_retained);
+        }
+
+        let combined =
+            MacroOrigin::combined(vec![span.into()], Arc::clone(&fixture.frame)).unwrap();
+        let MacroOrigin::Combined { inputs, .. } = &combined else {
+            unreachable!()
+        };
+        let origin = host.issue_origin(combined.clone()).unwrap();
+        let retained = Arc::strong_count(inputs);
+        for protected in ["ExpressionNode", "PatternNode", "DeclarationNode"] {
+            let fields = Value::Location(
+                allocate_heap(
+                    &mut heap,
+                    HeapCell::Tuple(vec![Value::Unit, origin.clone()].into()),
+                )
+                .unwrap(),
+            );
+            let node = Value::Location(
+                allocate_heap(
+                    &mut heap,
+                    HeapCell::Constructor(fixture.constructors[protected], Some(fields)),
+                )
+                .unwrap(),
+            );
+            let empty = Value::Location(
+                allocate_heap(
+                    &mut heap,
+                    HeapCell::Constructor(fixture.constructors["NoNodes"], None),
+                )
+                .unwrap(),
+            );
+            let pair = Value::Location(
+                allocate_heap(&mut heap, HeapCell::Tuple(vec![node, empty].into())).unwrap(),
+            );
+            let nodes = Value::Location(
+                allocate_heap(
+                    &mut heap,
+                    HeapCell::Constructor(fixture.constructors["MoreNodes"], Some(pair)),
+                )
+                .unwrap(),
+            );
+            let syntax = Value::Location(
+                allocate_heap(
+                    &mut heap,
+                    HeapCell::Constructor(fixture.constructors["Syntax"], Some(nodes)),
+                )
+                .unwrap(),
+            );
+            let paid_before = host.syntax_work.as_ref().unwrap().consumed();
+            assert!(matches!(
+                host.transfer_syntax(&syntax, &heap, 0),
+                Err(RuntimeFailure::InvalidControlState)
+            ));
+            assert_eq!(
+                host.syntax_work.as_ref().unwrap().consumed() - paid_before,
+                5,
+                "{protected}: loop and tag check precede origin copy"
+            );
+            assert_eq!(Arc::strong_count(inputs), retained);
+        }
+        eprintln!(
+            "flat Expression and Pattern captures admitted; foreign handles and nested bridges refused; empty expression rejected; valid handle remains reusable"
+        );
     }
 }

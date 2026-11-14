@@ -17,15 +17,12 @@ Resolution determines the meaning of an uppercase occurrence from its
 syntactic position and scope.
 
 The reserved words `fn`, `let`, `rec`, `and`, `type`, `newtype`, `interface`,
-`impl`, `effect`, `perform`, `handle`, `with`, `resume`, `discard`, `retain`,
-`resource`, `hook`, `register`, `cleanup`, `region`, `using`, `where`,
+`impl`, `with`, `using`, `where`,
 `match`, `import`, `as`, `pub`, `opaque`, `syntax`, `Int`, `Bool`, `Unit`,
 `String`, `Bytes`, `true`, and `false` cannot be identifiers. The single
 spelling `_` is the wildcard token rather than an ordinary identifier;
 spellings such as `_tail` remain ordinary identifiers.
 
-`publish` remains an ordinary operation identifier. `cell` is contextual in a
-resource acquisition and remains an ordinary identifier elsewhere.
 `foreign`, `library`, `profile`, `symbol`, `name` and `callable` are contextual in
 foreign declarations and remain ordinary identifiers elsewhere. `linear` and
 `affine` are contextual declaration/type modifiers. `state` is contextual after
@@ -35,7 +32,7 @@ remain ordinary identifiers elsewhere.
 A locally imported syntax name is reserved for that syntax in the importing
 module as described by [syntax expansion](syntax-expansion.md#definitions-and-imports).
 `builtin` is reserved as a module-root name, not as an
-identifier; [name resolution](name-resolution.md#compiler-owned-cell-module)
+identifier; [name resolution](name-resolution.md#compiler-owned-modules)
 defines that root's fixed import.
 
 An integer literal is either `0` or a nonzero decimal digit followed by zero or
@@ -53,7 +50,7 @@ on a computation result. Angle brackets delimit parameter lists on nominal, glob
 implementation declarations, method parameter lists, named type applications,
 and interface declarations and applications. Angle brackets delimit nonempty
 ordered parameter and argument lists on interfaces. They also
-delimit effect declaration parameter lists and named effect applications. Every
+delimit type parameter lists and named primitive requirement applications. Every
 written angle-bracketed parameter or argument list is nonempty. The longest
 token wins where one spelling prefixes another.
 Semicolon is recognized only to provide its specified source rejection; no
@@ -84,9 +81,8 @@ requested kind.
 | --- | --- |
 | `Wildcard`, `IntegerLiteral`, `StringLiteral` | `_`, an integer literal, a string literal |
 | `True`, `False` | `true`, `false` |
-| `Fn`, `Let`, `Rec`, `And`, `Type`, `Newtype`, `Effect`, `Match` | `fn`, `let`, `rec`, `and`, `type`, `newtype`, `effect`, `match` |
-| `Perform`, `Handle`, `With`, `Resume`, `Resource`, `Region`, `Using` | `perform`, `handle`, `with`, `resume`, `resource`, `region`, `using` |
-| `Hook`, `Register`, `Cleanup`, `Discard`, `Retain` | `hook`, `register`, `cleanup`, `discard`, `retain` |
+| `Fn`, `Let`, `Rec`, `And`, `Type`, `Newtype`, `Match` | `fn`, `let`, `rec`, `and`, `type`, `newtype`, `match` |
+| `With`, `Using` | `with`, `using` |
 | `Import`, `As`, `Pub`, `Opaque`, `Interface`, `Impl`, `Where` | `import`, `as`, `pub`, `opaque`, `interface`, `impl`, `where` |
 | `IntType`, `BytesType`, `StringType`, `BoolType`, `UnitType` | `Int`, `Bytes`, `String`, `Bool`, `Unit` |
 | `At`, `Dot`, `Colon`, `Equal`, `EqualEqual` | `@`, `.`, `:`, `=`, `==` |

@@ -11,16 +11,16 @@ is_present address = match F.is_null address {
 
 main : Unit -> (Bool, Bool, Bool, Bool, Bool, Bool, Bool, Unit, Bool) ! {Raw.Make, Raw.Fail, Raw.Echo, Raw.Pair, Raw.Release, Raw.EchoBytes}
 main () = {
-    let address = perform Raw.Make.call ()
+    let address = Raw.make ()
     let nonnull = is_present address
-    let echoed = perform Raw.Echo.call address
+    let echoed = Raw.echo address
     let bytes = T.to_utf8 "abc"
     let before = B.equal (bytes, T.to_utf8 "abc")
-    let paired = perform Raw.Pair.call (address, bytes)
-    let first = perform Raw.EchoBytes.call bytes
-    let second = perform Raw.EchoBytes.call bytes
+    let paired = Raw.pair (address, bytes)
+    let first = Raw.echo_bytes bytes
+    let second = Raw.echo_bytes bytes
     let after = B.equal (bytes, T.to_utf8 "abc")
-    let released = perform Raw.Release.call address
-    let failed = perform Raw.Fail.call ()
+    let released = Raw.release address
+    let failed = Raw.fail ()
     (nonnull, F.equal (address, echoed), F.equal (address, paired), before, is_present first, F.equal (first, second), after, released, F.is_null failed)
 }

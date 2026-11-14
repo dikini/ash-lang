@@ -1045,18 +1045,6 @@ fn charge_owned_syntax(
             }
         }};
     }
-    macro_rules! effect {
-        ($effect:expr, $depth:expr, $work:expr) => {{
-            selected_reference!(&$effect.effect, $depth, $work, budget)?;
-            copy_entries!($effect.arguments.len(), $work);
-            if !$effect.arguments.is_empty() {
-                let child = type_depth($depth, 1)?;
-                for argument in &$effect.arguments {
-                    selected_type!(argument, child, $work, budget)?;
-                }
-            }
-        }};
-    }
     macro_rules! selected_name {
         ($name:expr, $depth:expr, $work:expr, $budget:expr $(,)?) => {{
             let work = $work;
@@ -1139,10 +1127,7 @@ fn charge_owned_syntax(
                             budget.charge_units(value.len())?;
                         }
                     }
-                    SurfaceExprKind::Boolean(_)
-                    | SurfaceExprKind::Unit
-                    | SurfaceExprKind::Discard
-                    | SurfaceExprKind::Retain => {}
+                    SurfaceExprKind::Boolean(_) | SurfaceExprKind::Unit => {}
                     SurfaceExprKind::Tuple(elements) => {
                         copy_entries!(elements.len(), work);
                         if !elements.is_empty() {
@@ -1195,107 +1180,6 @@ fn charge_owned_syntax(
                             push!(OwnedSyntax::Pattern(&arm.pattern), child, inner_work);
                             push!(OwnedSyntax::Expression(&arm.body), child, inner_work);
                         }
-                    }
-                    SurfaceExprKind::Perform(value) => {
-                        selected_reference!(&value.effect, depth, inner_work, budget)?;
-                        selected_name!(&value.operation, depth, inner_work, budget)?;
-                        let child = type_depth(depth, 1)?;
-                        copy_entries!(1 + value.arguments.len(), work);
-                        push!(OwnedSyntax::Expression(&value.operand), child, inner_work);
-                        for argument in &value.arguments {
-                            selected_type!(argument, child, inner_work, budget)?;
-                        }
-                    }
-                    SurfaceExprKind::Handle(value) => {
-                        effect!(value.effect, depth, inner_work);
-                        let child = type_depth(depth, 1)?;
-                        copy_entries!(
-                            1 + usize::from(value.store.is_some()) + value.clauses.len(),
-                            work
-                        );
-                        push!(OwnedSyntax::Expression(&value.body), child, inner_work);
-                        if let Some(store) = &value.store {
-                            push!(OwnedSyntax::Expression(store), child, inner_work);
-                        }
-                        for clause in &value.clauses {
-                            selected_name!(&clause.operation, child, inner_work, budget)?;
-                            push!(OwnedSyntax::Pattern(&clause.pattern), child, inner_work);
-                            push!(OwnedSyntax::Expression(&clause.body), child, inner_work);
-                        }
-                    }
-                    SurfaceExprKind::Resume(value) => {
-                        let child = type_depth(depth, 1)?;
-                        copy_entries!(1, work);
-                        push!(OwnedSyntax::Expression(value), child, inner_work);
-                    }
-                    SurfaceExprKind::Resource(value) => {
-                        let child = type_depth(depth, 1)?;
-                        copy_entries!(1, work);
-                        selected_name!(&value.identity, child, inner_work, budget)?;
-                        selected_name!(&value.handle, child, inner_work, budget)?;
-                        push!(
-                            OwnedSyntax::Expression(&value.initializer),
-                            child,
-                            inner_work
-                        );
-                        push!(OwnedSyntax::Block(&value.body), child, inner_work);
-                    }
-                    SurfaceExprKind::Region(value) => {
-                        let child = type_depth(depth, 1)?;
-                        copy_entries!(1, work);
-                        selected_name!(&value.identity, child, inner_work, budget)?;
-                        selected_name!(&value.handle, child, inner_work, budget)?;
-                        if let Some(provider) = &value.provider {
-                            push!(OwnedSyntax::Expression(provider), child, inner_work);
-                        }
-                        push!(OwnedSyntax::Block(&value.body), child, inner_work);
-                    }
-                    SurfaceExprKind::RegionSelection(value) => {
-                        let child = type_depth(depth, 1)?;
-                        copy_entries!(1, work);
-                        push!(OwnedSyntax::Expression(&value.region), child, inner_work);
-                        push!(OwnedSyntax::Block(&value.body), child, inner_work);
-                    }
-                    SurfaceExprKind::ProviderResource(value) => {
-                        let child = type_depth(depth, 1)?;
-                        copy_entries!(1 + value.arguments.len(), work);
-                        selected_reference!(&value.family, child, inner_work, budget)?;
-                        selected_name!(&value.handle, child, inner_work, budget)?;
-                        if !value.arguments.is_empty() {
-                            let argument_depth = type_depth(child, 1)?;
-                            for argument in &value.arguments {
-                                selected_type!(argument, argument_depth, inner_work, budget)?;
-                            }
-                        }
-                        push!(
-                            OwnedSyntax::Expression(&value.initializer),
-                            child,
-                            inner_work
-                        );
-                        push!(OwnedSyntax::Block(&value.body), child, inner_work);
-                    }
-                    SurfaceExprKind::Hook(value) => {
-                        let child = type_depth(depth, 1)?;
-                        copy_entries!(1, work);
-                        effect!(value.effect, child, inner_work);
-                        push!(OwnedSyntax::Block(&value.body), child, inner_work);
-                    }
-                    SurfaceExprKind::Registration(value) => {
-                        let child = type_depth(depth, 1)?;
-                        copy_entries!(1, work);
-                        effect!(value.effect, child, inner_work);
-                        push!(
-                            OwnedSyntax::Expression(&value.transformer),
-                            child,
-                            inner_work
-                        );
-                        push!(OwnedSyntax::Block(&value.body), child, inner_work);
-                    }
-                    SurfaceExprKind::Cleanup(value) => {
-                        let child = type_depth(depth, 1)?;
-                        copy_entries!(1, work);
-                        push!(OwnedSyntax::Expression(&value.action), child, inner_work);
-                        push!(OwnedSyntax::Block(&value.body), child, inner_work);
                     }
                     SurfaceExprKind::SyntaxInvocation { name, captures } => {
                         bridge = true;
@@ -4977,12 +4861,7 @@ pub(crate) fn validate_transformers(
             || row.is_some_and(|row| {
                 row.tail().is_some()
                     || row.known().iter().any(|instance| {
-                        !instance.arguments().is_empty()
-                            || (instance.effect() != ops
-                                && !crate::resolved::RegionApi::for_module(
-                                    instance.effect().module(),
-                                )
-                                .is_some_and(|api| api.default_alloc() == instance.effect()))
+                        !instance.arguments().is_empty() || instance.effect() != ops
                     })
             })
         {

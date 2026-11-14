@@ -173,40 +173,6 @@ main () = {
 }
 "#;
 
-fn refuses_runtime_syntax_host(failure: &ash::driver::FileFailure) {
-    let Some(PipelineFailure::Typing(ash::elaborate::TypeError::Source(diagnostic))) =
-        failure.pipeline_failure()
-    else {
-        panic!("expected Source host-profile refusal: {failure:?}");
-    };
-    assert_eq!(diagnostic.reason, ash::elaborate::TypeReason::ValueUsage);
-    let span = diagnostic.primary.span();
-    let source = failure
-        .sources()
-        .iter()
-        .find(|source| source.id() == span.source())
-        .unwrap();
-    assert_eq!(source.display_path(), "@builtin.compiler.syntax");
-    assert_eq!(
-        &source.text()[span.range().start() as usize..span.range().end() as usize],
-        "perform Ops.capture value"
-    );
-    let work = failure.compilation_work().unwrap();
-    assert!(work.source_checking.unwrap().completed);
-    assert!(!work.final_elaboration.unwrap().completed);
-    assert!(work.independent_core.is_none());
-}
-
-#[test]
-fn bare_foreign_scope_summary_retains_its_representation_dependency() {
-    let fixture = Fixture::new(include_str!(
-        "fixtures/value-usage/foreign_scope_summary.ash"
-    ));
-    let program = compile_path(fixture.configuration())
-        .expect("a foreign Scope representation must retain its own hidden dependency");
-    assert_eq!(execute(&program).unwrap().value_display(), "42");
-}
-
 #[test]
 fn private_factory_foreign_scope_summary_retains_its_representation_dependency() {
     let fixture = Fixture::new(
@@ -229,28 +195,6 @@ fn opaque_import_foreign_scope_summary_retains_its_representation_dependency() {
     .unwrap();
     let program = compile_path(fixture.configuration())
         .expect("an opaque import must carry its defining hidden representation facts");
-    assert_eq!(execute(&program).unwrap().value_display(), "42");
-}
-
-#[test]
-fn public_factory_keeps_the_qualified_foreign_scope_no_macro_baseline() {
-    // Public terms can also retain Address. The bare/private controls above
-    // require the representation itself to supply that dependency root.
-    let start = QUALIFIED_MACRO_MODULE
-        .find("pub syntax declaration:")
-        .unwrap();
-    let end = start + QUALIFIED_MACRO_MODULE[start..].find("\n}\n").unwrap() + 3;
-    let source = format!(
-        "{}{}",
-        &QUALIFIED_MACRO_MODULE[..start],
-        &QUALIFIED_MACRO_MODULE[end..]
-    )
-    .replace(
-        "make_identity answer for Int",
-        "answer : Int -> Int\nanswer value = value",
-    );
-    let fixture = Fixture::new(&source);
-    let program = compile_path(fixture.configuration()).unwrap();
     assert_eq!(execute(&program).unwrap().value_display(), "42");
 }
 
@@ -306,7 +250,7 @@ fn foreign_erasure_authentication_retains_the_macro_coordinate_context_boundary(
             .is_none()
     );
     // Keep the exact import and foreign declaration; replacing only invocation
-    // syntax admits the source coordinates and reaches the separate host limit.
+    // syntax admits the source coordinates and excludes unused Syntax definitions.
     let entry = fs::read_to_string(fixture.0.join("entry.ash"))
         .unwrap()
         .replace(
@@ -314,9 +258,9 @@ fn foreign_erasure_authentication_retains_the_macro_coordinate_context_boundary(
             "answer : Int -> Int\nanswer value = value",
         );
     fs::write(fixture.0.join("entry.ash"), entry).unwrap();
-    let failure = compile_path(fixture.configuration())
-        .expect_err("private Syntax host is still in the runtime graph");
-    refuses_runtime_syntax_host(&failure);
+    let program = compile_path(fixture.configuration())
+        .expect("unreachable Syntax definitions are excluded from runtime roots");
+    assert_eq!(execute(&program).unwrap().value_display(), "42");
 }
 
 #[test]
@@ -386,7 +330,7 @@ main () = pick((42, true))
 }
 
 #[test]
-fn generated_two_formal_capture_contract_reaches_the_runtime_host_boundary() {
+fn generated_two_formal_capture_contract_runs_without_runtime_host_dependencies() {
     let fixture = expanded_fixture(
         r#"import @builtin.foreign as F
 foreign library Native {
@@ -405,13 +349,13 @@ main () = recall((42, true))(())
 "#,
         "emit",
     );
-    let failure = compile_path(fixture.configuration())
-        .expect_err("checked generic macro output retains the private runtime host boundary");
-    refuses_runtime_syntax_host(&failure);
+    let program = compile_path(fixture.configuration())
+        .expect("checked generic macro output has no runtime host dependency");
+    assert_eq!(execute(&program).unwrap().value_display(), "42");
 }
 
 #[test]
-fn generated_scope_input_and_support_projection_reach_the_runtime_host_boundary() {
+fn generated_scope_input_and_support_projection_run_without_runtime_host_dependencies() {
     let fixture = expanded_fixture(
         r#"pub syntax declaration: (emit) $name:ident => {
     pub $name<S : Scope, A> : (Unit @ {S}, A) -> ((Unit -> A) @ {support(A)})
@@ -425,8 +369,7 @@ main () = 42
 "#,
         "emit",
     );
-    let failure = compile_path(fixture.configuration()).expect_err(
-        "generated Scope and Type metadata pass Source checking before the host boundary",
-    );
-    refuses_runtime_syntax_host(&failure);
+    let program = compile_path(fixture.configuration())
+        .expect("generated Scope and Type metadata pass checking and runtime linking");
+    assert_eq!(execute(&program).unwrap().value_display(), "42");
 }

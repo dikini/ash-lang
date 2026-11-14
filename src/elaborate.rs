@@ -1,15 +1,13 @@
 //! Bidirectional typed elaboration from resolved surface syntax to pure Core.
 
-mod cleanup_rows;
+mod construction;
 #[cfg(test)]
 mod deferred_restriction_tests;
 mod foreign_callable;
-mod region;
 #[cfg(test)]
 mod scope_inference_tests;
 mod scoped_native;
 mod support_projection;
-use region::{RegionProgress, SelectionProgress};
 
 use std::{
     cell::RefCell,
@@ -28,9 +26,9 @@ use crate::{
     core::effect::{EffectOperationFamily, clone_effect_instance_with_budget},
     core::{
         BuildError, CORE_PAYLOAD_DEPTH_LIMIT, CoreBuilder, CoreMatchArm, CorePattern,
-        CorePatternKind, EffectClause, EffectExprKind, EffectOperation, HandlerId, HandlerNode,
-        NewtypeConversionDirection, NodeId, Primitive, RequestNode, ResumeNode, ResumeUse,
-        TypedBinder, function::ApplicationNode,
+        CorePatternKind, EffectExprKind, EffectOperation, NewtypeConversionDirection, NodeId,
+        Primitive, PureComputation, PureExprKind, PureValue, RequestNode, TypedBinder,
+        function::ApplicationNode,
     },
     diagnostic::{Diagnostic, SourceLabel},
     evidence::{
@@ -63,7 +61,7 @@ use crate::{
         ResolvedExprKind, ResolvedLocalDeclaration, ResolvedModule, ResolvedModuleGroup,
         ResolvedModuleProgram, ResolvedNominalDeclarationKind, ResolvedPattern,
         ResolvedPatternKind, ResolvedRecursiveGroup, ResolvedRegistry, ResolvedType,
-        ResolvedTypeProvenance, ResolvedTypeProvenanceNode, ResumeId,
+        ResolvedTypeProvenance, ResolvedTypeProvenanceNode,
         clone_resolved_type_variable_with_budget, collect_nominal_identities,
     },
     source::{GeneratedReason, Origin, Span, discard_origin_iteratively},
@@ -91,18 +89,7 @@ pub enum TypeReason {
     FunctionNeedsContext,
     /// An application function position did not have a function type.
     NotApplicable,
-    /// A retained-control store needs a Unit-domain function descriptor.
-    StoreDescriptor,
-    /// A worker entry does not have the required closed polymorphic shape.
-    NetworkEntry,
-    /// Retain requires a checkpoint operation whose reply is Unit.
-    RetainReply,
-    /// The private root's outstanding completion cannot be discarded.
-    RetainedRootDiscard,
-    /// A store was driven before its active branch completed.
-    RetainedDriver,
-    /// A restored branch would use a different external interpreter.
-    RetainedInterpretation,
+
     /// An application argument did not match the function domain.
     Argument,
     /// An annotated binding initializer did not match its annotation.
@@ -143,33 +130,12 @@ pub enum TypeReason {
     NewtypeRecursiveRepresentation,
     /// A local nominal identity occurs in the outward computation.
     LocalNominalEscape,
-    /// A resource-owned rigid identity occurs outside its acquisition.
-    ResourceEscape,
+
     /// Stored resource dependency proof is not available in this increment.
     /// An effect-row union has no unqualified principal result.
     AmbiguousEffectRow,
     /// A row substitution contains an instance excluded from its tail.
     EffectRowExclusion,
-    /// A handler body does not request the exact handled instance.
-    MissingHandledEffect,
-    /// The target lacks a declared single endomorphic publication API.
-    HookApi,
-    /// Handler clauses do not cover each operation exactly once.
-    HandlerCoverage,
-    /// A handler operation pattern can fail.
-    RefutableHandlerPattern,
-    /// A resume form occurs outside an operation clause.
-    ResumeOutsideClause,
-    /// A clause can complete without consuming its resume capability.
-    ResumeNotConsumed,
-    /// One control-flow path consumes a resume capability more than once.
-    ResumeAlreadyConsumed,
-    /// A nested scope attempts to capture a resume capability.
-    ResumeCapture,
-    /// Discard lacks proof that its captured segment has no live obligations.
-    DiscardUnsafe,
-    /// Cleanup would require an interpreter removed by abandonment.
-    CleanupContext,
 }
 
 /// Projects source computation arrows onto the predecessor pure-Core type
@@ -219,9 +185,7 @@ fn pure_core_type_from_precharged(ty: &Type) -> Result<Type, ()> {
             Task::Visit(Type::Bool) => rebuilt.push(Type::Bool),
             Task::Visit(Type::Unit) => rebuilt.push(Type::Unit),
             Task::Visit(Type::Nominal(identity)) => rebuilt.push(Type::Nominal(*identity)),
-            Task::Visit(Type::ResourceApply(_, _)) => {
-                return Err(());
-            }
+
             Task::Visit(Type::Variable(identity)) => rebuilt.push(Type::Variable(*identity)),
             Task::Visit(Type::Inference(identity)) => rebuilt.push(Type::Inference(*identity)),
             Task::Visit(Type::Tuple(elements)) => {
@@ -339,7 +303,7 @@ fn requires_pure_core_projection(
     while let Some(current) = work.pop() {
         match current {
             Type::Qualified(shape, _, _) => schedule(&mut work, shape, &mut budget)?,
-            Type::EffectfulFunction(_, _) | Type::ResourceApply(_, _) => return Ok(true),
+            Type::EffectfulFunction(_, _) => return Ok(true),
             Type::Tuple(elements) => {
                 for element in elements {
                     schedule(&mut work, element, &mut budget)?;
@@ -394,14 +358,11 @@ impl TypeReason {
                 "excluded_effect_requirement",
                 None,
             ),
-            Self::HookApi => (Message::hook_api(), "hook_api", None),
-            Self::MissingHandledEffect => {
-                (Message::missing_handled_effect(), "handled_effect", None)
-            }
+
             Self::LocalNominalEscape => {
                 (Message::local_nominal_escape(), "escaping_dependency", None)
             }
-            Self::ResourceEscape => (Message::resource_escape(), "escaping_dependency", None),
+
             Self::UnsafeRecursiveInitializer => (
                 Message::recursion_initializer(),
                 "recursive_initializer",
@@ -413,37 +374,13 @@ impl TypeReason {
                 "cycle_closing_occurrence",
                 None,
             ),
-            Self::CleanupContext => (Message::cleanup_context(), "discard", None),
+
             Self::InfiniteType => (Message::type_infinite(), "infinite_type", None),
             Self::AmbiguousType => (Message::type_ambiguous(), "ambiguous_type", None),
             Self::UnguardedRecursiveUse => {
                 (Message::recursion_unguarded_use(), "recursive_use", None)
             }
-            Self::ResumeNotConsumed => (
-                Message::continuation_not_consumed(),
-                "continuation_usage",
-                None,
-            ),
-            Self::ResumeAlreadyConsumed => (
-                Message::continuation_already_consumed(),
-                "continuation_usage",
-                None,
-            ),
-            Self::ResumeCapture => (
-                Message::continuation_capture(),
-                "continuation_capture",
-                None,
-            ),
-            Self::RetainReply => (Message::retain_reply(), "continuation_use", None),
-            Self::RetainedRootDiscard => {
-                (Message::retained_root_discard(), "continuation_use", None)
-            }
-            Self::RetainedDriver => (Message::retained_driver(), "retained_driver", None),
-            Self::RetainedInterpretation => (
-                Message::retained_interpretation(),
-                "retained_interpretation",
-                None,
-            ),
+
             Self::PatternMismatch => (
                 Message::pattern_type_mismatch(expected?),
                 "pattern",
@@ -463,11 +400,7 @@ impl TypeReason {
                 "function_pattern",
                 uncovered,
             ),
-            Self::RefutableHandlerPattern => (
-                Message::pattern_refutable_handler(witness?),
-                "handler_pattern",
-                uncovered,
-            ),
+
             Self::NonExhaustive => match witness {
                 Some(value) => (
                     Message::coverage_non_exhaustive(value),
@@ -485,12 +418,8 @@ impl TypeReason {
             fact,
             fact_kind: "code",
             minimum_related: match self {
-                Self::UnsafeRecursiveInitializer
-                | Self::UnsafeRecursiveRoot
-                | Self::CleanupContext => 2,
-                Self::NewtypeRecursiveRepresentation
-                | Self::LocalNominalEscape
-                | Self::ResourceEscape => 1,
+                Self::UnsafeRecursiveInitializer | Self::UnsafeRecursiveRoot => 2,
+                Self::NewtypeRecursiveRepresentation | Self::LocalNominalEscape => 1,
                 _ => 0,
             },
         })
@@ -508,7 +437,7 @@ impl TypeReason {
             (Self::LocalNominalEscape, 0) => {
                 (Message::local_nominal_scope(), "local_nominal_scope")
             }
-            (Self::ResourceEscape, 0) => (Message::resource_acquisition(), "resource_acquisition"),
+
             (Self::UnsafeRecursiveInitializer | Self::UnsafeRecursiveRoot, 0) => {
                 (Message::recursion_group(), "recursive_group")
             }
@@ -518,10 +447,7 @@ impl TypeReason {
             (Self::NewtypeRecursiveRepresentation, _) => {
                 (Message::newtype_cycle_member(), "representation_cycle")
             }
-            (Self::CleanupContext, 0) => (Message::cleanup_required_action(), "cleanup_action"),
-            (Self::CleanupContext, 1) => {
-                (Message::cleanup_abandoned_handler(), "abandoned_handler")
-            }
+
             _ => return None,
         })
     }
@@ -609,12 +535,7 @@ impl fmt::Display for TypeReason {
             Self::ValueUsage => formatter.write_str("type.value-usage"),
             Self::FunctionNeedsContext => formatter.write_str("type.function-needs-context"),
             Self::NotApplicable => formatter.write_str("type.not-applicable"),
-            Self::StoreDescriptor => formatter.write_str("type.store-descriptor"),
-            Self::NetworkEntry => formatter.write_str("type.network-entry"),
-            Self::RetainReply => formatter.write_str("effect.retain-reply"),
-            Self::RetainedRootDiscard => formatter.write_str("effect.retained-root-discard"),
-            Self::RetainedDriver => formatter.write_str("effect.retained-driver"),
-            Self::RetainedInterpretation => formatter.write_str("effect.retained-interpretation"),
+
             Self::Argument => formatter.write_str("type.argument"),
             Self::BindingInitializer => formatter.write_str("type.binding-initializer"),
             Self::DefinitionResult => formatter.write_str("type.definition-result"),
@@ -641,21 +562,9 @@ impl fmt::Display for TypeReason {
                 formatter.write_str("newtype.recursive-representation")
             }
             Self::LocalNominalEscape => formatter.write_str("type.local-nominal-escape"),
-            Self::ResourceEscape => formatter.write_str("type.resource-escape"),
+
             Self::AmbiguousEffectRow => formatter.write_str("effect.row-union-ambiguous"),
             Self::EffectRowExclusion => formatter.write_str("effect.row-exclusion"),
-            Self::MissingHandledEffect => formatter.write_str("effect.handler-missing-input"),
-            Self::HookApi => formatter.write_str("type.hook-api"),
-            Self::HandlerCoverage => formatter.write_str("effect.handler-coverage"),
-            Self::RefutableHandlerPattern => {
-                formatter.write_str("effect.handler-refutable-pattern")
-            }
-            Self::ResumeOutsideClause => formatter.write_str("effect.resume-outside-clause"),
-            Self::ResumeNotConsumed => formatter.write_str("effect.resume-not-consumed"),
-            Self::ResumeAlreadyConsumed => formatter.write_str("effect.resume-already-consumed"),
-            Self::ResumeCapture => formatter.write_str("effect.resume-capture"),
-            Self::DiscardUnsafe => formatter.write_str("effect.discard-unsafe"),
-            Self::CleanupContext => formatter.write_str("effect.cleanup-context"),
         }
     }
 }
@@ -859,16 +768,12 @@ enum TypeDiagnosticContext {
         requirement: Option<&'static str>,
         match_value: bool,
     },
-    ResourceDependency {
-        capture: bool,
-        call: bool,
-    },
+
     FunctionNeedsContext(Option<SynthesisCause>),
     EquationArity(EquationArityCause),
-    HandlerCoverage(HandlerCoverageCause),
-    CompletionOutside(CompletionOperation),
+
     EffectRow(EffectRowCause),
-    DiscardUnsafe(Option<crate::core::capture::CompletionOwner>),
+
     PolymorphicRecursion([Option<RecursionLabel>; 2]),
 }
 
@@ -884,26 +789,6 @@ enum EffectRowCause {
     InfiniteFunction,
     FunctionMismatch,
     FunctionOutsideDeclared,
-    CleanupInference,
-    CleanupOutsideExpected,
-    DiscardCleanup,
-    CleanupRequirement,
-    Removal,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum HandlerCoverageCause {
-    ArgumentCount,
-    OperationOwner,
-    ClauseCount,
-    OperationIndex,
-    DuplicateOperation,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum CompletionOperation {
-    Resume,
-    Discard,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -979,47 +864,14 @@ impl TypeDiagnostic {
             message.minimum_related = 1;
             return Some(message);
         }
-        if let TypeDiagnosticContext::ResourceDependency { capture, call } = self.context {
-            if self.reason != TypeReason::ResourceEscape {
-                return None;
-            }
-            let mut message = self
-                .reason
-                .source_message(self.expected.as_deref(), self.found.as_deref())?;
-            message.minimum_related = 1 + usize::from(capture) + usize::from(call);
-            return Some(message);
-        }
-        if self.reason == TypeReason::DiscardUnsafe {
-            let TypeDiagnosticContext::DiscardUnsafe(owner) = self.context else {
-                return None;
-            };
-            use crate::{core::capture::CompletionOwner, message::Message};
-            let (message, kind) = match owner {
-                None => (Message::discard_unknown(), "unknown"),
-                Some(CompletionOwner::Clause(_)) => (Message::discard_clause(), "clause"),
-                Some(CompletionOwner::Cleanup(_)) => (Message::discard_cleanup(), "cleanup"),
-            };
-            return Some(TypeSourceMessage {
-                message,
-                relationship: "discard",
-                fact: Some(("completion_owner", kind)),
-                fact_kind: "completion-owner",
-                minimum_related: 1 + usize::from(owner.is_some()),
-            });
-        }
+
         if self.reason == TypeReason::AmbiguousEffectRow {
             let TypeDiagnosticContext::EffectRow(cause) = self.context else {
                 return None;
             };
             let (message, failure) = match cause {
                 EffectRowCause::Union => (crate::message::Message::effect_row_union(), "union"),
-                EffectRowCause::CleanupRequirement => (
-                    crate::message::Message::effect_row_cleanup_requirement(),
-                    "cleanup-requirement",
-                ),
-                EffectRowCause::Removal => {
-                    (crate::message::Message::effect_row_removal(), "removal")
-                }
+
                 EffectRowCause::InfiniteFunction => (
                     crate::message::Message::effect_row_infinite_function(),
                     "infinite-function",
@@ -1032,18 +884,6 @@ impl TypeDiagnostic {
                     crate::message::Message::effect_row_function_outside_declared(),
                     "function-outside-declared",
                 ),
-                EffectRowCause::CleanupInference => (
-                    crate::message::Message::effect_row_cleanup_inference(),
-                    "cleanup-inference",
-                ),
-                EffectRowCause::CleanupOutsideExpected => (
-                    crate::message::Message::effect_row_cleanup_outside_expected(),
-                    "cleanup-outside-expected",
-                ),
-                EffectRowCause::DiscardCleanup => (
-                    crate::message::Message::effect_row_discard_cleanup(),
-                    "discard-cleanup",
-                ),
             };
             return Some(TypeSourceMessage {
                 message,
@@ -1053,53 +893,7 @@ impl TypeDiagnostic {
                 minimum_related: 0,
             });
         }
-        if self.reason == TypeReason::HandlerCoverage {
-            let TypeDiagnosticContext::HandlerCoverage(cause) = self.context else {
-                return None;
-            };
-            use crate::message::Message;
-            let (message, failure) = match cause {
-                HandlerCoverageCause::ArgumentCount => {
-                    (Message::handler_argument_count(), "argument-count")
-                }
-                HandlerCoverageCause::OperationOwner => {
-                    (Message::handler_operation_owner(), "operation-owner")
-                }
-                HandlerCoverageCause::ClauseCount => {
-                    (Message::handler_clause_count(), "clause-count")
-                }
-                HandlerCoverageCause::OperationIndex => {
-                    (Message::handler_operation_index(), "operation-index")
-                }
-                HandlerCoverageCause::DuplicateOperation => (
-                    Message::handler_duplicate_operation(),
-                    "duplicate-operation",
-                ),
-            };
-            return Some(TypeSourceMessage {
-                message,
-                relationship: "handler_coverage",
-                fact: Some(("coverage_failure", failure)),
-                fact_kind: "handler-coverage-failure",
-                minimum_related: 0,
-            });
-        }
-        if self.reason == TypeReason::ResumeOutsideClause {
-            let TypeDiagnosticContext::CompletionOutside(operation) = self.context else {
-                return None;
-            };
-            let keyword = match operation {
-                CompletionOperation::Resume => "resume",
-                CompletionOperation::Discard => "discard",
-            };
-            return Some(TypeSourceMessage {
-                message: crate::message::Message::resolve_continuation_outside(keyword),
-                relationship: "continuation_use",
-                fact: Some(("operation", keyword)),
-                fact_kind: "keyword",
-                minimum_related: 0,
-            });
-        }
+
         if self.reason == TypeReason::EquationArity {
             let TypeDiagnosticContext::EquationArity(cause) = self.context else {
                 return None;
@@ -1186,37 +980,7 @@ impl TypeDiagnostic {
             };
             return Some((message, "pattern"));
         }
-        if let TypeDiagnosticContext::ResourceDependency { capture, call } = self.context {
-            if self.reason != TypeReason::ResourceEscape {
-                return None;
-            }
-            use crate::message::Message;
-            return match index {
-                0 => Some((Message::resource_acquisition(), "resource_acquisition")),
-                1 if capture => Some((Message::resource_dependency_capture(), "resource_capture")),
-                1 if call => Some((Message::resource_dependency_call(), "resource_call")),
-                2 if capture && call => {
-                    Some((Message::resource_dependency_call(), "resource_call"))
-                }
-                _ => None,
-            };
-        }
-        if self.reason == TypeReason::DiscardUnsafe {
-            let TypeDiagnosticContext::DiscardUnsafe(owner) = self.context else {
-                return None;
-            };
-            use crate::{core::capture::CompletionOwner, message::Message};
-            return match (index, owner) {
-                (0, _) => Some((Message::discard_request(), "capturing_request")),
-                (1, Some(CompletionOwner::Clause(_))) => {
-                    Some((Message::discard_clause_owner(), "completion_clause"))
-                }
-                (1, Some(CompletionOwner::Cleanup(_))) => {
-                    Some((Message::discard_cleanup_owner(), "cleanup_action"))
-                }
-                _ => None,
-            };
-        }
+
         if self.reason != TypeReason::FunctionNeedsContext {
             return self.reason.source_related_message(index);
         }
@@ -1904,8 +1668,7 @@ impl TypeProvenance {
                 | Type::Nominal(_)
                 | Type::Variable(_)
                 | Type::Inference(_)
-                | Type::Forall(_, _)
-                | Type::ResourceApply(_, _) => {
+                | Type::Forall(_, _) => {
                     nodes.push(TypeProvenanceNode::Fact(span));
                     roots.push(nodes.len() - 1);
                 }
@@ -2094,8 +1857,7 @@ impl TypeProvenance {
                         | Type::Nominal(_)
                         | Type::Variable(_)
                         | Type::Inference(_)
-                        | Type::Forall(_, _)
-                        | Type::ResourceApply(_, _),
+                        | Type::Forall(_, _),
                         Some(TypeProvenanceNode::Fact(_)),
                     ) => {}
                     (
@@ -2192,21 +1954,6 @@ impl TypeProvenance {
                             work.push((
                                 Value::Type(domain),
                                 Cursor::Resolved(resolved, *domain_node),
-                            ));
-                        }
-                        (
-                            Type::ResourceApply(resource, arguments),
-                            Some(ResolvedTypeProvenanceNode::Resource {
-                                resource: source,
-                                arguments: roots,
-                                ..
-                            }),
-                        ) if resource == source && arguments.len() == roots.len() => {
-                            reserve(&mut work, roots.len(), &mut budget)?;
-                            work.extend(arguments.iter().zip(roots.iter().copied()).map(
-                                |(argument, root)| {
-                                    (Value::Argument(argument), Cursor::Resolved(resolved, root))
-                                },
                             ));
                         }
 
@@ -3330,6 +3077,7 @@ pub struct CoreElaborator<F: CoreLoweringFamily> {
     purpose: ElaborationPurpose,
     state: ElaboratorState,
     final_root: Option<NodeId>,
+    runtime_bindings: Option<HashSet<BinderId>>,
     completed_module_prefix: Option<crate::core::dialect::TypeRewriteCheckpoint>,
     next_inference: u32,
     inference_variables: InferenceVariableRegistry,
@@ -3339,18 +3087,13 @@ pub struct CoreElaborator<F: CoreLoweringFamily> {
     inference_solutions: InferenceSolutionMap,
     row_inference_solutions: RowInferenceSolutionMap,
     row_inference_obligations: RowInferenceSolutionMap,
-    cleanup_rows: cleanup_rows::CleanupRows,
-    pending_region_closures: Vec<(NodeId, NodeId)>,
-    pending_cleanup_regions: Vec<(NodeId, Span, Option<BinderId>)>,
+
     authenticated_inference_solutions: HashSet<InferenceVariableId>,
     support_projections: support_projection::SupportProjections,
     deferred_value_restrictions: Vec<DeferredValueRestriction>,
     deferred_local_nominal_escapes: Vec<(NominalTypeId, InferenceVariableId, Span)>,
-    deferred_resource_escapes: Vec<(TypeVariableId, InferenceVariableId, Span, Span)>,
-    active_acquisitions: Vec<crate::resolved::ResourceAcquisition>,
-    active_stores: Vec<crate::resolved::StoreAcquisition>,
+
     // A generic computation requires complete dependency inference before summary publication.
-    generic_dependency_origin: Option<Span>,
 
     // Prior fully typed module roots, borrowed only while checking one body.
     monomorphic_recursive: HashSet<BinderId>,
@@ -3363,13 +3106,13 @@ pub struct CoreElaborator<F: CoreLoweringFamily> {
     constraint_work: InterfaceConstraintBudget,
     coverage_work: UsefulnessBudget,
     base_context: TypeContext,
-    active_resumes: Vec<ActiveResume>,
+
     // Addresses identify only immutably borrowed source occurrences during one
     // module synthesis. They are never dereferenced or retained in Core.
     lexical_capture_uses: Vec<LexicalCaptureUse>,
     pending_checked_captures: Vec<PendingCheckedCapture>,
     checked_lexical_captures: Vec<CheckedLexicalCapture>,
-    checked_scoped_owners: Vec<CheckedScopedOwner>,
+
     method_capture_uses: Vec<CheckedMethodUse>,
     method_capture_binders: Vec<(crate::interface::LexicalEvidenceId, MethodId, BinderId)>,
     checked_lexical_sources: Vec<CheckedLexicalSource>,
@@ -3387,7 +3130,7 @@ pub struct CoreElaborator<F: CoreLoweringFamily> {
     implementation_capture_roots: Vec<(BinderId, NodeId)>,
     expected_effect_rows: Vec<EffectRow>,
     expected_scheme_rows: Vec<HashMap<TypeVariableId, EffectRow>>,
-    next_handler: u32,
+
     fragment_identities:
         HashMap<crate::module::ModuleId, crate::core::transform::FragmentIdentities>,
     fragment_catalog_offsets:
@@ -3470,31 +3213,6 @@ pub trait CoreLoweringFamily: CoreOperationFamily {
     ) -> Result<NodeId, BuildError> {
         builder.application_with_effects(application, ty, effects, origin)
     }
-    fn recompute_clause_effect_rows(
-        builder: &mut CoreBuilder<Self>,
-        range: std::ops::Range<usize>,
-        output: &EffectRow,
-        handler: HandlerId,
-        owner: ResumeId,
-    ) -> Result<(), BuildError>;
-    fn recompute_clause_effect_rows_in_nodes(
-        _builder: &mut CoreBuilder<Self>,
-        _nodes: &[usize],
-        _output: &EffectRow,
-        _handler: HandlerId,
-        _owner: ResumeId,
-    ) -> Result<(), BuildError> {
-        Ok(())
-    }
-    fn finish_cleanup_effect_rows(_builder: &mut CoreBuilder<Self>) -> Result<(), BuildError> {
-        Ok(())
-    }
-    fn finish_cleanup_effect_rows_after(
-        _builder: &mut CoreBuilder<Self>,
-        _start: usize,
-    ) -> Result<(), BuildError> {
-        Ok(())
-    }
 }
 
 #[allow(
@@ -3533,15 +3251,6 @@ impl CoreLoweringFamily for PureOperationFamily {
         EffectOperationFamily::discard_metadata(EffectExprKind::Operation(operation));
         Err(BuildError::InvalidPayload)
     }
-    fn recompute_clause_effect_rows(
-        _builder: &mut CoreBuilder<Self>,
-        _range: std::ops::Range<usize>,
-        _output: &EffectRow,
-        _handler: HandlerId,
-        _owner: ResumeId,
-    ) -> Result<(), BuildError> {
-        Ok(())
-    }
 }
 
 #[allow(
@@ -3578,134 +3287,15 @@ impl CoreLoweringFamily for EffectOperationFamily {
         operation: EffectOperation,
     ) -> Result<NodeId, BuildError> {
         match operation {
-            EffectOperation::Network(network) => {
-                builder.network_scope(network, ty, effects, origin)
-            }
-            EffectOperation::RegionValueRequest(request) => builder.region_operation(
-                EffectOperation::RegionValueRequest(request),
-                ty,
-                effects,
-                origin,
-            ),
-            EffectOperation::RegionBuffer(buffer) => {
-                builder.region_operation(EffectOperation::RegionBuffer(buffer), ty, effects, origin)
-            }
-            EffectOperation::RegionTuple(tuple) => {
-                builder.region_operation(EffectOperation::RegionTuple(tuple), ty, effects, origin)
-            }
-            EffectOperation::RegionClosure(closure) => builder.region_operation(
-                EffectOperation::RegionClosure(closure),
-                ty,
-                effects,
-                origin,
-            ),
             EffectOperation::NativeInterpret(boundary) => {
                 let (body, interpretations) = boundary.into_parts();
                 builder.native_interpret(body, interpretations, ty, effects, origin)
             }
 
-            operation @ (EffectOperation::Region(_) | EffectOperation::RegionAllocate(_)) => {
-                builder.region_operation(operation, ty, effects, origin)
-            }
-            EffectOperation::Cleanup(scope) => builder.cleanup_scope(scope, ty, effects, origin),
-            EffectOperation::Registration(scope) => {
-                builder.registration_scope(scope, ty, effects, origin)
-            }
-            EffectOperation::Resource(resource) => {
-                builder.resource_scope(resource, ty, effects, origin)
-            }
-            EffectOperation::Store(store) => builder.store_scope(store, ty, effects, origin),
-            EffectOperation::Continue(continuation) => {
-                builder.continue_control(continuation, ty, effects, origin)
-            }
-            EffectOperation::RetainedRoot(root) => builder.retained_root(root, ty, effects, origin),
-            EffectOperation::Retain(retain) => builder.retain_control(retain, ty, effects, origin),
             EffectOperation::Request(request) => {
                 let (effect, operation, operand) = request.into_parts();
                 builder.request(effect, operation, operand, ty, effects, origin)
             }
-            EffectOperation::Resume(resume) => {
-                let (handler, owner, use_state, value) = resume.into_parts();
-                builder.resume(handler, owner, use_state, value, ty, effects, origin)
-            }
-            EffectOperation::Discard(discard) => builder.discard(
-                discard.handler(),
-                discard.owner(),
-                discard.use_state(),
-                ty,
-                effects,
-                origin,
-            ),
-            EffectOperation::Handler(handler) => {
-                let (id, body, effect, clauses, root, registration) = handler.into_parts();
-                builder.handler_with_contracts(
-                    id,
-                    body,
-                    effect,
-                    clauses,
-                    ty,
-                    effects,
-                    origin,
-                    root,
-                    registration,
-                )
-            }
-        }
-    }
-    fn recompute_clause_effect_rows(
-        builder: &mut CoreBuilder<Self>,
-        range: std::ops::Range<usize>,
-        output: &EffectRow,
-        handler: HandlerId,
-        owner: ResumeId,
-    ) -> Result<(), BuildError> {
-        builder.recompute_effect_rows_in_range(range, output, handler, owner)
-    }
-    fn finish_cleanup_effect_rows(builder: &mut CoreBuilder<Self>) -> Result<(), BuildError> {
-        builder.finish_cleanup_effect_rows()
-    }
-    fn recompute_clause_effect_rows_in_nodes(
-        builder: &mut CoreBuilder<Self>,
-        nodes: &[usize],
-        output: &EffectRow,
-        handler: HandlerId,
-        owner: ResumeId,
-    ) -> Result<(), BuildError> {
-        builder.recompute_effect_rows_in_nodes(nodes, output, handler, owner)
-    }
-    fn finish_cleanup_effect_rows_after(
-        builder: &mut CoreBuilder<Self>,
-        start: usize,
-    ) -> Result<(), BuildError> {
-        builder.finish_cleanup_effect_rows_after(start)
-    }
-}
-
-#[derive(Debug)]
-struct CheckedEffectClause {
-    operation: crate::types::OperationId,
-    resume: ResumeId,
-    pattern: CorePatternOwner,
-    body: NodeId,
-    origin: Origin,
-    range: std::ops::Range<usize>,
-}
-
-#[derive(Debug)]
-struct ActiveResume {
-    owner: ResumeId,
-    handler: HandlerId,
-    input: Type,
-    result: Type,
-    retained: Option<(crate::resolved::StoreApi, Type)>,
-}
-
-impl Drop for ActiveResume {
-    fn drop(&mut self) {
-        discard_type_iteratively(std::mem::replace(&mut self.input, Type::Unit));
-        discard_type_iteratively(std::mem::replace(&mut self.result, Type::Unit));
-        if let Some((_, owner)) = self.retained.take() {
-            discard_type_iteratively(owner);
         }
     }
 }
@@ -3738,16 +3328,7 @@ enum ElaborationPurpose {
 }
 
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum ObservedModuleBody {
-    Global,
-    Method,
-}
-
-#[cfg(test)]
 thread_local! {
-    static OBSERVED_MODULE_BODIES: RefCell<Option<Vec<(Span, ObservedModuleBody, bool)>>> =
-        const { RefCell::new(None) };
     static OBSERVED_FRAGMENT_TYPES: RefCell<Option<Vec<(crate::module::ModuleId, TypeVariableId, TypeVariableId)>>> =
         const { RefCell::new(None) };
 }
@@ -3774,44 +3355,6 @@ impl Drop for FragmentTypeObservation {
     fn drop(&mut self) {
         OBSERVED_FRAGMENT_TYPES.with(|observed| *observed.borrow_mut() = None);
     }
-}
-
-#[cfg(test)]
-pub(crate) struct ModuleBodyObservation;
-
-#[cfg(test)]
-impl ModuleBodyObservation {
-    pub(crate) fn start() -> Self {
-        OBSERVED_MODULE_BODIES.with(|observed| {
-            assert!(observed.borrow_mut().replace(Vec::new()).is_none());
-        });
-        Self
-    }
-
-    pub(crate) fn finish(self) -> Vec<(Span, ObservedModuleBody, bool)> {
-        OBSERVED_MODULE_BODIES.with(|observed| observed.borrow_mut().take().unwrap_or_default())
-    }
-}
-
-#[cfg(test)]
-impl Drop for ModuleBodyObservation {
-    fn drop(&mut self) {
-        OBSERVED_MODULE_BODIES.with(|observed| *observed.borrow_mut() = None);
-    }
-}
-
-#[cfg(test)]
-fn observe_module_body(span: Span, kind: ObservedModuleBody, purpose: ElaborationPurpose) {
-    let final_synthesis = match purpose {
-        ElaborationPurpose::ModuleCheck => false,
-        ElaborationPurpose::FinalSynthesis => true,
-        ElaborationPurpose::Standalone => return,
-    };
-    OBSERVED_MODULE_BODIES.with(|observed| {
-        if let Some(entries) = observed.borrow_mut().as_mut() {
-            entries.push((span, kind, final_synthesis));
-        }
-    });
 }
 
 impl<F: CoreLoweringFamily> CoreElaborator<F> {
@@ -3980,21 +3523,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 .0
                 .push((ElaboratedBindingBuffer(members), group.span()));
         }
-        if self.builder.requires_type_rewrite()
-            || !self.cleanup_rows.is_empty()
-            || !self.pending_region_closures.is_empty()
-            || !self.pending_cleanup_regions.is_empty()
-        {
+        if self.builder.requires_type_rewrite() {
             return Err(invalid_state());
         }
         let entry_checkpoint = self.builder.type_rewrite_checkpoint();
         let mut result = self.elaborate_result(program.result(), &mut context)?;
-        // This marker is an arena-local proposal, not admission evidence. Core
-        // validation must authenticate the enclosing linked global spine before
-        // any worker can use it.
-        if let Some(builder) = F::effect_builder(&mut self.builder) {
-            builder.set_network_linked_result(result.node)?;
-        }
+
         let assembly = (|| {
             while let Some((mut members, span)) = groups.0.pop() {
                 if members.0.is_empty() {
@@ -4053,17 +3587,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         }
 
         // Linked entry construction is the compiler-generated `main(())`
-        // expression and recursive binding glue. Provider cleanup equations
-        // were already settled before their modules were published.
-        if !self.cleanup_rows.is_empty()
-            || !self.pending_region_closures.is_empty()
-            || !self.pending_cleanup_regions.is_empty()
-        {
-            return Err(invalid_state());
-        }
+        // expression and recursive binding glue.
+
         self.zonk_builder_types_after_closed_prefix(entry_checkpoint, true)
             .map_err(TypeError::Internal)?;
-        F::finish_cleanup_effect_rows_after(&mut self.builder, entry_checkpoint.index())?;
         self.completed_module_prefix = Some(entry_checkpoint);
         Ok(result)
     }
@@ -4143,6 +3670,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             purpose: ElaborationPurpose::Standalone,
             state: ElaboratorState::Ready,
             final_root: None,
+            runtime_bindings: None,
             completed_module_prefix: None,
             next_inference: 0,
             inference_variables: InferenceVariableRegistry::default(),
@@ -4152,17 +3680,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             inference_solutions: InferenceSolutionMap::default(),
             row_inference_solutions: RowInferenceSolutionMap::default(),
             row_inference_obligations: RowInferenceSolutionMap::default(),
-            cleanup_rows: cleanup_rows::CleanupRows::default(),
-            pending_region_closures: Vec::new(),
-            pending_cleanup_regions: Vec::new(),
+
             authenticated_inference_solutions: HashSet::new(),
             support_projections: support_projection::SupportProjections::default(),
             deferred_value_restrictions: Vec::new(),
             deferred_local_nominal_escapes: Vec::new(),
-            deferred_resource_escapes: Vec::new(),
-            active_acquisitions: Vec::new(),
-            active_stores: Vec::new(),
-            generic_dependency_origin: None,
 
             monomorphic_recursive: HashSet::new(),
             current_implementation_method: None,
@@ -4174,11 +3696,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             constraint_work: InterfaceConstraintBudget::default(),
             coverage_work: UsefulnessBudget::default(),
             base_context: TypeContext::new(),
-            active_resumes: Vec::new(),
+
             lexical_capture_uses: Vec::new(),
             pending_checked_captures: Vec::new(),
             checked_lexical_captures: Vec::new(),
-            checked_scoped_owners: Vec::new(),
+
             method_capture_uses: Vec::new(),
             method_capture_binders: Vec::new(),
             checked_lexical_sources: Vec::new(),
@@ -4187,7 +3709,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             implementation_capture_roots: Vec::new(),
             expected_effect_rows: Vec::new(),
             expected_scheme_rows: Vec::new(),
-            next_handler: 0,
+
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
             quote_sites: Vec::new(),
@@ -4306,6 +3828,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             purpose: ElaborationPurpose::ModuleCheck,
             state: ElaboratorState::Ready,
             final_root: None,
+            runtime_bindings: None,
             completed_module_prefix: None,
             next_inference: 0,
             inference_variables: InferenceVariableRegistry::default(),
@@ -4315,17 +3838,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             inference_solutions: InferenceSolutionMap::default(),
             row_inference_solutions: RowInferenceSolutionMap::default(),
             row_inference_obligations: RowInferenceSolutionMap::default(),
-            cleanup_rows: cleanup_rows::CleanupRows::default(),
-            pending_region_closures: Vec::new(),
-            pending_cleanup_regions: Vec::new(),
+
             authenticated_inference_solutions: HashSet::new(),
             support_projections: support_projection::SupportProjections::default(),
             deferred_value_restrictions: Vec::new(),
             deferred_local_nominal_escapes: Vec::new(),
-            deferred_resource_escapes: Vec::new(),
-            active_acquisitions: Vec::new(),
-            active_stores: Vec::new(),
-            generic_dependency_origin: None,
 
             monomorphic_recursive: HashSet::new(),
             current_implementation_method: None,
@@ -4337,11 +3854,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             constraint_work: InterfaceConstraintBudget::default(),
             coverage_work,
             base_context,
-            active_resumes: Vec::new(),
+
             lexical_capture_uses: Vec::new(),
             pending_checked_captures: Vec::new(),
             checked_lexical_captures: Vec::new(),
-            checked_scoped_owners: Vec::new(),
+
             method_capture_uses: Vec::new(),
             method_capture_binders: Vec::new(),
             checked_lexical_sources: Vec::new(),
@@ -4350,7 +3867,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             implementation_capture_roots: Vec::new(),
             expected_effect_rows: Vec::new(),
             expected_scheme_rows: Vec::new(),
-            next_handler: 0,
+
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
             quote_sites: Vec::new(),
@@ -4582,12 +4099,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         if u32::MAX.checked_sub(variable_count_u32) != Some(fragment.next_generated_type_variable) {
             return Err(invalid_state());
         }
-        let handler_count = usize::try_from(fragment.next_handler).map_err(|_| type_resource())?;
+
         let retained = binders
             .len()
             .checked_mul(2)
             .and_then(|count| count.checked_add(variable_count))
-            .and_then(|count| count.checked_add(handler_count))
             .ok_or_else(type_resource)?;
         self.type_work
             .charge(retained)
@@ -4601,10 +4117,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             .variables
             .try_reserve(variable_count)
             .map_err(|_| type_resource())?;
-        identities
-            .handlers
-            .try_reserve(handler_count)
-            .map_err(|_| type_resource())?;
+
         generated_binders
             .try_reserve(binders.len())
             .map_err(|_| type_resource())?;
@@ -4629,17 +4142,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 return Err(invalid_state());
             }
         }
-        for index in 0..fragment.next_handler {
-            let destination = HandlerId::new(self.next_handler);
-            self.next_handler = self.next_handler.checked_add(1).ok_or_else(type_resource)?;
-            if identities
-                .handlers
-                .insert(HandlerId::new(index), destination)
-                .is_some()
-            {
-                return Err(invalid_state());
-            }
-        }
+
         Ok(identities)
     }
 
@@ -4682,6 +4185,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             purpose: ElaborationPurpose::FinalSynthesis,
             state: ElaboratorState::Ready,
             final_root: None,
+            runtime_bindings: None,
             completed_module_prefix: None,
             next_inference: 0,
             inference_variables: InferenceVariableRegistry::default(),
@@ -4691,17 +4195,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             inference_solutions: InferenceSolutionMap::default(),
             row_inference_solutions: RowInferenceSolutionMap::default(),
             row_inference_obligations: RowInferenceSolutionMap::default(),
-            cleanup_rows: cleanup_rows::CleanupRows::default(),
-            pending_region_closures: Vec::new(),
-            pending_cleanup_regions: Vec::new(),
+
             authenticated_inference_solutions: HashSet::new(),
             support_projections: support_projection::SupportProjections::default(),
             deferred_value_restrictions: Vec::new(),
             deferred_local_nominal_escapes: Vec::new(),
-            deferred_resource_escapes: Vec::new(),
-            active_acquisitions: Vec::new(),
-            active_stores: Vec::new(),
-            generic_dependency_origin: None,
 
             monomorphic_recursive: HashSet::new(),
             current_implementation_method: None,
@@ -4713,11 +4211,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             constraint_work: InterfaceConstraintBudget::default(),
             coverage_work: UsefulnessBudget::default(),
             base_context: TypeContext::new(),
-            active_resumes: Vec::new(),
+
             lexical_capture_uses: Vec::new(),
             pending_checked_captures: Vec::new(),
             checked_lexical_captures: Vec::new(),
-            checked_scoped_owners: Vec::new(),
+
             method_capture_uses: Vec::new(),
             method_capture_binders: Vec::new(),
             checked_lexical_sources: Vec::new(),
@@ -4726,7 +4224,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             implementation_capture_roots: Vec::new(),
             expected_effect_rows: Vec::new(),
             expected_scheme_rows: Vec::new(),
-            next_handler: 0,
+
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
             quote_sites: Vec::new(),
@@ -5414,13 +4912,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let requirements =
             self.lower_evidence_requirements(&scheme.requirements, lowering, owner)?;
 
-        let evidence_creation_row = if F::EFFECTS {
-            self.active_region_api()?.map(|api| {
-                EffectRow::singleton(EffectInstance::new(api.default_alloc(), Box::new([])))
-            })
-        } else {
-            None
-        };
         let mut core_body = IterativeTypeOwner::new(self.pure_core_type(&value_type)?);
         for requirement in requirements.iter().rev() {
             for method in requirement.methods.iter().rev() {
@@ -5428,18 +4919,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     .charge(1)
                     .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
                 let domain = self.pure_core_type(&method.ty)?;
-                core_body = IterativeTypeOwner::new(if let Some(row) = &evidence_creation_row {
-                    Type::function_computation(
-                        domain,
-                        ComputationType::new(
-                            core_body.into_inner(),
-                            clone_effect_row_with_budget(row, &mut self.type_work)
-                                .map_err(|()| type_resource())?,
-                        ),
-                    )
-                } else {
-                    Type::Function(Box::new(domain), Box::new(core_body.into_inner()))
-                });
+                core_body = IterativeTypeOwner::new(Type::Function(
+                    Box::new(domain),
+                    Box::new(core_body.into_inner()),
+                ));
             }
         }
         if let Some(source_parameters) = source_type_parameters.as_deref() {
@@ -5603,6 +5086,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             purpose: ElaborationPurpose::Standalone,
             state: ElaboratorState::Ready,
             final_root: None,
+            runtime_bindings: None,
             completed_module_prefix: None,
             next_inference: 0,
             inference_variables: InferenceVariableRegistry::default(),
@@ -5612,17 +5096,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             inference_solutions: InferenceSolutionMap::default(),
             row_inference_solutions: RowInferenceSolutionMap::default(),
             row_inference_obligations: RowInferenceSolutionMap::default(),
-            cleanup_rows: cleanup_rows::CleanupRows::default(),
-            pending_region_closures: Vec::new(),
-            pending_cleanup_regions: Vec::new(),
+
             authenticated_inference_solutions: HashSet::new(),
             support_projections: support_projection::SupportProjections::default(),
             deferred_value_restrictions: Vec::new(),
             deferred_local_nominal_escapes: Vec::new(),
-            deferred_resource_escapes: Vec::new(),
-            active_acquisitions: Vec::new(),
-            active_stores: Vec::new(),
-            generic_dependency_origin: None,
 
             monomorphic_recursive: HashSet::new(),
             current_implementation_method: None,
@@ -5634,11 +5112,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             constraint_work: InterfaceConstraintBudget::default(),
             coverage_work: UsefulnessBudget::default(),
             base_context: TypeContext::new(),
-            active_resumes: Vec::new(),
+
             lexical_capture_uses: Vec::new(),
             pending_checked_captures: Vec::new(),
             checked_lexical_captures: Vec::new(),
-            checked_scoped_owners: Vec::new(),
+
             method_capture_uses: Vec::new(),
             method_capture_binders: Vec::new(),
             checked_lexical_sources: Vec::new(),
@@ -5647,7 +5125,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             implementation_capture_roots: Vec::new(),
             expected_effect_rows: Vec::new(),
             expected_scheme_rows: Vec::new(),
-            next_handler: 0,
+
             fragment_identities: HashMap::new(),
             fragment_catalog_offsets: HashMap::new(),
             quote_sites: Vec::new(),
@@ -5694,7 +5172,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 },
                 &mut context,
             )
-            .and_then(|result| self.finish_standalone_cleanup_rows(result))
             .and_then(|result| {
                 self.check_deferred_value_restrictions()?;
                 Ok(result)
@@ -5771,7 +5248,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 },
                 &mut context,
             )
-            .and_then(|result| self.finish_standalone_cleanup_rows(result))
             .and_then(|result| {
                 self.check_deferred_value_restrictions()?;
                 Ok(result)
@@ -5864,9 +5340,24 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         if !F::EFFECTS {
             return Err(invalid_state());
         }
-        let result = self
-            .elaborate_module_program(program)
-            .and_then(|body| self.wrap_region_entry(body, transformer_entry));
+        if !transformer_entry
+            && program.groups().iter().any(|group| {
+                group.definitions().iter().any(|definition| {
+                    matches!(
+                        definition.kind(),
+                        ResolvedDefinitionKind::CompilerSyntaxCallable(_)
+                    )
+                })
+            })
+        {
+            self.runtime_bindings = Some(runtime_binding_closure(program, &mut self.type_work)?);
+        }
+        let result = self.elaborate_module_program(program).and_then(|typed| {
+            if self.runtime_bindings.is_some() {
+                self.builder.project_completed_method_evidence()?;
+            }
+            Ok(typed)
+        });
         self.clear_capture_uses();
         match result {
             Ok(typed) => {
@@ -6002,10 +5493,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         checking: &mut ModuleBodyChecking,
     ) -> Result<(), TypeError> {
         match declaration {
-            ResolvedDeclarationIndex::Resource(_) if F::EFFECTS => {}
-            ResolvedDeclarationIndex::Resource(_) => {
-                return Err(invalid_state());
-            }
             ResolvedDeclarationIndex::Global(source_index) => {
                 if source_index != checking.next_global {
                     return Err(invalid_state());
@@ -6019,6 +5506,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     | ResolvedDefinitionKind::ForeignConstant(global) => global.interface.name.id,
                     ResolvedDefinitionKind::InlineOperational(global) => global.header.name.id,
                     ResolvedDefinitionKind::ForeignCallable(global) => global.name.id,
+                    ResolvedDefinitionKind::CompilerSyntaxCallable(global) => global.name.id,
                 };
                 let owner = (MethodEvidenceOwner::Global(binder), binder);
                 if self.checked_body_owner.replace(owner).is_some() {
@@ -6110,12 +5598,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         };
         self.elaborate_result(&result, &mut context)?;
         let publication = self.prepare_evidence_publication()?;
-        if self.cleanup_rows.is_empty() {
-            self.zonk_builder_types().map_err(TypeError::Internal)?;
-        } else {
-            self.zonk_builder_types_since(None, false)
-                .map_err(TypeError::Internal)?;
-        }
+
+        self.zonk_builder_types().map_err(TypeError::Internal)?;
+
         Ok((facts.into_boxed_slice(), publication, globals))
     }
 
@@ -6128,14 +5613,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         publication: &PendingEvidencePublication,
         physical: bool,
     ) -> Result<(), TypeError> {
-        let generic_type_origin = self
-            .builder
-            .cell_dependency_origin(&mut self.type_work)
-            .map_err(|()| type_resource())?;
-        if self
-            .generic_dependency_origin
-            .or(generic_type_origin)
-            .is_some()
+        if roots.len() > checked_schemes.len()
             || self.capture_publication_required(module, checked_schemes)?
         {
             let captures =
@@ -6168,7 +5646,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         } else if physical {
             // Physical closures must be settled even when no export needs a
             // capture summary.
-            self.solve_cleanup_rows(roots, &[], &[], &[])?;
+            self.zonk_builder_types().map_err(TypeError::Internal)?;
         }
         Ok(())
     }
@@ -6190,20 +5668,17 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     where
         F: CheckedFragmentSource,
     {
-        let needs_cleanup_transfer =
-            !self.cleanup_rows.is_empty() || !self.pending_cleanup_regions.is_empty();
         let binders = self
             .builder
             .fragment_generated_binders(&mut self.type_work)?;
         let variable_count = self.generated_type_variables.len();
-        let handler_count = usize::try_from(self.next_handler).map_err(|_| type_resource())?;
+
         self.type_work
             .charge(
                 binders
                     .len()
                     .checked_mul(2)
                     .and_then(|count| count.checked_add(variable_count))
-                    .and_then(|count| count.checked_add(handler_count))
                     .ok_or_else(type_resource)?,
             )
             .map_err(|()| type_resource())?;
@@ -6216,10 +5691,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             .variables
             .try_reserve(variable_count)
             .map_err(|_| type_resource())?;
-        identities
-            .handlers
-            .try_reserve(handler_count)
-            .map_err(|_| type_resource())?;
+
         for binder in &binders {
             if identities.binders.insert(*binder, *binder).is_some() {
                 return Err(invalid_state());
@@ -6233,12 +5705,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 return Err(invalid_state());
             }
         }
-        for index in 0..self.next_handler {
-            let identity = HandlerId::new(index);
-            if identities.handlers.insert(identity, identity).is_some() {
-                return Err(invalid_state());
-            }
-        }
+
         let resolved = self
             .builder
             .fragment_resolved_binders(&mut self.type_work)?;
@@ -6260,21 +5727,17 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             method_binders: std::mem::take(&mut self.method_capture_binders),
             lexical_sources: std::mem::take(&mut self.checked_lexical_sources),
             lexical_captures: std::mem::take(&mut self.checked_lexical_captures),
-            scoped_owners: std::mem::take(&mut self.checked_scoped_owners),
+
             global_uses: std::mem::take(&mut self.global_capture_uses),
             quote_sites: std::mem::take(&mut self.checked_quote_sites),
             advance_sites: std::mem::take(&mut self.checked_advance_sites),
             generated_type_variables: GeneratedTypeVariableRegistry::default(),
             imported_type_origins: HashMap::new(),
             next_generated_type_variable: u32::MAX,
-            next_handler: 0,
         };
-        self.register_transferred_cleanup_rows()?;
-        self.pending_region_closures.clear();
+
         self.evidence_lowering = Some(lowering);
         let context = self.base_context.clone();
-        let mut cleanup_transfer =
-            needs_cleanup_transfer.then(cleanup_rows::CleanupTransfer::default);
         let result = self.elaborate_retained_module_group(
             module.declaration_order(),
             schemes,
@@ -6283,18 +5746,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             &identities,
             context,
             Some(publication),
-            &mut cleanup_transfer,
         );
         self.method_capture_uses = source.method_uses;
         self.method_capture_binders = source.method_binders;
         self.checked_lexical_sources = source.lexical_sources;
         self.checked_lexical_captures = source.lexical_captures;
-        self.checked_scoped_owners = source.scoped_owners;
         self.global_capture_uses = source.global_uses;
         let (bindings, _context) = result?;
-        if let Some(transfer) = cleanup_transfer {
-            self.finish_cleanup_transfer(transfer)?;
-        }
+
         Ok(ElaboratedBindingBuffer(bindings))
     }
 
@@ -6372,7 +5831,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         } else {
             self.capture_method_routes(publication, module, facts)?
         };
-        self.solve_cleanup_rows(roots, &imports, &method_routes, &method_adapters)?;
+        self.zonk_builder_types().map_err(TypeError::Internal)?;
         let captures = crate::core::capture::check_builder(
             &self.builder,
             roots,
@@ -6391,9 +5850,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         module: &ResolvedModule,
         schemes: &[CheckedGlobalScheme],
     ) -> Result<bool, TypeError> {
-        // Effect bodies still need their local proofs, and implementation
-        // methods may carry dependencies independently of exported globals.
-        if F::EFFECTS || !self.implementation_capture_roots.is_empty() {
+        // Effect bodies still need their local proofs. Completed method roots
+        // are handled by the caller before this exported-global demand scan.
+        if F::EFFECTS {
             return Ok(true);
         }
         self.type_work
@@ -6499,8 +5958,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 .method_groups
                 .get(checked_method.source_group)
                 .ok_or_else(invalid_state)?;
-            #[cfg(test)]
-            observe_module_body(group.span, ObservedModuleBody::Method, self.purpose);
             if method.id() != checked_method.method
                 || group.method != Some(method.id())
                 || group.identity != Some(checked_method.id)
@@ -6791,6 +6248,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             .map_err(|_| type_resource())?;
         for definition in definitions {
             let (name, parameters, requirements) = match &definition.kind {
+                ResolvedDefinitionKind::CompilerSyntaxCallable(callable) => {
+                    (&callable.name, &[][..], &[][..])
+                }
                 ResolvedDefinitionKind::ForeignCallable(callable) => {
                     (&callable.name, callable.type_parameters.as_ref(), &[][..])
                 }
@@ -6835,6 +6295,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 });
             }
             let body = match &definition.kind {
+                ResolvedDefinitionKind::CompilerSyntaxCallable(callable) => {
+                    self.compiler_syntax_callable_provenanced_type(callable)?.ty
+                }
                 ResolvedDefinitionKind::ForeignCallable(callable) => {
                     self.foreign_callable_provenanced_type(callable)?.ty
                 }
@@ -7001,7 +6464,13 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 if strict && pending {
                     return Err(BuildError::InvalidPayload);
                 }
-                Ok(rebuilt)
+                if F::ALLOWS_EFFECTFUL_TYPES {
+                    Ok(rebuilt)
+                } else {
+                    let rebuilt = IterativeTypeOwner::new(rebuilt);
+                    F::project_type(&rebuilt, &mut type_work.borrow_mut())
+                        .map_err(|()| BuildError::TypeWorkExceeded)
+                }
             };
             let rewrite_row = |row: &EffectRow| {
                 let row = zonk_core_effect_row(
@@ -7198,6 +6667,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 )
                 .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?,
             );
+            let constructor_type = if constructor.is_some() {
+                Some(IterativeTypeOwner::new(self.clone_type(&body)?))
+            } else {
+                None
+            };
             let (domain, codomain, effects, authority) = match body.into_inner() {
                 Type::Function(domain, codomain) => (
                     *domain,
@@ -7225,14 +6699,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 .builder
                 .variable(parameter.id(), child_type, origin.clone())?;
             let (conversion, constructor_result) = if let Some(constructor) = constructor {
-                let (body, result) = self.initialize_region_record_with_result(
-                    Some(constructor),
-                    vec![child],
-                    &codomain,
-                    &effects,
-                    span,
+                let function = self.builder.constructor(
+                    constructor,
+                    constructor_type.ok_or_else(invalid_state)?.into_inner(),
+                    origin.clone(),
                 )?;
-                (body, Some(result))
+                let result_type = self.clone_type(&codomain)?;
+                let result =
+                    self.builder
+                        .application(function, child, result_type, origin.clone())?;
+                (result, Some(result))
             } else {
                 let conversion_type = self.clone_type(&codomain)?;
                 (
@@ -8013,22 +7489,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Ok(())
     }
 
-    fn retain_checked_scoped_owner(&mut self, owner: CheckedScopedOwner) -> Result<(), TypeError> {
-        if self.purpose == ElaborationPurpose::ModuleCheck {
-            self.type_work.charge(1).map_err(|()| type_resource())?;
-            self.checked_scoped_owners
-                .try_reserve(1)
-                .map_err(|_| type_resource())?;
-            self.checked_scoped_owners.push(owner);
-        }
-        Ok(())
-    }
-
     fn clear_capture_uses(&mut self) {
         self.lexical_capture_uses.clear();
         self.pending_checked_captures.clear();
         self.checked_lexical_captures.clear();
-        self.checked_scoped_owners.clear();
+
         self.method_capture_uses.clear();
         self.method_capture_binders.clear();
         self.checked_lexical_sources.clear();
@@ -8074,7 +7539,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 occurrence.method,
                 occurrence.context,
             );
-            let (selection, arguments) = publication
+            let (selection, _) = publication
                 .capture_selection(slot, Some(method), &mut self.type_work)
                 .map_err(|failure| selection_failure(failure, None))?;
             let targets = self.capture_selection_targets(
@@ -8094,9 +7559,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             routes.push(MethodUse {
                 node,
                 target: *target,
-                method,
+
                 requirement: None,
-                arguments,
+
                 context,
             });
         }
@@ -8110,16 +7575,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             let (selection, _) = publication
                 .capture_selection(slot, None, &mut self.type_work)
                 .map_err(|failure| selection_failure(failure, None))?;
-            for (method, target) in
+            for (_, target) in
                 self.capture_selection_targets(selection, None, imported, facts, &mut adapters)?
             {
                 routes.try_reserve(1).map_err(|_| type_resource())?;
                 routes.push(MethodUse {
                     node,
                     target,
-                    method,
+
                     requirement: Some(requirement),
-                    arguments: 0,
+
                     context: None,
                 });
             }
@@ -8363,10 +7828,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         span: Span,
         cause: Option<SynthesisCause>,
     ) -> Result<TypedNode, TypeError> {
-        if method.interface().module().is_builtin_generic_cell() {
-            self.generic_dependency_origin.get_or_insert(span);
-        }
-
         if self.purpose != ElaborationPurpose::ModuleCheck || occurrence.evidence.len() != 1 {
             return Err(invalid_state());
         }
@@ -8525,21 +7986,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 occurrence.origin.clone(),
             )?;
             let method_node = node;
-            let mut context_value = None;
-            if F::EFFECTS
-                && let Some(api) = self.active_region_api()?
-            {
-                let (context, value, query) = self.saved_region_context(api, span)?;
-                context_value = Some(value);
-                let result_type = self.pure_core_type(&ty)?;
-                node = self.builder.binding(
-                    context,
-                    query,
-                    node,
-                    result_type,
-                    occurrence.origin.clone(),
-                )?;
-            }
             self.type_work.charge(2).map_err(|()| type_resource())?;
             self.method_capture_uses
                 .try_reserve(1)
@@ -8549,7 +7995,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 whole: node,
                 slot: occurrence.evidence[0].retain_exact(),
                 method,
-                context: context_value,
+                context: None,
                 scope: self.checked_body_owner,
                 span: occurrence.origin.primary_span(),
             });
@@ -10253,19 +9699,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                                         Box::new(scheme_body),
                                     ));
                                     let abstraction_type = self.clone_type(&scheme)?;
-                                    let capture_type = self.clone_type(&current.ty)?;
-                                    let captured = if adapter_edge_ordinal == 0 {
-                                        current.node
-                                    } else {
-                                        self.construct_adapter_captures(
-                                            current.node,
-                                            capture_type,
-                                            origin.clone(),
-                                        )?
-                                    };
                                     let abstraction = self.builder.type_abstraction(
                                         adapter_parameters,
-                                        captured,
+                                        current.node,
                                         abstraction_type,
                                         origin.clone(),
                                     )?;
@@ -10942,11 +10378,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let mut inserted_rows = Vec::new();
         let inference_marker = self.inference_variables.len();
         let next_inference = self.next_inference;
-        let cleanup_marker = self.cleanup_rows.checkpoint();
+
         let result =
             self.unify_effect_rows_inner(left, right, &mut inserted_types, &mut inserted_rows);
         if result.is_err() {
-            self.rollback_cleanup_rows(cleanup_marker);
             for variable in inserted_types.drain(..).rev() {
                 self.inference_solutions.remove_and_discard(variable);
                 self.authenticated_inference_solutions.remove(&variable);
@@ -11045,7 +10480,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let mut inserted_rows = Vec::new();
         let inference_marker = self.inference_variables.len();
         let next_inference = self.next_inference;
-        let cleanup_marker = self.cleanup_rows.checkpoint();
+
         let result = (|| {
             self.type_work
                 .charge(left.len())
@@ -11072,7 +10507,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             )
         })();
         if result.is_err() {
-            self.rollback_cleanup_rows(cleanup_marker);
             self.rollback_unification_to(
                 &mut inserted_types,
                 &mut inserted_rows,
@@ -11089,10 +10523,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let mut inserted_rows = Vec::new();
         let inference_marker = self.inference_variables.len();
         let next_inference = self.next_inference;
-        let cleanup_marker = self.cleanup_rows.checkpoint();
+
         let result = self.unify_recorded(left, right, &mut inserted, &mut inserted_rows);
         if result.is_err() {
-            self.rollback_cleanup_rows(cleanup_marker);
             for variable in inserted.drain(..).rev() {
                 self.inference_solutions.remove_and_discard(variable);
                 self.authenticated_inference_solutions.remove(&variable);
@@ -11279,7 +10712,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             rows: usize,
             inferences: usize,
             next: u32,
-            cleanup: (usize, usize),
         }
         #[derive(Clone, Copy)]
         enum TypeStage {
@@ -11492,11 +10924,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                             };
                         }
                         let count = match (&*left, &*right) {
-                            (
-                                Type::ResourceApply(left_id, left),
-                                Type::ResourceApply(right_id, right),
-                            ) if left_id == right_id && left.len() == right.len() => left.len(),
-
                             (Type::Tuple(left), Type::Tuple(right))
                                 if left.len() == right.len() =>
                             {
@@ -11563,20 +10990,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                                     IterativeTypeOwner::new(*rf),
                                     TypeStage::Unchecked,
                                 )));
-                            }
-                            (
-                                Type::ResourceApply(left_id, left),
-                                Type::ResourceApply(right_id, right),
-                            ) if left_id == right_id && left.len() == right.len() => {
-                                // Capacity was admitted while both complete roots were still guarded.
-                                for (left, right) in
-                                    left.into_vec().into_iter().zip(right.into_vec()).rev()
-                                {
-                                    work.push(Rc::new(Task::Argument(
-                                        ArgumentOwner::new(left),
-                                        ArgumentOwner::new(right),
-                                    )));
-                                }
                             }
 
                             (Type::Tuple(left), Type::Tuple(right))
@@ -11710,13 +11123,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                             unreachable!()
                         };
                         let rows = Rc::new(Rows { left, right });
-                        if self.cleanup_row_pending(&rows.left)
-                            || self.cleanup_row_pending(&rows.right)
-                        {
-                            return self
-                                .defer_cleanup_equality(&rows.left, &rows.right)
-                                .map_err(unification_type_error);
-                        }
+
                         self.type_work
                             .charge(
                                 rows.left
@@ -11795,7 +11202,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                                 rows: inserted_rows.len(),
                                 inferences: self.inference_variables.len(),
                                 next: self.next_inference,
-                                cleanup: self.cleanup_rows.checkpoint(),
                             };
                             let pairs = argument_pairs(
                                 state.rows.left.known()[li].arguments(),
@@ -12105,7 +11511,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     continuation,
                 }) = choices.pop()
                 {
-                    self.rollback_cleanup_rows(checkpoint.cleanup);
                     self.rollback_unification_to(
                         inserted,
                         inserted_rows,
@@ -12487,8 +11892,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         result
             .try_reserve_exact(bindings.0.len())
             .map_err(|_| type_resource())?;
-        let Some(first) = bindings.0.first() else {
-            if !fragment.builder.module_method_evidence_anchors().is_empty() {
+        let Some(first) = bindings.0.iter().find(|binding| {
+            self.runtime_bindings
+                .as_ref()
+                .is_none_or(|kept| kept.contains(&binding.binder.id()))
+        }) else {
+            if self.runtime_bindings.is_none()
+                && !fragment.builder.module_method_evidence_anchors().is_empty()
+            {
                 return Err(invalid_state());
             }
             return Ok((result, context));
@@ -12506,6 +11917,13 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         )
         .map_err(fragment_transfer_error)?;
         for binding in &bindings.0 {
+            if self
+                .runtime_bindings
+                .as_ref()
+                .is_some_and(|kept| !kept.contains(&binding.binder.id()))
+            {
+                continue;
+            }
             let mut tasks = vec![(binding.initializer, false)];
             while let Some((node, finishing)) = tasks.pop() {
                 if finishing {
@@ -12571,6 +11989,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             .try_reserve_exact(retained.len())
             .map_err(|_| type_resource())?;
         for anchor in retained {
+            if self.runtime_bindings.is_some() && transfer.mapped(anchor.node).is_err() {
+                continue;
+            }
             anchors.push(crate::core::dialect::relocate_completed_anchor(
                 anchor,
                 identities,
@@ -12603,7 +12024,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         identities: &crate::core::transform::FragmentIdentities,
         context: TypeContext,
         publication: Option<&PendingEvidencePublication>,
-        cleanup_transfer: &mut Option<cleanup_rows::CleanupTransfer>,
     ) -> Result<(Vec<ElaboratedBinding>, TypeContext), TypeError> {
         self.type_work
             .charge(
@@ -12791,7 +12211,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         &mut workspace,
                         &mut prepared,
                         publication,
-                        cleanup_transfer,
                     )?;
 
                     next_global = next_global.checked_add(1).ok_or_else(invalid_state)?;
@@ -12818,7 +12237,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                             &mut workspace,
                             &mut prepared,
                             publication,
-                            cleanup_transfer,
                         )?;
                     }
 
@@ -12826,7 +12244,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         .checked_add(1)
                         .ok_or_else(invalid_state)?;
                 }
-                ResolvedDeclarationIndex::Resource(_) => return Err(invalid_state()),
+
                 ResolvedDeclarationIndex::Type(_)
                 | ResolvedDeclarationIndex::Interface(_)
                 | ResolvedDeclarationIndex::Effect(_) => {}
@@ -13153,8 +12571,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         uses: &FragmentEvidenceIndex<'_>,
         workspace: &mut crate::core::transform::FragmentWorkspace,
         publication: Option<&PendingEvidencePublication>,
-        owner: BinderId,
-        cleanup_transfer: &mut Option<cleanup_rows::CleanupTransfer>,
+        _owner: BinderId,
     ) -> Result<NodeId, TypeError> {
         enum Task {
             Enter(NodeId),
@@ -13162,9 +12579,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             EnterLexical(BinderId),
             ExitLexical(BinderId),
         }
-        if let Some(cleanup) = cleanup_transfer.as_mut() {
-            self.relocate_cleanup_owner(cleanup, owner, identities)?;
-        }
+
         let mut transfer = crate::core::transform::FragmentNodeMap::new(
             workspace,
             &fragment.builder,
@@ -13260,39 +12675,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             };
             self.type_work.charge(1).map_err(|()| type_resource())?;
             if finishing {
-                let start = self.builder.node_checkpoint();
                 let expression = fragment
                     .builder
                     .checked_fragment_node(id, &mut self.type_work)?;
-                let storage = S::region_closure(expression.kind)
-                    .map(|closure| transfer.mapped(closure.storage))
-                    .transpose()
-                    .map_err(fragment_transfer_error)?;
-                let request = if let Some(storage) = storage {
-                    let destination =
-                        F::effect_builder(&mut self.builder).ok_or_else(invalid_state)?;
-                    let node = destination.checked_fragment_node(storage, &mut self.type_work)?;
-                    let crate::core::effect::EffectExprKind::Operation(
-                        EffectOperation::RegionAllocate(allocation),
-                    ) = node.kind
-                    else {
-                        return Err(invalid_state());
-                    };
-                    Some(allocation.request)
-                } else {
-                    None
-                };
                 let rebuilt =
                     copy_checked_fragment(&mut transfer, &fragment.builder, id, &mut self.builder)
                         .map_err(fragment_transfer_error)?;
                 self.authenticate_retained_lexical_captures(rebuilt, uses.captures.get(&id))?;
-                if let Some(request) = request {
-                    self.type_work.charge(1).map_err(|()| type_resource())?;
-                    self.pending_region_closures
-                        .try_reserve(1)
-                        .map_err(|_| type_resource())?;
-                    self.pending_region_closures.push((rebuilt, request));
-                }
+
                 if let Some(crate::core::PureExprKind::Computation(
                     crate::core::PureComputation::Bind(binding),
                 )) = S::pure(expression.kind)
@@ -13316,15 +12706,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         None,
                     )?;
                 }
-                if let Some(cleanup) = cleanup_transfer.as_mut() {
-                    cleanup.record(
-                        owner,
-                        id,
-                        rebuilt,
-                        start..self.builder.node_checkpoint(),
-                        &mut self.type_work,
-                    )?;
-                }
+
                 continue;
             }
             let entering = transfer
@@ -13361,15 +12743,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 transfer
                     .replace(&fragment.builder, id, &mut self.builder, result.node)
                     .map_err(fragment_transfer_error)?;
-                if let Some(cleanup) = cleanup_transfer.as_mut() {
-                    cleanup.record(
-                        owner,
-                        id,
-                        result.node,
-                        checkpoint.index()..self.builder.node_checkpoint(),
-                        &mut self.type_work,
-                    )?;
-                }
+
                 continue;
             }
             if let Some(method_use) = uses.methods.get(&id) {
@@ -13438,15 +12812,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 transfer
                     .replace(&fragment.builder, id, &mut self.builder, result.node)
                     .map_err(fragment_transfer_error)?;
-                if let Some(cleanup) = cleanup_transfer.as_mut() {
-                    cleanup.record(
-                        owner,
-                        id,
-                        result.node,
-                        checkpoint.index()..self.builder.node_checkpoint(),
-                        &mut self.type_work,
-                    )?;
-                }
+
                 continue;
             }
             if let Some(crate::core::PureExprKind::Computation(crate::core::PureComputation::Bind(
@@ -13472,12 +12838,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 .try_reserve(child_count + 1)
                 .map_err(|_| type_resource())?;
             tasks.push(Task::Finish(id));
-            let capture_count =
-                S::region_closure(expression.kind).map_or(0, |closure| closure.captures.len());
             for child in (0..child_count).rev() {
-                if (1..=capture_count).contains(&child) {
-                    continue;
-                }
                 tasks.push(Task::Enter(
                     S::child_at(expression.kind, child).ok_or_else(invalid_state)?,
                 ));
@@ -13517,7 +12878,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         workspace: &mut crate::core::transform::FragmentWorkspace,
         publication: Option<&PendingEvidencePublication>,
         owner: BinderId,
-        cleanup_transfer: &mut Option<cleanup_rows::CleanupTransfer>,
     ) -> Result<TypedNode, TypeError> {
         let source = fragment
             .builder
@@ -13533,7 +12893,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             workspace,
             publication,
             owner,
-            cleanup_transfer,
         )?;
         let effects = self
             .builder
@@ -13562,7 +12921,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         workspace: &mut crate::core::transform::FragmentWorkspace,
         prepared: &mut PreparedGlobals,
         publication: Option<&PendingEvidencePublication>,
-        cleanup_transfer: &mut Option<cleanup_rows::CleanupTransfer>,
     ) -> Result<(), TypeError> {
         let (body, had_abstraction) = self.retained_body_root(fragment, binding.initializer)?;
         let evidence = self.enter_lowered_global_evidence_scope(scheme.binder, &scheme.origin)?;
@@ -13575,7 +12933,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             workspace,
             publication,
             scheme.binder,
-            cleanup_transfer,
         ) {
             Ok(body) => body,
             Err(error) => {
@@ -13655,7 +13012,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         workspace: &mut crate::core::transform::FragmentWorkspace,
         prepared: &mut PreparedGlobals,
         publication: Option<&PendingEvidencePublication>,
-        cleanup_transfer: &mut Option<cleanup_rows::CleanupTransfer>,
     ) -> Result<(), TypeError> {
         let lowered = self
             .evidence_lowering
@@ -13717,7 +13073,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             workspace,
             publication,
             fact.binder,
-            cleanup_transfer,
         ) {
             Ok(body) => body,
             Err(error) => {
@@ -14054,6 +13409,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
 
         for definition in definitions.clone() {
             let (name, function_type, type_parameters, requirements) = match definition.kind() {
+                ResolvedDefinitionKind::CompilerSyntaxCallable(callable) => (
+                    &callable.name,
+                    self.compiler_syntax_callable_provenanced_type(callable)?,
+                    &[][..],
+                    &[][..],
+                ),
                 ResolvedDefinitionKind::ForeignCallable(callable) => (
                     &callable.name,
                     self.foreign_callable_provenanced_type(callable)?,
@@ -14276,32 +13637,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let Some(module) = name.id.module() else {
             return Ok(None);
         };
-        if module.is_builtin_region() {
-            return Ok(Some(match name.spelling.as_str() {
-                "usable_bytes" => Intrinsic::RegionRequestBytes,
-                "alignment" => Intrinsic::RegionRequestAlignment,
-                "from_backing" => {
-                    let function = ty.function_view().ok_or_else(invalid_state)?;
-                    let Type::Application(_, owner) = function.value() else {
-                        return Err(invalid_state());
-                    };
-                    let Type::Variable(owner) = &**owner else {
-                        return Err(invalid_state());
-                    };
-                    let Type::Tuple(fields) = function.domain() else {
-                        return Err(invalid_state());
-                    };
-                    let [_, Type::Nominal(address), _, _] = fields.as_ref() else {
-                        return Err(invalid_state());
-                    };
-                    Intrinsic::RegionFromBacking {
-                        owner: *owner,
-                        address_module: address.module(),
-                    }
-                }
-                _ => return Err(invalid_state()),
-            }));
-        }
+
         if module.is_builtin_foreign() {
             return Ok(Some(match name.spelling.as_str() {
                 "null" => Intrinsic::AddressNull,
@@ -14374,13 +13710,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     where
         D: DefinitionView,
     {
-        #[cfg(test)]
-        observe_module_body(definition.span(), ObservedModuleBody::Global, self.purpose);
         let recursive_binder = match definition.kind() {
             ResolvedDefinitionKind::Equational(equational)
             | ResolvedDefinitionKind::ForeignConstant(equational) => equational.interface.name.id,
             ResolvedDefinitionKind::InlineOperational(operational) => operational.header.name.id,
             ResolvedDefinitionKind::ForeignCallable(global) => global.name.id,
+            ResolvedDefinitionKind::CompilerSyntaxCallable(global) => global.name.id,
         };
         if !self.monomorphic_recursive.insert(recursive_binder) {
             return Err(invalid_state());
@@ -14394,6 +13729,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let mut lowered_evidence = if self.purpose == ElaborationPurpose::FinalSynthesis {
             let cause = match definition.kind() {
                 ResolvedDefinitionKind::ForeignCallable(callable) => &callable.name.origin,
+                ResolvedDefinitionKind::CompilerSyntaxCallable(callable) => &callable.name.origin,
                 ResolvedDefinitionKind::Equational(equational)
                 | ResolvedDefinitionKind::ForeignConstant(equational) => {
                     &equational.interface.name.origin
@@ -14408,6 +13744,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         };
         let definition_result: Result<_, TypeError> = (|| {
             Ok(match definition.kind() {
+                ResolvedDefinitionKind::CompilerSyntaxCallable(callable) => (
+                    &callable.name,
+                    self.elaborate_compiler_syntax_callable(callable)?,
+                ),
                 ResolvedDefinitionKind::ForeignCallable(callable) => {
                     (&callable.name, self.elaborate_foreign_callable(callable)?)
                 }
@@ -14416,7 +13756,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     self.elaborate_foreign_constant(equational, &mut prepared.context)?,
                 ),
                 ResolvedDefinitionKind::Equational(equational) => {
-                    let mut function_type =
+                    let function_type =
                         ProvenancedTypeOwner::new(ProvenancedType::from_resolved_with_budget(
                             &equational.interface.annotation,
                             &mut self.type_work,
@@ -14430,71 +13770,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     }
                     (
                         &equational.interface.name,
-                        if let Some(module) = equational.interface.name.id.module()
-                            && module.is_builtin_retained_control()
-                            && matches!(
-                                equational.interface.name.spelling.as_str(),
-                                "advance" | "advance_with_drive"
-                            )
-                        {
-                            // Build all of the intrinsic's ports from the same
-                            // scheme-wide row qualification as an ordinary
-                            // equation body, before allocating its binders.
-                            self.qualify_checking_type(&mut function_type, true)?;
-                            let ty = self.clone_type(&function_type.ty)?;
-                            let node = self.lower_store_advance(module, &ty, definition.span())?;
-                            TypedNode {
-                                diagnostic: None,
-                                node,
-                                ty,
-                                effects: EffectRow::empty(),
-                                provenance: function_type.provenance.clone(),
-                            }
-                        } else if F::EFFECTS
-                            && let Some(module) = equational.interface.name.id.module()
-                            && module.is_builtin_network()
-                            && matches!(
-                                equational.interface.name.spelling.as_str(),
-                                "try_send"
-                                    | "send_control"
-                                    | "try_receive"
-                                    | "finish_send"
-                                    | "watch"
-                                    | "cancel_watch"
-                                    | "poll_wake"
-                                    | "finish_receive"
-                                    | "settle"
-                            )
-                        {
-                            self.qualify_checking_type(&mut function_type, true)?;
-                            let ty = self.clone_type(&function_type.ty)?;
-                            let operation = match equational.interface.name.spelling.as_str() {
-                                "try_send" => 1,
-                                "send_control" => 8,
-                                "try_receive" => 2,
-                                "finish_send" => 3,
-                                "watch" => 4,
-                                "cancel_watch" => 5,
-                                "poll_wake" => 6,
-                                "finish_receive" => 7,
-                                "settle" => 1,
-                                _ => unreachable!(),
-                            };
-                            let node = self.lower_network_call(
-                                module,
-                                operation,
-                                equational.interface.name.spelling == "settle",
-                                &ty,
-                                definition.span(),
-                            )?;
-                            TypedNode {
-                                diagnostic: None,
-                                node,
-                                ty,
-                                effects: EffectRow::empty(),
-                                provenance: function_type.provenance.clone(),
-                            }
-                        } else if let Some(intrinsic) =
+                        if let Some(intrinsic) =
                             self.builtin_intrinsic(&equational.interface.name, &function_type.ty)?
                         {
                             let ty = self.clone_type(&function_type.ty)?;
@@ -14505,30 +13781,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                                 .id
                                 .module()
                                 .ok_or_else(invalid_state)?;
-                            let descriptor = crate::core::packed::IntrinsicNode::new(
+                            let node = self.builder.intrinsic(
                                 intrinsic,
                                 intrinsic_module,
-                            );
-                            let node = if F::EFFECTS && descriptor.constructs_buffer_or_reply() {
-                                self.lower_buffer_intrinsic(
-                                    intrinsic,
-                                    intrinsic_module,
-                                    &ty,
-                                    definition.span(),
-                                )?
-                            } else {
-                                self.builder.intrinsic(
-                                    intrinsic,
-                                    equational
-                                        .interface
-                                        .name
-                                        .id
-                                        .module()
-                                        .ok_or_else(invalid_state)?,
-                                    core_ty,
-                                    equational.interface.name.origin.clone(),
-                                )?
-                            };
+                                core_ty,
+                                equational.interface.name.origin.clone(),
+                            )?;
                             TypedNode {
                                 diagnostic: None,
                                 node,
@@ -14784,94 +14042,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Ok(())
     }
 
-    fn defer_resource_escape(
-        &mut self,
-        owner: TypeVariableId,
-        ty: &Type,
-        span: Span,
-        acquisition: Span,
-    ) -> Result<(), TypeError> {
-        let variables =
-            collect_unsolved_inference(ty, &mut self.type_work).map_err(|()| type_resource())?;
-        self.type_work
-            .charge(variables.len().checked_mul(4).ok_or_else(type_resource)?)
-            .map_err(|()| type_resource())?;
-        self.deferred_resource_escapes
-            .try_reserve(variables.len())
-            .map_err(|_| type_resource())?;
-        self.deferred_resource_escapes.extend(
-            variables
-                .into_iter()
-                .map(|variable| (owner, variable, span, acquisition)),
-        );
-        Ok(())
-    }
-
-    fn check_deferred_resource_escapes(&mut self) -> Result<(), TypeError> {
-        let mut escaped = None;
-        for index in 0..self.deferred_resource_escapes.len() {
-            self.type_work.charge(1).map_err(|()| type_resource())?;
-            let (owner, variable, span, acquisition) = self.deferred_resource_escapes[index];
-            let is_row = self
-                .inference_variables
-                .fact(variable, &mut self.type_work)
-                .map_err(inference_registry_error)?
-                .kind
-                == Kind::EffectRow;
-            let ty = if is_row {
-                self.type_work.charge(4).map_err(|()| type_resource())?;
-                let row = self.zonk_effect_row(&EffectRow::open(
-                    EffectRowVariable::inference(variable),
-                    Box::new([]),
-                ))?;
-                IterativeTypeOwner::new(Type::function_computation(
-                    Type::Unit,
-                    ComputationType::new(Type::Unit, row),
-                ))
-            } else {
-                IterativeTypeOwner::new(self.zonk(&Type::Inference(variable))?)
-            };
-            if type_contains_variable(&ty, owner, &mut self.constraint_work)
-                .map_err(|()| constraint_resource())?
-                && escaped.is_none_or(|(previous, _): (Span, Span)| {
-                    span.range().start() < previous.range().start()
-                })
-            {
-                escaped = Some((span, acquisition));
-            }
-        }
-        if let Some((span, acquisition)) = escaped {
-            return Err(self.resource_escape_failure(
-                span,
-                acquisition,
-                "this outward inference contains a resource identity",
-            ));
-        }
-        self.deferred_resource_escapes.clear();
-        Ok(())
-    }
-
-    fn resource_escape_failure(
-        &mut self,
-        span: Span,
-        acquisition: Span,
-        message: &str,
-    ) -> TypeError {
-        if self.constraint_work.charge(1).is_err() {
-            return constraint_resource();
-        }
-        let mut diagnostic =
-            Diagnostic::new(TypeReason::ResourceEscape, SourceLabel::new(span, message));
-        if diagnostic.related.try_reserve_exact(1).is_err() {
-            return constraint_resource();
-        }
-        diagnostic.related.push(SourceLabel::new(
-            acquisition,
-            "this resource is acquired here",
-        ));
-        TypeError::source(diagnostic)
-    }
-
     fn elaborate_result(
         &mut self,
         result_expression: &ResolvedExpr,
@@ -14884,13 +14054,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             },
             context,
         )?);
-        if self.cleanup_rows.is_empty() {
-            self.check_deferred_local_nominal_escapes()?;
-            self.check_deferred_resource_escapes()?;
-        }
+
+        self.check_deferred_local_nominal_escapes()?;
+
         let (zonked_result, result_is_ambiguous) = self.zonk_with_status(&result.ty)?;
         let zonked_result = IterativeTypeOwner::new(zonked_result);
-        if result_is_ambiguous && self.cleanup_rows.is_empty() {
+        if result_is_ambiguous {
             return Err(inference_failure(
                 TypeReason::AmbiguousType,
                 result_expression.span,
@@ -14907,7 +14076,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             let identity = InferenceVariableId::new(*identity);
             !self.inference_solutions.contains_key(&identity)
                 && !self.row_inference_solutions.contains_key(&identity)
-                && !self.cleanup_rows.contains(identity)
         });
         if let Some(identity) = ambiguous {
             let origin = self
@@ -14935,9 +14103,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         }
         let left = self.qualify_effect_row(left)?;
         let right = self.qualify_effect_row(right)?;
-        if self.cleanup_row_pending(&left) || self.cleanup_row_pending(&right) {
-            return self.defer_cleanup_union(left, right, span);
-        }
+
         left.union_with_budget(&right, &mut self.type_work)
             .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?
             .map_err(|_| {
@@ -14950,10 +14116,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     }
 
     fn same_effect_rows(&mut self, left: &EffectRow, right: &EffectRow) -> Result<bool, TypeError> {
-        if self.cleanup_row_pending(left) || self.cleanup_row_pending(right) {
-            self.defer_cleanup_equality(left, right)?;
-            return Ok(true);
-        }
         same_effect_rows_with_budget(left, right, &mut self.type_work)
             .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))
     }
@@ -14996,1442 +14158,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             }
             _ => self.zonk_effect_row(row),
         }
-    }
-
-    fn operation_signature(
-        &mut self,
-        instance: &EffectInstance,
-        operation: crate::types::OperationId,
-        span: Span,
-    ) -> Result<(Type, Type), TypeError> {
-        let declaration = self
-            .registry
-            .effect(instance.effect())
-            .ok_or_else(invalid_state)?;
-        if declaration.parameters.len() != instance.arguments().len() {
-            return Err(handler_coverage_error(
-                HandlerCoverageCause::ArgumentCount,
-                span,
-                "this effect instance does not match its declaration",
-            ));
-        }
-        if operation.owner() != declaration.id {
-            return Err(handler_coverage_error(
-                HandlerCoverageCause::OperationOwner,
-                span,
-                "this effect instance does not match its declaration",
-            ));
-        }
-        let operation_index =
-            usize::try_from(operation.operation()).map_err(|_| invalid_state())?;
-        let operation = declaration
-            .operations
-            .get(operation_index)
-            .filter(|candidate| candidate.id == operation)
-            .ok_or_else(invalid_state)?;
-        let annotation = IterativeTypeOwner::new(
-            clone_type_with_budget(&operation.annotation.ty, &mut self.type_work)
-                .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?,
-        );
-        let mut replacements = OwnerReplacementBuffer::new();
-        for (parameter, argument) in declaration.parameters.iter().zip(instance.arguments()) {
-            replacements.insert_cloned(parameter.id, argument, &mut self.type_work)?;
-        }
-        let instantiated = IterativeTypeOwner::new(replacements.substitute(
-            &annotation,
-            &self.registry,
-            &mut self.type_work,
-        )?);
-        let function = instantiated.function_view().ok_or_else(invalid_state)?;
-        let domain = IterativeTypeOwner::new(self.clone_type(function.domain())?);
-        let value = self.clone_type(function.value())?;
-        Ok((domain.into_inner(), value))
-    }
-
-    fn schedule_perform<'a>(
-        &mut self,
-        request: &'a crate::resolved::ResolvedPerformExpr,
-        span: Span,
-        tasks: &mut ElaborationTaskBuffer<'a>,
-    ) -> Result<(), TypeError> {
-        let (domain, result) = self.operation_signature(
-            &request.effect.instance,
-            request.operation,
-            request.effect.span,
-        )?;
-        let domain = IterativeTypeOwner::new(domain);
-        let result = IterativeTypeOwner::new(result);
-        let expected_domain = IterativeTypeOwner::new(self.clone_type(&domain)?);
-        let expected_provenance = self.at_span_provenance(&domain, request.effect.span)?;
-        self.type_work.charge(3).map_err(|()| type_resource())?;
-        tasks.0.try_reserve(2).map_err(|_| type_resource())?;
-        tasks.push(ElaborationTask::FinishPerform(Box::new(PerformProgress {
-            request,
-            span,
-            result,
-        })));
-        tasks.push(ElaborationTask::Check {
-            expression: &request.operand,
-            expected: ProvenancedType {
-                ty: expected_domain.into_inner(),
-                provenance: expected_provenance,
-            },
-            kind: CheckKind::General,
-        });
-        Ok(())
-    }
-
-    fn finish_perform(
-        &mut self,
-        progress: PerformProgress<'_>,
-        operand: TypedNodeOwner,
-    ) -> Result<TypedNode, TypeError> {
-        let PerformProgress {
-            request,
-            span,
-            result,
-        } = progress;
-        if request
-            .effect
-            .instance
-            .effect()
-            .module()
-            .is_builtin_generic_cell()
-        {
-            self.generic_dependency_origin.get_or_insert(span);
-        }
-        let requested = EffectRow::singleton(
-            clone_effect_instance_with_budget(&request.effect.instance, &mut self.type_work)
-                .map_err(|error| TypeError::Internal(error.into()))?,
-        );
-        let effects = self.union_effects(&operand.effects, &requested, span)?;
-
-        let ty = result.into_inner();
-        let core_ty = self.pure_core_type(&ty)?;
-        let request_node = RequestNode::new(
-            clone_effect_instance_with_budget(&request.effect.instance, &mut self.type_work)
-                .map_err(|error| TypeError::Internal(error.into()))?,
-            request.operation,
-            operand.node,
-        );
-        let core_effects = self.core_effect_row(&effects)?;
-        let node = self.push_effect_core(
-            core_ty,
-            core_effects,
-            Origin::Source(span),
-            EffectOperation::Request(request_node),
-        )?;
-        let provenance = self.at_span_provenance(&ty, span)?;
-        Ok(TypedNode {
-            diagnostic: None,
-            node,
-            ty,
-            effects,
-            provenance,
-        })
-    }
-
-    #[inline(never)]
-    fn synthesize_discard(
-        &mut self,
-        discard: &crate::resolved::ResolvedDiscardExpr,
-        span: Span,
-    ) -> Result<TypedNode, TypeError> {
-        let owner = discard
-            .owner
-            .ok_or_else(|| completion_outside_error(CompletionOperation::Discard, span))?;
-        let active = self
-            .active_resumes
-            .iter()
-            .rev()
-            .find(|active| active.owner == owner)
-            .ok_or_else(|| {
-                inference_failure(
-                    TypeReason::ResumeCapture,
-                    span,
-                    "this nested scope cannot capture the clause completion capability",
-                )
-            })?;
-        if active.retained.is_some() {
-            return Err(inference_failure(
-                TypeReason::RetainedRootDiscard,
-                span,
-                "a private checkpoint root must be resumed or retained",
-            ));
-        }
-        let operation = EffectOperation::Discard(crate::core::DiscardNode::new(
-            active.handler,
-            owner,
-            ResumeUse::Consumed,
-        ));
-        let effects = self.defer_cleanup_discard(self.builder.node_checkpoint(), span)?;
-        let core_effects = self.core_effect_row(&effects)?;
-        let node =
-            self.push_effect_core(Type::Unit, core_effects, Origin::Source(span), operation)?;
-        let provenance = self.at_span_provenance(&Type::Unit, span)?;
-        Ok(TypedNode {
-            diagnostic: None,
-            node,
-            ty: Type::Unit,
-            effects,
-            provenance,
-        })
-    }
-
-    fn synthesize_retain(
-        &mut self,
-        retain: &crate::resolved::ResolvedRetainExpr,
-        span: Span,
-    ) -> Result<TypedNode, TypeError> {
-        // The nearest clause is a barrier, including when it is an ordinary
-        // nested handler. Never search for an older private root.
-        let active = self.active_resumes.last().ok_or_else(invalid_state)?;
-        if active.owner != retain.owner {
-            return Err(invalid_state());
-        }
-        let (api, owner) = active.retained.as_ref().ok_or_else(invalid_state)?;
-        if !matches!(active.input, Type::Unit) {
-            return Err(inference_failure(
-                TypeReason::RetainReply,
-                span,
-                "retain requires a checkpoint whose resume reply is Unit",
-            ));
-        }
-        let api = *api;
-        let handler = active.handler;
-        let identity = IterativeTypeOwner::new(
-            clone_type_with_budget(owner, &mut self.type_work).map_err(|()| type_resource())?,
-        );
-        self.type_work.charge(3).map_err(|()| type_resource())?;
-        let ty = IterativeTypeOwner::new(Type::Application(
-            Box::new(Type::Nominal(api.key())),
-            Box::new(self.clone_type(&identity)?),
-        ));
-        let effects = EffectRow::singleton(EffectInstance::new(
-            api.drive(),
-            Box::new([identity.into_inner()]),
-        ));
-        let core_ty = self.pure_core_type(&ty)?;
-        let core_effects = self.core_effect_row(&effects)?;
-        let node = self.push_effect_core(
-            core_ty,
-            core_effects,
-            Origin::Source(span),
-            EffectOperation::Retain(crate::core::effect::RetainNode {
-                handler,
-                owner: retain.owner,
-            }),
-        )?;
-        let provenance = self.at_span_provenance(&ty, span)?;
-        Ok(TypedNode {
-            diagnostic: None,
-            node,
-            ty: ty.into_inner(),
-            effects,
-            provenance,
-        })
-    }
-
-    fn synthesize_resume(
-        &mut self,
-        resume: &crate::resolved::ResolvedResumeExpr,
-        span: Span,
-        context: &mut TypeContext,
-    ) -> Result<TypedNode, TypeError> {
-        let owner = resume
-            .owner
-            .ok_or_else(|| completion_outside_error(CompletionOperation::Resume, span))?;
-        let active_position = self
-            .active_resumes
-            .iter()
-            .rev()
-            .position(|active| active.owner == owner)
-            .map(|offset| self.active_resumes.len() - offset - 1)
-            .ok_or_else(|| {
-                inference_failure(
-                    TypeReason::ResumeCapture,
-                    span,
-                    "this nested scope cannot capture the clause completion capability",
-                )
-            })?;
-        let input = IterativeTypeOwner::new(
-            clone_type_with_budget(
-                &self.active_resumes[active_position].input,
-                &mut self.type_work,
-            )
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?,
-        );
-        let result = IterativeTypeOwner::new(
-            clone_type_with_budget(
-                &self.active_resumes[active_position].result,
-                &mut self.type_work,
-            )
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?,
-        );
-        let expected_input = self.clone_type(&input)?;
-        let expected_provenance = self.at_span_provenance(&input, span)?;
-        let value = TypedNodeOwner::new(self.elaborate_expression_with_context(
-            ElaborationTask::Check {
-                expression: &resume.value,
-                expected: ProvenancedType {
-                    ty: expected_input,
-                    provenance: expected_provenance,
-                },
-                kind: CheckKind::General,
-            },
-            context,
-        )?);
-        let ty = result.into_inner();
-        let effects = clone_effect_row_with_budget(&value.effects, &mut self.type_work)
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        let core_ty = self.pure_core_type(&ty)?;
-        let active_handler = self.active_resumes[active_position].handler;
-        let resume_node = ResumeNode::new(active_handler, owner, ResumeUse::Consumed, value.node);
-        let core_effects = self.core_effect_row(&effects)?;
-        let node = self.push_effect_core(
-            core_ty,
-            core_effects,
-            Origin::Source(span),
-            EffectOperation::Resume(resume_node),
-        )?;
-        let provenance = self.at_span_provenance(&ty, span)?;
-        Ok(TypedNode {
-            diagnostic: None,
-            node,
-            ty,
-            effects,
-            provenance,
-        })
-    }
-
-    fn enter_resource_body(
-        &mut self,
-        resource: &crate::resolved::ResolvedResourceExpr,
-        context: &mut TypeContext,
-    ) -> Result<TypedBinder, TypeError> {
-        self.constraint_work
-            .charge(1)
-            .map_err(|()| constraint_resource())?;
-        if !F::EFFECTS
-            || !resource
-                .acquisition
-                .owns(resource, &mut self.type_work)
-                .map_err(|()| type_resource())?
-        {
-            return Err(invalid_state());
-        }
-        let api = resource.acquisition.api().ok_or_else(invalid_state)?;
-        self.type_work
-            .charge(5)
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        context
-            .binders
-            .try_reserve(1)
-            .map_err(|_| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        self.active_acquisitions
-            .try_reserve(1)
-            .map_err(|_| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        let owner_type = Type::Application(
-            Box::new(Type::Nominal(api.handle())),
-            Box::new(Type::Variable(resource.identity.id)),
-        );
-        let handle_type = IterativeTypeOwner::new(if api.generic() {
-            let payload = resource.payload().ok_or_else(invalid_state)?;
-            let payload = prepare_resource_payload_copy(payload, 2, &mut self.type_work)
-                .map_err(|()| type_resource())?;
-            Type::Application(Box::new(owner_type), Box::new(payload))
-        } else {
-            owner_type
-        });
-        let handle_provenance =
-            self.at_span_provenance(&handle_type, resource.handle.origin.primary_span())?;
-        let handle_fact = self.clone_type(&handle_type)?;
-        if context.insert_with_provenance(resource.handle.id, handle_fact, handle_provenance)? {
-            return Err(invalid_state());
-        }
-        self.active_acquisitions.push(resource.acquisition);
-        self.builder
-            .resolved_binder(
-                resource.handle.id,
-                handle_type.into_inner(),
-                resource.handle.origin.clone(),
-            )
-            .map_err(Into::into)
-    }
-
-    fn finish_resource(
-        &mut self,
-        progress: ResourceProgress<'_>,
-        body: TypedNodeOwner,
-        context: &mut TypeContext,
-    ) -> Result<TypedNode, TypeError> {
-        let ResourceProgress {
-            resource,
-            span,
-            initializer,
-            handle,
-        } = progress;
-        if self.active_acquisitions.pop() != Some(resource.acquisition) {
-            return Err(invalid_state());
-        }
-        context.remove_and_discard(resource.handle.id);
-        let api = resource.acquisition.api().ok_or_else(invalid_state)?;
-        // Precharge the fixed instance, outward-row type wrapper, and boxed
-        // resource operation before constructing their owned metadata.
-        self.type_work
-            .charge(6)
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        let body_effects = self.zonk_effect_row(&body.effects)?;
-        let arguments = if api.generic() {
-            let payload = prepare_resource_payload_copy(
-                resource.payload().ok_or_else(invalid_state)?,
-                1,
-                &mut self.type_work,
-            )
-            .map_err(|()| type_resource())?;
-            self.generic_dependency_origin.get_or_insert(span);
-            Box::new([Type::Variable(resource.identity.id), payload]) as Box<[Type]>
-        } else {
-            Box::new([Type::Variable(resource.identity.id)]) as Box<[Type]>
-        };
-        let instance = EffectInstance::new(api.ops(), arguments);
-        let outward = self.remove_cleanup_effect(&body_effects, &instance, span, true)?;
-        let body_type = IterativeTypeOwner::new(self.zonk(&body.ty)?);
-        let ty = body_type;
-        let effects = self.union_effects(&initializer.effects, &outward, span)?;
-        let row_type = IterativeTypeOwner::new(Type::function_computation(
-            Type::Unit,
-            ComputationType::new(Type::Unit, self.core_effect_row(&effects)?),
-        ));
-        // The provider wrapper contains the original user computation. Its
-        // immediate row belongs to that body, while its value comes from the
-        // final result expression of any forwarding source blocks.
-        self.constraint_work
-            .charge(1)
-            .map_err(|()| constraint_resource())?;
-        let ResolvedExprKind::Block(wrapper) = &resource.body.kind else {
-            return Err(invalid_state());
-        };
-        let computation_span = wrapper.result.span;
-        let mut escaping = &*wrapper.result;
-        loop {
-            self.constraint_work
-                .charge(1)
-                .map_err(|()| constraint_resource())?;
-            let ResolvedExprKind::Block(block) = &escaping.kind else {
-                break;
-            };
-            escaping = &block.result;
-        }
-        let escape_span = escaping.span;
-        for (outward_type, outward_span) in [(&*ty, escape_span), (&*row_type, computation_span)] {
-            self.defer_resource_escape(resource.identity.id, outward_type, outward_span, span)?;
-            if type_contains_variable(
-                outward_type,
-                resource.identity.id,
-                &mut self.constraint_work,
-            )
-            .map_err(|()| constraint_resource())?
-            {
-                return Err(self.resource_escape_failure(
-                    outward_span,
-                    span,
-                    "this outward computation contains the resource identity",
-                ));
-            }
-        }
-        self.type_work
-            .charge(context.binders.capacity())
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        for fact in context.binders.values() {
-            let fact_type = IterativeTypeOwner::new(self.zonk(&fact.ty)?);
-            self.defer_resource_escape(
-                resource.identity.id,
-                &fact_type,
-                fact.provenance.span().unwrap_or(escape_span),
-                span,
-            )?;
-            if type_contains_variable(&fact_type, resource.identity.id, &mut self.constraint_work)
-                .map_err(|()| constraint_resource())?
-            {
-                return Err(self.resource_escape_failure(
-                    fact.provenance.span().unwrap_or(escape_span),
-                    span,
-                    "an enclosing binding contains the resource identity",
-                ));
-            }
-        }
-        let core_type = IterativeTypeOwner::new(self.clone_type(&ty)?);
-        let core_effects = self.core_effect_row(&effects)?;
-        let provenance = body.provenance.clone();
-        let node = self.push_effect_core(
-            core_type.into_inner(),
-            core_effects,
-            Origin::Source(span),
-            EffectOperation::Resource(Box::new(crate::core::effect::ResourceScopeNode::new(
-                resource.acquisition,
-                handle,
-                initializer.node,
-                body.node,
-            ))),
-        )?;
-        Ok(TypedNode {
-            diagnostic: None,
-            node,
-            ty: ty.into_inner(),
-            effects,
-            provenance,
-        })
-    }
-
-    fn check_registration_callback(
-        &mut self,
-        handler: &crate::resolved::ResolvedHandleExpr,
-        span: Span,
-        context: &TypeContext,
-    ) -> Result<(), TypeError> {
-        let registration = handler
-            .hook_registration
-            .as_ref()
-            .ok_or_else(invalid_state)?;
-        let (payload, result) = self.operation_signature(
-            &handler.effect.instance,
-            registration.operation,
-            handler.effect.span,
-        )?;
-        let payload = IterativeTypeOwner::new(payload);
-        drop(IterativeTypeOwner::new(result));
-        let callback = IterativeTypeOwner::new(
-            self.zonk(
-                context
-                    .lookup(registration.callback)
-                    .ok_or_else(invalid_state)?,
-            )?,
-        );
-        self.check_registration_callback_type(
-            &payload,
-            callback.into_inner(),
-            span,
-            handler.effect.span,
-        )
-    }
-
-    fn check_registration_callback_type(
-        &mut self,
-        payload: &Type,
-        callback: Type,
-        span: Span,
-        target_span: Span,
-    ) -> Result<(), TypeError> {
-        let callback = IterativeTypeOwner::new(callback);
-        let latent = match callback.function_view().and_then(|view| view.effects()) {
-            Some(effects) => clone_effect_row_with_budget(effects, &mut self.type_work)
-                .map_err(|()| type_resource())?,
-            None => EffectRow::empty(),
-        };
-        let domain = IterativeTypeOwner::new(self.clone_type(payload)?);
-        let codomain = self.clone_type(payload)?;
-        let expected = IterativeTypeOwner::new(Type::function_computation(
-            domain.into_inner(),
-            crate::types::ComputationType::new(codomain, latent),
-        ));
-        match self.unify(&expected, &callback) {
-            Ok(()) => Ok(()),
-            Err(UnificationFailure::RowExclusion) => {
-                Err(row_exclusion_error(span, Some(target_span)))
-            }
-            Err(UnificationFailure::Mismatch | UnificationFailure::Infinite) => {
-                Err(check_mismatch(
-                    CheckKind::General,
-                    span,
-                    expected.into_inner(),
-                    callback.into_inner(),
-                    Some(target_span),
-                    None,
-                    &self.registry,
-                ))
-            }
-            Err(UnificationFailure::Kind { context, span }) => {
-                Err(TypeError::Internal(ElaborationFailure::Kind {
-                    context,
-                    span,
-                }))
-            }
-            Err(UnificationFailure::Resource) => Err(type_resource()),
-            Err(UnificationFailure::Invariant) => Err(invalid_state()),
-        }
-    }
-
-    fn registration_outward_row(
-        &mut self,
-        handler: &crate::resolved::ResolvedHandleExpr,
-        span: Span,
-        context: &TypeContext,
-        mut output: EffectRow,
-    ) -> Result<EffectRow, TypeError> {
-        let registration = handler
-            .hook_registration
-            .as_ref()
-            .ok_or_else(invalid_state)?;
-        let callback = IterativeTypeOwner::new(
-            self.zonk(
-                context
-                    .lookup(registration.callback)
-                    .ok_or_else(invalid_state)?,
-            )?,
-        );
-        if let Some(latent) = callback.function_view().and_then(|view| view.effects()) {
-            output = self.union_effects(&output, latent, span)?;
-        }
-        let target = crate::types::clone_effect_instance_with_budget(
-            &handler.effect.instance,
-            &mut self.type_work,
-        )
-        .map_err(|()| type_resource())?;
-        output = self.union_effects(&output, &EffectRow::singleton(target), span)?;
-        let declaration = self
-            .registry
-            .effect(handler.effect.instance.effect())
-            .ok_or_else(invalid_state)?;
-        let valid = if let [operation] = &*declaration.operations {
-            if let Some(function) = operation.annotation.ty.function_view() {
-                operation.spelling == "publish"
-                    && same_type_with_budget(
-                        function.domain(),
-                        function.value(),
-                        &mut self.type_work,
-                    )
-                    .map_err(|()| type_resource())?
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if !valid {
-            return Err(inference_failure(
-                TypeReason::HookApi,
-                handler.effect.span,
-                "a hook API must declare exactly publish with equal domain and result under its own parameters",
-            ));
-        }
-        Ok(output)
-    }
-
-    fn finish_registration_handler(
-        &mut self,
-        handler: &crate::resolved::ResolvedHandleExpr,
-        span: Span,
-        context: &TypeContext,
-        body: TypedNode,
-        rewrite_checkpoint: crate::core::dialect::TypeRewriteCheckpoint,
-    ) -> Result<TypedNode, TypeError> {
-        let body = TypedNodeOwner::new(body);
-        self.check_registration_callback(handler, span, context)?;
-        let output = self.remove_cleanup_effect(
-            &body.effects,
-            &handler.effect.instance,
-            handler.effect.span,
-            true,
-        )?;
-        let output = self.registration_outward_row(handler, span, context, output)?;
-        self.lower_hook_registration(handler, body, output, rewrite_checkpoint, context)
-    }
-
-    fn finish_handler(
-        &mut self,
-        handler: &crate::resolved::ResolvedHandleExpr,
-        span: Span,
-        context: &mut TypeContext,
-        body: TypedNode,
-        store: Option<TypedNode>,
-        rewrite_checkpoint: crate::core::dialect::TypeRewriteCheckpoint,
-    ) -> Result<TypedNode, TypeError> {
-        let body = TypedNodeOwner::new(body);
-        let store = store.map(TypedNodeOwner::new);
-        let retained = if let Some(store) = store.as_ref() {
-            if handler.hook_root.is_some() || handler.hook_registration.is_some() {
-                return Err(invalid_state());
-            }
-            let (api, owner, ports) =
-                crate::core::effect::store_ports(&store.ty).ok_or_else(|| {
-                    inference_failure(
-                        TypeReason::StoreDescriptor,
-                        span,
-                        "a private root requires a retained-control Store operand",
-                    )
-                })?;
-            // Source checking sees the authenticated opaque import, not its
-            // hidden constructor declarations. Linked Core rechecks the full
-            // builtin registry before any retained-control carrier is admitted.
-            let owner = IterativeTypeOwner::new(self.clone_type(owner)?);
-            let answer = IterativeTypeOwner::new(self.clone_type(ports.value())?);
-            match self.unify(&body.ty, &answer) {
-                Ok(()) => {}
-                Err(UnificationFailure::Mismatch) => {
-                    let expected = IterativeTypeOwner::new(self.zonk(&answer)?);
-                    let actual = IterativeTypeOwner::new(self.zonk(&body.ty)?);
-                    return Err(check_mismatch(
-                        CheckKind::General,
-                        handler.body.span,
-                        expected.into_inner(),
-                        actual.into_inner(),
-                        Some(span),
-                        None,
-                        &self.registry,
-                    ));
-                }
-                Err(UnificationFailure::RowExclusion) => {
-                    return Err(row_exclusion_error(span, None));
-                }
-                Err(UnificationFailure::Infinite) => {
-                    return Err(inference_failure(
-                        TypeReason::InfiniteType,
-                        span,
-                        "this root would require an infinite type",
-                    ));
-                }
-                Err(UnificationFailure::Kind { context, span }) => {
-                    return Err(TypeError::Internal(ElaborationFailure::Kind {
-                        context,
-                        span,
-                    }));
-                }
-                Err(UnificationFailure::Resource) => return Err(type_resource()),
-                Err(UnificationFailure::Invariant) => return Err(invalid_state()),
-            }
-            Some((api, owner))
-        } else {
-            None
-        };
-        if let Some(root) = &handler.hook_root {
-            self.type_work
-                .charge(6)
-                .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-            let [clause] = &*handler.clauses else {
-                return Err(invalid_state());
-            };
-            let ResolvedPatternKind::Binder(input) = &clause.pattern.kind else {
-                return Err(invalid_state());
-            };
-            let ResolvedExprKind::Resume(resume) = &clause.body.kind else {
-                return Err(invalid_state());
-            };
-            let ResolvedExprKind::Occurrence(value) = &resume.value.kind else {
-                return Err(invalid_state());
-            };
-            if root.span != span
-                || root.target_span != handler.effect.span
-                || crate::types::compare_effect_instances_with_budget(
-                    &root.target,
-                    &handler.effect.instance,
-                    &mut self.type_work,
-                )
-                .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?
-                    != std::cmp::Ordering::Equal
-                || root.operation.owner() != handler.effect.instance.effect()
-                || root.operation != clause.operation
-                || clause.spelling != "publish"
-                || root.input != input.id
-                || value.global_binder() != Some(root.input)
-                || root.resume != clause.resume
-                || resume.owner != Some(root.resume)
-                || root.target_span != clause.span
-                || root.target_span != clause.pattern.span
-                || root.target_span != clause.body.span
-                || root.target_span != resume.value.span
-                || input.origin.primary_span() != root.target_span
-                || value.origin.primary_span() != root.target_span
-                || root.target_span.source() != root.span.source()
-                || root.target_span.range().start() < root.span.range().start()
-                || root.target_span.range().end() > root.span.range().end()
-            {
-                return Err(invalid_state());
-            }
-            let declaration = self
-                .registry
-                .effect(handler.effect.instance.effect())
-                .ok_or_else(invalid_state)?;
-            if declaration.parameters.len() != handler.effect.instance.arguments().len() {
-                return Err(handler_coverage_error(
-                    HandlerCoverageCause::ArgumentCount,
-                    handler.effect.span,
-                    "this effect instance does not match its declaration",
-                ));
-            }
-        }
-        let mut output = self.remove_cleanup_effect(
-            &body.effects,
-            &handler.effect.instance,
-            handler.effect.span,
-            handler.hook_root.is_some(),
-        )?;
-        if let Some(root) = &handler.hook_root {
-            self.type_work
-                .charge(1)
-                .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-            let declaration = self
-                .registry
-                .effect(handler.effect.instance.effect())
-                .ok_or_else(invalid_state)?;
-            let valid = if let [operation] = &*declaration.operations {
-                if let Some(function) = operation.annotation.ty.function_view() {
-                    operation.spelling == "publish"
-                        && same_type_with_budget(
-                            function.domain(),
-                            function.value(),
-                            &mut self.type_work,
-                        )
-                        .map_err(|()| {
-                            TypeError::Internal(ElaborationFailure::TypeResourceExhausted)
-                        })?
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if !valid {
-                return Err(inference_failure(
-                    TypeReason::HookApi,
-                    handler.effect.span,
-                    "a hook API must declare exactly publish with equal domain and result under its own parameters",
-                ));
-            }
-            return self.lower_hook_identity(root, body, output, rewrite_checkpoint);
-        }
-        let result_type = IterativeTypeOwner::new(self.clone_type(&body.ty)?);
-        let (handler_id, clause_output, core_clauses) = self.check_effect_clauses(
-            &handler.effect.instance,
-            &handler.clauses,
-            span,
-            context,
-            &result_type,
-            output,
-            retained.as_ref().map(|(api, owner)| (*api, &**owner)),
-        )?;
-        output = clause_output;
-
-        // Clause checking can solve generic effect arguments in nested handler
-        // callbacks. Re-inference reads stored callable types, so normalize
-        // this suffix first while preserving genuinely unresolved variables.
-        self.zonk_builder_types_since(Some(rewrite_checkpoint), false)
-            .map_err(TypeError::Internal)?;
-        output = zonk_core_effect_row(
-            &output,
-            &self.inference_solutions,
-            &self.row_inference_solutions,
-            &self.inference_variables,
-            &self.authenticated_inference_solutions,
-            &mut self.type_work,
-            false,
-        )?;
-        let ty = result_type.into_inner();
-        let core_ty = self.pure_core_type(&ty)?;
-        self.type_work
-            .charge(core_clauses.len())
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        let mut clauses = Vec::new();
-        clauses
-            .try_reserve_exact(core_clauses.len())
-            .map_err(|_| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        for clause in core_clauses {
-            self.recompute_cleanup_clause(clause.range, &output, handler_id, clause.resume)?;
-            clauses.push(EffectClause::new(
-                clause.operation,
-                clause.resume,
-                CoreMatchArm::new(clause.pattern.into_inner(), clause.body, clause.origin),
-            ));
-        }
-        let core_effects = self.core_effect_row(&output)?;
-        let core_handler_effect =
-            clone_effect_instance_with_budget(&handler.effect.instance, &mut self.type_work)
-                .map_err(|error| TypeError::Internal(error.into()))?;
-        let handler_node = self.push_effect_core(
-            core_ty,
-            core_effects,
-            Origin::Source(span),
-            EffectOperation::Handler(HandlerNode::new(
-                handler_id,
-                body.node,
-                core_handler_effect,
-                clauses,
-            )),
-        )?;
-        let (node, effects) = if let Some(store) = store.as_ref() {
-            let effects = self.union_effects(&store.effects, &output, span)?;
-            let core_ty = self.pure_core_type(&ty)?;
-            let core_effects = self.core_effect_row(&effects)?;
-            let root = self.push_effect_core(
-                core_ty,
-                core_effects,
-                Origin::Source(span),
-                EffectOperation::RetainedRoot(crate::core::effect::RetainedRootNode {
-                    store: store.node,
-                    handler: handler_node,
-                }),
-            )?;
-            (root, effects)
-        } else {
-            (handler_node, output)
-        };
-        let provenance = self.at_span_provenance(&ty, span)?;
-        Ok(TypedNode {
-            diagnostic: None,
-            node,
-            ty,
-            effects,
-            provenance,
-        })
-    }
-
-    /// Checks actual operation clauses without requiring a handled client body.
-    /// Resume rows remain provisional until the caller replays the shared output.
-    #[allow(clippy::too_many_arguments)] // Clause context, result and retained owner are separate inputs.
-    fn check_effect_clauses(
-        &mut self,
-        effect: &EffectInstance,
-        clauses: &[crate::resolved::ResolvedHandlerClause],
-        span: Span,
-        context: &mut TypeContext,
-        result_type: &Type,
-        initial_effects: EffectRow,
-        retained: Option<(crate::resolved::StoreApi, &Type)>,
-    ) -> Result<(HandlerId, EffectRow, Vec<CheckedEffectClause>), TypeError> {
-        let declaration = self
-            .registry
-            .effect(effect.effect())
-            .ok_or_else(invalid_state)?;
-        if clauses.len() != declaration.operations.len() {
-            return Err(handler_coverage_error(
-                HandlerCoverageCause::ClauseCount,
-                span,
-                "a handler must contain one clause for every operation",
-            ));
-        }
-        let invalid_clause = first_invalid_handler_operation_with_budget(
-            declaration.id,
-            declaration.operations.len(),
-            clauses.iter().map(|clause| clause.operation),
-            &mut self.type_work,
-        )
-        .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        if let Some((index, cause)) = invalid_clause {
-            return Err(handler_coverage_error(
-                cause,
-                clauses.get(index).map_or(span, |clause| clause.span),
-                "a handler operation clause is duplicate or does not belong to this effect",
-            ));
-        }
-        let handler_id = HandlerId::new(self.next_handler);
-        self.next_handler = self.next_handler.checked_add(1).ok_or_else(invalid_state)?;
-        self.type_work
-            .charge(clauses.len())
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        let mut checked_clauses = Vec::new();
-        checked_clauses
-            .try_reserve_exact(clauses.len())
-            .map_err(|_| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        let mut demands = initial_effects;
-        for clause in clauses {
-            check_clause_resume_usage(&clause.body, clause.resume, &mut self.type_work)?;
-            let (domain, resume_result) =
-                self.operation_signature(effect, clause.operation, clause.span)?;
-            let domain = IterativeTypeOwner::new(domain);
-            let resume_result = IterativeTypeOwner::new(resume_result);
-            let mut binders = Vec::new();
-            let mut active = false;
-            let checked_clause = (|| {
-                let checked = self.check_core_pattern(
-                    &clause.pattern,
-                    &domain,
-                    context,
-                    &mut binders,
-                    GeneratedReason::BindingLowering,
-                )?;
-                let matrix = vec![vec![checked.pattern.clone()]];
-                if let Some(witness) = missing_witness_for_types_with_budget(
-                    &matrix,
-                    std::slice::from_ref(&*domain),
-                    &self.registry,
-                    &mut self.coverage_work,
-                )? {
-                    return Err(case_error(
-                        TypeReason::RefutableHandlerPattern,
-                        clause.pattern.span,
-                        "this handler operation pattern can fail",
-                        Some(display_witness(&witness, &self.registry)),
-                    ));
-                }
-                let active_result = IterativeTypeOwner::new(self.clone_type(result_type)?);
-                let expected_result = IterativeTypeOwner::new(self.clone_type(result_type)?);
-                let expected_provenance = self.at_span_provenance(result_type, clause.span)?;
-                self.type_work
-                    .charge(1)
-                    .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-                self.active_resumes
-                    .try_reserve(1)
-                    .map_err(|_| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-                let retained = retained
-                    .map(|(api, owner)| self.clone_type(owner).map(|owner| (api, owner)))
-                    .transpose()?;
-                self.active_resumes.push(ActiveResume {
-                    owner: clause.resume,
-                    handler: handler_id,
-                    input: resume_result.into_inner(),
-                    result: active_result.into_inner(),
-                    retained,
-                });
-                active = true;
-                let clause_start = self.builder.node_checkpoint();
-                let body = TypedNodeOwner::new(self.elaborate_expression_with_context(
-                    ElaborationTask::Check {
-                        expression: &clause.body,
-                        expected: ProvenancedType {
-                            ty: expected_result.into_inner(),
-                            provenance: expected_provenance,
-                        },
-                        kind: CheckKind::General,
-                    },
-                    context,
-                )?);
-                let (pattern, body_node) = if checked.contains_newtype {
-                    let core_type = self.pure_core_type(result_type)?;
-                    self.lower_effect_clause_newtype_pattern(
-                        checked.pattern,
-                        body.node,
-                        &core_type,
-                        checked.pattern_count,
-                    )?
-                } else {
-                    (checked.pattern, body.node)
-                };
-                Ok((
-                    CheckedEffectClause {
-                        operation: clause.operation,
-                        resume: clause.resume,
-                        pattern: CorePatternOwner::new(Some(pattern)),
-                        body: body_node,
-                        origin: Origin::Source(clause.span),
-                        range: clause_start..self.builder.node_checkpoint(),
-                    },
-                    clone_effect_row_with_budget(&body.effects, &mut self.type_work).map_err(
-                        |()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted),
-                    )?,
-                ))
-            })();
-            let resume_cleanup = if active {
-                self.active_resumes
-                    .pop()
-                    .ok_or_else(invalid_state)
-                    .map(drop)
-            } else {
-                Ok(())
-            };
-            let binder_cleanup = self.remove_pattern_binders(context, &binders);
-            let (checked, body_demands) = checked_clause?;
-            resume_cleanup?;
-            binder_cleanup?;
-            demands = self.union_effects(&demands, &body_demands, clause.span)?;
-            checked_clauses.push(checked);
-        }
-        Ok((handler_id, demands, checked_clauses))
-    }
-
-    fn authenticate_registration_lowering(
-        &mut self,
-        handler: &crate::resolved::ResolvedHandleExpr,
-    ) -> Result<(), TypeError> {
-        let contract = handler
-            .hook_registration
-            .as_ref()
-            .ok_or_else(invalid_state)?;
-        self.type_work.charge(20).map_err(|()| type_resource())?;
-        let [clause] = &*handler.clauses else {
-            return Err(invalid_state());
-        };
-        let ResolvedPatternKind::Binder(input) = &clause.pattern.kind else {
-            return Err(invalid_state());
-        };
-        let ResolvedExprKind::Block(block) = &clause.body.kind else {
-            return Err(invalid_state());
-        };
-        let [
-            ResolvedLocalDeclaration::Binding(previous),
-            ResolvedLocalDeclaration::Binding(next),
-        ] = &*block.declarations
-        else {
-            return Err(invalid_state());
-        };
-        let ResolvedPatternKind::Binder(previous_binder) = &previous.pattern.kind else {
-            return Err(invalid_state());
-        };
-        let ResolvedPatternKind::Binder(next_binder) = &next.pattern.kind else {
-            return Err(invalid_state());
-        };
-        let ResolvedExprKind::Perform(request) = &previous.initializer.kind else {
-            return Err(invalid_state());
-        };
-        let ResolvedExprKind::Apply(application) = &next.initializer.kind else {
-            return Err(invalid_state());
-        };
-        let ResolvedExprKind::Resume(resume) = &block.result.kind else {
-            return Err(invalid_state());
-        };
-        let variable = |expression: &ResolvedExpr, binder| {
-            matches!(&expression.kind,
-            ResolvedExprKind::Occurrence(value) if value.global_binder() == Some(binder)
-                && value.origin.primary_span() == contract.target_span && expression.span == contract.target_span)
-        };
-        if handler.hook_root.is_some()
-            || input.id != contract.input
-            || previous_binder.id != contract.previous
-            || next_binder.id != contract.next
-            || clause.resume != contract.resume
-            || resume.owner != Some(contract.resume)
-            || clause.operation != contract.operation
-            || request.operation != contract.operation
-            || clause.spelling != "publish"
-            || request.spelling != "publish"
-            || handler.effect.span != contract.target_span
-            || clause.span != contract.target_span
-            || !variable(&request.operand, contract.input)
-            || !variable(&application.function, contract.callback)
-            || !variable(&application.argument, contract.previous)
-            || !variable(&resume.value, contract.next)
-            || previous.annotation.is_some()
-            || next.annotation.is_some()
-        {
-            return Err(invalid_state());
-        }
-        for effect in [&handler.effect.instance, &request.effect.instance] {
-            if crate::types::compare_effect_instances_with_budget(
-                effect,
-                &contract.target,
-                &mut self.type_work,
-            )
-            .map_err(|()| type_resource())?
-                != std::cmp::Ordering::Equal
-            {
-                return Err(invalid_state());
-            }
-        }
-        for binder in [input, previous_binder, next_binder] {
-            if binder.origin.primary_span() != contract.target_span {
-                return Err(invalid_state());
-            }
-        }
-        for span in [
-            clause.pattern.span,
-            clause.body.span,
-            block.span,
-            previous.span,
-            previous.pattern.span,
-            previous.initializer.span,
-            next.span,
-            next.pattern.span,
-            next.initializer.span,
-            block.result.span,
-        ] {
-            if span != contract.target_span {
-                return Err(invalid_state());
-            }
-        }
-        Ok(())
-    }
-
-    fn lower_hook_registration(
-        &mut self,
-        handler: &crate::resolved::ResolvedHandleExpr,
-        body: TypedNodeOwner,
-        output: EffectRow,
-        rewrite_checkpoint: crate::core::dialect::TypeRewriteCheckpoint,
-        context: &TypeContext,
-    ) -> Result<TypedNode, TypeError> {
-        self.authenticate_registration_lowering(handler)?;
-        self.zonk_builder_types_since(Some(rewrite_checkpoint), false)
-            .map_err(TypeError::Internal)?;
-        let output = self.zonk_effect_row(&output)?;
-        let contract = handler
-            .hook_registration
-            .as_ref()
-            .ok_or_else(invalid_state)?;
-        let (domain, result) =
-            self.operation_signature(&contract.target, contract.operation, contract.target_span)?;
-        let domain = IterativeTypeOwner::new(domain);
-        drop(IterativeTypeOwner::new(result));
-        let payload = IterativeTypeOwner::new(self.pure_core_type(&domain)?);
-        let result_type = IterativeTypeOwner::new(self.pure_core_type(&body.ty)?);
-        let callback_type = IterativeTypeOwner::new(
-            self.zonk(
-                context
-                    .lookup(contract.callback)
-                    .ok_or_else(invalid_state)?,
-            )?,
-        );
-        let input_type = self.clone_type(&payload)?;
-        let input = self.builder.resolved_binder(
-            contract.input,
-            input_type,
-            Origin::Source(contract.target_span),
-        )?;
-        let pattern_type = self.clone_type(&payload)?;
-        let pattern = CorePatternOwner::new(Some(CorePattern::new(
-            pattern_type,
-            Origin::Source(contract.target_span),
-            CorePatternKind::Binder(input),
-        )));
-        let input_type = self.clone_type(&payload)?;
-        let input = self.builder.variable(
-            contract.input,
-            input_type,
-            Origin::Source(contract.target_span),
-        )?;
-        let forwarded =
-            crate::types::clone_effect_instance_with_budget(&contract.target, &mut self.type_work)
-                .map_err(|()| type_resource())?;
-        let request_row = EffectRow::singleton(
-            crate::types::clone_effect_instance_with_budget(&contract.target, &mut self.type_work)
-                .map_err(|()| type_resource())?,
-        );
-        let request_type = IterativeTypeOwner::new(self.clone_type(&payload)?);
-        let request_effects = self.core_effect_row(&request_row)?;
-        let request = self.push_effect_core(
-            request_type.into_inner(),
-            request_effects,
-            Origin::Source(contract.target_span),
-            EffectOperation::Request(RequestNode::new(forwarded, contract.operation, input)),
-        )?;
-        let previous_type = self.clone_type(&payload)?;
-        let previous = self.builder.resolved_binder(
-            contract.previous,
-            previous_type,
-            Origin::Source(contract.target_span),
-        )?;
-        let previous_type = self.clone_type(&payload)?;
-        let previous_value = self.builder.variable(
-            contract.previous,
-            previous_type,
-            Origin::Source(contract.target_span),
-        )?;
-        // Both operands are pure variables. Qualify the callback's latent row
-        // exactly as an ordinary application does, using only the enclosing
-        // checked row contract; its known members remain unchanged.
-        let application_effects = match callback_type
-            .function_view()
-            .and_then(|function| function.effects())
-        {
-            Some(effects) => {
-                self.union_effects(&EffectRow::empty(), effects, contract.target_span)?
-            }
-            None => EffectRow::empty(),
-        };
-        let callback_type = self.pure_core_type(&callback_type)?;
-        let callback = self.builder.variable(
-            contract.callback,
-            callback_type,
-            Origin::Source(contract.target_span),
-        )?;
-        let application_type = IterativeTypeOwner::new(self.clone_type(&payload)?);
-        let application_effects = self.core_effect_row(&application_effects)?;
-        let application = F::push_application(
-            &mut self.builder,
-            ApplicationNode::new(callback, previous_value),
-            application_type.into_inner(),
-            application_effects,
-            Origin::Source(contract.target_span),
-        )?;
-        let next_type = self.clone_type(&payload)?;
-        let next = self.builder.resolved_binder(
-            contract.next,
-            next_type,
-            Origin::Source(contract.target_span),
-        )?;
-        let next_type = self.clone_type(&payload)?;
-        let next_value = self.builder.variable(
-            contract.next,
-            next_type,
-            Origin::Source(contract.target_span),
-        )?;
-        let handler_id = HandlerId::new(self.next_handler);
-        self.next_handler = self.next_handler.checked_add(1).ok_or_else(invalid_state)?;
-        let resume_type = IterativeTypeOwner::new(self.clone_type(&result_type)?);
-        let resume_effects = self.core_effect_row(&output)?;
-        let resume = self.push_effect_core(
-            resume_type.into_inner(),
-            resume_effects,
-            Origin::Source(contract.target_span),
-            EffectOperation::Resume(ResumeNode::new(
-                handler_id,
-                contract.resume,
-                ResumeUse::Consumed,
-                next_value,
-            )),
-        )?;
-        let bind_type = self.clone_type(&result_type)?;
-        let next = self.builder.binding(
-            next,
-            application,
-            resume,
-            bind_type,
-            Origin::Source(contract.target_span),
-        )?;
-        let bind_type = self.clone_type(&result_type)?;
-        let previous = self.builder.binding(
-            previous,
-            request,
-            next,
-            bind_type,
-            Origin::Source(contract.target_span),
-        )?;
-        self.type_work.charge(1).map_err(|()| type_resource())?;
-        let mut clauses = Vec::new();
-        clauses.try_reserve_exact(1).map_err(|_| type_resource())?;
-        clauses.push(EffectClause::new(
-            contract.operation,
-            contract.resume,
-            CoreMatchArm::new(
-                pattern.into_inner(),
-                previous,
-                Origin::Source(contract.target_span),
-            ),
-        ));
-        let target =
-            crate::types::clone_effect_instance_with_budget(&contract.target, &mut self.type_work)
-                .map_err(|()| type_resource())?;
-        let retained = contract
-            .clone_with_budget(&mut self.type_work)
-            .map_err(|()| type_resource())?;
-        let handler_type = IterativeTypeOwner::new(self.clone_type(&result_type)?);
-        let handler_effects = self.core_effect_row(&output)?;
-        let handler = self.push_effect_core(
-            handler_type.into_inner(),
-            handler_effects,
-            Origin::Source(contract.span),
-            EffectOperation::Handler(
-                HandlerNode::new(handler_id, body.node, target, clauses)
-                    .with_hook_registration(Some(retained)),
-            ),
-        )?;
-        let owner_type = IterativeTypeOwner::new(self.clone_type(&result_type)?);
-        let owner_effects = self.core_effect_row(&output)?;
-        let node = self.push_effect_core(
-            owner_type.into_inner(),
-            owner_effects,
-            Origin::Source(contract.span),
-            EffectOperation::Registration(crate::core::effect::RegistrationScopeNode {
-                handler: handler_id,
-                callback: contract.callback,
-                body: handler,
-                span: contract.span,
-            }),
-        )?;
-        let ty = IterativeTypeOwner::new(self.clone_type(&body.ty)?);
-        let provenance = self.at_span_provenance(&ty, contract.span)?;
-        Ok(TypedNode {
-            diagnostic: None,
-            node,
-            ty: ty.into_inner(),
-            effects: output,
-            provenance,
-        })
-    }
-
-    fn lower_hook_identity(
-        &mut self,
-        root: &crate::resolved::HookRootContract,
-        body: TypedNodeOwner,
-        output: EffectRow,
-        rewrite_checkpoint: crate::core::dialect::TypeRewriteCheckpoint,
-    ) -> Result<TypedNode, TypeError> {
-        self.zonk_builder_types_since(Some(rewrite_checkpoint), false)
-            .map_err(TypeError::Internal)?;
-        let output = zonk_core_effect_row(
-            &output,
-            &self.inference_solutions,
-            &self.row_inference_solutions,
-            &self.inference_variables,
-            &self.authenticated_inference_solutions,
-            &mut self.type_work,
-            false,
-        )?;
-        let (domain, result) =
-            self.operation_signature(&root.target, root.operation, root.target_span)?;
-        let domain = IterativeTypeOwner::new(domain);
-        drop(IterativeTypeOwner::new(result));
-        let payload = IterativeTypeOwner::new(self.pure_core_type(&domain)?);
-        let binder_type = self.clone_type(&payload)?;
-        let binder = self.builder.resolved_binder(
-            root.input,
-            binder_type,
-            Origin::Source(root.target_span),
-        )?;
-        let pattern = CorePatternOwner::new(Some(CorePattern::new(
-            payload.into_inner(),
-            Origin::Source(root.target_span),
-            CorePatternKind::Binder(binder),
-        )));
-        let variable_type = self.clone_type(&pattern.ty)?;
-        let variable =
-            self.builder
-                .variable(root.input, variable_type, Origin::Source(root.target_span))?;
-        let handler = HandlerId::new(self.next_handler);
-        self.next_handler = self.next_handler.checked_add(1).ok_or_else(invalid_state)?;
-        let result_type = IterativeTypeOwner::new(self.pure_core_type(&body.ty)?);
-        let resume_effects = self.core_effect_row(&output)?;
-        let resume = self.push_effect_core(
-            result_type.into_inner(),
-            resume_effects,
-            Origin::Source(root.target_span),
-            EffectOperation::Resume(ResumeNode::new(
-                handler,
-                root.resume,
-                ResumeUse::Consumed,
-                variable,
-            )),
-        )?;
-        self.type_work
-            .charge(1)
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        let mut clauses = Vec::new();
-        clauses
-            .try_reserve_exact(1)
-            .map_err(|_| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        let effect =
-            crate::types::clone_effect_instance_with_budget(&root.target, &mut self.type_work)
-                .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        let retained_root = root
-            .clone_with_budget(&mut self.type_work)
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        let ty = IterativeTypeOwner::new(self.clone_type(&body.ty)?);
-        let core_type = IterativeTypeOwner::new(self.pure_core_type(&ty)?);
-        let core_effects = self.core_effect_row(&output)?;
-        clauses.push(EffectClause::new(
-            root.operation,
-            root.resume,
-            CoreMatchArm::new(
-                pattern.into_inner(),
-                resume,
-                Origin::Source(root.target_span),
-            ),
-        ));
-        let node = self.push_effect_core(
-            core_type.into_inner(),
-            core_effects,
-            Origin::Source(root.span),
-            EffectOperation::Handler(
-                HandlerNode::new(handler, body.node, effect, clauses)
-                    .with_hook_root(Some(retained_root)),
-            ),
-        )?;
-        let provenance = self.at_span_provenance(&ty, root.span)?;
-        Ok(TypedNode {
-            diagnostic: None,
-            node,
-            ty: ty.into_inner(),
-            effects: output,
-            provenance,
-        })
     }
 
     fn prepare_lexical_evidence<'a>(
@@ -16682,22 +14408,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
             }
         }
-        let acquired = if let Some(owner) = source.acquisition {
-            self.constraint_work
-                .charge(2)
-                .map_err(|()| constraint_resource())?;
-            if self.active_acquisitions.last() != Some(&owner)
-                || !owner
-                    .supplies(source, &mut self.type_work)
-                    .map_err(|()| type_resource())?
-            {
-                return Err(invalid_state());
-            }
-            true
-        } else {
-            false
-        };
-        if !acquired && !nominals.iter().any(|nominal| nominal.is_lexical()) {
+
+        if !nominals.iter().any(|nominal| nominal.is_lexical()) {
             return Err(lexical_evidence_error(
                 InterfaceReason::EvidenceMissingLocalKey,
                 source.application.span,
@@ -16808,7 +14520,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             Origin::Source(group.span),
             false,
         )?;
-        let resumes = std::mem::take(&mut self.active_resumes);
+
         let capture_checkpoint = self.lexical_capture_uses.len();
         let checked_capture_checkpoint = self.pending_checked_captures.len();
         if self.purpose == ElaborationPurpose::ModuleCheck {
@@ -16853,7 +14565,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             EquationTask::FinishLexicalMethod {
                 progress,
                 rewrite_checkpoint,
-                resumes,
+
                 capture_checkpoint,
                 checked_capture_checkpoint,
             },
@@ -17026,7 +14738,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             source
                 .checked
                 .fill(crate::interface::CheckedLexicalEvidence {
-                    acquisition: source.acquisition,
                     id: source.id,
                     application: fact_application,
                     methods: checked_methods.into_boxed_slice(),
@@ -17112,11 +14823,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             EquationTask::FinishLexicalMethod {
                 mut progress,
                 rewrite_checkpoint,
-                resumes,
+
                 capture_checkpoint,
                 checked_capture_checkpoint,
             } => {
-                self.active_resumes = resumes;
                 let body = values.pop().ok_or_else(invalid_state)?;
                 self.finish_lexical_method(&mut progress, body, rewrite_checkpoint)?;
                 self.lexical_capture_uses.truncate(capture_checkpoint);
@@ -17148,654 +14858,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Ok(())
     }
 
-    // Keep effect-only progress and result staging out of the shared
-    // expression dispatcher's fixed host-stack frame.
-    #[expect(
-        clippy::boxed_local,
-        reason = "unboxing in the caller enlarges the shared expression dispatcher's stack frame"
-    )]
-    fn step_perform_completion(
-        &mut self,
-        progress: Box<PerformProgress<'_>>,
-        values: &mut TypedNodeBuffer,
-    ) -> Result<(), TypeError> {
-        let operand = values.pop().ok_or_else(invalid_state)?;
-        values.push(self.finish_perform(*progress, operand)?);
-        Ok(())
-    }
-
-    fn schedule_store<'a>(
-        &mut self,
-        store: &'a crate::resolved::ResolvedStoreExpr,
-        span: Span,
-        tasks: &mut ElaborationTaskBuffer<'a>,
-    ) -> Result<(), TypeError> {
-        self.type_work.charge(2).map_err(|()| type_resource())?;
-        tasks.0.try_reserve(2).map_err(|_| type_resource())?;
-        tasks.push(ElaborationTask::StoreBody { store, span });
-        tasks.push(ElaborationTask::Check {
-            expression: &store.initializer,
-            expected: ProvenancedType {
-                ty: Type::Unit,
-                provenance: TypeProvenance::atom(Some(store.initializer.span)),
-            },
-            kind: CheckKind::General,
-        });
-        Ok(())
-    }
-
-    fn schedule_network<'a>(
-        &mut self,
-        network: &'a crate::resolved::ResolvedNetworkExpr,
-        span: Span,
-        tasks: &mut ElaborationTaskBuffer<'a>,
-    ) -> Result<(), TypeError> {
-        if !F::EFFECTS || !network.acquisition.owns(network) {
-            return Err(invalid_state());
-        }
-        let ResolvedExprKind::Tuple(operands) = &network.initializer.kind else {
-            return Err(invalid_state());
-        };
-        let [capacity, entry_a, entry_b, input_a, input_b] = operands.as_slice() else {
-            return Err(invalid_state());
-        };
-        let entry = |expression: &ResolvedExpr| match &expression.kind {
-            ResolvedExprKind::Occurrence(occurrence) => occurrence.global_binder(),
-            _ => None,
-        };
-        let entries = [
-            entry(entry_a).ok_or_else(invalid_state)?,
-            entry(entry_b).ok_or_else(invalid_state)?,
-        ];
-        self.type_work.charge(4).map_err(|()| type_resource())?;
-        tasks.0.try_reserve(4).map_err(|_| type_resource())?;
-        tasks.push(ElaborationTask::NetworkBody {
-            network,
-            entries,
-            span,
-        });
-        // The stack is last-in, first-out. The designators are never evaluated.
-        for (expression, ty) in [
-            (input_b, Type::Bytes),
-            (input_a, Type::Bytes),
-            (capacity, Type::Int),
-        ] {
-            tasks.push(ElaborationTask::Check {
-                expression,
-                expected: ProvenancedType {
-                    ty,
-                    provenance: TypeProvenance::atom(Some(expression.span)),
-                },
-                kind: CheckKind::General,
-            });
-        }
-        Ok(())
-    }
-
-    fn step_network_body<'a>(
-        &mut self,
-        network: &'a crate::resolved::ResolvedNetworkExpr,
-        entries: [BinderId; 2],
-        span: Span,
-        context: &mut TypeContext,
-        tasks: &mut ElaborationTaskBuffer<'a>,
-        values: &mut TypedNodeBuffer,
-    ) -> Result<(), TypeError> {
-        let input_b = values.pop().ok_or_else(invalid_state)?;
-        let input_a = values.pop().ok_or_else(invalid_state)?;
-        let capacity = values.pop().ok_or_else(invalid_state)?;
-        let api = crate::resolved::NetworkApi::for_module(network.acquisition.builtin)
-            .ok_or_else(invalid_state)?;
-        for entry in entries {
-            self.check_network_entry_shape(entry, network.identity.id, api, context, span)?;
-        }
-        self.type_work.charge(5).map_err(|()| type_resource())?;
-        tasks.0.try_reserve(2).map_err(|_| type_resource())?;
-        context
-            .binders
-            .try_reserve(1)
-            .map_err(|_| type_resource())?;
-        let handle_type = IterativeTypeOwner::new(Type::Application(
-            Box::new(Type::Nominal(api.pair())),
-            Box::new(Type::Variable(network.identity.id)),
-        ));
-        let provenance =
-            self.at_span_provenance(&handle_type, network.handle.origin.primary_span())?;
-        let fact = self.clone_type(&handle_type)?;
-        if context.insert_with_provenance(network.handle.id, fact, provenance)? {
-            return Err(invalid_state());
-        }
-        let handle = self.builder.resolved_binder(
-            network.handle.id,
-            handle_type.into_inner(),
-            network.handle.origin.clone(),
-        )?;
-        tasks.push(ElaborationTask::FinishNetwork(Box::new(NetworkProgress {
-            network,
-            entries,
-            span,
-            capacity,
-            input_a,
-            input_b,
-            handle,
-        })));
-        tasks.push(ElaborationTask::Synthesize {
-            expression: &network.body,
-            cause: None,
-        });
-        Ok(())
-    }
-
-    fn step_network_completion(
-        &mut self,
-        progress: Box<NetworkProgress<'_>>,
-        context: &mut TypeContext,
-        values: &mut TypedNodeBuffer,
-    ) -> Result<(), TypeError> {
-        let NetworkProgress {
-            network,
-            entries,
-            span,
-            capacity,
-            input_a,
-            input_b,
-            handle,
-        } = *progress;
-        let body = values.pop().ok_or_else(invalid_state)?;
-        context.remove_and_discard(network.handle.id);
-        let ty = IterativeTypeOwner::new(self.zonk(&body.ty)?);
-        let body_effects = self.zonk_effect_row(&body.effects)?;
-        let api = crate::resolved::NetworkApi::for_module(network.acquisition.builtin)
-            .ok_or_else(invalid_state)?;
-        let join = EffectInstance::new(api.join(), Box::new([Type::Variable(network.identity.id)]));
-        let outward = self.remove_cleanup_effect(&body_effects, &join, span, true)?;
-        let effects = self.union_effects(&capacity.effects, &input_a.effects, span)?;
-        let effects = self.union_effects(&effects, &input_b.effects, span)?;
-        let effects = self.union_effects(&effects, &outward, span)?;
-        let row_type = IterativeTypeOwner::new(Type::function_computation(
-            Type::Unit,
-            ComputationType::new(Type::Unit, self.core_effect_row(&effects)?),
-        ));
-        for outward in [&*ty, &*row_type] {
-            self.defer_resource_escape(network.identity.id, outward, network.body.span, span)?;
-            if type_contains_variable(outward, network.identity.id, &mut self.constraint_work)
-                .map_err(|()| constraint_resource())?
-            {
-                return Err(self.resource_escape_failure(
-                    network.body.span,
-                    span,
-                    "this outward computation contains the network identity",
-                ));
-            }
-        }
-        self.type_work
-            .charge(context.binders.capacity())
-            .map_err(|()| type_resource())?;
-        for fact in context.binders.values() {
-            let fact_type = IterativeTypeOwner::new(self.zonk(&fact.ty)?);
-            let fact_span = fact.provenance.span().unwrap_or(network.body.span);
-            self.defer_resource_escape(network.identity.id, &fact_type, fact_span, span)?;
-            if type_contains_variable(&fact_type, network.identity.id, &mut self.constraint_work)
-                .map_err(|()| constraint_resource())?
-            {
-                return Err(self.resource_escape_failure(
-                    fact_span,
-                    span,
-                    "an enclosing binding contains the network identity",
-                ));
-            }
-        }
-        let core_type = self.clone_type(&ty)?;
-        let core_effects = self.core_effect_row(&effects)?;
-        let provenance = body.provenance.clone();
-        let node = self.push_effect_core(
-            core_type,
-            core_effects,
-            Origin::Source(span),
-            EffectOperation::Network(Box::new(crate::core::effect::NetworkScopeNode::new(
-                network.acquisition,
-                handle,
-                entries,
-                capacity.node,
-                [input_a.node, input_b.node],
-                body.node,
-            ))),
-        )?;
-        values.push(TypedNode {
-            diagnostic: None,
-            node,
-            ty: ty.into_inner(),
-            effects,
-            provenance,
-        });
-        Ok(())
-    }
-
-    fn check_network_entry_shape(
-        &mut self,
-        binder: BinderId,
-        identity: TypeVariableId,
-        api: crate::resolved::NetworkApi,
-        context: &TypeContext,
-        span: Span,
-    ) -> Result<(), TypeError> {
-        let invalid = || {
-            inference_failure(
-                TypeReason::NetworkEntry,
-                span,
-                "a worker entry must be an unconstrained function polymorphic in its network identity",
-            )
-        };
-        let fact = context.fact(binder).ok_or_else(invalid)?;
-        if fact.quantified.len() != 1 || fact.quantified[0].1 != Kind::Type {
-            return Err(invalid());
-        }
-        let instantiated = IterativeTypeOwner::new(self.instantiate_lowered_source_type(
-            &fact.quantified,
-            &fact.ty,
-            &[Type::Variable(identity)],
-            &[],
-        )?);
-        let Some(function) = instantiated.function_view() else {
-            return Err(invalid());
-        };
-        let Type::Tuple(arguments) = function.domain() else {
-            return Err(invalid());
-        };
-        let [worker, bytes] = arguments.as_ref() else {
-            return Err(invalid());
-        };
-        let expected_worker = IterativeTypeOwner::new(Type::Application(
-            Box::new(Type::Nominal(api.worker())),
-            Box::new(Type::Variable(identity)),
-        ));
-        if !same_type_with_budget(worker, &expected_worker, &mut self.type_work)
-            .map_err(|()| type_resource())?
-            || !matches!(bytes, Type::Bytes)
-            || !matches!(function.value(), Type::Unit)
-            || function.effects().is_some_and(|row| row.tail().is_some())
-        {
-            return Err(invalid());
-        }
-        // Imported native effects require the linked defining-module registry.
-        // Until that independent check exists, Network Core remains rejected.
-        Ok(())
-    }
-
-    // The canonical builtin is a real callable, so aliases and imported
-    // helpers retain the same structural Continue body.
-    fn lower_store_advance(
-        &mut self,
-        module: crate::module::ModuleId,
-        ty: &Type,
-        span: Span,
-    ) -> Result<NodeId, TypeError> {
-        let function = ty.function_view().ok_or_else(invalid_state)?;
-        let Type::Tuple(arguments) = function.domain() else {
-            return Err(invalid_state());
-        };
-        let [store_type, key_type] = arguments.as_ref() else {
-            return Err(invalid_state());
-        };
-        let (api, identity, ports) =
-            crate::core::effect::store_ports(store_type).ok_or_else(invalid_state)?;
-        if api.module() != module {
-            return Err(invalid_state());
-        }
-        self.type_work.charge(4).map_err(|()| type_resource())?;
-        let expected_key = IterativeTypeOwner::new(Type::Application(
-            Box::new(Type::Nominal(api.key())),
-            Box::new(self.clone_type(identity)?),
-        ));
-        let expected_result = IterativeTypeOwner::new(Type::Application(
-            Box::new(Type::Nominal(api.option())),
-            Box::new(self.clone_type(ports.value())?),
-        ));
-        if !same_type_with_budget(key_type, &expected_key, &mut self.type_work)
-            .map_err(|()| type_resource())?
-            || !same_type_with_budget(function.value(), &expected_result, &mut self.type_work)
-                .map_err(|()| type_resource())?
-        {
-            return Err(invalid_state());
-        }
-        let row = function.effects().ok_or_else(invalid_state)?;
-        let drive = EffectRow::singleton(EffectInstance::new(
-            api.drive(),
-            Box::new([self.clone_type(identity)?]),
-        ));
-        let latent = match ports.effects() {
-            Some(effects) => clone_effect_row_with_budget(effects, &mut self.type_work)
-                .map_err(|()| type_resource())?,
-            None => EffectRow::empty(),
-        };
-        let region = self.region_api_at(span)?;
-        let allocation =
-            EffectRow::singleton(EffectInstance::new(region.default_alloc(), Box::new([])));
-        self.type_work.charge(1).map_err(|()| type_resource())?;
-        self.expected_effect_rows
-            .try_reserve(1)
-            .map_err(|_| type_resource())?;
-        self.expected_effect_rows.push(
-            clone_effect_row_with_budget(row, &mut self.type_work).map_err(|()| type_resource())?,
-        );
-        let reconstructed = (|| {
-            let resumed = self.union_effects(&drive, &latent, span)?;
-            self.union_effects(&resumed, &allocation, span)
-        })();
-        self.expected_effect_rows.pop();
-        let reconstructed = reconstructed?;
-        if !self.same_effect_rows(&reconstructed, row)? {
-            return Err(invalid_state());
-        }
-
-        let parameter_type = self.pure_core_type(function.domain())?;
-        let parameter = self.builder.binder(parameter_type, Origin::Source(span))?;
-        let parameter_type = self.pure_core_type(function.domain())?;
-        let scrutinee =
-            self.builder
-                .variable(parameter.id(), parameter_type, Origin::Source(span))?;
-        let store_binder_type = self.pure_core_type(store_type)?;
-        let store = self
-            .builder
-            .binder(store_binder_type, Origin::Source(span))?;
-        let key_binder_type = self.pure_core_type(key_type)?;
-        let key = self.builder.binder(key_binder_type, Origin::Source(span))?;
-        let store_value_type = self.pure_core_type(store_type)?;
-        let store_value =
-            self.builder
-                .variable(store.id(), store_value_type, Origin::Source(span))?;
-        let key_value_type = self.pure_core_type(key_type)?;
-        let key_value = self
-            .builder
-            .variable(key.id(), key_value_type, Origin::Source(span))?;
-        let answer_type = self.pure_core_type(ports.value())?;
-        let answer = self.builder.binder(answer_type, Origin::Source(span))?;
-        let answer_type = self.pure_core_type(ports.value())?;
-        let answer_value = self
-            .builder
-            .variable(answer.id(), answer_type, Origin::Source(span))?;
-        let some = self.initialize_region_record(
-            Some(crate::types::ConstructorId::new(api.option(), 1)),
-            vec![answer_value],
-            function.value(),
-            &allocation,
-            span,
-        )?;
-        let none = self.initialize_region_record(
-            Some(crate::types::ConstructorId::new(api.option(), 0)),
-            Vec::new(),
-            function.value(),
-            &allocation,
-            span,
-        )?;
-        self.type_work.charge(1).map_err(|()| type_resource())?;
-        let result_type = self.pure_core_type(function.value())?;
-        let effects = self.core_effect_row(row)?;
-        let body = self.push_effect_core(
-            result_type,
-            effects,
-            Origin::Source(span),
-            EffectOperation::Continue(crate::core::effect::ContinueNode {
-                store: store_value,
-                key: key_value,
-                adapter: Box::new(crate::core::effect::ContinueAdapter { answer, some, none }),
-            }),
-        )?;
-        let store_pattern_type = self.pure_core_type(store_type)?;
-        let key_pattern_type = self.pure_core_type(key_type)?;
-        let tuple_pattern_type = self.pure_core_type(function.domain())?;
-        let pattern = CorePattern::new(
-            tuple_pattern_type,
-            Origin::Source(span),
-            CorePatternKind::Tuple(
-                vec![
-                    CorePattern::new(
-                        store_pattern_type,
-                        Origin::Source(span),
-                        CorePatternKind::Binder(store),
-                    ),
-                    CorePattern::new(
-                        key_pattern_type,
-                        Origin::Source(span),
-                        CorePatternKind::Binder(key),
-                    ),
-                ]
-                .into_boxed_slice(),
-            ),
-        );
-        let match_type = self.pure_core_type(function.value())?;
-        let body = self.builder.match_expression(
-            scrutinee,
-            vec![CoreMatchArm::new(pattern, body, Origin::Source(span))],
-            match_type,
-            Origin::Source(span),
-        )?;
-        let core_type = self.pure_core_type(ty)?;
-        self.construct_function(parameter, body, core_type, Origin::Source(span))
-    }
-
-    fn step_store_body<'a>(
-        &mut self,
-        store: &'a crate::resolved::ResolvedStoreExpr,
-        span: Span,
-        context: &mut TypeContext,
-        tasks: &mut ElaborationTaskBuffer<'a>,
-        values: &mut TypedNodeBuffer,
-    ) -> Result<(), TypeError> {
-        if !F::EFFECTS || !store.acquisition.owns(store) {
-            return Err(invalid_state());
-        }
-        let initializer = values.pop().ok_or_else(invalid_state)?;
-        let crate::types::KindedArgument::TypeArg(descriptor) = &store.descriptor.ty else {
-            return Err(invalid_state());
-        };
-        let descriptor = IterativeTypeOwner::new(self.zonk(descriptor)?);
-        if !descriptor
-            .function_view()
-            .is_some_and(|view| matches!(view.domain(), Type::Unit))
-        {
-            return Err(inference_failure(
-                TypeReason::StoreDescriptor,
-                store.descriptor.span,
-                "a store descriptor must be a function from Unit",
-            ));
-        }
-        let api = crate::resolved::StoreApi::for_module(store.acquisition.builtin)
-            .ok_or_else(invalid_state)?;
-        self.type_work.charge(7).map_err(|()| type_resource())?;
-        tasks.0.try_reserve(2).map_err(|_| type_resource())?;
-        context
-            .binders
-            .try_reserve(1)
-            .map_err(|_| type_resource())?;
-        self.active_stores
-            .try_reserve(1)
-            .map_err(|_| type_resource())?;
-        let handle_type = IterativeTypeOwner::new(Type::Application(
-            Box::new(Type::Application(
-                Box::new(Type::Nominal(api.store())),
-                Box::new(Type::Variable(store.identity.id)),
-            )),
-            Box::new(descriptor.into_inner()),
-        ));
-        let provenance =
-            self.at_span_provenance(&handle_type, store.handle.origin.primary_span())?;
-        let fact = self.clone_type(&handle_type)?;
-        if context.insert_with_provenance(store.handle.id, fact, provenance)? {
-            return Err(invalid_state());
-        }
-        self.active_stores.push(store.acquisition);
-        let handle = self.builder.resolved_binder(
-            store.handle.id,
-            handle_type.into_inner(),
-            store.handle.origin.clone(),
-        )?;
-        tasks.push(ElaborationTask::FinishStore(Box::new(StoreProgress {
-            store,
-            span,
-            initializer,
-            handle,
-        })));
-        tasks.push(ElaborationTask::Synthesize {
-            expression: &store.body,
-            cause: None,
-        });
-        Ok(())
-    }
-
-    fn step_store_completion(
-        &mut self,
-        progress: Box<StoreProgress<'_>>,
-        context: &mut TypeContext,
-        values: &mut TypedNodeBuffer,
-    ) -> Result<(), TypeError> {
-        let StoreProgress {
-            store,
-            span,
-            initializer,
-            handle,
-        } = *progress;
-        let body = values.pop().ok_or_else(invalid_state)?;
-        if self.active_stores.pop() != Some(store.acquisition) {
-            return Err(invalid_state());
-        }
-        context.remove_and_discard(store.handle.id);
-        let ty = IterativeTypeOwner::new(self.zonk(&body.ty)?);
-        let body_effects = self.zonk_effect_row(&body.effects)?;
-        let api = crate::resolved::StoreApi::for_module(store.acquisition.builtin)
-            .ok_or_else(invalid_state)?;
-        let drive = EffectInstance::new(api.drive(), Box::new([Type::Variable(store.identity.id)]));
-        let probe = EffectInstance::new(api.probe(), Box::new([Type::Variable(store.identity.id)]));
-        let outward = self.remove_cleanup_effect(&body_effects, &drive, span, true)?;
-        let outward = self.remove_cleanup_effect(&outward, &probe, span, true)?;
-        let effects = self.union_effects(&initializer.effects, &outward, span)?;
-        let row_type = IterativeTypeOwner::new(Type::function_computation(
-            Type::Unit,
-            ComputationType::new(Type::Unit, self.core_effect_row(&effects)?),
-        ));
-        for outward in [&*ty, &*row_type] {
-            self.defer_resource_escape(store.identity.id, outward, store.body.span, span)?;
-            if type_contains_variable(outward, store.identity.id, &mut self.constraint_work)
-                .map_err(|()| constraint_resource())?
-            {
-                return Err(self.resource_escape_failure(
-                    store.body.span,
-                    span,
-                    "this outward computation contains the store identity",
-                ));
-            }
-        }
-        self.type_work
-            .charge(context.binders.capacity())
-            .map_err(|()| type_resource())?;
-        for fact in context.binders.values() {
-            let fact_type = IterativeTypeOwner::new(self.zonk(&fact.ty)?);
-            let fact_span = fact.provenance.span().unwrap_or(store.body.span);
-            self.defer_resource_escape(store.identity.id, &fact_type, fact_span, span)?;
-            if type_contains_variable(&fact_type, store.identity.id, &mut self.constraint_work)
-                .map_err(|()| constraint_resource())?
-            {
-                return Err(self.resource_escape_failure(
-                    fact_span,
-                    span,
-                    "an enclosing binding contains the store identity",
-                ));
-            }
-        }
-        let core_type = self.clone_type(&ty)?;
-        let core_effects = self.core_effect_row(&effects)?;
-        let provenance = body.provenance.clone();
-        let node = self.push_effect_core(
-            core_type,
-            core_effects,
-            Origin::Source(span),
-            EffectOperation::Store(Box::new(crate::core::effect::StoreScopeNode::new(
-                store.acquisition,
-                handle,
-                initializer.node,
-                body.node,
-            ))),
-        )?;
-        values.push(TypedNode {
-            diagnostic: None,
-            node,
-            ty: ty.into_inner(),
-            effects,
-            provenance,
-        });
-        Ok(())
-    }
-
-    fn schedule_resource<'a>(
-        &mut self,
-        resource: &'a crate::resolved::ResolvedResourceExpr,
-        span: Span,
-        tasks: &mut ElaborationTaskBuffer<'a>,
-    ) -> Result<(), TypeError> {
-        self.type_work.charge(2).map_err(|()| type_resource())?;
-        tasks.0.try_reserve(2).map_err(|_| type_resource())?;
-
-        let ty =
-            IterativeTypeOwner::new(if resource.acquisition.builtin.is_builtin_generic_cell() {
-                self.clone_type(resource.payload().ok_or_else(invalid_state)?)?
-            } else {
-                Type::Int
-            });
-        let provenance = if resource.acquisition.builtin.is_builtin_generic_cell() {
-            self.at_span_provenance(&ty, resource.initializer.span)?
-        } else {
-            TypeProvenance::atom(Some(resource.initializer.span))
-        };
-        tasks.push(ElaborationTask::ResourceBody { resource, span });
-        tasks.push(ElaborationTask::Check {
-            expression: &resource.initializer,
-            expected: ProvenancedType {
-                ty: ty.into_inner(),
-                provenance,
-            },
-            kind: CheckKind::General,
-        });
-        Ok(())
-    }
-
-    fn step_resource_body<'a>(
-        &mut self,
-        resource: &'a crate::resolved::ResolvedResourceExpr,
-        span: Span,
-        context: &mut TypeContext,
-        tasks: &mut ElaborationTaskBuffer<'a>,
-        values: &mut TypedNodeBuffer,
-    ) -> Result<(), TypeError> {
-        let initializer = values.pop().ok_or_else(invalid_state)?;
-        self.type_work.charge(3).map_err(|()| type_resource())?;
-        tasks.0.try_reserve(2).map_err(|_| type_resource())?;
-        let handle = self.enter_resource_body(resource, context)?;
-        tasks.push(ElaborationTask::FinishResource(Box::new(
-            ResourceProgress {
-                resource,
-                span,
-                initializer,
-                handle,
-            },
-        )));
-        tasks.push(ElaborationTask::Synthesize {
-            expression: &resource.body,
-            cause: None,
-        });
-        Ok(())
-    }
-
-    fn step_resource_completion(
-        &mut self,
-        progress: Box<ResourceProgress<'_>>,
-        context: &mut TypeContext,
-        values: &mut TypedNodeBuffer,
-    ) -> Result<(), TypeError> {
-        let body = values.pop().ok_or_else(invalid_state)?;
-        values.push(self.finish_resource(*progress, body, context)?);
-        Ok(())
-    }
-
     fn step_function_completion(
         &mut self,
         task: ElaborationTask<'_>,
@@ -17812,12 +14874,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             }
         );
         let builder = self.builder.checkpoint();
-        let closures = self.pending_region_closures.len();
         let result = self.step_function_completion_inner(task, context, values, tasks);
         if result.is_err() {
             if pending || self.support_projections.marker() != marker {
                 self.builder.rollback(builder);
-                self.pending_region_closures.truncate(closures);
             }
             self.support_projections.rollback(marker);
         }
@@ -17829,7 +14889,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         task: ElaborationTask<'_>,
         context: &mut TypeContext,
         values: &mut TypedNodeBuffer,
-        tasks: &mut ElaborationTaskBuffer<'_>,
+        _tasks: &mut ElaborationTaskBuffer<'_>,
     ) -> Result<(), TypeError> {
         match task {
             ElaborationTask::FinishFunction {
@@ -17846,7 +14906,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 pattern_count,
                 infer_effects,
                 pending_expected,
-                cleanup_completion,
             } => {
                 if has_ambient_rows && self.expected_scheme_rows.pop().is_none() {
                     return Err(invalid_state());
@@ -17863,9 +14922,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     return Err(invalid_state());
                 }
                 self.remove_pattern_binders(context, &pattern_binders)?;
-                if let Some(completion) = cleanup_completion {
-                    self.record_cleanup_action_effects(completion, &body.effects, tasks)?;
-                } else if infer_effects && !body.effects.is_empty() {
+                if infer_effects && !body.effects.is_empty() {
                     let effects = self.zonk_effect_row(&body.effects)?;
                     let zonked = IterativeTypeOwner::new(self.zonk(&ty)?);
                     let source = zonked.into_inner();
@@ -18354,248 +15411,17 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Ok(None)
     }
 
-    fn step_cleanup_completion(
-        &mut self,
-        cleanup: &crate::resolved::ResolvedCleanupExpr,
-        span: Span,
-        values: &mut TypedNodeBuffer,
-    ) -> Result<(), TypeError> {
-        let action = values.pop().ok_or_else(invalid_state)?;
-        // Registration queries only Unit after the callback has been evaluated.
-        // Cleanup calls that callback under its saved allocation association.
-        let deferred = self.cleanup_row_pending(&action.effects)
-            && !action.effects.known().iter().any(|effect| {
-                crate::resolved::RegionApi::for_module(effect.effect().module())
-                    .is_some_and(|api| effect.effect() == api.default_alloc())
-            });
-        let saved = if F::EFFECTS && !deferred {
-            self.active_region_api()?
-                .filter(|api| {
-                    action.effects.tail().is_some()
-                        || action
-                            .effects
-                            .known()
-                            .iter()
-                            .any(|effect| effect.effect() == api.default_alloc())
-                })
-                .map(|api| {
-                    self.saved_region_binding(api, span)
-                        .map(|saved| (api, saved))
-                })
-                .transpose()?
-        } else {
-            None
-        };
-        let action = if let Some((api, (view, _))) = &saved {
-            TypedNodeOwner::new(self.forward_cleanup_default(action, view, *api, span)?)
-        } else {
-            action
-        };
-        let body = values.pop().ok_or_else(invalid_state)?;
-        let ty = self.clone_type(&body.ty)?;
-        let effects = self.union_effects(&body.effects, &action.effects, span)?;
-        let core_effects = self.core_effect_row(&effects)?;
-        let mut node = self.push_effect_core(
-            ty,
-            core_effects,
-            Origin::Source(span),
-            EffectOperation::Cleanup(crate::core::effect::CleanupScopeNode {
-                callback: cleanup.callback,
-                body: body.node,
-                action: action.node,
-                span,
-                action_span: cleanup.action_span,
-            }),
-        )?;
-        if deferred && F::EFFECTS {
-            self.type_work.charge(1).map_err(|()| type_resource())?;
-            self.pending_cleanup_regions
-                .try_reserve(1)
-                .map_err(|_| type_resource())?;
-            self.pending_cleanup_regions.push((
-                node,
-                span,
-                self.checked_body_owner.map(|(_, binder)| binder),
-            ));
-        }
-        if let Some((_, (view, query))) = saved {
-            let result_type = self.clone_type(&body.ty)?;
-            node = self
-                .builder
-                .binding(view, query, node, result_type, Origin::Source(span))?;
-        }
-        values.push(TypedNode {
-            diagnostic: None,
-            node,
-            ty: self.clone_type(&body.ty)?,
-            effects: self
-                .builder
-                .clone_node_effects_with_budget(node, &mut self.type_work)?,
-            provenance: body.provenance.clone(),
-        });
-        Ok(())
-    }
-
-    fn schedule_cleanup<'a>(
-        &mut self,
-        cleanup: &'a crate::resolved::ResolvedCleanupExpr,
-        span: Span,
-        context: &TypeContext,
-        tasks: &mut ElaborationTaskBuffer<'a>,
-    ) -> Result<(), TypeError> {
-        let callback = self.zonk(context.lookup(cleanup.callback).ok_or_else(invalid_state)?)?;
-        self.check_registration_callback_type(&Type::Unit, callback, cleanup.action_span, span)?;
-        self.type_work.charge(3).map_err(|()| type_resource())?;
-        tasks.0.try_reserve(3).map_err(|_| type_resource())?;
-        tasks.push(ElaborationTask::FinishCleanup { cleanup, span });
-        tasks.push(ElaborationTask::Synthesize {
-            expression: &cleanup.action,
-            cause: None,
-        });
-        tasks.push(ElaborationTask::Synthesize {
-            expression: &cleanup.body,
-            cause: None,
-        });
-        Ok(())
-    }
-
-    fn schedule_cleanup_binding<'a>(
-        &mut self,
-        binding: &'a ResolvedBinding,
-        tasks: &mut ElaborationTaskBuffer<'a>,
-    ) -> Result<(), TypeError> {
-        self.type_work.charge(4).map_err(|()| type_resource())?;
-        tasks.0.try_reserve(3).map_err(|_| type_resource())?;
-        let evidence_marker =
-            if self.purpose == ElaborationPurpose::ModuleCheck && self.selection.is_some() {
-                Some(self.evidence_marker()?)
-            } else {
-                None
-            };
-        tasks.push(ElaborationTask::FinishBinding {
-            binding,
-            expected: None,
-            evidence_marker,
-        });
-        let effects = self.fresh_effect_row(binding.initializer.span)?;
-        let completion = tasks.0.len();
-        tasks.push(ElaborationTask::FinishCleanupAction(Box::new(
-            CleanupActionProgress {
-                expected: clone_effect_row_with_budget(&effects, &mut self.type_work)
-                    .map_err(|()| type_resource())?,
-                inferred: None,
-                span: binding.initializer.span,
-            },
-        )));
-        let ty = IterativeTypeOwner::new(Type::function_computation(
-            Type::Unit,
-            ComputationType::new(Type::Unit, effects),
-        ));
-        let provenance = self.unknown_provenance(&ty)?;
-        tasks.push(ElaborationTask::Check {
-            expression: &binding.initializer,
-            expected: ProvenancedType {
-                ty: ty.into_inner(),
-                provenance,
-            },
-            kind: CheckKind::CleanupAction(completion),
-        });
-        Ok(())
-    }
-
-    #[expect(
-        clippy::boxed_local,
-        reason = "keep the already-boxed phase payload off ordinary reentrant work frames"
-    )]
-    fn finish_cleanup_action(
-        &mut self,
-        progress: Box<CleanupActionProgress>,
-        values: &mut TypedNodeBuffer,
-    ) -> Result<(), TypeError> {
-        let CleanupActionProgress {
-            expected,
-            inferred,
-            span,
-        } = *progress;
-        if let Some(inferred) = inferred {
-            let expected = self.zonk_effect_row(&expected)?;
-            if expected
-                .tail()
-                .is_some_and(|tail| matches!(tail.variable(), EffectRowVariable::Inference(_)))
-            {
-                self.unify_effect_rows(&expected, &inferred)
-                    .map_err(|failure| match failure {
-                        UnificationFailure::RowExclusion => row_exclusion_error(span, None),
-                        UnificationFailure::Kind { context, span } => {
-                            TypeError::Internal(ElaborationFailure::Kind { context, span })
-                        }
-                        UnificationFailure::Resource => type_resource(),
-                        UnificationFailure::Invariant => invalid_state(),
-                        UnificationFailure::Infinite | UnificationFailure::Mismatch => {
-                            effect_row_failure(
-                                EffectRowCause::CleanupInference,
-                                span,
-                                "this cleanup action has no principal latent effect row",
-                            )
-                        }
-                    })?;
-            } else {
-                let combined = self.union_effects(&expected, &inferred, span)?;
-                if !self.same_effect_rows(&combined, &expected)? {
-                    return Err(effect_row_failure(
-                        EffectRowCause::CleanupOutsideExpected,
-                        span,
-                        "this cleanup action requests effects outside its expected row",
-                    ));
-                }
-            }
-        }
-        let mut action = values.pop().ok_or_else(invalid_state)?;
-        action.replace_type(self.zonk(&action.ty)?);
-        values.push(action.into_inner());
-        Ok(())
-    }
-
-    fn record_cleanup_action_effects(
-        &mut self,
-        completion: usize,
-        effects: &EffectRow,
-        tasks: &mut ElaborationTaskBuffer<'_>,
-    ) -> Result<(), TypeError> {
-        self.type_work.charge(1).map_err(|()| type_resource())?;
-        let Some(ElaborationTask::FinishCleanupAction(progress)) = tasks.0.get_mut(completion)
-        else {
-            return Err(invalid_state());
-        };
-        // Keep the common expected row unsolved until all contextual result
-        // alternatives have contributed. Ordinary named values still unify.
-        let accumulated = progress.inferred.take().unwrap_or_else(EffectRow::empty);
-        progress.inferred = Some(self.union_effects(&accumulated, effects, progress.span)?);
-        Ok(())
-    }
-
     fn elaborate_expression_with_context<'a>(
         &mut self,
         initial: ElaborationTask<'a>,
         context: &mut TypeContext,
     ) -> Result<TypedNode, TypeError> {
-        let checkpoint = self.active_acquisitions.len();
-        let store_checkpoint = self.active_stores.len();
         let mut diagnostic_stack = Vec::new();
         let mut result = self.elaborate_expression_work(initial, context, &mut diagnostic_stack);
         if let (Err(error), Some(location)) = (&mut result, diagnostic_stack.last()) {
             error.inherit_frames(&location.frames);
         }
-        while self.active_acquisitions.len() > checkpoint {
-            if let Some(acquisition) = self.active_acquisitions.pop() {
-                context.remove_and_discard(acquisition.handle);
-            }
-        }
-        while self.active_stores.len() > store_checkpoint {
-            if let Some(acquisition) = self.active_stores.pop() {
-                context.remove_and_discard(acquisition.handle);
-            }
-        }
+
         result
     }
 
@@ -18629,39 +15455,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 });
             }
             match task {
-                ElaborationTask::FinishHookBody {
-                    handler,
-                    span,
-                    rewrite_checkpoint,
-                } => {
-                    let body = values.pop().ok_or_else(invalid_state)?;
-                    let store = if handler.store.is_some() {
-                        Some(values.pop().ok_or_else(invalid_state)?)
-                    } else {
-                        None
-                    };
-                    values.push(if handler.hook_registration.is_some() {
-                        if store.is_some() {
-                            return Err(invalid_state());
-                        }
-                        self.finish_registration_handler(
-                            handler,
-                            span,
-                            context,
-                            body.into_inner(),
-                            rewrite_checkpoint,
-                        )?
-                    } else {
-                        self.finish_handler(
-                            handler,
-                            span,
-                            context,
-                            body.into_inner(),
-                            store.map(|store| store.into_inner()),
-                            rewrite_checkpoint,
-                        )?
-                    });
-                }
                 ElaborationTask::FinishBlock {
                     declarations: source_declarations,
                     declaration_start,
@@ -18772,9 +15565,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 }
                 // Cleanup inference may traverse the complete solution graph.
                 // Keep the ordinary expression dispatcher off that call chain.
-                ElaborationTask::FinishCleanupAction(progress) => {
-                    self.finish_cleanup_action(progress, &mut values)?;
-                }
                 ElaborationTask::FinishCheck {
                     span,
                     expected,
@@ -18798,17 +15588,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 }
                 // Discard row construction must not retain the large
                 // expression-dispatch frame on a clause's nested worklist.
-                ElaborationTask::Synthesize {
-                    expression:
-                        crate::resolved::ResolvedExpr {
-                            kind: ResolvedExprKind::Discard(discard),
-                            span,
-                            ..
-                        },
-                    ..
-                } => {
-                    values.push(self.synthesize_discard(discard, *span)?);
-                }
                 ElaborationTask::Synthesize { expression, cause } => {
                     self.step_synthesis_expression(
                         expression,
@@ -19160,7 +15939,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 let expected_ty = IterativeTypeOwner::new(self.zonk(&expected.ty)?);
                 let synthesized_ty = IterativeTypeOwner::new(self.zonk(&synthesized.ty)?);
                 let expected_location = expected.provenance.diagnostic_location();
-                let general = matches!(kind, CheckKind::General | CheckKind::CleanupAction(_));
+                let general = matches!(kind, CheckKind::General);
                 let failure = check_mismatch(
                     kind,
                     span,
@@ -19331,9 +16110,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             self.type_work
                 .charge(variables.len())
                 .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-            variables.retain(|variable| {
-                !environment_variables.contains(variable) && !self.cleanup_rows.contains(*variable)
-            });
+            variables.retain(|variable| !environment_variables.contains(variable));
             let (retained, zonked) =
                 self.generalize_inference_variables(&variables, &initializer.ty)?;
             generalized = retained;
@@ -19546,82 +16323,28 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     ) -> Result<(), TypeError> {
         match &current.kind {
             ResolvedExprKind::String(value) => {
-                let api =
-                    self.registry.effects().iter().find_map(|effect| {
-                        crate::resolved::RegionApi::for_module(effect.id.module())
-                    });
-                let effects = api.map_or_else(EffectRow::empty, |api| {
-                    EffectRow::singleton(EffectInstance::new(api.default_alloc(), Box::new([])))
-                });
-                let node = if F::EFFECTS && api.is_some() {
-                    self.type_work
-                        .charge(value.len())
-                        .map_err(|()| type_resource())?;
-                    let mut bytes = Vec::new();
-                    bytes
-                        .try_reserve_exact(value.len())
-                        .map_err(|_| type_resource())?;
-                    bytes.extend_from_slice(value.as_bytes());
-                    self.initialize_region_buffer(
-                        crate::core::region::RegionBufferOperation::StringLiteral(Arc::from(bytes)),
-                        None,
-                        None,
-                        &Type::String,
-                        &effects,
-                        current.span,
-                    )?
-                } else {
-                    self.builder.string(
-                        value.as_bytes(),
-                        Type::String,
-                        Origin::Source(current.span),
-                    )?
-                };
+                let node = self.builder.string(
+                    value.as_bytes(),
+                    Type::String,
+                    Origin::Source(current.span),
+                )?;
                 values.push(TypedNode {
                     diagnostic: None,
                     node,
                     ty: Type::String,
-                    effects,
+                    effects: EffectRow::empty(),
                     provenance: TypeProvenance::atom(Some(current.span)),
                 });
             }
             ResolvedExprKind::Integer(value) => {
-                let ty = Type::Int;
-                let api = self.active_region_api()?;
-                let effects = if F::EFFECTS && api.is_some() && value.to_i128().is_none() {
-                    EffectRow::singleton(EffectInstance::new(
-                        api.ok_or_else(invalid_state)?.default_alloc(),
-                        Box::new([]),
-                    ))
-                } else {
-                    EffectRow::empty()
-                };
-                let node = if effects.is_empty() {
+                let node =
                     self.builder
-                        .integer(value.clone(), Type::Int, Origin::Source(current.span))?
-                } else {
-                    self.type_work
-                        .charge(
-                            usize::try_from(value.magnitude_byte_length())
-                                .map_err(|_| type_resource())?,
-                        )
-                        .map_err(|()| type_resource())?;
-                    self.initialize_region_buffer(
-                        crate::core::region::RegionBufferOperation::IntegerLiteral(Arc::new(
-                            value.clone(),
-                        )),
-                        None,
-                        None,
-                        &Type::Int,
-                        &effects,
-                        current.span,
-                    )?
-                };
+                        .integer(value.clone(), Type::Int, Origin::Source(current.span))?;
                 values.push(TypedNode {
                     diagnostic: None,
                     node,
-                    ty,
-                    effects,
+                    ty: Type::Int,
+                    effects: EffectRow::empty(),
                     provenance: TypeProvenance::atom(Some(current.span)),
                 });
             }
@@ -19789,26 +16512,15 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                             })
                     })
                     .transpose()?;
-                let has_payload = payload.is_some();
-                let region_api = (!is_newtype)
-                    .then(|| {
-                        self.registry.effects().iter().find_map(|effect| {
-                            crate::resolved::RegionApi::for_module(effect.id.module())
-                        })
-                    })
-                    .flatten();
-                if quote_site.is_some() && (!F::EFFECTS || region_api.is_none() || !has_payload) {
+                if quote_site.is_some() && (!F::EFFECTS || payload.is_none()) {
                     return Err(invalid_state());
                 }
-                let allocation = region_api.map_or_else(EffectRow::empty, |api| {
-                    EffectRow::singleton(EffectInstance::new(api.default_alloc(), Box::new([])))
-                });
                 let scheme = IterativeTypeOwner::new(if let Some(payload) = payload {
                     Type::function_computation(
                         payload.into_inner(),
                         crate::types::ComputationType::with_authority(
                             result,
-                            allocation.clone(),
+                            EffectRow::empty(),
                             authority.ok_or_else(invalid_state)?,
                         ),
                     )
@@ -19842,8 +16554,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     })?;
                     Type::Forall(quantified, Box::new(fact_ty.into_inner()))
                 };
-                let mut node = if is_newtype || (F::EFFECTS && region_api.is_some() && has_payload)
-                {
+                let mut node = if is_newtype || quote_site.is_some() {
                     self.lower_constructor_function_with_quote(
                         constructor_owner,
                         (!is_newtype).then_some(occurrence.constructor),
@@ -19851,15 +16562,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         &occurrence.origin,
                         current.span,
                         quote_site,
-                    )?
-                } else if F::EFFECTS && region_api.is_some() && !has_payload {
-                    discard_type_iteratively(core_scheme);
-                    self.initialize_region_record(
-                        Some(occurrence.constructor),
-                        Vec::new(),
-                        &ty,
-                        &allocation,
-                        current.span,
                     )?
                 } else {
                     let projected = self.pure_core_type(&core_scheme)?;
@@ -19870,7 +16572,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         occurrence.origin.clone(),
                     )?
                 };
-                if !arguments.is_empty() && (has_payload || region_api.is_none() || !F::EFFECTS) {
+                if !arguments.is_empty() {
                     let core_ty =
                         clone_type_with_budget(&ty, &mut self.type_work).map_err(|()| {
                             TypeError::Internal(ElaborationFailure::TypeResourceExhausted)
@@ -19941,89 +16643,18 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     &mut self.type_work,
                 )?;
             }
-            ResolvedExprKind::Cleanup(cleanup) => {
-                self.schedule_cleanup(cleanup, current.span, context, tasks)?;
-            }
-            ResolvedExprKind::Resource(resource) => {
-                self.schedule_resource(resource, current.span, tasks)?;
-            }
-            ResolvedExprKind::Store(store) => {
-                self.retain_checked_scoped_owner(CheckedScopedOwner {
-                    kind: CheckedScopedOwnerKind::Store,
-                    identity: store.identity.id,
-                    handle: store.handle.id,
-                    span: current.span,
-                })?;
-                self.schedule_store(store, current.span, tasks)?;
-            }
-            ResolvedExprKind::Network(network) => {
-                self.retain_checked_scoped_owner(CheckedScopedOwner {
-                    kind: CheckedScopedOwnerKind::Network,
-                    identity: network.identity.id,
-                    handle: network.handle.id,
-                    span: current.span,
-                })?;
-                self.schedule_network(network, current.span, tasks)?;
-            }
-            ResolvedExprKind::Region(region) => {
-                self.retain_checked_scoped_owner(CheckedScopedOwner {
-                    kind: CheckedScopedOwnerKind::Region,
-                    identity: region.identity.id,
-                    handle: region.handle.id,
-                    span: current.span,
-                })?;
-                self.schedule_region(region, current.span, tasks)?
-            }
-            ResolvedExprKind::RegionSelection(selection) => {
-                self.schedule_selection(selection, current.span, tasks)?
-            }
-            ResolvedExprKind::Perform(request) => {
-                self.schedule_perform(request, current.span, tasks)?;
-            }
-            ResolvedExprKind::Handle(handler) => {
-                let count = 2 + usize::from(handler.store.is_some());
-                self.type_work
-                    .charge(count)
-                    .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-                tasks
-                    .0
-                    .try_reserve(count)
-                    .map_err(|_| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-                tasks.push(ElaborationTask::FinishHookBody {
-                    handler,
-                    span: current.span,
-                    rewrite_checkpoint: self.builder.type_rewrite_checkpoint(),
-                });
-                tasks.push(ElaborationTask::Synthesize {
-                    expression: &handler.body,
-                    cause: None,
-                });
-                if let Some(store) = handler.store.as_deref() {
-                    tasks.push(ElaborationTask::Synthesize {
-                        expression: store,
-                        cause: None,
-                    });
-                }
-            }
-            ResolvedExprKind::Resume(resume) => {
-                let typed = self.synthesize_resume(resume, current.span, context)?;
-                values.push(typed);
-            }
-            ResolvedExprKind::Retain(retain) => {
-                values.push(self.synthesize_retain(retain, current.span)?);
-            }
-            ResolvedExprKind::Discard(_) => return Err(invalid_state()),
+
             ResolvedExprKind::Function(function) => {
                 if !matches!(cause, Some(SynthesisCause::Binding(_))) {
                     return Err(function_needs_context(current.span, cause));
                 }
-                self.schedule_inferred_function(function, current.span, tasks, None)?;
+                self.schedule_inferred_function(function, current.span, tasks)?;
             }
         }
         Ok(())
     }
 
-    // Handler clauses reenter checking through this worklist. Keep unrelated
+    // Nested expressions reenter checking through this worklist. Keep unrelated
     // expression-task scratch outside the checking call chain.
     #[inline(never)]
     fn step_check_expression<'a>(
@@ -20114,7 +16745,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Ok(())
     }
 
-    // Handler completion can check a clause using this same worklist. Keep
+    // Nested checking uses this same worklist. Keep
     // that reentry outside the large ordinary expression-dispatch frame.
     fn step_expression_task<'a>(
         &mut self,
@@ -20125,48 +16756,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         declarations: &mut ElaboratedDeclarationBuffer,
     ) -> Result<(), TypeError> {
         match task {
-            ElaborationTask::FinishCleanup { cleanup, span } => {
-                self.step_cleanup_completion(cleanup, span, values)?;
-            }
-            ElaborationTask::FinishPerform(progress) => {
-                self.step_perform_completion(progress, values)?;
-            }
-            ElaborationTask::FinishHookBody { .. } => return Err(invalid_state()),
-            ElaborationTask::ResourceBody { resource, span } => {
-                self.step_resource_body(resource, span, context, tasks, values)?;
-            }
-            ElaborationTask::NetworkBody {
-                network,
-                entries,
-                span,
-            } => {
-                self.step_network_body(network, entries, span, context, tasks, values)?;
-            }
-            ElaborationTask::FinishNetwork(progress) => {
-                self.step_network_completion(progress, context, values)?;
-            }
-            ElaborationTask::StoreBody { store, span } => {
-                self.step_store_body(store, span, context, tasks, values)?;
-            }
-            ElaborationTask::RegionBody { source, span } => {
-                self.region_body(source, span, context, tasks, values)?
-            }
-            ElaborationTask::FinishRegion(progress) => {
-                self.finish_region(*progress, context, values)?
-            }
-            ElaborationTask::SelectionBody { source, span } => {
-                self.selection_body(source, span, tasks, values)?
-            }
-            ElaborationTask::FinishSelection(progress) => {
-                self.finish_selection(*progress, values)?
-            }
-            ElaborationTask::FinishResource(progress) => {
-                self.step_resource_completion(progress, context, values)?;
-            }
-            ElaborationTask::FinishStore(progress) => {
-                self.step_store_completion(progress, context, values)?;
-            }
-
             ElaborationTask::Equation(_) => return Err(invalid_state()),
             ElaborationTask::RetainLocalNewtype(owner) => {
                 declarations.push(ElaboratedDeclaration::Newtype(owner));
@@ -20259,32 +16848,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     primary: Box::new(Origin::Source(whole_span)),
                     related: vec![operator_span],
                 };
-                let mut effects = self.union_effects(&left.effects, &right.effects, whole_span)?;
-                let node = if F::EFFECTS
-                    && self.active_region_api()?.is_some()
-                    && primitive != Primitive::Equal
-                {
-                    let api = self.active_region_api()?.ok_or_else(invalid_state)?;
-                    effects = self.union_effects(
-                        &effects,
-                        &EffectRow::singleton(EffectInstance::new(
-                            api.default_alloc(),
-                            Box::new([]),
-                        )),
-                        whole_span,
-                    )?;
-                    self.initialize_region_buffer(
-                        crate::core::region::RegionBufferOperation::IntegerArithmetic(primitive),
-                        Some(left.node),
-                        Some(right.node),
-                        &ty,
-                        &effects,
-                        whole_span,
-                    )?
-                } else {
+                let effects = self.union_effects(&left.effects, &right.effects, whole_span)?;
+                let node =
                     self.builder
-                        .primitive(primitive, left.node, right.node, ty.clone(), origin)?
-                };
+                        .primitive(primitive, left.node, right.node, ty.clone(), origin)?;
                 values.push(TypedNode {
                     diagnostic: None,
                     node,
@@ -20293,13 +16860,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     provenance: TypeProvenance::atom(Some(operator_span)),
                 });
             }
-            ElaborationTask::BeginRegistrationBinding { binding, handler } => {
-                self.schedule_registration_binding(binding, handler, tasks)?;
-            }
-            ElaborationTask::BeginCleanupBinding { binding } => {
-                self.schedule_cleanup_binding(binding, tasks)?;
-            }
-            ElaborationTask::FinishCleanupAction(_) => return Err(invalid_state()),
+
             ElaborationTask::BeginBinding {
                 binding,
                 expected,
@@ -21136,22 +17697,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             .charge(1)
             .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
         let ty = IterativeTypeOwner::new(Type::Tuple(types.into_boxed_slice()));
-        let api = self
-            .registry
-            .effects()
-            .iter()
-            .find_map(|effect| crate::resolved::RegionApi::for_module(effect.id.module()));
-        if let Some(api) = api {
-            let allocation =
-                EffectRow::singleton(EffectInstance::new(api.default_alloc(), Box::new([])));
-            effects = self.union_effects(&effects, &allocation, span)?;
-        }
-        let node = if F::EFFECTS && api.is_some() {
-            self.initialize_region_tuple(nodes, &ty, &effects, span)?
-        } else {
-            let core_ty = self.clone_type(&ty)?;
-            self.builder.tuple(nodes, core_ty, Origin::Source(span))?
-        };
+        let core_ty = self.clone_type(&ty)?;
+        let node = self.builder.tuple(nodes, core_ty, Origin::Source(span))?;
         Ok(TypedNode {
             diagnostic: None,
             node,
@@ -23289,60 +19836,19 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Ok(())
     }
 
-    fn schedule_registration_binding<'a>(
-        &mut self,
-        binding: &'a ResolvedBinding,
-        handler: &crate::resolved::ResolvedHandleExpr,
-        tasks: &mut ElaborationTaskBuffer<'a>,
-    ) -> Result<(), TypeError> {
-        let ResolvedExprKind::Function(function) = &binding.initializer.kind else {
-            return Err(invalid_state());
-        };
-        let evidence_marker =
-            if self.purpose == ElaborationPurpose::ModuleCheck && self.selection.is_some() {
-                Some(self.evidence_marker()?)
-            } else {
-                None
-            };
-        tasks.push(ElaborationTask::FinishBinding {
-            binding,
-            expected: None,
-            evidence_marker,
-        });
-        let contract = handler
-            .hook_registration
-            .as_ref()
-            .ok_or_else(invalid_state)?;
-        let (payload, result) = self.operation_signature(
-            &handler.effect.instance,
-            contract.operation,
-            handler.effect.span,
-        )?;
-        let payload = IterativeTypeOwner::new(payload);
-        drop(IterativeTypeOwner::new(result));
-        self.schedule_inferred_function(function, binding.initializer.span, tasks, Some(&payload))
-    }
-
     fn schedule_inferred_function<'a>(
         &mut self,
         function: &'a crate::resolved::ResolvedFunctionExpr,
         span: Span,
         tasks: &mut ElaborationTaskBuffer<'a>,
-        hook_payload: Option<&Type>,
     ) -> Result<(), TypeError> {
         self.type_work
             .charge(3)
             .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        let (domain, codomain) = if let Some(payload) = hook_payload {
-            let domain = IterativeTypeOwner::new(self.clone_type(payload)?);
-            let codomain = self.clone_type(payload)?;
-            (domain.into_inner(), codomain)
-        } else {
-            (
-                self.fresh_inference(&Kind::Type, span)?,
-                self.fresh_inference(&Kind::Type, span)?,
-            )
-        };
+        let (domain, codomain) = (
+            self.fresh_inference(&Kind::Type, span)?,
+            self.fresh_inference(&Kind::Type, span)?,
+        );
         let expected_ty =
             IterativeTypeOwner::new(Type::Function(Box::new(domain), Box::new(codomain)));
         let expected = ProvenancedTypeOwner::new(ProvenancedType {
@@ -23503,10 +20009,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         };
 
         let function_type = function_type.into_inner();
-        let (cleanup_completion, body_check) = match body_check {
-            CheckKind::CleanupAction(completion) => (Some(completion), CheckKind::General),
-            other => (None, other),
-        };
         let has_ambient_rows = !ambient_rows.is_empty();
         if has_ambient_rows {
             self.type_work.charge(1).map_err(|()| type_resource())?;
@@ -23529,7 +20031,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             pattern_count,
             infer_effects,
             pending_expected,
-            cleanup_completion,
         });
         match body {
             FunctionBody::Block(block) => schedule_block(
@@ -24467,14 +20968,14 @@ fn preflight_application_arities(
     for declaration in module.declaration_order() {
         budget.charge(1).map_err(|()| constraint_resource())?;
         match *declaration {
-            ResolvedDeclarationIndex::Resource(_)
-            | ResolvedDeclarationIndex::Type(_)
+            ResolvedDeclarationIndex::Type(_)
             | ResolvedDeclarationIndex::Interface(_)
             | ResolvedDeclarationIndex::Effect(_) => {}
             ResolvedDeclarationIndex::Global(index) => {
                 let definition = module.definitions().get(index).ok_or_else(invalid_state)?;
                 let requirements = match &definition.kind {
-                    ResolvedDefinitionKind::ForeignCallable(_) => continue,
+                    ResolvedDefinitionKind::ForeignCallable(_)
+                    | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => continue,
                     ResolvedDefinitionKind::Equational(global)
                     | ResolvedDefinitionKind::ForeignConstant(global) => {
                         &global.interface.requirements
@@ -24728,7 +21229,8 @@ fn check_global_requirements(
 ) -> Result<(), TypeError> {
     for definition in module.definitions() {
         let (name, requirements, value_type_count) = match &definition.kind {
-            ResolvedDefinitionKind::ForeignCallable(_) => continue,
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => continue,
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => {
                 (&global.interface.name, &global.interface.requirements, 1)
@@ -24765,7 +21267,8 @@ fn check_global_requirements(
             .try_reserve(value_type_count)
             .map_err(|_| constraint_resource())?;
         match &definition.kind {
-            ResolvedDefinitionKind::ForeignCallable(_) => continue,
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => continue,
             ResolvedDefinitionKind::Equational(global)
             | ResolvedDefinitionKind::ForeignConstant(global) => {
                 value_types.push(&global.interface.annotation.ty);
@@ -26530,7 +23033,6 @@ pub(crate) fn check_newtype_representation_cycles(
                 | ResolvedTypeProvenanceNode::Tuple { span, .. }
                 | ResolvedTypeProvenanceNode::Function { span, .. }
                 | ResolvedTypeProvenanceNode::Application { span, .. }
-                | ResolvedTypeProvenanceNode::Resource { span, .. }
                 | ResolvedTypeProvenanceNode::Row { span, .. } => *span,
             };
             let ty = match value {
@@ -26638,31 +23140,6 @@ pub(crate) fn check_newtype_representation_cycles(
                     pending[argument_start..].reverse();
                     pending.push((Value::Type(codomain.value()), codomain_provenance));
                     pending.push((Value::Type(domain), domain_provenance));
-                }
-                Type::ResourceApply(resource, arguments) => {
-                    let ResolvedTypeProvenanceNode::Resource {
-                        resource: source,
-                        arguments: roots,
-                        ..
-                    } = provenance
-                    else {
-                        return Err(invalid_state());
-                    };
-                    if resource != source || arguments.len() != roots.len() {
-                        return Err(invalid_state());
-                    }
-                    type_work
-                        .charge(arguments.len())
-                        .map_err(|()| type_resource())?;
-                    pending
-                        .try_reserve(arguments.len())
-                        .map_err(|_| type_resource())?;
-                    pending.extend(
-                        arguments
-                            .iter()
-                            .zip(roots.iter().copied())
-                            .map(|(argument, root)| (Value::Argument(argument), root)),
-                    );
                 }
 
                 Type::Tuple(elements) => {
@@ -26873,6 +23350,9 @@ pub(crate) fn check_module_with_budget_and_rewrite_work(
                 type_work.charge(1).map_err(|()| type_resource())?;
                 effects |= method.capture.is_retained();
             }
+        }
+        if !effects {
+            effects = resolved_module_contains_effect_syntax(&resolved, type_work)?;
         }
     }
     if effects {
@@ -27197,11 +23677,7 @@ fn check_module_with_budget_family<
                 &publication,
                 true,
             )?;
-            if !elaborator.pending_region_closures.is_empty()
-                || !elaborator.pending_cleanup_regions.is_empty()
-            {
-                return Err(invalid_state());
-            }
+
             if crate::core::usage::requires_check(&elaborator.registry, &mut elaborator.type_work)
                 .map_err(|_| type_resource())?
             {
@@ -27403,14 +23879,13 @@ fn check_module_with_budget_family<
         method_binders: elaborator.method_capture_binders,
         lexical_sources: elaborator.checked_lexical_sources,
         lexical_captures: elaborator.checked_lexical_captures,
-        scoped_owners: elaborator.checked_scoped_owners,
+
         global_uses: elaborator.global_capture_uses,
         quote_sites: elaborator.checked_quote_sites,
         advance_sites: elaborator.checked_advance_sites,
         generated_type_variables: elaborator.generated_type_variables,
         imported_type_origins: elaborator.imported_type_origins,
         next_generated_type_variable: elaborator.next_generated_type_variable,
-        next_handler: elaborator.next_handler,
     });
     let evidence = publication
         .prepare_publication()
@@ -27913,7 +24388,7 @@ enum EquationTask<'a> {
     FinishLexicalMethod {
         progress: Box<LexicalEvidenceProgress<'a>>,
         rewrite_checkpoint: crate::core::dialect::TypeRewriteCheckpoint,
-        resumes: Vec<ActiveResume>,
+
         capture_checkpoint: usize,
         checked_capture_checkpoint: usize,
     },
@@ -27926,23 +24401,7 @@ enum EquationTask<'a> {
     LexicalEvidence(&'a crate::resolved::ResolvedLexicalEvidence),
 }
 
-struct CleanupActionProgress {
-    expected: EffectRow,
-    inferred: Option<EffectRow>,
-    span: Span,
-}
-
 enum ElaborationTask<'a> {
-    RegionBody {
-        source: &'a crate::resolved::ResolvedRegionExpr,
-        span: Span,
-    },
-    FinishRegion(Box<RegionProgress<'a>>),
-    SelectionBody {
-        source: &'a crate::resolved::ResolvedRegionSelectionExpr,
-        span: Span,
-    },
-    FinishSelection(Box<SelectionProgress>),
     FinishFunction {
         has_ambient_rows: bool,
         direct_binder: Option<BinderId>,
@@ -27957,39 +24416,7 @@ enum ElaborationTask<'a> {
         pattern_count: usize,
         infer_effects: bool,
         pending_expected: Option<InferenceVariableId>,
-        cleanup_completion: Option<usize>,
     },
-
-    FinishCleanupAction(Box<CleanupActionProgress>),
-    FinishCleanup {
-        cleanup: &'a crate::resolved::ResolvedCleanupExpr,
-        span: Span,
-    },
-    BeginCleanupBinding {
-        binding: &'a ResolvedBinding,
-    },
-    FinishPerform(Box<PerformProgress<'a>>),
-    FinishHookBody {
-        handler: &'a crate::resolved::ResolvedHandleExpr,
-        span: Span,
-        rewrite_checkpoint: crate::core::dialect::TypeRewriteCheckpoint,
-    },
-    ResourceBody {
-        resource: &'a crate::resolved::ResolvedResourceExpr,
-        span: Span,
-    },
-    FinishResource(Box<ResourceProgress<'a>>),
-    NetworkBody {
-        network: &'a crate::resolved::ResolvedNetworkExpr,
-        entries: [BinderId; 2],
-        span: Span,
-    },
-    FinishNetwork(Box<NetworkProgress<'a>>),
-    StoreBody {
-        store: &'a crate::resolved::ResolvedStoreExpr,
-        span: Span,
-    },
-    FinishStore(Box<StoreProgress<'a>>),
 
     Equation(EquationTask<'a>),
     RetainLocalNewtype(NominalTypeId),
@@ -28079,10 +24506,7 @@ enum ElaborationTask<'a> {
         expected: Option<ProvenancedType>,
         finish_expected: Option<ProvenancedType>,
     },
-    BeginRegistrationBinding {
-        binding: &'a ResolvedBinding,
-        handler: &'a crate::resolved::ResolvedHandleExpr,
-    },
+
     FinishBinding {
         binding: &'a ResolvedBinding,
         expected: Option<ProvenancedType>,
@@ -28256,7 +24680,7 @@ enum FunctionBody<'a> {
 enum CheckKind {
     General,
     GeneralWithCause(Box<crate::syntax::DiagnosticLocation>),
-    CleanupAction(usize),
+
     Argument {
         function_span: Span,
         whole_span: Span,
@@ -28362,21 +24786,6 @@ pub(crate) struct CheckedLexicalSource {
     pub(crate) span: Span,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum CheckedScopedOwnerKind {
-    Region,
-    Network,
-    Store,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct CheckedScopedOwner {
-    pub(crate) kind: CheckedScopedOwnerKind,
-    pub(crate) identity: TypeVariableId,
-    pub(crate) handle: BinderId,
-    pub(crate) span: Span,
-}
-
 /// The owned, completed result of checking one module. The assembled linked
 /// Core receives independent validation after structural linking.
 #[derive(Debug)]
@@ -28389,16 +24798,160 @@ pub(crate) struct CheckedTypedFragment<F: CoreOperationFamily> {
     method_binders: Vec<(crate::interface::LexicalEvidenceId, MethodId, BinderId)>,
     lexical_sources: Vec<CheckedLexicalSource>,
     lexical_captures: Vec<CheckedLexicalCapture>,
-    scoped_owners: Vec<CheckedScopedOwner>,
+
     global_uses: Vec<CheckedGlobalUse>,
     quote_sites: Vec<CheckedQuoteSite>,
     advance_sites: Vec<CheckedAdvanceSite>,
     generated_type_variables: GeneratedTypeVariableRegistry,
     imported_type_origins: HashMap<TypeVariableId, GeneratedTypeOrigin>,
     next_generated_type_variable: u32,
-    next_handler: u32,
 }
 
+fn checked_binding_dependencies<S: CoreOperationFamily>(
+    fragment: &CheckedTypedFragment<S>,
+    root: NodeId,
+    roots: &HashMap<BinderId, (usize, NodeId)>,
+    work: &mut TypeWorkBudget,
+) -> Result<Vec<BinderId>, TypeError> {
+    let mut pending = Vec::new();
+    pending.try_reserve(1).map_err(|_| type_resource())?;
+    pending.push(root);
+    let mut seen = HashSet::new();
+    let mut bound = HashSet::new();
+    let mut used = Vec::new();
+    while let Some(id) = pending.pop() {
+        work.charge(1).map_err(|()| type_resource())?;
+        seen.try_reserve(1).map_err(|_| type_resource())?;
+        if !seen.insert(id) {
+            continue;
+        }
+        let expression = fragment.builder.checked_fragment_node(id, work)?;
+        match S::pure(expression.kind) {
+            Some(PureExprKind::Variable(variable)) => {
+                used.try_reserve(1).map_err(|_| type_resource())?;
+                used.push(variable.binder());
+            }
+            Some(PureExprKind::Value(PureValue::Function(function))) => {
+                bound.try_reserve(1).map_err(|_| type_resource())?;
+                bound.insert(function.parameter().id());
+            }
+            Some(PureExprKind::Computation(PureComputation::Bind(binding))) => {
+                bound.try_reserve(1).map_err(|_| type_resource())?;
+                bound.insert(binding.binder().id());
+            }
+            Some(PureExprKind::Computation(PureComputation::RecursiveBind(group))) => {
+                bound
+                    .try_reserve(group.members().len())
+                    .map_err(|_| type_resource())?;
+                bound.extend(group.members().iter().map(|member| member.binder().id()));
+            }
+            Some(PureExprKind::Computation(PureComputation::Match(matched))) => {
+                for arm in matched.arms() {
+                    for binder in arm.pattern().binder_iter() {
+                        bound.try_reserve(1).map_err(|_| type_resource())?;
+                        bound.insert(binder.id());
+                    }
+                }
+            }
+            _ => {}
+        }
+        work.charge(S::child_count(expression.kind))
+            .map_err(|()| type_resource())?;
+        pending
+            .try_reserve(S::child_count(expression.kind))
+            .map_err(|_| type_resource())?;
+        for index in 0..S::child_count(expression.kind) {
+            pending.push(S::child_at(expression.kind, index).ok_or_else(invalid_state)?);
+        }
+    }
+    work.charge(fragment.builder.module_method_evidence_anchors().len())
+        .map_err(|()| type_resource())?;
+    for anchor in fragment.builder.module_method_evidence_anchors() {
+        if seen.contains(&anchor.node)
+            && let MethodEvidenceAnchorRole::AdapterEdge {
+                producer_binder: Some(binder),
+                ..
+            } = anchor.role
+        {
+            used.try_reserve(1).map_err(|_| type_resource())?;
+            used.push(binder);
+        }
+    }
+    for binder in &used {
+        if !roots.contains_key(binder) && !bound.contains(binder) {
+            return Err(invalid_state());
+        }
+    }
+    used.retain(|binder| roots.contains_key(binder));
+    Ok(used)
+}
+
+fn runtime_binding_closure(
+    program: &ValidatedInterfaceProgram,
+    work: &mut TypeWorkBudget,
+) -> Result<HashSet<BinderId>, TypeError> {
+    let ResolvedExprKind::Apply(application) = &program.result().kind else {
+        return Err(invalid_state());
+    };
+    let ResolvedExprKind::Occurrence(occurrence) = &application.function.kind else {
+        return Err(invalid_state());
+    };
+    let crate::resolved::ResolvedTermName::Global(entry) = occurrence.term else {
+        return Err(invalid_state());
+    };
+    let mut roots = HashMap::new();
+    for (index, group) in program.groups().iter().enumerate() {
+        let fragment = group.typed_fragment().ok_or_else(invalid_state)?;
+        let bindings = match fragment {
+            CheckedTypedModule::Pure(fragment) => fragment.physical_bindings.as_ref(),
+            CheckedTypedModule::Effect(fragment) => fragment.physical_bindings.as_ref(),
+        }
+        .ok_or_else(invalid_state)?;
+        work.charge(bindings.0.len())
+            .map_err(|()| type_resource())?;
+        roots
+            .try_reserve(bindings.0.len())
+            .map_err(|_| type_resource())?;
+        for binding in &bindings.0 {
+            if roots
+                .insert(binding.binder.id(), (index, binding.initializer))
+                .is_some()
+            {
+                return Err(invalid_state());
+            }
+        }
+    }
+    let mut kept = HashSet::new();
+    let mut pending = Vec::new();
+    pending.try_reserve(1).map_err(|_| type_resource())?;
+    pending.push(entry);
+    while let Some(binder) = pending.pop() {
+        work.charge(1).map_err(|()| type_resource())?;
+        kept.try_reserve(1).map_err(|_| type_resource())?;
+        if !kept.insert(binder) {
+            continue;
+        }
+        let (index, root) = roots.get(&binder).copied().ok_or_else(invalid_state)?;
+        let fragment = program.groups()[index]
+            .typed_fragment()
+            .ok_or_else(invalid_state)?;
+        let dependencies = match fragment {
+            CheckedTypedModule::Pure(fragment) => {
+                checked_binding_dependencies(fragment, root, &roots, work)?
+            }
+            CheckedTypedModule::Effect(fragment) => {
+                checked_binding_dependencies(fragment, root, &roots, work)?
+            }
+        };
+        work.charge(dependencies.len())
+            .map_err(|()| type_resource())?;
+        pending
+            .try_reserve(dependencies.len())
+            .map_err(|_| type_resource())?;
+        pending.extend(dependencies);
+    }
+    Ok(kept)
+}
 #[derive(Debug)]
 pub(crate) enum CheckedTypedModule {
     Pure(CheckedTypedFragment<PureOperationFamily>),
@@ -28406,36 +24959,6 @@ pub(crate) enum CheckedTypedModule {
 }
 
 impl CheckedTypedModule {
-    #[cfg(test)]
-    pub(crate) fn has_completed_physical_bindings(&self) -> bool {
-        match self {
-            Self::Pure(fragment) => fragment.physical_bindings.is_some(),
-            Self::Effect(fragment) => fragment.physical_bindings.is_some(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn owns_generated_variable(&self, identity: TypeVariableId) -> bool {
-        let (registry, origins) = match self {
-            Self::Pure(fragment) => (
-                &fragment.generated_type_variables,
-                &fragment.imported_type_origins,
-            ),
-            Self::Effect(fragment) => (
-                &fragment.generated_type_variables,
-                &fragment.imported_type_origins,
-            ),
-        };
-        let TypeVariableId::Generated(local) = identity else {
-            return false;
-        };
-        usize::try_from(u32::MAX - local)
-            .ok()
-            .and_then(|index| registry.0.get(index))
-            .is_some_and(Option::is_some)
-            && !origins.contains_key(&identity)
-    }
-
     #[cfg(test)]
     pub(crate) fn imported_type_aliases(
         &self,
@@ -28447,30 +24970,6 @@ impl CheckedTypedModule {
         origins
             .iter()
             .map(|(alias, origin)| (*alias, origin.module, origin.variable))
-    }
-
-    pub(crate) fn evidence_inventory(
-        &self,
-    ) -> (
-        &[CheckedMethodUse],
-        &[CheckedGlobalUse],
-        &[CheckedLexicalSource],
-        &[CheckedScopedOwner],
-    ) {
-        match self {
-            Self::Pure(fragment) => (
-                &fragment.method_uses,
-                &fragment.global_uses,
-                &fragment.lexical_sources,
-                &fragment.scoped_owners,
-            ),
-            Self::Effect(fragment) => (
-                &fragment.method_uses,
-                &fragment.global_uses,
-                &fragment.lexical_sources,
-                &fragment.scoped_owners,
-            ),
-        }
     }
 }
 
@@ -28508,7 +25007,7 @@ impl CheckedFragmentSource for PureOperationFamily {
         original: NodeId,
         destination: &mut CoreBuilder<EffectOperationFamily>,
     ) -> Result<NodeId, crate::core::transform::TransformError> {
-        transfer.copy_foreign_pure_as_effect(source, original, destination)
+        transfer.copy_common_pure_as_effect(source, original, destination)
     }
 }
 
@@ -28651,36 +25150,6 @@ enum ElaboratedDeclaration {
         origin: Origin,
     },
     Newtype(NominalTypeId),
-}
-
-struct ResourceProgress<'a> {
-    resource: &'a crate::resolved::ResolvedResourceExpr,
-    span: Span,
-    initializer: TypedNodeOwner,
-    handle: TypedBinder,
-}
-
-struct NetworkProgress<'a> {
-    network: &'a crate::resolved::ResolvedNetworkExpr,
-    entries: [BinderId; 2],
-    span: Span,
-    capacity: TypedNodeOwner,
-    input_a: TypedNodeOwner,
-    input_b: TypedNodeOwner,
-    handle: TypedBinder,
-}
-
-struct StoreProgress<'a> {
-    store: &'a crate::resolved::ResolvedStoreExpr,
-    span: Span,
-    initializer: TypedNodeOwner,
-    handle: TypedBinder,
-}
-
-struct PerformProgress<'a> {
-    request: &'a crate::resolved::ResolvedPerformExpr,
-    span: Span,
-    result: IterativeTypeOwner,
 }
 
 struct ElaborationTaskBuffer<'a>(Vec<ElaborationTask<'a>>);
@@ -29618,25 +26087,10 @@ fn discard_match_progress(progress: Box<MatchProgress<'_>>) {
 fn discard_elaboration_task(task: ElaborationTask<'_>) {
     match task {
         ElaborationTask::Equation(_) => {}
-        ElaborationTask::FinishCleanupAction(_) => {}
-        ElaborationTask::RegionBody { .. }
-        | ElaborationTask::FinishRegion(_)
-        | ElaborationTask::SelectionBody { .. }
-        | ElaborationTask::FinishSelection(_)
-        | ElaborationTask::ResourceBody { .. }
-        | ElaborationTask::StoreBody { .. }
-        | ElaborationTask::NetworkBody { .. }
-        | ElaborationTask::FinishNetwork(_)
-        | ElaborationTask::FinishCleanup { .. }
-        | ElaborationTask::BeginCleanupBinding { .. }
-        | ElaborationTask::FinishHookBody { .. }
-        | ElaborationTask::FinishResource(_)
-        | ElaborationTask::FinishStore(_)
-        | ElaborationTask::FinishPerform(_) => {}
+
         ElaborationTask::RetainLocalNewtype(_)
         | ElaborationTask::Synthesize { .. }
         | ElaborationTask::FinishDiagnostic { .. }
-        | ElaborationTask::BeginRegistrationBinding { .. }
         | ElaborationTask::AfterApplicationFunction { .. }
         | ElaborationTask::AfterLeft { .. }
         | ElaborationTask::CheckRecursiveMember(_)
@@ -29848,26 +26302,6 @@ fn schedule_block<'a>(
                 )));
             }
             ResolvedLocalDeclaration::Binding(binding) => {
-                if binding.annotation.is_none()
-                    && block.declarations.len() == 1
-                    && let ResolvedExprKind::Cleanup(cleanup) = &block.result.kind
-                    && matches!(&binding.pattern.kind, ResolvedPatternKind::Binder(binder) if binder.id == cleanup.callback)
-                {
-                    tasks.push(ElaborationTask::BeginCleanupBinding { binding });
-                    continue;
-                }
-                if binding.annotation.is_none()
-                    && matches!(binding.initializer.kind, ResolvedExprKind::Function(_))
-                    && block.declarations.len() == 1
-                    && let ResolvedExprKind::Handle(handler) = &block.result.kind
-                    && handler.hook_registration.as_ref().is_some_and(|contract| {
-                        matches!(&binding.pattern.kind, ResolvedPatternKind::Binder(binder)
-                            if binder.id == contract.callback)
-                    })
-                {
-                    tasks.push(ElaborationTask::BeginRegistrationBinding { binding, handler });
-                    continue;
-                }
                 let expected = binding
                     .annotation
                     .as_ref()
@@ -29918,18 +26352,16 @@ fn check_mismatch(
     let expected = IterativeTypeOwner::new(expected);
     let found = IterativeTypeOwner::new(found);
     match kind {
-        CheckKind::General | CheckKind::GeneralWithCause(_) | CheckKind::CleanupAction(_) => {
-            TypeError::Mismatch(TypeMismatch {
-                span,
-                diagnostic: None,
-                display: Box::new((
-                    registry.display_source_type(&expected),
-                    registry.display_source_type(&found),
-                )),
-                expected: Box::new(expected.into_inner()),
-                found: Box::new(found.into_inner()),
-            })
-        }
+        CheckKind::General | CheckKind::GeneralWithCause(_) => TypeError::Mismatch(TypeMismatch {
+            span,
+            diagnostic: None,
+            display: Box::new((
+                registry.display_source_type(&expected),
+                registry.display_source_type(&found),
+            )),
+            expected: Box::new(expected.into_inner()),
+            found: Box::new(found.into_inner()),
+        }),
         CheckKind::Argument {
             function_span,
             whole_span,
@@ -30153,17 +26585,6 @@ fn schedule_left<'a>(
         expression: &binary.left,
         cause: Some(SynthesisCause::Operator(binary.operator_span)),
     });
-}
-
-/// Retain temporary payload ownership across a later metadata reservation.
-fn prepare_resource_payload_copy(
-    payload: &Type,
-    metadata: usize,
-    work: &mut TypeWorkBudget,
-) -> Result<Type, ()> {
-    let copy = IterativeTypeOwner::new(clone_type_with_budget(payload, work)?);
-    work.charge(metadata)?;
-    Ok(copy.into_inner())
 }
 
 fn invalid_state() -> TypeError {
@@ -30392,43 +26813,6 @@ fn candidate_kind_environment<'a>(
                 }
             }
             match node {
-                crate::types::TypeStructureNode::Type(Type::ResourceApply(resource, _)) => {
-                    budget.charge(1).map_err(|_| UnificationFailure::Resource)?;
-                    let family = registry
-                        .resource_signature_family(*resource)
-                        .ok_or(UnificationFailure::Invariant)?;
-                    if !environments.contains_nominal(family) {
-                        let owner = crate::resolved::OwnerId::Resource(*resource);
-                        let parameters = registry
-                            .defining_owner_parameters(owner)
-                            .ok_or(UnificationFailure::Invariant)?;
-                        registry
-                            .authenticate_owner_signature(owner, Some(family), parameters, budget)
-                            .map_err(|failure| {
-                                if failure.is_resource_exhaustion() {
-                                    UnificationFailure::Resource
-                                } else {
-                                    UnificationFailure::Invariant
-                                }
-                            })?;
-                        let origin = match registry
-                            .nominal_kind(family)
-                            .ok_or(UnificationFailure::Invariant)?
-                        {
-                            CanonicalNominalKind::RowBearingResource {
-                                resource: original,
-                                origin,
-                            } if original == *resource => origin,
-                            _ => return Err(UnificationFailure::Invariant),
-                        };
-                        environments
-                            .insert_row_resource_family(
-                                family, *resource, parameters, origin, budget,
-                            )
-                            .map_err(kind_failure_for_unification)?;
-                    }
-                }
-
                 crate::types::TypeStructureNode::Scope(crate::types::ScopeAtom::Nominal(
                     identity,
                 )) if !environments.contains_nominal(identity) => {
@@ -30452,31 +26836,6 @@ fn candidate_kind_environment<'a>(
                         .nominal_kind(*identity)
                         .ok_or(UnificationFailure::Invariant)?
                     {
-                        CanonicalNominalKind::RowBearingResource { resource, origin } => {
-                            let owner = crate::resolved::OwnerId::Resource(resource);
-                            let parameters = registry
-                                .defining_owner_parameters(owner)
-                                .ok_or(UnificationFailure::Invariant)?;
-                            registry
-                                .authenticate_owner_signature(
-                                    owner,
-                                    Some(*identity),
-                                    parameters,
-                                    budget,
-                                )
-                                .map_err(|failure| {
-                                    if failure.is_resource_exhaustion() {
-                                        UnificationFailure::Resource
-                                    } else {
-                                        UnificationFailure::Invariant
-                                    }
-                                })?;
-                            environments
-                                .insert_row_resource_family(
-                                    *identity, resource, parameters, origin, budget,
-                                )
-                                .map_err(kind_failure_for_unification)?;
-                        }
                         CanonicalNominalKind::Parameters { parameters, origin } => environments
                             .insert_nominal(*identity, parameters, origin, budget)
                             .map_err(kind_failure_for_unification)?,
@@ -30774,26 +27133,6 @@ fn constructor_mismatch(span: Span) -> TypeError {
     ))
 }
 
-fn handler_coverage_error(cause: HandlerCoverageCause, span: Span, message: &str) -> TypeError {
-    TypeError::Source(Box::new(TypeDiagnostic {
-        diagnostic: Diagnostic::new(TypeReason::HandlerCoverage, SourceLabel::new(span, message)),
-        context: TypeDiagnosticContext::HandlerCoverage(cause),
-    }))
-}
-
-fn completion_outside_error(operation: CompletionOperation, span: Span) -> TypeError {
-    TypeError::Source(Box::new(TypeDiagnostic {
-        diagnostic: Diagnostic::new(
-            TypeReason::ResumeOutsideClause,
-            SourceLabel::new(
-                span,
-                "resume and discard are available only inside an operation clause",
-            ),
-        ),
-        context: TypeDiagnosticContext::CompletionOutside(operation),
-    }))
-}
-
 fn equation_arity_error(cause: EquationArityCause, span: Span) -> TypeError {
     let message = match cause {
         EquationArityCause::PatternCount => {
@@ -30911,8 +27250,7 @@ fn validate_recursive_member(
         | Type::Application(_, _)
         | Type::Variable(_)
         | Type::Inference(_)
-        | Type::Forall(_, _)
-        | Type::ResourceApply(_, _) => Err(unsafe_recursive_root(group, member)),
+        | Type::Forall(_, _) => Err(unsafe_recursive_root(group, member)),
     }
 }
 
@@ -31021,42 +27359,6 @@ fn contains_recursive_occurrence(expression: &ResolvedExpr, recursive: &HashSet<
                 work.extend(match_expression.arms.iter().map(|arm| &arm.body));
             }
 
-            ResolvedExprKind::Region(region) => {
-                work.push(&region.body);
-                if let Some(provider) = &region.provider {
-                    work.push(provider);
-                }
-            }
-            ResolvedExprKind::RegionSelection(selection) => {
-                work.push(&selection.body);
-                work.push(&selection.region);
-            }
-            ResolvedExprKind::Resource(resource) => {
-                work.push(&resource.body);
-                work.push(&resource.initializer);
-            }
-            ResolvedExprKind::Store(store) => {
-                work.push(&store.body);
-                work.push(&store.initializer);
-            }
-            ResolvedExprKind::Network(network) => {
-                work.push(&network.body);
-                work.push(&network.initializer);
-            }
-            ResolvedExprKind::Cleanup(cleanup) => {
-                work.push(&cleanup.body);
-                work.push(&cleanup.action);
-            }
-            ResolvedExprKind::Perform(request) => work.push(&request.operand),
-            ResolvedExprKind::Handle(handler) => {
-                work.push(&handler.body);
-                if let Some(store) = &handler.store {
-                    work.push(store);
-                }
-                work.extend(handler.clauses.iter().map(|clause| &clause.body));
-            }
-            ResolvedExprKind::Resume(resume) => work.push(&resume.value),
-            ResolvedExprKind::Discard(_) | ResolvedExprKind::Retain(_) => {}
             ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
             | ResolvedExprKind::Boolean(_)
@@ -31324,29 +27626,6 @@ fn validate_and_charge_public_monotype(
                     budget,
                 )?;
             }
-            Type::ResourceApply(resource, arguments) if applied_arguments == 0 => {
-                if child_depth > CORE_PAYLOAD_DEPTH_LIMIT {
-                    return Err(PublicTypeAdmissionError::Invalid);
-                }
-                let signature = registry
-                    .owner_signature(crate::resolved::OwnerId::Resource(*resource))
-                    .ok_or(PublicTypeAdmissionError::Invalid)?;
-                if signature.parameters.len() != arguments.len() {
-                    return Err(PublicTypeAdmissionError::Invalid);
-                }
-                for (parameter, argument) in signature.parameters.iter().zip(arguments.iter()).rev()
-                {
-                    let parameter = registry
-                        .type_variable(*parameter)
-                        .ok_or(PublicTypeAdmissionError::Invalid)?;
-                    if matches!(parameter.kind, Kind::EffectRow)
-                        != matches!(argument, crate::types::KindedArgument::RowArg(_))
-                    {
-                        return Err(PublicTypeAdmissionError::Invalid);
-                    }
-                    push(&mut work, Task::Argument(argument, child_depth), budget)?;
-                }
-            }
 
             Type::Application(function, argument) => {
                 if child_depth > CORE_PAYLOAD_DEPTH_LIMIT {
@@ -31390,7 +27669,6 @@ fn validate_and_charge_public_monotype(
             }
 
             Type::Tuple(_)
-            | Type::ResourceApply(_, _)
             | Type::Function(_, _)
             | Type::EffectfulFunction(_, _)
             | Type::Inference(_)
@@ -31591,18 +27869,8 @@ fn compare_concrete_types(
         match (left, right) {
             (Type::Inference(_) | Type::Forall(_, _), _)
             | (_, Type::Inference(_) | Type::Forall(_, _))
-            | (
-                Type::EffectfulFunction(_, _)
-                | Type::Qualified(_, _, _)
-                | Type::ResourceApply(_, _),
-                _,
-            )
-            | (
-                _,
-                Type::EffectfulFunction(_, _)
-                | Type::Qualified(_, _, _)
-                | Type::ResourceApply(_, _),
-            ) => Some(None),
+            | (Type::EffectfulFunction(_, _) | Type::Qualified(_, _, _), _)
+            | (_, Type::EffectfulFunction(_, _) | Type::Qualified(_, _, _)) => Some(None),
             (Type::Bytes, Type::Bytes)
             | (Type::String, Type::String)
             | (Type::Int, Type::Int)
@@ -32253,7 +28521,6 @@ fn zonk_compound_root_with_status_and_inference_and_rows<E>(
         Arguments(std::slice::Iter<'a, KindedArgument>),
         Instances(std::slice::Iter<'a, EffectInstance>),
         Tuple(usize),
-        Resource(crate::types::ResourceDefinitionId, usize),
 
         InstanceResult(crate::types::EffectId, usize),
         Application,
@@ -32419,18 +28686,6 @@ fn zonk_compound_root_with_status_and_inference_and_rows<E>(
             Task::Type(Type::Tuple(elements)) => {
                 schedule(&mut work, Task::Tuple(elements.len()), &mut work_charge)?;
                 schedule(&mut work, Task::Types(elements.iter()), &mut work_charge)?;
-            }
-            Task::Type(Type::ResourceApply(id, arguments)) => {
-                schedule(
-                    &mut work,
-                    Task::Resource(*id, arguments.len()),
-                    &mut work_charge,
-                )?;
-                schedule(
-                    &mut work,
-                    Task::Arguments(arguments.iter()),
-                    &mut work_charge,
-                )?;
             }
 
             Task::Type(Type::Application(function, argument)) => {
@@ -32602,19 +28857,6 @@ fn zonk_compound_root_with_status_and_inference_and_rows<E>(
                     &mut work_charge,
                 )?;
             }
-            Task::Resource(id, count) => {
-                let staged = suffix(&mut values, count, &mut work_charge)?;
-                let mut arguments = Vec::new();
-                arguments
-                    .try_reserve_exact(count)
-                    .map_err(|_| allocation(&mut work_charge))?;
-                arguments.extend(staged.into_iter().map(Value::into_argument));
-                retain(
-                    &mut values,
-                    Value::ty(Type::ResourceApply(id, arguments.into_boxed_slice())),
-                    &mut work_charge,
-                )?;
-            }
 
             Task::InstanceResult(id, count) => {
                 let staged = suffix(&mut values, count, &mut work_charge)?;
@@ -32777,7 +29019,6 @@ fn zonk_owned_root_with_rows<B: crate::types::TypeWorkMeter>(
         Function,
         EffectfulFunction(crate::types::AuthorityContract),
         Qualified(crate::types::ValueUsage, crate::types::ScopeSupport),
-        Resource(crate::types::ResourceDefinitionId, usize),
 
         TypeArgument,
         RowArgument,
@@ -32922,12 +29163,6 @@ fn zonk_owned_root_with_rows<B: crate::types::TypeWorkMeter>(
                     let elements = type_sequence(elements, budget)?;
                     schedule(&mut work, Task::Tuple(count), budget)?;
                     schedule(&mut work, Task::Sequence(elements.into_iter()), budget)?;
-                }
-                Type::ResourceApply(owner, arguments) => {
-                    let count = arguments.len();
-                    let arguments = argument_sequence(arguments, budget)?;
-                    schedule(&mut work, Task::Resource(owner, count), budget)?;
-                    schedule(&mut work, Task::Sequence(arguments.into_iter()), budget)?;
                 }
 
                 Type::Qualified(shape, usage, support) => {
@@ -33104,20 +29339,6 @@ fn zonk_owned_root_with_rows<B: crate::types::TypeWorkMeter>(
                 retain(
                     &mut values,
                     Value::ty(Type::Tuple(elements.into_boxed_slice())),
-                    budget,
-                )?;
-            }
-            Task::Resource(owner, count) => {
-                let staged = suffix(&mut values, count, budget)?;
-                budget.charge(count)?;
-                let mut arguments = Vec::new();
-                arguments
-                    .try_reserve_exact(count)
-                    .map_err(|_| crate::types::allocation_error(budget))?;
-                arguments.extend(staged.into_iter().map(Value::into_argument));
-                retain(
-                    &mut values,
-                    Value::ty(Type::ResourceApply(owner, arguments.into_boxed_slice())),
                     budget,
                 )?;
             }
@@ -33507,11 +29728,7 @@ fn inference_occurs_in_owner_graph_with_projections(
                 schedule!(Task::Visit(codomain));
                 schedule!(Task::Visit(domain));
             }
-            Type::ResourceApply(_, arguments) => {
-                for argument in arguments {
-                    schedule!(Task::Argument(argument));
-                }
-            }
+
             Type::EffectfulFunction(domain, codomain) => {
                 for scope in codomain
                     .authority()
@@ -33637,11 +29854,7 @@ fn collect_unsolved_inference(
                 schedule(&mut work, Task::Type(argument), budget)?;
                 schedule(&mut work, Task::Type(function), budget)?;
             }
-            Task::Type(Type::ResourceApply(_, arguments)) => {
-                for argument in arguments {
-                    schedule(&mut work, Task::Argument(argument), budget)?;
-                }
-            }
+
             Task::Type(Type::EffectfulFunction(domain, codomain)) => {
                 for scope in codomain
                     .authority()
@@ -33741,11 +29954,7 @@ fn type_contains_unsolved_row_inference(
                 schedule(&mut work, Task::Type(argument), budget)?;
                 schedule(&mut work, Task::Type(function), budget)?;
             }
-            Task::Type(Type::ResourceApply(_, arguments)) => {
-                for argument in arguments {
-                    schedule(&mut work, Task::Argument(argument), budget)?;
-                }
-            }
+
             Task::Type(Type::EffectfulFunction(domain, codomain)) => {
                 schedule(&mut work, Task::Row(codomain.effects()), budget)?;
                 schedule(&mut work, Task::Type(codomain.value()), budget)?;
@@ -33826,648 +30035,12 @@ fn inference_failure(reason: TypeReason, span: Span, message: &str) -> TypeError
 
 fn capture_failure(
     failure: crate::core::capture::Failure,
-    budget: &mut TypeWorkBudget,
+    _budget: &mut TypeWorkBudget,
 ) -> TypeError {
-    use crate::core::capture::Failure;
     match failure {
-        Failure::CleanupRow { source, .. } => effect_row_failure(
-            EffectRowCause::DiscardCleanup,
-            source,
-            "discard effects differ from its owned cleanup actions",
-        ),
-        Failure::CleanupContext {
-            discard,
-            action,
-            handler,
-        } => {
-            if budget.charge(3).is_err() {
-                return type_resource();
-            }
-            let mut diagnostic = Diagnostic::new(
-                TypeReason::CleanupContext,
-                SourceLabel::new(
-                    discard,
-                    "discard removes an interpreter required by cleanup",
-                ),
-            );
-            if diagnostic.related.try_reserve_exact(2).is_err() {
-                return type_resource();
-            }
-            diagnostic.related.push(SourceLabel::new(
-                action,
-                "this cleanup action requires the interpreter",
-            ));
-            diagnostic.related.push(SourceLabel::new(
-                handler,
-                "this nearest matching handler is abandoned",
-            ));
-            TypeError::source(diagnostic)
-        }
-        // The source capture pass does not issue the linked release query.
-        Failure::Invalid | Failure::RetainedRelease => invalid_state(),
-        Failure::RetainedDriver { source } => TypeError::source(Diagnostic::new(
-            TypeReason::RetainedDriver,
-            SourceLabel::new(source, "this Store still has an active branch"),
-        )),
-        Failure::RetainedInterpretation { source } => TypeError::source(Diagnostic::new(
-            TypeReason::RetainedInterpretation,
-            SourceLabel::new(
-                source,
-                "this retained computation requires a different interpreter",
-            ),
-        )),
-        Failure::Resource => type_resource(),
-        Failure::Dependency {
-            source,
-            acquisition,
-            causes,
-        } => {
-            let [capture, call] = *causes;
-            let count = 2 + usize::from(capture.is_some()) + usize::from(call.is_some());
-            if budget.charge(count).is_err() {
-                return type_resource();
-            }
-            let mut diagnostic = Diagnostic::new(
-                TypeReason::ResourceEscape,
-                SourceLabel::new(source, "this value retains an unproved resource dependency"),
-            );
-            if diagnostic.related.try_reserve_exact(count - 1).is_err() {
-                return type_resource();
-            }
-            diagnostic.related.push(SourceLabel::new(
-                acquisition,
-                "this resource is acquired here",
-            ));
-            if let Some(capture) = capture {
-                diagnostic.related.push(SourceLabel::new(
-                    capture,
-                    "this value carries the retained dependency",
-                ));
-            }
-            if let Some(call) = call {
-                diagnostic.related.push(SourceLabel::new(
-                    call,
-                    "this call propagates the retained value",
-                ));
-            }
-            TypeError::Source(Box::new(TypeDiagnostic {
-                diagnostic,
-                context: TypeDiagnosticContext::ResourceDependency {
-                    capture: capture.is_some(),
-                    call: call.is_some(),
-                },
-            }))
-        }
-        Failure::Escape {
-            source,
-            acquisition,
-        } => {
-            if budget.charge(2).is_err() {
-                return type_resource();
-            }
-            let mut diagnostic = Diagnostic::new(
-                TypeReason::ResourceEscape,
-                SourceLabel::new(
-                    source,
-                    "this value retains a dependency on the closing resource",
-                ),
-            );
-            if diagnostic.related.try_reserve_exact(1).is_err() {
-                return type_resource();
-            }
-            diagnostic.related.push(SourceLabel::new(
-                acquisition,
-                "this resource is acquired here",
-            ));
-            TypeError::source(diagnostic)
-        }
-        Failure::Unsafe(unsafe_discard) => {
-            let related_count = 1 + usize::from(unsafe_discard.owner.is_some());
-            if budget.charge(1 + related_count).is_err() {
-                return type_resource();
-            }
-            let mut diagnostic = Diagnostic::new(
-                TypeReason::DiscardUnsafe,
-                SourceLabel::new(
-                    unsafe_discard.discard,
-                    "discard requires proof that the captured continuation has no unfinished obligations",
-                ),
-            );
-            if diagnostic.related.try_reserve_exact(related_count).is_err() {
-                return type_resource();
-            }
-            diagnostic.related.push(SourceLabel::new(
-                unsafe_discard.request,
-                "this request or call can capture the continuation",
-            ));
-            if let Some(owner) = unsafe_discard.owner {
-                let (owner, message) = match owner {
-                    crate::core::capture::CompletionOwner::Clause(span) => (
-                        span,
-                        "this clause still has an unfinished completion capability",
-                    ),
-                    crate::core::capture::CompletionOwner::Cleanup(span) => {
-                        (span, "this cleanup action must complete")
-                    }
-                };
-                diagnostic.related.push(SourceLabel::new(owner, message));
-            }
-            TypeError::Source(Box::new(TypeDiagnostic {
-                diagnostic,
-                context: TypeDiagnosticContext::DiscardUnsafe(unsafe_discard.owner),
-            }))
-        }
+        crate::core::capture::Failure::Resource => type_resource(),
+        crate::core::capture::Failure::Invalid => invalid_state(),
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ResumeUsage {
-    Available,
-    Consumed,
-}
-
-fn check_clause_resume_usage(
-    expression: &ResolvedExpr,
-    owner: ResumeId,
-    budget: &mut TypeWorkBudget,
-) -> Result<(), TypeError> {
-    match resume_usage_with_budget(expression, owner, ResumeUsage::Available, budget)? {
-        ResumeUsage::Consumed => Ok(()),
-        ResumeUsage::Available => Err(inference_failure(
-            TypeReason::ResumeNotConsumed,
-            expression.span,
-            "this operation clause can complete without resuming or discarding",
-        )),
-    }
-}
-
-fn resume_usage_with_budget(
-    expression: &ResolvedExpr,
-    owner: ResumeId,
-    mut state: ResumeUsage,
-    budget: &mut TypeWorkBudget,
-) -> Result<ResumeUsage, TypeError> {
-    enum Task<'a> {
-        Visit(&'a ResolvedExpr),
-        Consume(Option<ResumeId>, Span),
-        BeginMatch(&'a [crate::resolved::ResolvedMatchArm]),
-        FinishMatchArm {
-            arms: &'a [crate::resolved::ResolvedMatchArm],
-            next: usize,
-            incoming: ResumeUsage,
-            outgoing: Option<ResumeUsage>,
-        },
-        CheckRecursive(&'a ResolvedRecursiveGroup),
-        CheckFunction(&'a crate::resolved::ResolvedFunctionExpr, Span),
-        CheckHandlerClauses(&'a [crate::resolved::ResolvedHandlerClause], Span),
-    }
-
-    fn push<'a>(
-        tasks: &mut Vec<Task<'a>>,
-        task: Task<'a>,
-        budget: &mut TypeWorkBudget,
-    ) -> Result<(), TypeError> {
-        budget
-            .charge(1)
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        tasks
-            .try_reserve(1)
-            .map_err(|_| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        tasks.push(task);
-        Ok(())
-    }
-
-    let mut tasks = Vec::new();
-    push(&mut tasks, Task::Visit(expression), budget)?;
-    while let Some(task) = tasks.pop() {
-        match task {
-            Task::Visit(expression) => match &expression.kind {
-                ResolvedExprKind::String(_)
-                | ResolvedExprKind::Integer(_)
-                | ResolvedExprKind::Boolean(_)
-                | ResolvedExprKind::Unit
-                | ResolvedExprKind::Occurrence(_)
-                | ResolvedExprKind::Constructor(_) => {}
-                ResolvedExprKind::Tuple(elements) => {
-                    for element in elements.iter().rev() {
-                        push(&mut tasks, Task::Visit(element), budget)?;
-                    }
-                }
-                ResolvedExprKind::Apply(application) => {
-                    push(&mut tasks, Task::Visit(&application.argument), budget)?;
-                    push(&mut tasks, Task::Visit(&application.function), budget)?;
-                }
-                ResolvedExprKind::Add(binary)
-                | ResolvedExprKind::Multiply(binary)
-                | ResolvedExprKind::Equal(binary) => {
-                    push(&mut tasks, Task::Visit(&binary.right), budget)?;
-                    push(&mut tasks, Task::Visit(&binary.left), budget)?;
-                }
-                ResolvedExprKind::Block(block) => {
-                    push(&mut tasks, Task::Visit(&block.result), budget)?;
-                    for declaration in block.declarations.iter().rev() {
-                        match declaration {
-                            ResolvedLocalDeclaration::Evidence(source) => {
-                                for equation in source
-                                    .method_groups
-                                    .iter()
-                                    .flat_map(|group| &group.equations)
-                                {
-                                    if contains_resume_owner_with_budget(
-                                        &equation.body,
-                                        owner,
-                                        budget,
-                                    )? {
-                                        return Err(inference_failure(
-                                            TypeReason::ResumeCapture,
-                                            equation.body.span,
-                                            "a supplied method cannot capture the clause completion capability",
-                                        ));
-                                    }
-                                }
-                            }
-                            ResolvedLocalDeclaration::Binding(binding) => {
-                                push(&mut tasks, Task::Visit(&binding.initializer), budget)?
-                            }
-                            ResolvedLocalDeclaration::Recursive(group) => {
-                                push(&mut tasks, Task::CheckRecursive(group), budget)?;
-                            }
-                            ResolvedLocalDeclaration::Newtype(_)
-                            | ResolvedLocalDeclaration::Scope(_) => {}
-                        }
-                    }
-                }
-                ResolvedExprKind::Function(function) => {
-                    push(
-                        &mut tasks,
-                        Task::CheckFunction(function, expression.span),
-                        budget,
-                    )?;
-                }
-                ResolvedExprKind::Match(matched) => {
-                    push(&mut tasks, Task::BeginMatch(&matched.arms), budget)?;
-                    push(&mut tasks, Task::Visit(&matched.scrutinee), budget)?;
-                }
-
-                ResolvedExprKind::Region(region) => {
-                    push(&mut tasks, Task::Visit(&region.body), budget)?;
-                    if let Some(provider) = &region.provider {
-                        push(&mut tasks, Task::Visit(provider), budget)?;
-                    }
-                }
-                ResolvedExprKind::RegionSelection(selection) => {
-                    push(&mut tasks, Task::Visit(&selection.body), budget)?;
-                    push(&mut tasks, Task::Visit(&selection.region), budget)?;
-                }
-                ResolvedExprKind::Resource(resource) => {
-                    push(&mut tasks, Task::Visit(&resource.body), budget)?;
-                    push(&mut tasks, Task::Visit(&resource.initializer), budget)?;
-                }
-                ResolvedExprKind::Store(store) => {
-                    push(&mut tasks, Task::Visit(&store.body), budget)?;
-                    push(&mut tasks, Task::Visit(&store.initializer), budget)?;
-                }
-                ResolvedExprKind::Network(network) => {
-                    push(&mut tasks, Task::Visit(&network.body), budget)?;
-                    push(&mut tasks, Task::Visit(&network.initializer), budget)?;
-                }
-                ResolvedExprKind::Cleanup(cleanup) => {
-                    push(&mut tasks, Task::Visit(&cleanup.action), budget)?;
-                    push(&mut tasks, Task::Visit(&cleanup.body), budget)?;
-                }
-                ResolvedExprKind::Perform(request) => {
-                    push(&mut tasks, Task::Visit(&request.operand), budget)?;
-                }
-                ResolvedExprKind::Handle(handler) => {
-                    push(&mut tasks, Task::Visit(&handler.body), budget)?;
-                    push(
-                        &mut tasks,
-                        Task::CheckHandlerClauses(&handler.clauses, expression.span),
-                        budget,
-                    )?;
-                    if let Some(store) = &handler.store {
-                        push(&mut tasks, Task::Visit(store), budget)?;
-                    }
-                }
-                ResolvedExprKind::Resume(resume) => {
-                    push(
-                        &mut tasks,
-                        Task::Consume(resume.owner, expression.span),
-                        budget,
-                    )?;
-                    push(&mut tasks, Task::Visit(&resume.value), budget)?;
-                }
-                ResolvedExprKind::Discard(discard) => {
-                    push(
-                        &mut tasks,
-                        Task::Consume(discard.owner, expression.span),
-                        budget,
-                    )?;
-                }
-                ResolvedExprKind::Retain(retain) => {
-                    push(
-                        &mut tasks,
-                        Task::Consume(Some(retain.owner), expression.span),
-                        budget,
-                    )?;
-                }
-            },
-            Task::Consume(resume_owner, span) => {
-                if resume_owner == Some(owner) {
-                    state = match state {
-                        ResumeUsage::Available => ResumeUsage::Consumed,
-                        ResumeUsage::Consumed => {
-                            return Err(inference_failure(
-                                TypeReason::ResumeAlreadyConsumed,
-                                span,
-                                "this control-flow path already consumed the completion capability",
-                            ));
-                        }
-                    };
-                }
-            }
-            Task::BeginMatch(arms) => {
-                if let Some(first) = arms.first() {
-                    let incoming = state;
-                    push(
-                        &mut tasks,
-                        Task::FinishMatchArm {
-                            arms,
-                            next: 1,
-                            incoming,
-                            outgoing: None,
-                        },
-                        budget,
-                    )?;
-                    push(&mut tasks, Task::Visit(&first.body), budget)?;
-                }
-            }
-            Task::FinishMatchArm {
-                arms,
-                next,
-                incoming,
-                outgoing,
-            } => {
-                if outgoing.is_some_and(|previous| previous != state) {
-                    let span = arms.get(next - 1).ok_or_else(invalid_state)?.span;
-                    return Err(inference_failure(
-                        TypeReason::ResumeNotConsumed,
-                        span,
-                        "every match branch must leave the same completion usage state",
-                    ));
-                }
-                let outgoing = Some(state);
-                if let Some(arm) = arms.get(next) {
-                    state = incoming;
-                    push(
-                        &mut tasks,
-                        Task::FinishMatchArm {
-                            arms,
-                            next: next + 1,
-                            incoming,
-                            outgoing,
-                        },
-                        budget,
-                    )?;
-                    push(&mut tasks, Task::Visit(&arm.body), budget)?;
-                }
-            }
-            Task::CheckRecursive(group) => {
-                for member in &group.members {
-                    if contains_resume_owner_with_budget(&member.initializer, owner, budget)? {
-                        return Err(inference_failure(
-                            TypeReason::ResumeCapture,
-                            group.span,
-                            "a recursive member cannot capture the clause completion capability",
-                        ));
-                    }
-                }
-            }
-            Task::CheckFunction(function, span) => {
-                if block_contains_resume_owner_with_budget(&function.body, owner, budget)? {
-                    return Err(inference_failure(
-                        TypeReason::ResumeCapture,
-                        span,
-                        "a nested function cannot capture the clause completion capability",
-                    ));
-                }
-            }
-            Task::CheckHandlerClauses(clauses, span) => {
-                for clause in clauses {
-                    if contains_resume_owner_with_budget(&clause.body, owner, budget)? {
-                        return Err(inference_failure(
-                            TypeReason::ResumeCapture,
-                            span,
-                            "a nested handler clause cannot capture the outer completion capability",
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    Ok(state)
-}
-
-fn block_contains_resume_owner_with_budget(
-    block: &ResolvedBlock,
-    owner: ResumeId,
-    budget: &mut TypeWorkBudget,
-) -> Result<bool, TypeError> {
-    if contains_resume_owner_with_budget(&block.result, owner, budget)? {
-        return Ok(true);
-    }
-    for declaration in &block.declarations {
-        match declaration {
-            ResolvedLocalDeclaration::Evidence(source) => {
-                for equation in source
-                    .method_groups
-                    .iter()
-                    .flat_map(|group| &group.equations)
-                {
-                    if contains_resume_owner_with_budget(&equation.body, owner, budget)? {
-                        return Ok(true);
-                    }
-                }
-            }
-            ResolvedLocalDeclaration::Binding(binding) => {
-                if contains_resume_owner_with_budget(&binding.initializer, owner, budget)? {
-                    return Ok(true);
-                }
-            }
-            ResolvedLocalDeclaration::Recursive(group) => {
-                for member in &group.members {
-                    if contains_resume_owner_with_budget(&member.initializer, owner, budget)? {
-                        return Ok(true);
-                    }
-                }
-            }
-            ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {}
-        }
-    }
-    Ok(false)
-}
-
-fn contains_resume_owner_with_budget(
-    expression: &ResolvedExpr,
-    owner: ResumeId,
-    budget: &mut TypeWorkBudget,
-) -> Result<bool, TypeError> {
-    fn schedule<'a>(
-        pending: &mut Vec<&'a ResolvedExpr>,
-        expression: &'a ResolvedExpr,
-        budget: &mut TypeWorkBudget,
-    ) -> Result<(), TypeError> {
-        budget
-            .charge(1)
-            .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        pending
-            .try_reserve(1)
-            .map_err(|_| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-        pending.push(expression);
-        Ok(())
-    }
-
-    let mut pending = Vec::new();
-    schedule(&mut pending, expression, budget)?;
-    while let Some(expression) = pending.pop() {
-        match &expression.kind {
-            ResolvedExprKind::Resume(resume) => {
-                if resume.owner == Some(owner) {
-                    return Ok(true);
-                }
-                schedule(&mut pending, &resume.value, budget)?;
-            }
-            ResolvedExprKind::Discard(discard) => {
-                if discard.owner == Some(owner) {
-                    return Ok(true);
-                }
-            }
-            ResolvedExprKind::Retain(retain) => {
-                if retain.owner == owner {
-                    return Ok(true);
-                }
-            }
-
-            ResolvedExprKind::Region(region) => {
-                schedule(&mut pending, &region.body, budget)?;
-                if let Some(provider) = &region.provider {
-                    schedule(&mut pending, provider, budget)?;
-                }
-            }
-            ResolvedExprKind::RegionSelection(selection) => {
-                schedule(&mut pending, &selection.body, budget)?;
-                schedule(&mut pending, &selection.region, budget)?;
-            }
-            ResolvedExprKind::Resource(resource) => {
-                schedule(&mut pending, &resource.body, budget)?;
-                schedule(&mut pending, &resource.initializer, budget)?;
-            }
-            ResolvedExprKind::Store(store) => {
-                schedule(&mut pending, &store.body, budget)?;
-                schedule(&mut pending, &store.initializer, budget)?;
-            }
-            ResolvedExprKind::Network(network) => {
-                schedule(&mut pending, &network.body, budget)?;
-                schedule(&mut pending, &network.initializer, budget)?;
-            }
-            ResolvedExprKind::Cleanup(cleanup) => {
-                schedule(&mut pending, &cleanup.body, budget)?;
-                schedule(&mut pending, &cleanup.action, budget)?;
-            }
-            ResolvedExprKind::Tuple(elements) => {
-                for element in elements {
-                    schedule(&mut pending, element, budget)?;
-                }
-            }
-            ResolvedExprKind::Apply(application) => {
-                schedule(&mut pending, &application.argument, budget)?;
-                schedule(&mut pending, &application.function, budget)?;
-            }
-            ResolvedExprKind::Add(binary)
-            | ResolvedExprKind::Multiply(binary)
-            | ResolvedExprKind::Equal(binary) => {
-                schedule(&mut pending, &binary.right, budget)?;
-                schedule(&mut pending, &binary.left, budget)?;
-            }
-            ResolvedExprKind::Block(block) => {
-                schedule(&mut pending, &block.result, budget)?;
-                for declaration in &block.declarations {
-                    match declaration {
-                        ResolvedLocalDeclaration::Evidence(source) => {
-                            for equation in source
-                                .method_groups
-                                .iter()
-                                .flat_map(|group| &group.equations)
-                            {
-                                schedule(&mut pending, &equation.body, budget)?;
-                            }
-                        }
-                        ResolvedLocalDeclaration::Binding(binding) => {
-                            schedule(&mut pending, &binding.initializer, budget)?;
-                        }
-                        ResolvedLocalDeclaration::Recursive(group) => {
-                            for member in &group.members {
-                                schedule(&mut pending, &member.initializer, budget)?;
-                            }
-                        }
-                        ResolvedLocalDeclaration::Newtype(_)
-                        | ResolvedLocalDeclaration::Scope(_) => {}
-                    }
-                }
-            }
-            ResolvedExprKind::Function(function) => {
-                schedule(&mut pending, &function.body.result, budget)?;
-                for declaration in &function.body.declarations {
-                    match declaration {
-                        ResolvedLocalDeclaration::Evidence(source) => {
-                            for equation in source
-                                .method_groups
-                                .iter()
-                                .flat_map(|group| &group.equations)
-                            {
-                                schedule(&mut pending, &equation.body, budget)?;
-                            }
-                        }
-                        ResolvedLocalDeclaration::Binding(binding) => {
-                            schedule(&mut pending, &binding.initializer, budget)?;
-                        }
-                        ResolvedLocalDeclaration::Recursive(group) => {
-                            for member in &group.members {
-                                schedule(&mut pending, &member.initializer, budget)?;
-                            }
-                        }
-                        ResolvedLocalDeclaration::Newtype(_)
-                        | ResolvedLocalDeclaration::Scope(_) => {}
-                    }
-                }
-            }
-            ResolvedExprKind::Match(matched) => {
-                schedule(&mut pending, &matched.scrutinee, budget)?;
-                for arm in &matched.arms {
-                    schedule(&mut pending, &arm.body, budget)?;
-                }
-            }
-            ResolvedExprKind::Perform(request) => {
-                schedule(&mut pending, &request.operand, budget)?;
-            }
-            ResolvedExprKind::Handle(handler) => {
-                schedule(&mut pending, &handler.body, budget)?;
-                if let Some(store) = &handler.store {
-                    schedule(&mut pending, store, budget)?;
-                }
-                for clause in &handler.clauses {
-                    schedule(&mut pending, &clause.body, budget)?;
-                }
-            }
-            ResolvedExprKind::String(_)
-            | ResolvedExprKind::Integer(_)
-            | ResolvedExprKind::Boolean(_)
-            | ResolvedExprKind::Unit
-            | ResolvedExprKind::Occurrence(_)
-            | ResolvedExprKind::Constructor(_) => {}
-        }
-    }
-    Ok(false)
 }
 
 fn effect_selection_resource() -> TypeError {
@@ -34525,6 +30098,36 @@ fn schedule_effect_block<'a>(
         schedule_effect_declaration(work, declaration, budget)?;
     }
     Ok(())
+}
+
+fn resolved_module_contains_effect_syntax(
+    module: &ResolvedModule,
+    budget: &mut TypeWorkBudget,
+) -> Result<bool, TypeError> {
+    let mut work = Vec::new();
+    for definition in module.definitions() {
+        match definition.kind() {
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => return Ok(true),
+            ResolvedDefinitionKind::Equational(global)
+            | ResolvedDefinitionKind::ForeignConstant(global) => {
+                for equation in &global.equations {
+                    schedule_effect_expression(&mut work, &equation.body, budget)?;
+                }
+            }
+            ResolvedDefinitionKind::InlineOperational(global) => {
+                schedule_effect_block(&mut work, &global.body, budget)?;
+            }
+        }
+    }
+    for implementation in module.implementations() {
+        for group in &implementation.method_groups {
+            for equation in &group.equations {
+                schedule_effect_expression(&mut work, &equation.body, budget)?;
+            }
+        }
+    }
+    effect_expression_work_contains_syntax(work, budget)
 }
 
 pub(crate) fn checked_program_contains_effect_syntax(
@@ -34631,7 +30234,8 @@ pub(crate) fn checked_program_contains_effect_syntax(
         }
         for definition in group.definitions() {
             match definition.kind() {
-                ResolvedDefinitionKind::ForeignCallable(_) => return Ok(true),
+                ResolvedDefinitionKind::ForeignCallable(_)
+                | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => return Ok(true),
                 ResolvedDefinitionKind::Equational(global)
                 | ResolvedDefinitionKind::ForeignConstant(global) => {
                     for equation in &global.equations {
@@ -34661,17 +30265,6 @@ fn effect_expression_work_contains_syntax(
 ) -> Result<bool, TypeError> {
     while let Some(expression) = work.pop() {
         match &expression.kind {
-            ResolvedExprKind::Cleanup(_)
-            | ResolvedExprKind::Region(_)
-            | ResolvedExprKind::RegionSelection(_)
-            | ResolvedExprKind::Resource(_)
-            | ResolvedExprKind::Store(_)
-            | ResolvedExprKind::Network(_)
-            | ResolvedExprKind::Perform(_)
-            | ResolvedExprKind::Handle(_)
-            | ResolvedExprKind::Resume(_)
-            | ResolvedExprKind::Discard(_)
-            | ResolvedExprKind::Retain(_) => return Ok(true),
             ResolvedExprKind::Tuple(elements) => {
                 for element in elements {
                     schedule_effect_expression(&mut work, element, budget)?;
@@ -34708,124 +30301,17 @@ fn effect_expression_work_contains_syntax(
     Ok(false)
 }
 
-fn first_invalid_handler_operation_with_budget(
-    owner: crate::types::EffectId,
-    operation_count: usize,
-    operations: impl ExactSizeIterator<Item = crate::types::OperationId>,
-    budget: &mut TypeWorkBudget,
-) -> Result<Option<(usize, HandlerCoverageCause)>, ()> {
-    budget.charge(operation_count)?;
-    let mut seen = Vec::new();
-    seen.try_reserve(operation_count).map_err(|_| ())?;
-    seen.resize(operation_count, false);
-
-    budget.charge(operations.len())?;
-    for (clause_index, operation) in operations.enumerate() {
-        let Ok(index) = usize::try_from(operation.operation()) else {
-            return Ok(Some((clause_index, HandlerCoverageCause::OperationIndex)));
-        };
-        let Some(slot) = seen.get_mut(index) else {
-            return Ok(Some((clause_index, HandlerCoverageCause::OperationIndex)));
-        };
-        if operation.owner() != owner {
-            return Ok(Some((clause_index, HandlerCoverageCause::OperationOwner)));
-        }
-        if std::mem::replace(slot, true) {
-            return Ok(Some((
-                clause_index,
-                HandlerCoverageCause::DuplicateOperation,
-            )));
-        }
-    }
-    Ok(None)
-}
-
 fn resolved_module_binders(
     module: &ResolvedModule,
-    mut charge: impl FnMut(usize) -> Result<(), BuildError>,
+    _charge: impl FnMut(usize) -> Result<(), BuildError>,
 ) -> Result<Vec<BinderId>, BuildError> {
     let mut binders = Vec::new();
     let mut expressions = Vec::new();
-    for resource in module.resources() {
-        binders.extend([
-            resource.acquire_binder.id,
-            resource.finish_binder.id,
-            resource.handlers_binder.id,
-        ]);
-        expressions.extend([&resource.acquire, &resource.finish]);
-        for clause in &resource.handlers {
-            collect_pattern_binders(&clause.pattern, &mut binders);
-            expressions.push(&clause.body);
-        }
-        for family in resource.family_template.iter() {
-            charge(family.handlers.len().saturating_add(1))?;
-            binders
-                .try_reserve(1)
-                .map_err(|_| BuildError::TypeWorkExceeded)?;
-            binders.push(family.handlers_binder.id);
-            expressions
-                .try_reserve(family.handlers.len())
-                .map_err(|_| BuildError::TypeWorkExceeded)?;
-            for clause in &family.handlers {
-                collect_family_pattern_binders(&clause.pattern, &mut binders, &mut charge)?;
-                expressions.push(&clause.body);
-            }
-        }
-    }
 
     collect_definition_binders(module.definitions(), &mut binders, &mut expressions);
     collect_implementation_binders(module.implementations(), &mut binders, &mut expressions);
     collect_expression_binders(&mut binders, expressions);
     Ok(binders)
-}
-
-/// Family clauses join the same upfront namespace as ordinary handlers. Charge
-/// and reserve their new pattern traversal without changing the legacy path.
-fn collect_family_pattern_binders(
-    pattern: &crate::resolved::ResolvedPattern,
-    binders: &mut Vec<BinderId>,
-    charge: &mut impl FnMut(usize) -> Result<(), BuildError>,
-) -> Result<(), BuildError> {
-    let mut pending = Vec::new();
-    charge(1)?;
-    pending
-        .try_reserve(1)
-        .map_err(|_| BuildError::TypeWorkExceeded)?;
-    pending.push(pattern);
-    while let Some(pattern) = pending.pop() {
-        charge(1)?;
-        match &pattern.kind {
-            crate::resolved::ResolvedPatternKind::Binder(binder) => {
-                charge(1)?;
-                binders
-                    .try_reserve(1)
-                    .map_err(|_| BuildError::TypeWorkExceeded)?;
-                binders.push(binder.id);
-            }
-            crate::resolved::ResolvedPatternKind::Tuple(elements) => {
-                charge(elements.len())?;
-                pending
-                    .try_reserve(elements.len())
-                    .map_err(|_| BuildError::TypeWorkExceeded)?;
-                pending.extend(elements);
-            }
-            crate::resolved::ResolvedPatternKind::Constructor {
-                payload: Some(payload),
-                ..
-            } => {
-                charge(1)?;
-                pending
-                    .try_reserve(1)
-                    .map_err(|_| BuildError::TypeWorkExceeded)?;
-                pending.push(payload);
-            }
-            crate::resolved::ResolvedPatternKind::Constructor { payload: None, .. }
-            | crate::resolved::ResolvedPatternKind::Wildcard
-            | crate::resolved::ResolvedPatternKind::Boolean(_)
-            | crate::resolved::ResolvedPatternKind::Unit => {}
-        }
-    }
-    Ok(())
 }
 
 fn collect_implementation_binders<'a>(
@@ -34863,6 +30349,7 @@ fn collect_definition_kind_binders<'a>(
 ) {
     match kind {
         ResolvedDefinitionKind::ForeignCallable(global) => binders.push(global.name.id),
+        ResolvedDefinitionKind::CompilerSyntaxCallable(global) => binders.push(global.name.id),
         ResolvedDefinitionKind::Equational(equational)
         | ResolvedDefinitionKind::ForeignConstant(equational) => {
             binders.push(equational.interface.name.id);
@@ -34921,49 +30408,6 @@ fn collect_expression_binders(binders: &mut Vec<BinderId>, mut expressions: Vec<
                 }
             }
 
-            ResolvedExprKind::Region(region) => {
-                binders.push(region.handle.id);
-                expressions.push(&region.body);
-                if let Some(provider) = &region.provider {
-                    expressions.push(provider);
-                }
-            }
-            ResolvedExprKind::RegionSelection(selection) => {
-                expressions.push(&selection.body);
-                expressions.push(&selection.region);
-            }
-            ResolvedExprKind::Resource(resource) => {
-                binders.push(resource.handle.id);
-                expressions.push(&resource.body);
-                expressions.push(&resource.initializer);
-            }
-            ResolvedExprKind::Store(store) => {
-                binders.push(store.handle.id);
-                expressions.push(&store.body);
-                expressions.push(&store.initializer);
-            }
-            ResolvedExprKind::Network(network) => {
-                binders.push(network.handle.id);
-                expressions.push(&network.body);
-                expressions.push(&network.initializer);
-            }
-            ResolvedExprKind::Cleanup(cleanup) => {
-                expressions.push(&cleanup.body);
-                expressions.push(&cleanup.action);
-            }
-            ResolvedExprKind::Perform(request) => expressions.push(&request.operand),
-            ResolvedExprKind::Handle(handler) => {
-                expressions.push(&handler.body);
-                if let Some(store) = &handler.store {
-                    expressions.push(store);
-                }
-                for clause in &handler.clauses {
-                    collect_pattern_binders(&clause.pattern, binders);
-                    expressions.push(&clause.body);
-                }
-            }
-            ResolvedExprKind::Resume(resume) => expressions.push(&resume.value),
-            ResolvedExprKind::Discard(_) | ResolvedExprKind::Retain(_) => {}
             ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
             | ResolvedExprKind::Boolean(_)
@@ -35024,11 +30468,6 @@ fn collect_pattern_binders(
             | crate::resolved::ResolvedPatternKind::Unit => {}
         }
     }
-}
-
-#[cfg(test)]
-pub(crate) fn cell_resource_linked_header_fixture_for_test() -> ResolvedModuleProgram {
-    tests::cell_resource_linked_header_fixture()
 }
 
 /// The driver retains source entry failures separately from compiler refusal.
@@ -35480,41 +30919,6 @@ mod tests {
     }
 
     #[test]
-    fn wide_handler_coverage_is_exact_atomic_and_retryable() {
-        const OPERATIONS: usize = 4_096;
-        const EXACT_WORK: usize = 2 * OPERATIONS;
-
-        let owner = crate::types::EffectId::new(ModuleId::new(7), 3);
-        let operations = (0..OPERATIONS)
-            .map(|ordinal| crate::types::OperationId::new(owner, ordinal as u32))
-            .collect::<Vec<_>>();
-
-        let mut one_short = TypeWorkBudget::with_limit(EXACT_WORK - 1);
-        assert_eq!(
-            first_invalid_handler_operation_with_budget(
-                owner,
-                OPERATIONS,
-                operations.iter().copied(),
-                &mut one_short,
-            ),
-            Err(())
-        );
-        assert_eq!(one_short.used(), OPERATIONS);
-
-        let mut exact = TypeWorkBudget::with_limit(EXACT_WORK);
-        assert_eq!(
-            first_invalid_handler_operation_with_budget(
-                owner,
-                OPERATIONS,
-                operations.iter().copied(),
-                &mut exact,
-            ),
-            Ok(None)
-        );
-        assert_eq!(exact.used(), EXACT_WORK);
-    }
-
-    #[test]
     fn determination_improvement_messages_retain_key_and_comparison() {
         use crate::{
             message::{Catalogue, Locale},
@@ -35861,426 +31265,6 @@ mod tests {
     }
 
     #[test]
-    fn unsafe_discard_presentation_retains_completion_owner_and_budget() {
-        use crate::{
-            core::capture::{CompletionOwner, Failure, UnsafeDiscard},
-            message::{Catalogue, Locale},
-            presentation::{compile_type_diagnostic, write_human, write_json},
-        };
-        let source = SourceFile::new("discard.ash", "discard request owner").unwrap();
-        let span = |start, end| source.span(ByteRange::new(start, end).unwrap()).unwrap();
-        for (owner, kind) in [
-            (None, "unknown"),
-            (Some(CompletionOwner::Clause(span(16, 21))), "clause"),
-            (Some(CompletionOwner::Cleanup(span(16, 21))), "cleanup"),
-        ] {
-            let failure = || {
-                Failure::Unsafe(UnsafeDiscard {
-                    node: 0,
-                    discard: span(0, 7),
-                    request: span(8, 15),
-                    owner,
-                })
-            };
-            let work = 2 + usize::from(owner.is_some());
-            let mut short = TypeWorkBudget::with_limit(work - 1);
-            assert!(matches!(
-                capture_failure(failure(), &mut short),
-                TypeError::Internal(ElaborationFailure::TypeResourceExhausted)
-            ));
-            let mut budget = TypeWorkBudget::with_limit(work);
-            let TypeError::Source(mut error) = capture_failure(failure(), &mut budget) else {
-                unreachable!()
-            };
-            assert_eq!(budget.used(), work);
-            for label in &mut error.related {
-                *label = SourceLabel::new(label.span(), "ignored legacy prose");
-            }
-            let view = compile_type_diagnostic(&error, &[&source]).unwrap();
-            for locale in [Locale::English, Locale::Bulgarian] {
-                let mut output = Vec::new();
-                write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-                assert!(
-                    !String::from_utf8(output)
-                        .unwrap()
-                        .contains("ignored legacy prose")
-                );
-            }
-            let mut output = Vec::new();
-            write_json(&mut output, &view).unwrap();
-            let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-            assert_eq!(json["facts"][0]["value"], kind);
-            assert_eq!(json["labels"].as_array().unwrap().len(), work);
-        }
-    }
-
-    #[test]
-    fn effect_row_causes_render_without_legacy_prose() {
-        use crate::{
-            message::{Catalogue, Locale},
-            presentation::{compile_type_diagnostic, write_human, write_json},
-        };
-        let source = SourceFile::new("row.ash", "action").unwrap();
-        let span = source.span(ByteRange::new(0, 6).unwrap()).unwrap();
-        for (cause, name, explanation) in [
-            (
-                EffectRowCause::CleanupRequirement,
-                "cleanup-requirement",
-                "The cleanup effects do not satisfy the required effect row.",
-            ),
-            (
-                EffectRowCause::Removal,
-                "removal",
-                "Ash cannot determine the effect row remaining after this handler removes its exact effect instance.",
-            ),
-            (
-                EffectRowCause::Union,
-                "union",
-                "This expression combines effect rows that have no most general union.",
-            ),
-            (
-                EffectRowCause::InfiniteFunction,
-                "infinite-function",
-                "This function would require an infinite effect row.",
-            ),
-            (
-                EffectRowCause::FunctionMismatch,
-                "function-mismatch",
-                "This function body's effects do not match its function type.",
-            ),
-            (
-                EffectRowCause::FunctionOutsideDeclared,
-                "function-outside-declared",
-                "This function body requests effects outside its declared effect row.",
-            ),
-            (
-                EffectRowCause::CleanupInference,
-                "cleanup-inference",
-                "Ash cannot infer a most general effect row for this cleanup action.",
-            ),
-            (
-                EffectRowCause::CleanupOutsideExpected,
-                "cleanup-outside-expected",
-                "This cleanup action requests effects outside its expected effect row.",
-            ),
-            (
-                EffectRowCause::DiscardCleanup,
-                "discard-cleanup",
-                "The effects of this discard do not match the cleanup actions it owns.",
-            ),
-        ] {
-            let TypeError::Source(error) = effect_row_failure(cause, span, "ignored legacy prose")
-            else {
-                unreachable!()
-            };
-            let view = compile_type_diagnostic(&error, &[&source]).unwrap();
-            for locale in [Locale::English, Locale::Bulgarian] {
-                let mut output = Vec::new();
-                write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-                let text = String::from_utf8(output).unwrap();
-                assert!(!text.contains("ignored legacy prose"));
-                if locale == Locale::English {
-                    assert!(text.contains(explanation));
-                }
-            }
-            let mut output = Vec::new();
-            write_json(&mut output, &view).unwrap();
-            let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-            assert_eq!(json["facts"][0]["name"], "row_failure");
-            assert_eq!(json["facts"][0]["value"], name);
-            assert_eq!(json["responsibility"], "source");
-        }
-    }
-
-    #[test]
-    fn handler_operation_validation_retains_exact_causes_and_work() {
-        use crate::types::{EffectId, OperationId};
-        let owner = EffectId::new(ModuleId::new(7), 3);
-        let foreign = EffectId::new(ModuleId::new(7), 4);
-        for (operations, expected) in [
-            (
-                [OperationId::new(owner, 0), OperationId::new(owner, 0)],
-                HandlerCoverageCause::DuplicateOperation,
-            ),
-            (
-                [OperationId::new(owner, 0), OperationId::new(foreign, 1)],
-                HandlerCoverageCause::OperationOwner,
-            ),
-            (
-                [OperationId::new(owner, 0), OperationId::new(owner, 2)],
-                HandlerCoverageCause::OperationIndex,
-            ),
-        ] {
-            let mut budget = TypeWorkBudget::with_limit(4);
-            assert_eq!(
-                first_invalid_handler_operation_with_budget(
-                    owner,
-                    2,
-                    operations.into_iter(),
-                    &mut budget
-                ),
-                Ok(Some((1, expected)))
-            );
-            assert_eq!(budget.used(), 4);
-        }
-    }
-
-    #[test]
-    fn handler_and_completion_causes_render_without_legacy_prose() {
-        use crate::{
-            message::{Catalogue, Locale},
-            presentation::{compile_type_diagnostic, write_human, write_json},
-        };
-        let source = SourceFile::new("handler.ash", "resume").unwrap();
-        let span = source.span(ByteRange::new(0, 6).unwrap()).unwrap();
-        let mut cases = vec![
-            (
-                completion_outside_error(CompletionOperation::Resume, span),
-                "resume",
-            ),
-            (
-                completion_outside_error(CompletionOperation::Discard, span),
-                "discard",
-            ),
-        ];
-        for (cause, name) in [
-            (HandlerCoverageCause::ArgumentCount, "argument-count"),
-            (HandlerCoverageCause::OperationOwner, "operation-owner"),
-            (HandlerCoverageCause::ClauseCount, "clause-count"),
-            (HandlerCoverageCause::OperationIndex, "operation-index"),
-            (
-                HandlerCoverageCause::DuplicateOperation,
-                "duplicate-operation",
-            ),
-        ] {
-            cases.push((
-                handler_coverage_error(cause, span, "ignored legacy prose"),
-                name,
-            ));
-        }
-        for (error, fact) in cases {
-            let TypeError::Source(error) = error else {
-                unreachable!()
-            };
-            let view = compile_type_diagnostic(&error, &[&source]).unwrap();
-            for locale in [Locale::English, Locale::Bulgarian] {
-                let mut output = Vec::new();
-                write_human(&mut output, &view, &Catalogue::new(locale).unwrap()).unwrap();
-                assert!(
-                    !String::from_utf8(output)
-                        .unwrap()
-                        .contains("ignored legacy prose")
-                );
-            }
-            let mut output = Vec::new();
-            write_json(&mut output, &view).unwrap();
-            let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-            assert_eq!(json["facts"][0]["value"], fact);
-            assert_eq!(json["responsibility"], "source");
-        }
-    }
-
-    #[test]
-    fn deep_discard_usage_is_iterative_exact_and_retryable() {
-        const DEPTH: usize = 16_384;
-        const EXACT_WORK: usize = DEPTH + 2;
-        std::thread::Builder::new()
-            .name("deep-discard-usage".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let owner = ResumeId::new(7);
-                let source = SourceFile::new("discard-usage.ash", "discard").unwrap();
-                let span = source.span(ByteRange::new(0, 7).unwrap()).unwrap();
-                let mut expression = ResolvedExpr {
-                    diagnostic: None,
-                    kind: ResolvedExprKind::Discard(crate::resolved::ResolvedDiscardExpr {
-                        owner: Some(owner),
-                    }),
-                    span,
-                };
-                for _ in 0..DEPTH {
-                    expression = ResolvedExpr {
-                        diagnostic: None,
-                        kind: ResolvedExprKind::Tuple(vec![expression]),
-                        span,
-                    };
-                }
-                let mut one_short = TypeWorkBudget::with_limit(EXACT_WORK - 1);
-                assert!(matches!(
-                    resume_usage_with_budget(
-                        &expression,
-                        owner,
-                        ResumeUsage::Available,
-                        &mut one_short
-                    ),
-                    Err(TypeError::Internal(
-                        ElaborationFailure::TypeResourceExhausted
-                    ))
-                ));
-                assert_eq!(one_short.used(), EXACT_WORK - 1);
-                let mut exact = TypeWorkBudget::with_limit(EXACT_WORK);
-                assert_eq!(
-                    resume_usage_with_budget(
-                        &expression,
-                        owner,
-                        ResumeUsage::Available,
-                        &mut exact
-                    ),
-                    Ok(ResumeUsage::Consumed)
-                );
-                assert_eq!(exact.used(), EXACT_WORK);
-                crate::resolved::discard_resolved_expression_iteratively(expression);
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-
-    #[test]
-    fn deep_resume_usage_is_iterative_exact_and_retryable() {
-        const DEPTH: usize = 16_384;
-        const EXACT_WORK: usize = DEPTH + 3;
-
-        std::thread::Builder::new()
-            .name("deep-resume-usage".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let owner = ResumeId::new(7);
-                let source = SourceFile::new("resume-usage.ash", "resume")
-                    .expect("the resume fixture should fit");
-                let span = source
-                    .span(ByteRange::new(0, 6).expect("the resume range is ordered"))
-                    .expect("the resume span should fit");
-                let mut expression = ResolvedExpr {
-                    diagnostic: None,
-                    kind: ResolvedExprKind::Resume(crate::resolved::ResolvedResumeExpr {
-                        owner: Some(owner),
-                        value: Box::new(ResolvedExpr {
-                            diagnostic: None,
-                            kind: ResolvedExprKind::Unit,
-                            span,
-                        }),
-                    }),
-                    span,
-                };
-                for _ in 0..DEPTH {
-                    expression = ResolvedExpr {
-                        diagnostic: None,
-                        kind: ResolvedExprKind::Tuple(vec![expression]),
-                        span,
-                    };
-                }
-
-                let mut one_short = TypeWorkBudget::with_limit(EXACT_WORK - 1);
-                assert!(matches!(
-                    resume_usage_with_budget(
-                        &expression,
-                        owner,
-                        ResumeUsage::Available,
-                        &mut one_short,
-                    ),
-                    Err(TypeError::Internal(
-                        ElaborationFailure::TypeResourceExhausted
-                    ))
-                ));
-                assert_eq!(one_short.used(), EXACT_WORK - 1);
-
-                let mut exact = TypeWorkBudget::with_limit(EXACT_WORK);
-                assert_eq!(
-                    resume_usage_with_budget(
-                        &expression,
-                        owner,
-                        ResumeUsage::Available,
-                        &mut exact,
-                    ),
-                    Ok(ResumeUsage::Consumed)
-                );
-                assert_eq!(exact.used(), EXACT_WORK);
-                crate::resolved::discard_resolved_expression_iteratively(expression);
-            })
-            .expect("the small-stack resume witness should spawn")
-            .join()
-            .expect("the small-stack resume witness should complete");
-    }
-
-    #[test]
-    fn family_core_scheme_projection_preserves_pure_erasure_and_effect_rows() {
-        const PURE_WORK: usize = 11;
-        const EFFECT_WORK: usize = 20;
-
-        let pure = TypeFact {
-            ty: Type::Tuple(vec![Type::Int, Type::Bool, Type::Unit].into_boxed_slice()),
-            provenance: TypeProvenance::unknown(&Type::Unit),
-            quantified: vec![
-                (TypeVariableId::new(0), Kind::Type),
-                (TypeVariableId::new(1), Kind::Type),
-                (TypeVariableId::new(2), Kind::Type),
-            ]
-            .into_boxed_slice(),
-        };
-        let mut pure_short = Elaborator::new();
-        pure_short.type_work = TypeWorkBudget::with_limit(PURE_WORK - 1);
-        assert_eq!(
-            pure_short.pure_core_scheme(&pure),
-            Err(TypeError::Internal(
-                ElaborationFailure::TypeResourceExhausted
-            ))
-        );
-        assert_eq!(pure_short.type_work.used(), PURE_WORK - 1);
-        let mut pure_exact = Elaborator::new();
-        pure_exact.type_work = TypeWorkBudget::with_limit(PURE_WORK);
-        assert!(matches!(
-            pure_exact.pure_core_scheme(&pure),
-            Ok(Type::Forall(_, _))
-        ));
-        assert_eq!(pure_exact.type_work.used(), PURE_WORK);
-
-        let row = TypeVariableId::new(9);
-        let source_effects = EffectRow::open(
-            EffectRowVariable::rigid(row),
-            Box::new([row_test_effect("pure-core-scheme-effect.ash")]),
-        );
-        let effectful = TypeFact {
-            ty: Type::function_computation(
-                Type::Unit,
-                ComputationType::new(Type::Int, source_effects),
-            ),
-            provenance: TypeProvenance::unknown(&Type::Unit),
-            quantified: vec![(row, Kind::EffectRow)].into_boxed_slice(),
-        };
-        let mut effect_short = Elaborator::new();
-        effect_short.type_work = TypeWorkBudget::with_limit(EFFECT_WORK - 1);
-        assert_eq!(
-            effect_short.pure_core_scheme(&effectful),
-            Err(TypeError::Internal(
-                ElaborationFailure::TypeResourceExhausted
-            ))
-        );
-        assert_eq!(effect_short.type_work.used(), EFFECT_WORK - 1);
-        assert!(matches!(effectful.ty, Type::EffectfulFunction(_, _)));
-        assert_eq!(effectful.quantified.as_ref(), [(row, Kind::EffectRow)]);
-
-        let mut effect_exact = Elaborator::new();
-        effect_exact.type_work = TypeWorkBudget::with_limit(EFFECT_WORK);
-        let projected = effect_exact
-            .pure_core_scheme(&effectful)
-            .expect("a fresh exact retry should project the complete scheme");
-        assert_eq!(projected, Type::function(Type::Unit, Type::Int));
-        assert_eq!(effect_exact.type_work.used(), EFFECT_WORK);
-        assert!(matches!(effectful.ty, Type::EffectfulFunction(_, _)));
-        assert_eq!(effectful.quantified.as_ref(), [(row, Kind::EffectRow)]);
-
-        let retained = EffectElaborator::new()
-            .pure_core_scheme(&effectful)
-            .expect("Effect Core should retain the checked computation scheme");
-        let Type::Forall(parameters, body) = retained else {
-            panic!("Effect Core should retain the row binder");
-        };
-        assert_eq!(parameters.as_ref(), [(row, Kind::EffectRow)]);
-        assert!(matches!(*body, Type::EffectfulFunction(_, _)));
-    }
-
-    #[test]
     fn effect_core_selection_scan_is_exact_retryable_and_stack_safe() {
         const DEPTH: usize = 96;
 
@@ -36311,8 +31295,8 @@ mod tests {
                         &program,
                         &mut TypeWorkBudget::default()
                     ),
-                    Ok(true),
-                    "actual Source headers require Effect Core before body traversal",
+                    Ok(false),
+                    "pure Source headers and bodies do not require Effect Core",
                 );
                 let span = program
                     .groups()
@@ -36365,154 +31349,6 @@ mod tests {
             .expect("the small-stack selection worker should start")
             .join()
             .expect("the selection scan and fixture disposal should remain stack safe");
-    }
-
-    #[test]
-    fn resolved_application_clone_discards_a_deep_first_argument_when_the_second_is_one_short() {
-        const DEPTH: usize = 16_384;
-        const DEEP_ARGUMENT_CELLS: usize = 1 + 2 * DEPTH;
-        // Two staging/retained slots per argument, deep Type nodes and
-        // the final Bool payload. Copy admission normalizes each tag to
-        // its payload root; the argument slots account for retained tags.
-        const EXACT_TYPE_WORK: usize = DEEP_ARGUMENT_CELLS + 5;
-
-        std::thread::Builder::new()
-            .name("resolved-application-partial-clone-owner".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let source = SourceFile::new("resolved-application-clone.ash", "Pair")
-                    .expect("the application fixture should fit");
-                let span = source
-                    .span(ByteRange::new(0, 4).expect("the fixture range is ordered"))
-                    .expect("the fixture span should fit");
-                let module = ModuleId::from(source.id());
-                let interface = InterfaceId::new(module, 0);
-                struct Application(Option<crate::resolved::ResolvedInterfaceApplication>);
-                impl Drop for Application {
-                    fn drop(&mut self) {
-                        if let Some(application) = self.0.take() {
-                            discard_origin_iteratively(application.interface.origin);
-                            for argument in application.arguments {
-                                argument.discard_iteratively();
-                            }
-                        }
-                    }
-                }
-                let owned = Application(Some(crate::resolved::ResolvedInterfaceApplication {
-                    interface: crate::resolved::ResolvedInterfaceOccurrence {
-                        id: interface,
-                        spelling: "Pair".to_owned(),
-                        origin: Origin::Source(span),
-                    },
-                    arguments: Box::new([
-                        ResolvedType {
-                            ty: deep_application_type(DEPTH),
-                            provenance: ResolvedTypeProvenance::new(
-                                vec![ResolvedTypeProvenanceNode::Fact(span)],
-                                0,
-                            ),
-                            origin: Origin::Source(span),
-                            span,
-                        }
-                        .into(),
-                        ResolvedType {
-                            ty: Type::Bool,
-                            provenance: ResolvedTypeProvenance::new(
-                                vec![ResolvedTypeProvenanceNode::Fact(span)],
-                                0,
-                            ),
-                            origin: Origin::Source(span),
-                            span,
-                        }
-                        .into(),
-                    ]),
-                    span,
-                }));
-                let application = owned.0.as_ref().unwrap();
-
-                let mut elaborator = Elaborator::new();
-                elaborator.type_work = TypeWorkBudget::with_limit(EXACT_TYPE_WORK - 1);
-                assert!(matches!(
-                    elaborator.clone_resolved_interface_application(application),
-                    Err(TypeError::Internal(
-                        ElaborationFailure::TypeResourceExhausted
-                    )),
-                ));
-                assert_eq!(elaborator.type_work.used(), EXACT_TYPE_WORK - 1);
-
-                elaborator.type_work = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
-                let cloned = elaborator
-                    .clone_resolved_interface_application(application)
-                    .expect("a fresh exact clone budget should retain both arguments");
-                assert_eq!(cloned.arguments().len(), 2);
-                assert_eq!(elaborator.type_work.used(), EXACT_TYPE_WORK);
-                drop(cloned);
-            })
-            .expect("the small-stack clone worker should start")
-            .join()
-            .expect("partial and complete application clones must dismantle iteratively");
-    }
-
-    #[test]
-    fn checked_parameter_clone_discards_a_deep_origin_on_partial_failure_and_exact_retry() {
-        const DEPTH: usize = 16_384;
-        // Vector records, spelling plus record, two cells per provenance node,
-        // and the Type-kind node. The prefix retains only the deep first clone.
-        const FIRST_PARAMETER_PREFIX: usize = 2 + 5 + 2 * (DEPTH + 1) + 1;
-        const EXACT_TYPE_WORK: usize = FIRST_PARAMETER_PREFIX + 6 + 1;
-
-        std::thread::Builder::new()
-            .name("checked-parameter-partial-clone-owner".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let source = SourceFile::new("checked-parameter-clone.ash", "Pair")
-                    .expect("the parameter fixture should fit");
-                let span = source
-                    .span(ByteRange::new(0, 4).expect("the fixture range is ordered"))
-                    .expect("the fixture span should fit");
-                let module = ModuleId::from(source.id());
-                let parameters = CheckedTypeVariableBuffer(vec![
-                    ResolvedTypeVariable {
-                        id: TypeVariableId::resolved(module, 0),
-                        spelling: "Left".to_owned(),
-                        kind: Kind::Type,
-                        origin: deep_generated_origin(DEPTH, span),
-                    },
-                    ResolvedTypeVariable {
-                        id: TypeVariableId::resolved(module, 1),
-                        spelling: "Right".to_owned(),
-                        kind: Kind::Type,
-                        origin: Origin::Source(span),
-                    },
-                ]);
-
-                let mut one_short = TypeWorkBudget::with_limit(FIRST_PARAMETER_PREFIX);
-                assert!(matches!(
-                    clone_checked_type_variables(&parameters.0, &mut one_short),
-                    Err(TypeError::Internal(
-                        ElaborationFailure::TypeResourceExhausted
-                    )),
-                ));
-                assert_eq!(one_short.used(), FIRST_PARAMETER_PREFIX);
-
-                let mut exact = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
-                let cloned = clone_checked_type_variables(&parameters.0, &mut exact)
-                    .expect("a fresh exact parameter budget should retain both records");
-                assert_eq!(cloned.len(), 2);
-                assert_eq!(exact.used(), EXACT_TYPE_WORK);
-                let fact = CheckedInterfaceFact::without_methods_for_test(
-                    InterfaceId::new(module, 0),
-                    "Pair".to_owned(),
-                    cloned.into_boxed_slice(),
-                    Origin::Source(span),
-                    span,
-                );
-                drop(fact);
-                drop(parameters);
-            })
-            .expect("the small-stack parameter worker should start")
-            .join()
-            .expect("partial and complete parameter clones must dismantle origins iteratively");
     }
 
     #[test]
@@ -36680,36 +31516,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn lowered_scheme_retains_source_and_core_binder_kinds() {
-        let source = TypeVariableId::resolved(ModuleId::new(3), 5);
-        let core = TypeVariableId::generated(7);
-        let kind = Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type));
-        let lowered = LoweredScheme {
-            source_type_parameters: Some(Box::new([(source, kind.clone())])),
-            type_parameters: Box::new([(core, kind.clone())]),
-            requirements: Box::new([]),
-            value_type: Type::Unit,
-            core_scheme: Type::Forall(Box::new([(core, kind)]), Box::new(Type::Unit)),
-        };
-
-        let [(retained_source, source_kind)] = lowered
-            .source_binder_parameters()
-            .expect("the lowered implementation scheme should retain source binders")
-        else {
-            panic!("the lowered implementation scheme should retain one source binder");
-        };
-        let [(retained_core, core_kind)] = lowered.binder_parameters() else {
-            panic!("the lowered scheme should retain one Core binder");
-        };
-        assert_eq!((*retained_source, source_kind), (source, core_kind));
-        assert_eq!(*retained_core, core);
-        assert_eq!(
-            core_kind,
-            &Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type))
-        );
-    }
-
     struct ModuleFixtureFile(PathBuf);
 
     impl ModuleFixtureFile {
@@ -36832,127 +31638,6 @@ mod tests {
         resolved_module_fixture_component(display_path, declarations, result_type, result).0
     }
 
-    fn resolved_module_fixture_component(
-        display_path: &str,
-        declarations: &str,
-        result_type: &str,
-        result: &str,
-    ) -> (ResolvedModule, Vec<CheckedModule>) {
-        let separator = if !declarations.is_empty() && !declarations.ends_with('\n') {
-            "\n"
-        } else {
-            ""
-        };
-        let text =
-            format!("{declarations}{separator}main : Unit -> {result_type}\nmain () = {result}\n");
-        let (resolved, _, _, dependencies) = cell_module_fixture_sources_at(display_path, &text);
-        let wrapper = resolved
-            .definitions()
-            .last()
-            .expect("the module fixture should retain its result wrapper");
-        let ResolvedDefinitionKind::Equational(wrapper) = &wrapper.kind else {
-            panic!("the module fixture result should be equational");
-        };
-        assert_eq!(wrapper.interface.name.spelling, "main");
-        assert_eq!(wrapper.equations.len(), 1);
-        (resolved, dependencies)
-    }
-
-    #[test]
-    fn manually_checked_pure_module_publishes_complete_graph_before_linking() {
-        let (resolved, sources, _, _) = cell_module_fixture_sources_at(
-            "manual-pure-module.ash",
-            "main : Unit -> Int ! {}\nmain () = 42\n",
-        );
-        let module = resolved.module();
-        let span = resolved.span();
-        let mut definitions = resolved.definitions().to_vec();
-        let ResolvedDefinitionKind::Equational(main) = &mut definitions[0].kind else {
-            panic!("the fixture has one equational entry");
-        };
-        // The public file resolver adds Region's DefaultAlloc to ordinary
-        // arrows. This manual resolved fixture intentionally has no Region
-        // dependency and therefore supplies an actually Pure annotation.
-        main.interface.annotation.ty = Type::function(Type::Unit, Type::Int);
-        main.interface.annotation.provenance = ResolvedTypeProvenance::new(
-            vec![
-                ResolvedTypeProvenanceNode::Fact(span),
-                ResolvedTypeProvenanceNode::Fact(span),
-                ResolvedTypeProvenanceNode::Function {
-                    span,
-                    domain: 0,
-                    codomain: 1,
-                    effect_arguments: Box::new([]),
-                    authority: Box::new([]),
-                },
-            ],
-            2,
-        );
-        let pure = ResolvedModule::new(ResolvedModuleParts {
-            module,
-            registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
-            imported: ImportedFacts::default(),
-            direct_dependencies: Vec::new(),
-            declaration_order: vec![ResolvedDeclarationIndex::Global(0)],
-            interfaces: Vec::new(),
-            effects: Vec::new(),
-            implementations: Vec::new(),
-            definitions,
-            export_candidate: ResolvedExportCandidate::default(),
-            resources: Vec::new(),
-            span,
-        });
-        let checked = check_module(pure).expect("the manual pure module should check");
-        let Some(CheckedTypedModule::Pure(fragment)) = checked.typed_fragment_for_test() else {
-            panic!("the manual module should retain Pure Core");
-        };
-        assert!(fragment.physical_bindings.is_some());
-        let linked = link_modules(vec![checked], module).expect("the completed module should link");
-        let linked = crate::evidence_validation::validate_interface_evidence(linked)
-            .expect("the linked interface should validate");
-        let mut elaborator = Elaborator::for_module_program(&linked).unwrap();
-        let typed = elaborator.synthesize_module_program(&linked).unwrap();
-        let program = elaborator.finish(typed.node).unwrap();
-        let source = sources
-            .iter()
-            .find(|source| source.id() == span.source())
-            .unwrap();
-        let program = crate::core::validate_modules(program, &[source], &[(module, source.id())])
-            .expect("the assembled Pure Core should independently validate");
-        assert_eq!(
-            crate::eval::evaluate(&program).unwrap().value.to_string(),
-            "42"
-        );
-    }
-
-    fn cell_resource_fixture(result: &str) -> ResolvedModule {
-        cell_resource_fixture_sources(result).0
-    }
-
-    fn cell_resource_fixture_sources(
-        result: &str,
-    ) -> (
-        ResolvedModule,
-        Vec<SourceFile>,
-        Arc<ResolvedRegistry>,
-        Vec<CheckedModule>,
-    ) {
-        let text =
-            format!("import @builtin.cell as Cell\nmain : Unit -> Int\nmain () = {result}\n");
-        cell_module_fixture_sources(&text)
-    }
-
-    fn cell_module_fixture_sources(
-        text: &str,
-    ) -> (
-        ResolvedModule,
-        Vec<SourceFile>,
-        Arc<ResolvedRegistry>,
-        Vec<CheckedModule>,
-    ) {
-        cell_module_fixture_sources_at("cell-resource-typed.ash", text)
-    }
-
     fn cell_module_fixture_sources_at(
         display_path: &str,
         text: &str,
@@ -37012,635 +31697,8 @@ mod tests {
         panic!("entry module");
     }
 
-    fn cell_resource_elaborator(module: &ResolvedModule) -> CoreElaborator<EffectOperationFamily> {
-        let mut elaborator = CoreElaborator::<EffectOperationFamily>::for_module(module)
-            .expect("resource elaborator");
-        elaborator.purpose = ElaborationPurpose::ModuleCheck;
-        elaborator.selection = Some(
-            build_evidence_selector(
-                module,
-                &elaborator.registry,
-                &[],
-                &[],
-                &[],
-                &mut elaborator.type_work,
-                &mut elaborator.constraint_work,
-            )
-            .expect("builtin selector"),
-        );
-        elaborator
-    }
-
     // Only the builtin becomes a checked group. The resource result is typed
     // internal input for linked header tests, never a published module.
-    pub(crate) fn cell_resource_linked_header_fixture() -> ResolvedModuleProgram {
-        let (module, _, registry, checked) =
-            cell_resource_fixture_sources("resource cell<R> c = 41 {\n42\n}");
-        let mut elaborator = cell_resource_elaborator(&module);
-        let mut context = elaborator.base_context.clone();
-        drop(TypedNodeOwner::new(
-            elaborator
-                .elaborate_expression_with_context(
-                    ElaborationTask::Synthesize {
-                        expression: fixture_result(&module),
-                        cause: None,
-                    },
-                    &mut context,
-                )
-                .expect("structurally typed resource header input"),
-        ));
-        let groups = checked
-            .into_iter()
-            .map(|module| {
-                module
-                    .into_group(&mut InterfaceConstraintBudget::default())
-                    .unwrap()
-            })
-            .collect();
-        ResolvedModuleProgram::new(
-            registry,
-            groups,
-            module.module(),
-            fixture_result(&module).clone(),
-        )
-    }
-
-    #[test]
-    fn resource_typed_structure_preserves_initializer_and_exact_body_row() {
-        for source in [
-            "resource cell<R> c = 41 {\nCell.read c\n}",
-            "resource cell<A> a = 41 {\nresource cell<B> b = (Cell.read a) {\nCell.read b\n}\n}",
-        ] {
-            let module = cell_resource_fixture(source);
-            let mut elaborator = cell_resource_elaborator(&module);
-            let api = elaborator
-                .active_region_api()
-                .expect("the region API lookup should fit")
-                .expect("the resource fixture should retain its canonical allocation API");
-            let expected_row =
-                EffectRow::singleton(EffectInstance::new(api.default_alloc(), Box::new([])));
-            let mut context = elaborator.base_context.clone();
-            let typed = elaborator
-                .elaborate_expression_with_context(
-                    ElaborationTask::Synthesize {
-                        expression: fixture_result(&module),
-                        cause: None,
-                    },
-                    &mut context,
-                )
-                .expect("resource typed structure");
-            assert_eq!(typed.ty, Type::Int);
-            // Resource discharge removes its exact Cell.Ops instance; allocation
-            // retained by initializer/body calls remains in the closed outward row.
-            assert_eq!(typed.effects, expected_row);
-            let _core = elaborator
-                .builder
-                .finish(typed.node)
-                .expect("resource arena");
-        }
-    }
-
-    #[test]
-    fn generic_cell_deep_payload_copy_refusals_dispose_iteratively() {
-        std::thread::Builder::new().stack_size(256 * 1024).spawn(|| {
-            const DEPTH: usize = crate::core::CORE_PAYLOAD_DEPTH_LIMIT - 2;
-            let mut payload = Type::Int;
-            for _ in 0..DEPTH { payload = Type::Tuple(Box::new([Type::Int, payload])); }
-            let payload = IterativeTypeOwner::new(payload);
-            for metadata in [1, 2] {
-                let mut measured = TypeWorkBudget::default();
-                let copy = prepare_resource_payload_copy(&payload, metadata, &mut measured).unwrap();
-                crate::types::reset_type_discard_observation();
-                drop(IterativeTypeOwner::new(copy));
-                let complete_visits = crate::types::type_discard_visits();
-                assert_eq!(complete_visits, 2 * DEPTH + 1);
-                let mut short = TypeWorkBudget::with_limit(measured.used() - 1);
-                crate::types::reset_type_discard_observation();
-                assert!(prepare_resource_payload_copy(&payload, metadata, &mut short).is_err());
-                assert_eq!(crate::types::type_discard_visits(), complete_visits, "the complete cloned T must have iterative ownership when metadata charging fails");
-                for _ in 0..2 {
-                    let mut exact = TypeWorkBudget::with_limit(measured.used());
-                    drop(IterativeTypeOwner::new(prepare_resource_payload_copy(&payload, metadata, &mut exact).unwrap()));
-                    assert_eq!(exact.used(), measured.used());
-                }
-            }
-        }).unwrap().join().unwrap();
-    }
-
-    #[test]
-    fn generic_cell_helper_publication_refusal_keeps_evidence_empty_and_retries_exactly() {
-        fn run(limit: usize) -> (Result<(), TypeError>, usize, bool) {
-            let module = cell_module_fixture_sources("import @builtin.generic_cell as Cell\npub get<R,T> : Cell.Cell<R,T> -> T ! {Cell.Ops<R,T>} where Cell.Provider<R,T>\nget c = Cell.read c\n").0;
-            let ResolvedDefinitionKind::Equational(definition) = &module.definitions()[0].kind
-            else {
-                panic!("definition")
-            };
-            let ResolvedExprKind::Apply(application) = &definition.equations[0].body.kind else {
-                panic!("call")
-            };
-            let ResolvedExprKind::Occurrence(occurrence) = &application.function.kind else {
-                panic!("method")
-            };
-            let evidence = occurrence.evidence[0].handle();
-            let mut work = TypeWorkBudget::with_limit(limit);
-            let result = check_module_with_budget(
-                module,
-                &mut work,
-                &mut UsefulnessBudget::default(),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .map(drop);
-            (result, work.used(), evidence.selection().is_some())
-        }
-        let (result, required, selected) = run(crate::types::TYPE_WORK_LIMIT);
-        result.unwrap();
-        assert!(selected);
-        let (short, _, selected) = run(required - 1);
-        assert!(short.is_err());
-        assert!(
-            !selected,
-            "failed publication must leave original evidence pending"
-        );
-        for _ in 0..2 {
-            let (result, used, selected) = run(required);
-            result.unwrap();
-            assert_eq!(used, required);
-            assert!(selected);
-        }
-    }
-
-    #[test]
-    fn generic_cell_imported_flow_publication_is_exact_and_retryable() {
-        for (source, helper) in [
-            (
-                include_str!("../tests/fixtures/generic-cell/snapshot-entry.ash"),
-                include_str!("../tests/fixtures/generic-cell/dependency-helper.ash"),
-            ),
-            (
-                include_str!("../tests/fixtures/generic-cell/recursive-entry.ash"),
-                include_str!("../tests/fixtures/generic-cell/recursive-helper.ash"),
-            ),
-            (
-                include_str!("../tests/fixtures/generic-cell/handler-snapshot-entry.ash"),
-                include_str!("../tests/fixtures/generic-cell/dependency-helper.ash"),
-            ),
-        ] {
-            let run = |limit| {
-                let tree = PublicAuthorizationGraphFixture::create(0);
-                fs::write(tree.0.join("helper.ash"), helper).unwrap();
-                fs::write(tree.0.join("entry.ash"), source).unwrap();
-                let graph =
-                    load_module_graph(&tree.0.join("entry.ash"), &ModuleRoots::empty()).unwrap();
-                let mut checked = Vec::<CheckedModule>::new();
-                for loaded in graph.modules() {
-                    let dependencies = loaded
-                        .dependencies()
-                        .iter()
-                        .map(|edge| {
-                            crate::resolve::DependencyExports::new(
-                                edge,
-                                checked
-                                    .iter()
-                                    .find(|module| module.module() == edge.target())
-                                    .unwrap()
-                                    .exports(),
-                            )
-                            .unwrap()
-                        })
-                        .collect::<Vec<_>>();
-                    let resolved = resolve_module(loaded, &dependencies).unwrap();
-                    if loaded.id() == graph.entry() {
-                        let mut work = TypeWorkBudget::with_limit(limit);
-                        let result = check_module_with_budget(
-                            resolved,
-                            &mut work,
-                            &mut UsefulnessBudget::default(),
-                            &mut InterfaceConstraintBudget::default(),
-                        );
-                        return (result.map(drop), work.used());
-                    }
-                    checked.push(check_module(resolved).unwrap());
-                }
-                panic!("entry");
-            };
-            let (result, required) = run(crate::types::TYPE_WORK_LIMIT);
-            result.unwrap();
-            assert!(
-                run(required - 1).0.is_err(),
-                "no checked module can be published after refusal"
-            );
-            for _ in 0..2 {
-                let (result, used) = run(required);
-                result.unwrap();
-                assert_eq!(used, required);
-            }
-        }
-    }
-
-    #[test]
-    fn generic_cell_function_payload_passes_dependency_admission() {
-        let module = cell_module_fixture_sources("import @builtin.generic_cell as Cell\nfixed : Int -> Int\nfixed value = value\nmain : Unit -> Int\nmain () = resource Cell.Cell<R, (Int -> Int)> c = fixed {\nlet call = Cell.read c\ncall 42\n}\n").0;
-        check_module(module).unwrap();
-    }
-
-    #[test]
-    fn generic_cell_elaboration_work_has_exact_budgets_and_fresh_retry() {
-        fn run(limit: usize) -> (Result<(), TypeError>, usize, usize) {
-            let module = cell_module_fixture_sources("import @builtin.generic_cell as Cell\nmain : Unit -> Int\nmain () = resource Cell.Cell<R, Bool> c = true {\n42\n}\n").0;
-            let mut elaborator = cell_resource_elaborator(&module);
-            elaborator.type_work = TypeWorkBudget::with_limit(limit);
-            let mut context = elaborator.base_context.clone();
-            let result = elaborator
-                .elaborate_expression_with_context(
-                    ElaborationTask::Synthesize {
-                        expression: fixture_result(&module),
-                        cause: None,
-                    },
-                    &mut context,
-                )
-                .map(|typed| drop(TypedNodeOwner::new(typed)));
-            (
-                result,
-                elaborator.type_work.used(),
-                elaborator.active_acquisitions.len(),
-            )
-        }
-        let (result, required, active) = run(crate::types::TYPE_WORK_LIMIT);
-        result.unwrap();
-        assert_eq!(active, 0);
-        let (short, _, active) = run(required - 1);
-        assert!(short.is_err());
-        assert_eq!(active, 0);
-        for _ in 0..2 {
-            let (result, used, active) = run(required);
-            result.unwrap();
-            assert_eq!((used, active), (required, 0));
-        }
-    }
-
-    #[test]
-    fn resource_elaboration_work_is_exact_retryable_and_restores_scope_on_failure() {
-        fn run(limit: Option<(usize, bool)>) -> (Result<(), TypeError>, usize, usize, usize) {
-            let module = cell_resource_fixture(
-                "resource cell<A> a = 41 {\nresource cell<B> b = (Cell.read a) {\nCell.read b\n}\n}",
-            );
-            let mut elaborator = cell_resource_elaborator(&module);
-            elaborator.type_work = TypeWorkBudget::with_limit(
-                limit
-                    .filter(|(_, constraints)| !constraints)
-                    .map_or(usize::MAX, |(limit, _)| limit),
-            );
-            elaborator.constraint_work = InterfaceConstraintBudget::with_limit(
-                limit
-                    .filter(|(_, constraints)| *constraints)
-                    .map_or(usize::MAX, |(limit, _)| limit),
-            );
-            let mut context = elaborator.base_context.clone();
-            let result = elaborator
-                .elaborate_expression_with_context(
-                    ElaborationTask::Synthesize {
-                        expression: fixture_result(&module),
-                        cause: None,
-                    },
-                    &mut context,
-                )
-                .map(|typed| drop(TypedNodeOwner::new(typed)));
-            (
-                result,
-                elaborator.type_work.used(),
-                elaborator.constraint_work.used(),
-                elaborator.active_acquisitions.len(),
-            )
-        }
-        let (result, types, constraints, scopes) = run(None);
-        result.expect("calibration");
-        assert_eq!(scopes, 0);
-        for (work, constraints) in [(types, false), (constraints, true)] {
-            let (short, _, _, scopes) = run(Some((work - 1, constraints)));
-            assert!(short.is_err());
-            assert_eq!(scopes, 0);
-            for _ in 0..2 {
-                let (exact, _, _, scopes) = run(Some((work, constraints)));
-                exact.expect("fresh exact retry");
-                assert_eq!(scopes, 0);
-            }
-        }
-    }
-
-    #[test]
-    fn perform_scheduling_keeps_cloned_domain_owned_across_exact_failures() {
-        std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                const DEPTH: usize = 256;
-                const DOMAIN_CELLS: usize = 2 * DEPTH + 1;
-                let source =
-                    SourceFile::new("perform-owned-domain.ash", "perform E.send ()").unwrap();
-                let span = source
-                    .span(ByteRange::new(0, source.text().len() as u32).unwrap())
-                    .unwrap();
-                let effect = crate::types::EffectId::new(ModuleId::from(source.id()), 0);
-                let operation = crate::types::OperationId::new(effect, 0);
-                let registry = Arc::new(ResolvedRegistry::default().with_effects(vec![
-                    crate::resolved::ResolvedEffectDeclaration {
-                        native_contract: None,
-                        id: effect,
-                        public: false,
-                        spelling: "E".into(),
-                        parameters: Box::new([]),
-                        operations: Box::new([crate::resolved::ResolvedEffectOperation {
-                            id: operation,
-                            spelling: "send".into(),
-                            annotation: ResolvedType {
-                                ty: Type::Function(
-                                    Box::new(nested_function_type(DEPTH)),
-                                    Box::new(Type::Unit),
-                                ),
-                                provenance: ResolvedTypeProvenance::new(
-                                    vec![ResolvedTypeProvenanceNode::Fact(span)],
-                                    0,
-                                ),
-                                origin: Origin::Source(span),
-                                span,
-                            },
-                            origin: Origin::Source(span),
-                            span,
-                        }]),
-                        origin: Origin::Source(span),
-                        span,
-                    },
-                ]));
-                let request = crate::resolved::ResolvedPerformExpr {
-                    effect: crate::resolved::ResolvedEffectInstance {
-                        argument_provenance: Box::new([]),
-                        instance: EffectInstance::new(effect, Box::new([])),
-                        origin: Origin::Source(span),
-                        span,
-                    },
-                    operation,
-                    spelling: "send".into(),
-                    operand: Box::new(ResolvedExpr {
-                        diagnostic: None,
-                        kind: ResolvedExprKind::Unit,
-                        span,
-                    }),
-                    origin: Origin::Source(span),
-                };
-                let run = |limit| {
-                    let mut elaborator = EffectElaborator::new();
-                    elaborator.registry = Arc::clone(&registry);
-                    elaborator.type_work = TypeWorkBudget::with_limit(limit);
-                    let mut tasks = ElaborationTaskBuffer(Vec::new());
-                    crate::types::reset_type_discard_observation();
-                    let result = elaborator.schedule_perform(&request, span, &mut tasks);
-                    let work = elaborator.type_work.used();
-                    drop(tasks);
-                    let visits = crate::types::type_discard_visits();
-                    (result, work, visits)
-                };
-                let (result, exact, complete_visits) = run(usize::MAX);
-                result.unwrap();
-                for limit in [exact - 3 - DOMAIN_CELLS, exact - 3, exact - 1] {
-                    let (result, used, visits) = run(limit);
-                    assert!(matches!(
-                        result,
-                        Err(TypeError::Internal(
-                            ElaborationFailure::TypeResourceExhausted
-                        ))
-                    ));
-                    assert!(used <= limit);
-                    assert_eq!(
-                        visits, complete_visits,
-                        "complete domain clone must be dismantled at boundary {limit}"
-                    );
-                }
-                for _ in 0..2 {
-                    let (result, used, visits) = run(exact);
-                    result.unwrap();
-                    assert_eq!(used, exact);
-                    assert_eq!(visits, complete_visits);
-                }
-                crate::resolved::discard_resolved_expression_iteratively(ResolvedExpr {
-                    diagnostic: None,
-                    kind: ResolvedExprKind::Perform(request),
-                    span,
-                });
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-
-    #[test]
-    fn resource_finish_keeps_cloned_result_owned_across_exact_row_failure() {
-        std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                fn run(limit: usize) -> (Result<(), TypeError>, usize, usize) {
-                    const DEPTH: usize = crate::core::dialect::CORE_PAYLOAD_DEPTH_LIMIT - 2;
-                    let module = cell_resource_fixture("resource cell<R> c = 41 {\n42\n}");
-                    let ResolvedExprKind::Resource(resource) = &fixture_result(&module).kind else {
-                        panic!("resource")
-                    };
-                    let span = resource.acquisition.span;
-                    let mut elaborator = cell_resource_elaborator(&module);
-                    let mut context = elaborator.base_context.clone();
-                    let initializer = TypedNodeOwner::new(
-                        elaborator
-                            .elaborate_expression_with_context(
-                                ElaborationTask::Synthesize {
-                                    expression: &resource.initializer,
-                                    cause: None,
-                                },
-                                &mut context,
-                            )
-                            .unwrap(),
-                    );
-                    let handle = elaborator
-                        .enter_resource_body(resource, &mut context)
-                        .unwrap();
-                    let parameter = elaborator
-                        .builder
-                        .binder(nested_function_type(DEPTH), Origin::Source(span))
-                        .unwrap();
-                    let unit = elaborator
-                        .builder
-                        .unit(Type::Unit, Origin::Source(span))
-                        .unwrap();
-                    let ty = IterativeTypeOwner::new(Type::Function(
-                        Box::new(nested_function_type(DEPTH)),
-                        Box::new(Type::Unit),
-                    ));
-                    let core_type = elaborator.clone_type(&ty).unwrap();
-                    let node = elaborator
-                        .builder
-                        .function(parameter, unit, core_type, Origin::Source(span))
-                        .unwrap();
-                    let provenance = elaborator.at_span_provenance(&ty, span).unwrap();
-                    let body = TypedNodeOwner::new(TypedNode {
-                        diagnostic: None,
-                        node,
-                        ty: ty.into_inner(),
-                        effects: EffectRow::empty(),
-                        provenance,
-                    });
-                    elaborator.type_work = TypeWorkBudget::with_limit(limit);
-                    crate::types::reset_type_discard_observation();
-                    let result = elaborator
-                        .finish_resource(
-                            ResourceProgress {
-                                resource,
-                                span,
-                                initializer,
-                                handle,
-                            },
-                            body,
-                            &mut context,
-                        )
-                        .map(|typed| drop(TypedNodeOwner::new(typed)));
-                    let used = elaborator.type_work.used();
-                    drop(context);
-                    drop(elaborator);
-                    (result, used, crate::types::type_discard_visits())
-                }
-                let (result, exact, complete_visits) = run(usize::MAX);
-                result.unwrap();
-                let (result, used, visits) = run(exact - 1);
-                assert!(matches!(
-                    result,
-                    Err(TypeError::Internal(
-                        ElaborationFailure::TypeResourceExhausted
-                    ))
-                ));
-                assert_eq!(
-                    used,
-                    exact - 1,
-                    "the empty-row clone must be the failing unit"
-                );
-                assert_eq!(
-                    visits, complete_visits,
-                    "the final cloned result must be dismantled iteratively"
-                );
-                for _ in 0..2 {
-                    let (result, used, visits) = run(exact);
-                    result.unwrap();
-                    assert_eq!(used, exact);
-                    assert_eq!(visits, complete_visits);
-                }
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-
-    #[test]
-    fn resource_escape_scan_precharges_nullary_row_labels() {
-        let module = cell_resource_fixture("resource cell<R> c = 41 {\n42\n}");
-        let ty = Type::function_computation(
-            Type::Unit,
-            crate::types::ComputationType::new(
-                Type::Unit,
-                crate::types::EffectRow::closed(
-                    (0..64)
-                        .map(|index| {
-                            crate::types::EffectInstance::new(
-                                crate::types::EffectId::new(module.module(), index),
-                                Box::new([]),
-                            )
-                        })
-                        .collect(),
-                ),
-            ),
-        );
-        let mut budget = InterfaceConstraintBudget::with_limit(63);
-        assert!(visit_type_variables(&ty, &mut budget, |_, _| Ok(false)).is_err());
-        let mut measured = InterfaceConstraintBudget::default();
-        assert!(!visit_type_variables(&ty, &mut measured, |_, _| Ok(false)).unwrap());
-        let work = measured.used();
-        for limit in [work - 1, work, work] {
-            let mut budget = InterfaceConstraintBudget::with_limit(limit);
-            assert_eq!(
-                visit_type_variables(&ty, &mut budget, |_, _| Ok(false)).is_ok(),
-                limit == work
-            );
-        }
-    }
-
-    fn assert_resource_escape_result_labels(result: &str) {
-        let module = cell_resource_fixture(&format!("resource cell<R> c = 41 {{\n{result}\n}}"));
-        let expression = fixture_result(&module);
-        let ResolvedExprKind::Resource(resource) = &expression.kind else {
-            panic!("resource")
-        };
-        let mut escaping = &*resource.body;
-        while let ResolvedExprKind::Block(block) = &escaping.kind {
-            escaping = &block.result;
-        }
-        let mut elaborator = cell_resource_elaborator(&module);
-        let mut context = elaborator.base_context.clone();
-        let error = elaborator
-            .elaborate_expression_with_context(
-                ElaborationTask::Synthesize {
-                    expression,
-                    cause: None,
-                },
-                &mut context,
-            )
-            .unwrap_err();
-        let TypeError::Source(diagnostic) = error else {
-            panic!("resource diagnostic")
-        };
-        assert_eq!(diagnostic.reason, TypeReason::ResourceEscape);
-        assert_eq!(diagnostic.primary.span(), escaping.span, "{result}");
-        assert_eq!(diagnostic.related.len(), 1);
-        assert_eq!(diagnostic.related[0].span(), resource.acquisition.span);
-    }
-
-    #[test]
-    fn resource_escape_diagnostic_labels_result_and_acquisition() {
-        assert_resource_escape_result_labels("c");
-    }
-
-    #[test]
-    fn resource_escape_diagnostic_labels_latent_row_result_and_acquisition() {
-        assert_resource_escape_result_labels(
-            "{\nlet read_later : Unit -> Int ! {Cell.Ops<R>} = fn(ignored) {\nCell.read c\n}\nread_later\n}",
-        );
-    }
-
-    #[test]
-    fn resource_escape_rechecks_an_outward_inference_solved_after_scope_exit() {
-        let module = cell_resource_fixture("resource cell<R> c = 41 {\n42\n}");
-        let ResolvedExprKind::Resource(resource) = &fixture_result(&module).kind else {
-            panic!("resource")
-        };
-        let mut elaborator = cell_resource_elaborator(&module);
-        let inferred = elaborator
-            .fresh_inference(&Kind::Type, resource.acquisition.span)
-            .unwrap();
-        elaborator
-            .defer_resource_escape(
-                resource.identity.id,
-                &inferred,
-                resource.handle.origin.primary_span(),
-                resource.acquisition.span,
-            )
-            .unwrap();
-        elaborator
-            .unify(&inferred, &Type::Variable(resource.identity.id))
-            .unwrap();
-        let error = elaborator.check_deferred_resource_escapes().unwrap_err();
-        let TypeError::Source(diagnostic) = error else {
-            panic!("resource diagnostic")
-        };
-        assert_eq!(diagnostic.reason, TypeReason::ResourceEscape);
-        assert_eq!(
-            diagnostic.primary.span(),
-            resource.handle.origin.primary_span()
-        );
-        assert_eq!(diagnostic.related.len(), 1);
-        assert_eq!(diagnostic.related[0].span(), resource.acquisition.span);
-    }
 
     #[test]
     fn newtype_representation_graph_has_an_isolated_retryable_type_work_boundary() {
@@ -37783,21 +31841,6 @@ mod tests {
             .expect("wide graph thread should start")
             .join()
             .expect("wide graph checking and teardown must fit the small stack");
-    }
-
-    fn fixture_result(module: &ResolvedModule) -> &ResolvedExpr {
-        let wrapper = module
-            .definitions()
-            .last()
-            .expect("the module fixture should retain its result wrapper");
-        let ResolvedDefinitionKind::Equational(wrapper) = &wrapper.kind else {
-            panic!("the module fixture result should be equational");
-        };
-        &wrapper
-            .equations
-            .first()
-            .expect("the module fixture should retain one result body")
-            .body
     }
 
     fn lexical_resource_fixture() -> ResolvedModule {
@@ -38176,70 +32219,6 @@ mod tests {
             .expect("the block must supply evidence")
     }
 
-    fn lexical_resource_elaborator(module: &ResolvedModule, synthesis: bool) -> Elaborator {
-        let mut elaborator = Elaborator::for_module(module).expect("the fixture should reserve");
-        let mut constraints = InterfaceConstraintBudget::default();
-        let checked = check_interface_declarations(module, &mut constraints).expect("interface");
-        let facts = checked_interface_facts(
-            module,
-            &checked,
-            &mut elaborator.type_work,
-            &mut constraints,
-        )
-        .expect("checked interface facts");
-        if synthesis {
-            let fact = &facts[0];
-            elaborator.evidence_lowering = Some(EvidenceLowering {
-                lexical_binders: HashMap::new(),
-                interfaces: HashMap::from([(
-                    fact.id,
-                    Arc::new(LoweredInterface {
-                        methods: fact.methods.iter().map(|method| method.id).collect(),
-                        determination: fact.determination().map(|key| key.positions().into()),
-                    }),
-                )]),
-                interface_methods: fact
-                    .methods
-                    .iter()
-                    .map(|method| {
-                        (
-                            method.id,
-                            Arc::new(LoweredInterfaceMethod {
-                                interface: fact.id,
-                                parameters: fact
-                                    .parameters
-                                    .iter()
-                                    .map(|parameter| parameter.id)
-                                    .collect(),
-                                type_parameters: Box::new([]),
-                                value_type: method.value_type.clone(),
-                                declaration_span: method.span,
-                            }),
-                        )
-                    })
-                    .collect(),
-                global_schemes: HashMap::new(),
-                implementation_methods: HashMap::new(),
-                active_binders: HashMap::new(),
-            });
-        } else {
-            elaborator.selection = Some(
-                build_evidence_selector(
-                    module,
-                    &elaborator.registry,
-                    &[],
-                    &facts,
-                    &[],
-                    &mut elaborator.type_work,
-                    &mut constraints,
-                )
-                .expect("the selector should retain the interface"),
-            );
-        }
-        elaborator.type_work = TypeWorkBudget::with_limit(usize::MAX);
-        elaborator
-    }
-
     fn assert_lexical_preparation_boundary(synthesis: bool, work: usize) {
         let module = lexical_resource_fixture();
         let source = lexical_resource_source(&module);
@@ -38376,152 +32355,6 @@ mod tests {
     fn lexical_synthesis_preparation_charges_parameter_and_key_copies_before_publication() {
         // Final synthesis also reserves M active method records.
         assert_lexical_preparation_boundary(true, 9);
-    }
-
-    #[test]
-    fn lexical_block_cleanup_charges_retained_map_capacity_at_exact_boundaries() {
-        let (resolved, mut dependencies) = lexical_resource_fixture_component();
-        let source = lexical_resource_source(&resolved).clone();
-        let module = resolved.module();
-        let checked = check_module(resolved).expect("the lexical fixture should check");
-        let linked = link_modules(
-            {
-                dependencies.push(checked);
-                dependencies
-            },
-            module,
-        )
-        .expect("the lexical fixture should link");
-        let program = crate::evidence_validation::validate_interface_evidence(linked)
-            .expect("the lexical fixture should authenticate");
-        let method = source.method_groups[0].method.expect("one supplied method");
-        let span = source.span;
-        for width in [1, 128] {
-            for one_short in [true, false, false] {
-                let mut elaborator =
-                    Elaborator::for_module_program(&program).expect("final elaborator");
-                elaborator.type_work = TypeWorkBudget::with_limit(usize::MAX);
-                let application = InterfaceApplication::new_kinded(
-                    method.interface(),
-                    source
-                        .application
-                        .arguments
-                        .iter()
-                        .map(|argument| argument.ty.clone())
-                        .collect(),
-                );
-                let method_type = Type::Function(
-                    Box::new(test_owner_type(&application.arguments()[0]).clone()),
-                    Box::new(Type::Int),
-                );
-                let binder = elaborator
-                    .builder
-                    .resolved_binder(
-                        source.method_groups[0].binder.id,
-                        method_type.clone(),
-                        Origin::Source(span),
-                    )
-                    .expect("binder");
-                let binder_id = binder.id();
-                let parameter = elaborator
-                    .builder
-                    .binder(
-                        test_owner_type(&application.arguments()[0]).clone(),
-                        Origin::Source(span),
-                    )
-                    .expect("method parameter");
-                let result = elaborator
-                    .builder
-                    .integer(
-                        crate::integer::Integer::parse_decimal("42").expect("integer"),
-                        Type::Int,
-                        Origin::Source(span),
-                    )
-                    .expect("method result");
-                let initializer = elaborator
-                    .builder
-                    .function(parameter, result, method_type.clone(), Origin::Source(span))
-                    .expect("initializer");
-                let body = elaborator
-                    .builder
-                    .unit(Type::Unit, Origin::Source(span))
-                    .expect("body");
-                let lowering = elaborator.evidence_lowering.as_mut().expect("lowering");
-                // A finished wide source leaves its backing allocation for a
-                // later narrow scope. HashMap scans visit capacity, not len.
-                for ordinal in 0..width {
-                    lowering.lexical_binders.insert(
-                        (source.id, MethodId::new(method.interface(), ordinal)),
-                        ActiveEvidenceBinder {
-                            binder: binder_id,
-                            application: application.clone(),
-                            ty: method_type.clone(),
-                        },
-                    );
-                }
-                lowering.lexical_binders.clear();
-                lowering.lexical_binders.insert(
-                    (source.id, method),
-                    ActiveEvidenceBinder {
-                        binder: binder_id,
-                        application,
-                        ty: method_type,
-                    },
-                );
-                let capacity = lowering.lexical_binders.capacity();
-                assert_eq!(lowering.lexical_binders.len(), 1);
-                assert!(capacity >= width as usize);
-                // One full lookup scan and one full retain scan.
-                let work = 2 * capacity;
-                elaborator.constraint_work =
-                    InterfaceConstraintBudget::with_limit(work - usize::from(one_short));
-                let mut declarations =
-                    ElaboratedDeclarationBuffer(vec![ElaboratedDeclaration::Evidence {
-                        source: source.id,
-                        previous: None,
-                        members: vec![(binder, initializer)],
-                        origin: Origin::Source(span),
-                    }]);
-                let result = elaborator.finish_expression_block(
-                    &[ResolvedLocalDeclaration::Evidence(Box::new(source.clone()))],
-                    0,
-                    &mut declarations,
-                    TypedNodeOwner::new(TypedNode {
-                        diagnostic: None,
-                        node: body,
-                        ty: Type::Unit,
-                        effects: EffectRow::empty(),
-                        provenance: TypeProvenance::atom(Some(span)),
-                    }),
-                    &mut TypeContext::new(),
-                    span,
-                    span,
-                );
-                if one_short {
-                    assert_eq!(result.map(|_| ()), Err(constraint_resource()));
-                    assert_eq!(
-                        elaborator
-                            .evidence_lowering
-                            .as_ref()
-                            .expect("lowering")
-                            .lexical_binders
-                            .len(),
-                        1
-                    );
-                } else {
-                    result.expect("the exact capacity scan charge should finish the block");
-                    assert_eq!(elaborator.constraint_work.used(), work);
-                    assert!(
-                        elaborator
-                            .evidence_lowering
-                            .as_ref()
-                            .expect("lowering")
-                            .lexical_binders
-                            .is_empty()
-                    );
-                }
-            }
-        }
     }
 
     #[test]
@@ -38682,6 +32515,53 @@ mod tests {
     }
 
     #[test]
+    fn inferred_newtype_constructor_argument_retains_pure_core_metadata() {
+        let module = resolved_module_fixture(
+            "inferred-newtype-constructor.ash",
+            "newtype Box<A> = Box(A)\n",
+            "Box<Int>",
+            "{\nlet apply = fn((function, value)) {\nfunction value\n}\napply(Box, 42)\n}",
+        );
+        let checked = check_module(module).unwrap();
+        assert!(matches!(
+            checked.typed_fragment_for_test(),
+            Some(CheckedTypedModule::Pure(_))
+        ));
+
+        let (module, sources, _, mut dependencies) = cell_module_fixture_sources_at(
+            "inferred-newtype-constructor-consumer.ash",
+            concat!(
+                "newtype Box<A> = Box(A)\nmain : Unit -> Int\nmain () = {\n",
+                "let apply = fn((function, value)) {\nfunction value\n}\n",
+                "match apply(Box, 42) {\nBox(value) => value\n}\n}\n",
+            ),
+        );
+        let entry = module.module();
+        let checked = check_module(module).unwrap();
+        assert!(matches!(
+            checked.typed_fragment_for_test(),
+            Some(CheckedTypedModule::Pure(_))
+        ));
+        dependencies.push(checked);
+        let linked = link_modules(dependencies, entry).unwrap();
+        let linked = crate::evidence_validation::validate_interface_evidence(linked).unwrap();
+        let modules = linked
+            .groups()
+            .iter()
+            .map(|group| (group.module(), group.span().source()))
+            .collect::<Vec<_>>();
+        let mut elaborator = Elaborator::for_module_program(&linked).unwrap();
+        let result = elaborator.synthesize_module_program(&linked).unwrap();
+        let unchecked = elaborator.finish(result.node).unwrap();
+        let sources = sources.iter().collect::<Vec<_>>();
+        let program = crate::core::validate_modules(unchecked, &sources, &modules).unwrap();
+        assert_eq!(
+            crate::eval::evaluate(&program).unwrap().value.to_string(),
+            "42"
+        );
+    }
+
+    #[test]
     fn pure_capture_publication_retains_private_helpers_for_public_consumers() {
         let module = resolved_module_fixture(
             "public-pure-capture.ash",
@@ -38795,18 +32675,16 @@ mod tests {
     }
 
     #[test]
-    fn private_region_source_functions_retain_required_lifetime_summaries() {
+    fn private_pure_source_functions_need_no_capture_publication() {
         let resolved = resolved_module_fixture(
             "private-region-capture.ash",
             "hidden : Unit -> Int\nhidden () = 42\n",
             "Int",
             "hidden ()",
         );
-        let mut effect = EffectElaborator::for_module(&resolved)
-            .expect("the actual region-using Source family should be available");
-        let schemes = effect
-            .checked_module_schemes(resolved.definitions())
-            .unwrap();
+        let mut pure = Elaborator::for_module(&resolved)
+            .expect("the actual Pure Source family should be available");
+        let schemes = pure.checked_module_schemes(resolved.definitions()).unwrap();
         assert_eq!(schemes.len(), 2);
         for scheme in &schemes {
             assert!(
@@ -38818,160 +32696,29 @@ mod tests {
                 .value_type
                 .function_view()
                 .expect("the user function arrow");
-            let row = function
-                .effects()
-                .expect("unwritten Source arrows retain DefaultAlloc");
-            assert_eq!(row.known().len(), 1);
-            assert!(row.known()[0].effect().module().is_builtin_region());
+            assert_eq!(function.domain(), &Type::Unit);
+            assert_eq!(function.value(), &Type::Int);
+            assert!(function.effects().is_none());
         }
         assert!(
-            effect
+            !pure
                 .capture_publication_required(&resolved, &schemes)
                 .unwrap(),
-            "Effect functions require their local lifetime proofs without exports"
+            "private Pure globals have no portable-summary consumer"
         );
-        drop(effect);
-        let checked =
-            check_module(resolved).expect("the private region-using Source module checks");
+        drop(pure);
+        let checked = check_module(resolved).expect("the private Pure Source module checks");
+        assert!(matches!(
+            checked.typed_fragment_for_test(),
+            Some(CheckedTypedModule::Pure(_))
+        ));
         assert_eq!(checked.schemes().len(), 2);
         for scheme in checked.schemes() {
-            assert!(
-                scheme.capture.is_retained(),
-                "private region-using functions retain their required local lifetime summaries"
+            assert_eq!(
+                scheme.capture,
+                crate::core::capture::CaptureValueSummary::default(),
+                "private Pure functions publish no unneeded capture summaries"
             );
-        }
-    }
-
-    #[test]
-    fn generic_cell_dependency_presentation_preserves_optional_causal_roles() {
-        use crate::message::{Catalogue, Locale};
-        use crate::presentation::{
-            PresentationError, compile_type_diagnostic, write_human, write_json,
-        };
-        use crate::source::ByteRange;
-
-        let caller = SourceFile::new("caller.ash", "write acquisition").unwrap();
-        let imported = SourceFile::new("imported-helper.ash", "capture call").unwrap();
-        let span =
-            |file: &SourceFile, start, end| file.span(ByteRange::new(start, end).unwrap()).unwrap();
-        for capture in [false, true] {
-            for call in [false, true] {
-                let error = capture_failure(
-                    crate::core::capture::Failure::dependency(
-                        span(&caller, 0, 5),
-                        span(&caller, 6, 17),
-                        capture.then(|| span(&imported, 0, 7)),
-                        call.then(|| span(&imported, 8, 12)),
-                        &mut TypeWorkBudget::default(),
-                    )
-                    .unwrap(),
-                    &mut TypeWorkBudget::default(),
-                );
-                let TypeError::Source(mut diagnostic) = error else {
-                    panic!("typed dependency diagnostic")
-                };
-                let sources = [&caller, &imported];
-                let presented = compile_type_diagnostic(&diagnostic, &sources).unwrap();
-                let mut json = Vec::new();
-                write_json(&mut json, &presented).unwrap();
-                let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
-                let labels = json["labels"].as_array().unwrap();
-                assert_eq!(labels.len(), 2 + usize::from(capture) + usize::from(call));
-                assert_eq!(labels[1]["relationship"], "resource_acquisition");
-                let mut index = 2;
-                if capture {
-                    assert_eq!(labels[index]["relationship"], "resource_capture");
-                    assert_eq!(labels[index]["path"], "imported-helper.ash");
-                    index += 1;
-                }
-                if call {
-                    assert_eq!(labels[index]["relationship"], "resource_call");
-                    assert_eq!(labels[index]["path"], "imported-helper.ash");
-                }
-                for locale in [Locale::English, Locale::Bulgarian] {
-                    let mut text = Vec::new();
-                    write_human(&mut text, &presented, &Catalogue::new(locale).unwrap()).unwrap();
-                    assert!(!text.is_empty());
-                }
-                if capture || call {
-                    assert!(matches!(
-                        compile_type_diagnostic(&diagnostic, &[&caller]),
-                        Err(PresentationError::MissingSource)
-                    ));
-                }
-                diagnostic
-                    .diagnostic
-                    .related
-                    .push(SourceLabel::new(span(&caller, 0, 5), "unclassified"));
-                assert!(matches!(
-                    compile_type_diagnostic(&diagnostic, &sources),
-                    Err(PresentationError::Unsupported)
-                ));
-                diagnostic.diagnostic.related.pop();
-                diagnostic.diagnostic.related.pop();
-                assert!(matches!(
-                    compile_type_diagnostic(&diagnostic, &sources),
-                    Err(PresentationError::MissingFact)
-                ));
-            }
-        }
-    }
-
-    #[test]
-    fn capture_failure_keeps_staged_implementation_selections_private() {
-        for hidden in [true, false] {
-            let second = if hidden {
-                "resource cell<R> c = 41 {\nlet later : Unit -> Int = fn(ignored) {\nhandle (Cell.read c) with Cell.Ops<R> {\nread value => resume 42\nwrite value => resume ()\n}\n}\nlater\n}"
-            } else {
-                "fn(ignored) {\n42\n}"
-            };
-            let source = format!(
-                "import @builtin.cell as Cell\npub interface Read<A> {{\nread : A -> Int\n}}\npub type Box<A> = Box(A)\npub interface Two<A> {{\nfirst : A -> (Unit -> Int)\nsecond : A -> (Unit -> Int)\n}}\npub impl Two<Box<Int>> where Read<Int> {{\nfirst (Box value) = fn(ignored) {{\nread value\n}}\nsecond (Box value) = {second}\n}}\n"
-            );
-            let resolved = cell_module_fixture_sources(&source).0;
-            assert!(resolved.definitions().is_empty());
-            let first = &resolved.implementations()[0].method_groups[0].equations[0].body;
-            let ResolvedExprKind::Function(function) = &first.kind else {
-                panic!("first method closure")
-            };
-            let ResolvedExprKind::Apply(application) = &function.body.result.kind else {
-                panic!("selected method call")
-            };
-            let ResolvedExprKind::Occurrence(occurrence) = &application.function.kind else {
-                panic!("selected occurrence")
-            };
-            let [slot] = occurrence.evidence.as_ref() else {
-                panic!("one prerequisite slot")
-            };
-            let handle = slot.handle();
-            let result = check_module(resolved);
-            if hidden {
-                assert!(
-                    matches!(result, Err(TypeError::Source(ref diagnostic)) if diagnostic.reason == TypeReason::ResourceEscape),
-                    "{result:?}"
-                );
-                assert!(
-                    handle.selection().is_none(),
-                    "capture failure must not fill an earlier staged slot"
-                );
-            } else {
-                let checked = result.expect("fresh corrected method-only module publishes");
-                assert!(handle.selection().is_some());
-                let [implementation] = checked.implementation_facts() else {
-                    panic!("one implementation")
-                };
-                assert_eq!(implementation.methods.len(), 2);
-                assert!(
-                    implementation
-                        .methods
-                        .iter()
-                        .all(|method| method.capture.is_retained())
-                );
-                assert_ne!(
-                    implementation.methods[0].capture,
-                    implementation.methods[1].capture
-                );
-            }
         }
     }
 
@@ -39012,66 +32759,6 @@ mod tests {
             handle.selection().is_none(),
             "an earlier choice must remain private when a later body rejects the module"
         );
-    }
-
-    #[test]
-    fn resource_module_publication_has_exact_fresh_budgets_and_private_pending_slots() {
-        let source = "import @builtin.cell as Cell\npub interface Read<A> {\nread : A -> Int\n}\npub type Box<A> = Box(A)\npub interface Two<A> {\nfirst : A -> (Unit -> Int)\nsecond : A -> (Unit -> Int)\n}\npub impl Two<Box<Int>> where Read<Int> {\nfirst (Box value) = fn(ignored) {\nread value\n}\nsecond (Box value) = resource cell<R> c = 41 {\nlet copied = Cell.read c\nlet later : Unit -> Int = fn(ignored) {\ncopied + 1\n}\nlater\n}\n}\n";
-        let run = |type_limit, constraint_limit| {
-            let resolved = cell_module_fixture_sources(source).0;
-            assert!(resolved.definitions().is_empty());
-            let first = &resolved.implementations()[0].method_groups[0].equations[0].body;
-            let ResolvedExprKind::Function(function) = &first.kind else {
-                panic!("first closure")
-            };
-            let ResolvedExprKind::Apply(application) = &function.body.result.kind else {
-                panic!("selected call")
-            };
-            let ResolvedExprKind::Occurrence(occurrence) = &application.function.kind else {
-                panic!("selected occurrence")
-            };
-            let handle = occurrence.evidence[0].handle();
-            let mut types = TypeWorkBudget::with_limit(type_limit);
-            let mut constraints = InterfaceConstraintBudget::with_limit(constraint_limit);
-            let result = check_module_with_budget(
-                resolved,
-                &mut types,
-                &mut UsefulnessBudget::default(),
-                &mut constraints,
-            );
-            (
-                result,
-                types.used(),
-                constraints.used(),
-                handle.selection().is_some(),
-            )
-        };
-        let (measured, types, constraints, published) = run(usize::MAX, usize::MAX);
-        let checked = measured.unwrap();
-        assert!(published);
-        assert_eq!(checked.implementation_facts()[0].methods.len(), 2);
-        assert!(
-            checked.implementation_facts()[0]
-                .methods
-                .iter()
-                .all(|method| method.capture.is_retained())
-        );
-        let (short, _, _, published) = run(types - 1, constraints);
-        assert_eq!(short.unwrap_err(), type_resource());
-        assert!(!published);
-        // With no globals/imported implementations, the final constraint cell
-        // reserves this one implementation after capture proof and export
-        // freezing, immediately before pending evidence publication.
-        let (short, _, used, published) = run(types, constraints - 1);
-        assert_eq!(short.unwrap_err(), constraint_resource());
-        assert_eq!(used, constraints - 1);
-        assert!(!published);
-        for _ in 0..2 {
-            let (retry, used_types, used_constraints, published) = run(types, constraints);
-            retry.unwrap();
-            assert!(published);
-            assert_eq!((used_types, used_constraints), (types, constraints));
-        }
     }
 
     #[test]
@@ -39192,35 +32879,6 @@ mod tests {
         let boundary: CheckedLoweringBoundary = Elaborator::elaborate_checked_module_group;
 
         let _ = boundary;
-    }
-
-    #[test]
-    fn module_binder_collection_includes_impl_groups_patterns_and_nested_bodies() {
-        let resolved = resolved_module_fixture(
-            "impl-binder-collection.ash",
-            "interface Convert<A> {\nconvert : A -> A\n}\n\nimpl Convert<Int> {\nconvert value = {\nlet saved = value\nsaved\n}\n}\n",
-            "Unit",
-            "()",
-        );
-        let group = &resolved.implementations()[0].method_groups[0];
-        let ResolvedPatternKind::Binder(parameter) = &group.equations[0].patterns[0].kind else {
-            panic!("the impl equation should retain its parameter binder");
-        };
-        let ResolvedExprKind::Block(body) = &group.equations[0].body.kind else {
-            panic!("the impl equation should retain its block body");
-        };
-        let ResolvedLocalDeclaration::Binding(binding) = &body.declarations[0] else {
-            panic!("the impl body should retain its nested binding");
-        };
-        let ResolvedPatternKind::Binder(nested) = &binding.pattern.kind else {
-            panic!("the nested binding should retain its binder");
-        };
-
-        let binders = resolved_module_binders(&resolved, |_| Ok(())).unwrap();
-
-        assert!(binders.contains(&group.binder.id));
-        assert!(binders.contains(&parameter.id));
-        assert!(binders.contains(&nested.id));
     }
 
     #[test]
@@ -39566,11 +33224,10 @@ mod tests {
     #[test]
     fn relational_interface_shape_has_an_exact_declaration_guard_boundary() {
         // Preflight: one local interface-map cell plus two declarations.
-        // Retain one interface vector, declaration and method cell. The
-        // EffectfulFunction walk schedules root+domain+value+row (4) before
-        // finding First; missing Second also schedules DefaultAlloc's
-        // zero-argument instance (5). This visitor charges no computation box.
-        const EXACT_WORK: usize = (1 + 2) + 1 + 1 + 1 + 4 + 5;
+        // Retain one interface vector, declaration and method cell. Each
+        // Function occurrence walk pays root and both children (3), even
+        // when it finds First before visiting the other scheduled child.
+        const EXACT_WORK: usize = (1 + 2) + 1 + 1 + 1 + 3 + 3;
         let declarations =
             "interface Relational<First, Second> {\nrelational : First -> First\n}\n";
 
@@ -39593,18 +33250,11 @@ mod tests {
             panic!("one method owns the occurrence walk")
         };
         assert!(method.type_parameters.is_empty());
-        let api = short_module
-            .imported_facts()
-            .effects()
-            .find_map(|effect| crate::resolved::RegionApi::for_module(effect.id.module()))
-            .unwrap();
-        let allocation =
-            EffectRow::singleton(EffectInstance::new(api.default_alloc(), Box::new([])));
         assert_eq!(
             method.annotation.ty,
-            Type::EffectfulFunction(
+            Type::Function(
                 Box::new(Type::Variable(first.id)),
-                Box::new(ComputationType::new(Type::Variable(first.id), allocation))
+                Box::new(Type::Variable(first.id)),
             )
         );
         let mut short = InterfaceConstraintBudget::with_limit(EXACT_WORK - 1);
@@ -39630,114 +33280,6 @@ mod tests {
             };
             assert_eq!(diagnostic.reason, InterfaceReason::MethodParameter);
             assert_eq!(exact.used(), EXACT_WORK);
-        }
-    }
-
-    #[test]
-    fn determination_related_label_has_an_exact_retryable_declaration_boundary() {
-        // Application arity preflight owns one interface-map cell plus the
-        // interface and global declaration visits. Interface admission owns
-        // one vector cell and one declaration cell, then two total-partition
-        // visits, three source-occurrence cells, three ordered-side visits,
-        // and the retained related label on the repeated occurrence.
-        const EXACT_WORK: usize = (1 + 2) + 1 + 1 + 2 + 3 + 3 + 1;
-        let module = resolved_module_fixture(
-            "determination-related-label-budget.ash",
-            "interface Bad<A, B> where (A, A) -> B {\nbad : A -> B\n}\n",
-            "Unit",
-            "()",
-        );
-        let determination = module.interfaces()[0]
-            .determination
-            .as_ref()
-            .expect("the fixture should retain its source determination");
-        assert_eq!(determination.determinant.parameters.len(), 2);
-        assert_eq!(determination.dependent.parameters.len(), 1);
-
-        let mut short = InterfaceConstraintBudget::with_limit(EXACT_WORK - 1);
-        assert_eq!(
-            check_interface_declarations(&module, &mut short),
-            Err(TypeError::Internal(
-                ElaborationFailure::ConstraintResourceExhausted
-            ))
-        );
-        assert_eq!(short.used(), EXACT_WORK - 1);
-
-        for _ in 0..2 {
-            let mut exact = InterfaceConstraintBudget::with_limit(EXACT_WORK);
-            let error = check_interface_declarations(&module, &mut exact)
-                .expect_err("the exact retry should retain the causal occurrence label");
-            let TypeError::Interface(diagnostic) = error else {
-                panic!("a repeated determination member must remain a source error");
-            };
-            assert_eq!(diagnostic.reason, InterfaceReason::DeterminationParameter);
-            assert_eq!(diagnostic.related.len(), 1);
-            assert_eq!(exact.used(), EXACT_WORK);
-            assert_eq!(exact.charge(1), Err(()));
-            assert_eq!(determination.determinant.parameters.len(), 2);
-            assert_eq!(determination.dependent.parameters.len(), 1);
-        }
-    }
-
-    #[test]
-    fn checked_determinations_retain_exact_private_declaration_positions() {
-        let module = resolved_module_fixture(
-            "checked-determination-positions.ash",
-            concat!(
-                "interface Iterable<I, Item> where I -> Item {\n",
-                "next : I -> Item\n",
-                "}\n\n",
-                "interface Decode<Format, Source, Value> where (Format, Source) -> Value {\n",
-                "decode : (Format, Source) -> Value\n",
-                "}\n\n",
-                "interface Lookup<Key, Value, Context> where (Key, Context) -> Value {\n",
-                "lookup : (Key, Context) -> Value\n",
-                "}\n",
-            ),
-            "Unit",
-            "()",
-        );
-        let checked =
-            check_interface_declarations(&module, &mut InterfaceConstraintBudget::default())
-                .expect("all total determinations should reach checked publication");
-        let cases: [(&[usize], &[&str], &[&str]); 3] = [
-            (&[0], &["I"], &["Item"]),
-            (&[0, 1], &["Format", "Source"], &["Value"]),
-            (&[0, 2], &["Key", "Context"], &["Value"]),
-        ];
-
-        for ((source, token), (expected_positions, expected_key, expected_dependents)) in
-            module.interfaces().iter().zip(&checked).zip(cases)
-        {
-            let positions = token
-                .determinant_positions()
-                .expect("each fixture interface should retain a determinant key");
-            assert_eq!(positions, expected_positions);
-            assert_eq!(
-                positions
-                    .iter()
-                    .map(|position| source.parameters[*position].spelling.as_str())
-                    .collect::<Vec<_>>(),
-                expected_key,
-            );
-
-            let mut next_determinant = positions.iter().copied().peekable();
-            assert_eq!(
-                source
-                    .parameters
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(position, parameter)| {
-                        if next_determinant.peek() == Some(&position) {
-                            next_determinant.next();
-                            None
-                        } else {
-                            Some(parameter.spelling.as_str())
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-                expected_dependents,
-            );
         }
     }
 
@@ -39890,126 +33432,6 @@ mod tests {
         assert_eq!(exact.charge(1), Err(()));
         assert_eq!(implementation.head.arguments.len(), 2);
         assert_eq!(prerequisite.application.arguments.len(), 2);
-    }
-
-    #[test]
-    fn selection_key_collection_precharges_slots_before_reserving_and_is_retryable() {
-        let no_edge_module = resolved_module_fixture(
-            "no-edge-selection-key-storage-budget.ash",
-            concat!(
-                "interface Pair<A, B> {\n",
-                "pair : (A, B) -> Int\n",
-                "}\n\n",
-                "impl Pair<Int, Bool> {\n",
-                "pair value = 0\n",
-                "}\n",
-            ),
-            "Unit",
-            "()",
-        );
-        let no_edge_checked = check_interface_declarations(
-            &no_edge_module,
-            &mut InterfaceConstraintBudget::default(),
-        )
-        .expect("the ordinary interface should check");
-        let no_edge_implementation = &no_edge_module.implementations()[0];
-        let no_edge_interface = checked_interface(
-            &no_edge_module,
-            &no_edge_checked,
-            no_edge_implementation.head.interface.id,
-            &mut InterfaceConstraintBudget::default(),
-        )
-        .expect("the ordinary interface lookup should fit")
-        .expect("the ordinary interface should be checked");
-
-        let mut no_edge_short = InterfaceConstraintBudget::with_limit(1);
-        assert_eq!(
-            collect_selection_key_types(
-                no_edge_interface,
-                &no_edge_implementation.head.arguments,
-                &mut no_edge_short,
-            ),
-            Err(TypeError::Internal(
-                ElaborationFailure::ConstraintResourceExhausted
-            ))
-        );
-        assert_eq!(
-            no_edge_short.used(),
-            0,
-            "the two-slot storage charge is atomic before reserve"
-        );
-        let mut no_edge_exact = InterfaceConstraintBudget::with_limit(2);
-        let no_edge_key = collect_selection_key_types(
-            no_edge_interface,
-            &no_edge_implementation.head.arguments,
-            &mut no_edge_exact,
-        )
-        .expect("the exact no-edge retry should retain both arguments");
-        assert_eq!(
-            no_edge_key,
-            [
-                &crate::types::KindedArgument::TypeArg(Type::Int),
-                &crate::types::KindedArgument::TypeArg(Type::Bool)
-            ]
-        );
-        assert_eq!(no_edge_exact.used(), 2);
-
-        let determined_module = resolved_module_fixture(
-            "determined-selection-key-storage-budget.ash",
-            concat!(
-                "interface Triple<A, B, C> where (A, B) -> C {\n",
-                "triple : (A, B) -> Int\n",
-                "}\n\n",
-                "impl Triple<Int, Bool, Unit> {\n",
-                "triple value = 0\n",
-                "}\n",
-            ),
-            "Unit",
-            "()",
-        );
-        let determined_checked = check_interface_declarations(
-            &determined_module,
-            &mut InterfaceConstraintBudget::default(),
-        )
-        .expect("the determined interface should check");
-        let determined_implementation = &determined_module.implementations()[0];
-        let determined_interface = checked_interface(
-            &determined_module,
-            &determined_checked,
-            determined_implementation.head.interface.id,
-            &mut InterfaceConstraintBudget::default(),
-        )
-        .expect("the determined interface lookup should fit")
-        .expect("the determined interface should be checked");
-
-        // Two position validations precede one atomic two-slot charge.
-        let mut determined_short = InterfaceConstraintBudget::with_limit(3);
-        assert_eq!(
-            collect_selection_key_types(
-                determined_interface,
-                &determined_implementation.head.arguments,
-                &mut determined_short,
-            ),
-            Err(TypeError::Internal(
-                ElaborationFailure::ConstraintResourceExhausted
-            ))
-        );
-        assert_eq!(determined_short.used(), 2);
-        let mut determined_exact = InterfaceConstraintBudget::with_limit(4);
-        let determined_key = collect_selection_key_types(
-            determined_interface,
-            &determined_implementation.head.arguments,
-            &mut determined_exact,
-        )
-        .expect("the exact determined retry should retain both key arguments");
-        assert_eq!(
-            determined_key,
-            [
-                &crate::types::KindedArgument::TypeArg(Type::Int),
-                &crate::types::KindedArgument::TypeArg(Type::Bool)
-            ]
-        );
-        assert_eq!(determined_exact.used(), 4);
     }
 
     #[test]
@@ -40239,121 +33661,6 @@ mod tests {
     }
 
     #[test]
-    fn link_retains_public_authorization_tables_at_an_exact_limit() {
-        const WIDTH: usize = 8;
-
-        let (measured, exact_limit) =
-            link_public_authorization_fixture_with_limit(WIDTH, 1_000_000);
-        measured.expect("the generous link budget should measure complete table retention");
-
-        let (short, _) = link_public_authorization_fixture_with_limit(WIDTH, exact_limit - 1);
-        let error = short.expect_err("one missing unit should reject linked table retention");
-        assert_eq!(
-            error,
-            TypeError::Internal(ElaborationFailure::ConstraintResourceExhausted)
-        );
-
-        let (exact, exact_used) = link_public_authorization_fixture_with_limit(WIDTH, exact_limit);
-        let program = exact.expect("the measured link budget should retain every public route");
-        assert_eq!(exact_used, exact_limit);
-        assert_eq!(program.groups().len(), 5);
-
-        let group_for_route_length = |route_length| {
-            let groups = program
-                .groups()
-                .iter()
-                .filter(|group| {
-                    let table = group.public_implementation_authorizations();
-                    table.len() == WIDTH
-                        && table.iter().all(|authorization| {
-                            authorization.authorization().hops().len() == route_length
-                        })
-                })
-                .collect::<Vec<_>>();
-            let [group] = groups.as_slice() else {
-                panic!(
-                    "each source dependency layer should retain exactly one uniform lightweight table"
-                );
-            };
-            *group
-        };
-        let base = group_for_route_length(0);
-        let facade = group_for_route_length(1);
-        let entry = group_for_route_length(2);
-        let foreign_groups = program
-            .groups()
-            .iter()
-            .filter(|group| group.module().is_builtin_foreign())
-            .collect::<Vec<_>>();
-        let region_groups = program
-            .groups()
-            .iter()
-            .filter(|group| group.module().is_builtin_region())
-            .collect::<Vec<_>>();
-        let [foreign] = foreign_groups.as_slice() else {
-            panic!("the complete graph should retain one canonical Foreign group");
-        };
-        let [region] = region_groups.as_slice() else {
-            panic!("the complete graph should retain one canonical Region group");
-        };
-        let expected_ids = HashSet::from([
-            foreign.module(),
-            region.module(),
-            base.module(),
-            facade.module(),
-            entry.module(),
-        ]);
-        assert_eq!(expected_ids.len(), 5);
-        assert_eq!(
-            program
-                .groups()
-                .iter()
-                .map(ResolvedModuleGroup::module)
-                .collect::<HashSet<_>>(),
-            expected_ids
-        );
-        assert_eq!(entry.module(), program.entry());
-        let dependency_ids = |group: &ResolvedModuleGroup| {
-            group
-                .direct_dependencies()
-                .iter()
-                .map(|edge| edge.target())
-                .collect::<Vec<_>>()
-        };
-        assert!(foreign.direct_dependencies().is_empty());
-        assert_eq!(dependency_ids(region), [foreign.module()]);
-        assert_eq!(dependency_ids(base), [region.module()]);
-        assert_eq!(dependency_ids(facade), [base.module(), region.module()]);
-        assert_eq!(dependency_ids(entry), [facade.module(), region.module()]);
-        for service in [*foreign, *region] {
-            assert!(service.public_implementation_authorizations().is_empty());
-            assert!(service.implementations().is_empty());
-            assert!(service.implementation_facts().is_empty());
-        }
-        let implementation_ids = |group: &ResolvedModuleGroup| {
-            group
-                .public_implementation_authorizations()
-                .iter()
-                .map(|authorization| authorization.id())
-                .collect::<Vec<_>>()
-        };
-
-        assert!(
-            implementation_ids(base)
-                .iter()
-                .all(|identity| identity.module() == base.module())
-        );
-        assert_eq!(implementation_ids(facade), implementation_ids(base));
-        assert_eq!(implementation_ids(entry), implementation_ids(base));
-        assert_eq!(base.implementations().len(), WIDTH);
-        assert_eq!(base.implementation_facts().len(), WIDTH);
-        assert!(facade.implementations().is_empty());
-        assert!(facade.implementation_facts().is_empty());
-        assert!(entry.implementations().is_empty());
-        assert!(entry.implementation_facts().is_empty());
-    }
-
-    #[test]
     fn impl_method_substitution_uses_the_exact_constraint_budget() {
         // The interface, rigid method substitution and summary freeze form
         // one complete boundary; preserve its exact/short admission instead
@@ -40451,8 +33758,6 @@ mod tests {
                 let method_type =
                     Type::Tuple(vec![Type::Variable(parameter_id), nested_tail].into_boxed_slice());
                 let module = ResolvedModule::new(ResolvedModuleParts {
-                    resources: Vec::new(),
-
                     module: module_id,
                     registry: Arc::new(ResolvedRegistry::new(Vec::new(), Vec::new())),
                     imported: ImportedFacts::default(),
@@ -41274,23 +34579,10 @@ mod tests {
             resolved_module_fixture("ordinary-tuple-budget.ash", "", "(Int, Int)", "(1, 2)");
 
         let mut short = Elaborator::for_module(&resolved).expect("the binder namespace should fit");
-        let effect_count = short.registry.effects().len();
-        assert_eq!(
-            effect_count, 1,
-            "the admitted fixture retains exactly DefaultAlloc"
-        );
-        let api = short
-            .registry
-            .effects()
-            .iter()
-            .find_map(|effect| crate::resolved::RegionApi::for_module(effect.id.module()))
-            .unwrap();
-        let allocation =
-            EffectRow::singleton(EffectInstance::new(api.default_alloc(), Box::new([])));
-        // Each integer scans E effect declarations. Tuple retention then pays
-        // wrapper1, qualify(empty)2 + qualify(singleton)4 + union2, and the
-        // complete Tuple(Int,Int) copy (root1 + leaves2).
-        let local_work = 2 * effect_count + 1 + (2 + 4 + 2) + (1 + 2);
+        assert!(short.registry.effects().is_empty());
+        // Empty scalar rows need no union work. Retain the tuple wrapper
+        // and the complete Tuple(Int,Int) copy (root plus two leaves).
+        let local_work = 1 + (1 + 2);
         let short_setup = short.type_work.used();
         short
             .type_work
@@ -41310,14 +34602,12 @@ mod tests {
         );
 
         let mut exact = Elaborator::for_module(&resolved).expect("the binder namespace should fit");
-        assert_eq!(exact.registry.effects().len(), effect_count);
+        assert!(exact.registry.effects().is_empty());
         let exact_setup = exact.type_work.used();
         exact
             .type_work
             .charge(crate::types::TYPE_WORK_LIMIT - exact_setup - local_work)
-            .expect(
-                "the fixture leaves the complete tuple wrapper, allocation union and Core copy",
-            );
+            .expect("the fixture leaves the complete tuple wrapper and Core copy");
         let typed = exact
             .elaborate_expression_with_context(
                 ElaborationTask::Synthesize {
@@ -41331,7 +34621,7 @@ mod tests {
             typed.ty,
             Type::Tuple(vec![Type::Int, Type::Int].into_boxed_slice())
         );
-        assert_eq!(typed.effects, allocation);
+        assert!(typed.effects.is_empty());
         assert_eq!(exact.type_work.charge(1), Err(()));
     }
 
@@ -41426,11 +34716,11 @@ mod tests {
             "match true {\ntrue => 1\nfalse => 0\n}",
         );
         let mut short = Elaborator::for_module(&resolved).expect("the binder namespace should fit");
-        // Retained arm/matrix/type storage remains17; each of the two
-        // integer arms additionally scans the admitted effect catalog.
-        let effect_count = short.registry.effects().len();
-        assert_eq!(effect_count, 1);
-        let local_work = 17 + 2 * effect_count;
+        // Matrix/body slots 4, row slots 2, Bool pattern copies 2,
+        // body-row clones 2, expected Int copy 1, concrete equality 2,
+        // Core arms 2, scrutinee row 1 and result type copy 1.
+        assert!(short.registry.effects().is_empty());
+        let local_work = 4 + 2 + 2 + 2 + 1 + 2 + 2 + 1 + 1;
         let short_setup = short.type_work.used();
         short
             .type_work
@@ -41595,23 +34885,14 @@ mod tests {
             panic!("the fixture should resolve to an equational definition");
         };
         let annotation = &equational.interface.annotation;
-        let api = resolved
-            .imported_facts()
-            .effects()
-            .find_map(|effect| crate::resolved::RegionApi::for_module(effect.id.module()))
-            .expect("the annotation should retain its canonical defining allocation API");
-        let expected_row =
-            EffectRow::singleton(EffectInstance::new(api.default_alloc(), Box::new([])));
-        let Type::EffectfulFunction(domain, computation) = &annotation.ty else {
-            panic!("the source arrow should retain its complete computation annotation");
+        let Type::Function(domain, codomain) = &annotation.ty else {
+            panic!("the source arrow has its canonical empty computation row");
         };
         assert_eq!(domain.as_ref(), &Type::Int);
-        assert_eq!(computation.value(), &Type::Bool);
-        assert_eq!(computation.effects(), &expected_row);
-        // Function root + computation box + two scalar leaves + row + its
-        // zero-argument DefaultAlloc instance are six structural cells.
-        // The retained provenance adds one shared arena handle.
-        const TYPE_CELLS: usize = 1 + 1 + 2 + 1 + 1;
+        assert_eq!(codomain.as_ref(), &Type::Bool);
+        // Function root plus two scalar leaves are three structural cells.
+        // Retained provenance adds one shared arena handle.
+        const TYPE_CELLS: usize = 1 + 2;
         const EXACT_WORK: usize = TYPE_CELLS + 1;
 
         let mut short = TypeWorkBudget::default();
@@ -41628,7 +34909,7 @@ mod tests {
         let mut exact = TypeWorkBudget::default();
         exact
             .charge(crate::types::TYPE_WORK_LIMIT - EXACT_WORK)
-            .expect("the fixture leaves all six structural cells and one shared arena handle");
+            .expect("the fixture leaves all three structural cells and one shared arena handle");
         let copied = ProvenancedType::from_resolved_with_budget(annotation, &mut exact)
             .expect("the exact retained copy should fit");
         assert_eq!(copied.ty, annotation.ty);
@@ -42181,90 +35462,6 @@ mod tests {
         );
     }
 
-    fn checker_view_with_abstract_nominal(
-        access: ImportedTypeAccess,
-        parameter_kinds: Vec<Kind>,
-        span: Span,
-    ) -> (ResolvedRegistry, crate::types::NominalTypeId) {
-        let module = ModuleId::new(match access {
-            ImportedTypeAccess::Hidden => 801,
-            ImportedTypeAccess::Opaque => 802,
-            ImportedTypeAccess::Transparent => 803,
-        });
-        let nominal = crate::types::NominalTypeId::new(module, 0);
-        let parameters = parameter_kinds
-            .into_iter()
-            .enumerate()
-            .map(|(index, kind)| ResolvedTypeVariable {
-                id: TypeVariableId::resolved(
-                    module,
-                    u32::try_from(index).expect("the parameter index should fit"),
-                ),
-                spelling: format!("P{index}"),
-                kind,
-                origin: Origin::Source(span),
-            })
-            .collect::<Vec<_>>();
-        let mut imported = ImportedFacts::default();
-        imported
-            .merge_nominal(
-                ImportedNominalFact {
-                    representation_provenance: None,
-                    declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
-                    usage: crate::types::ValueUsage::Unrestricted,
-                    support: None,
-                    representation: None,
-                    id: nominal,
-                    parameter_count: parameters.len(),
-                    constructor_count: 1,
-                    parameters: parameters.into_boxed_slice(),
-                    constructors: Box::new([]),
-                    access,
-                    display_spelling: Some("Abstract".to_owned()),
-                    display_is_private: false,
-                    origin: Origin::Source(span),
-                },
-                &mut TypeWorkBudget::unbounded(),
-            )
-            .expect("the abstract nominal fixture should be unique");
-        let registry = ResolvedRegistry::default()
-            .checker_view(&imported, &mut TypeWorkBudget::unbounded())
-            .expect("the checker view should retain the abstract nominal Kind fact");
-        (registry, nominal)
-    }
-
-    #[test]
-    fn hidden_and_opaque_nominal_solutions_use_body_free_fixed_kinds() {
-        let source = SourceFile::new("abstract-solution.ash", "x")
-            .expect("the abstract nominal fixture should fit");
-        let span = source
-            .span(ByteRange::new(0, 1).expect("the occurrence range should be ordered"))
-            .expect("the occurrence range should belong to the fixture");
-
-        for access in [ImportedTypeAccess::Hidden, ImportedTypeAccess::Opaque] {
-            let (registry, nominal) = checker_view_with_abstract_nominal(access, Vec::new(), span);
-            let identity = InferenceVariableId::new(0);
-            let mut inference_variables = InferenceVariableRegistry::default();
-            let mut budget = TypeWorkBudget::unbounded();
-            inference_variables
-                .insert(identity, &Kind::Type, span, &mut budget)
-                .expect("the fixed Type inference should register");
-
-            assert_eq!(
-                authenticate_inference_solution_kind(
-                    identity,
-                    &Type::Nominal(nominal),
-                    &registry,
-                    &GeneratedTypeVariableRegistry::default(),
-                    &inference_variables,
-                    &mut budget,
-                ),
-                Ok(()),
-                "{access:?} nominal identities retain Kind without structural visibility",
-            );
-        }
-    }
-
     #[test]
     fn abstract_nominal_candidate_authentication_is_exact_and_atomic() {
         // Omega lookup (1), shared candidate structural visit (1),
@@ -42318,115 +35515,6 @@ mod tests {
         );
         assert_eq!(exact.used(), EXACT_WORK);
         assert_eq!(inference_variables.len(), 1);
-    }
-
-    #[test]
-    fn higher_kinded_abstract_nominal_accepts_a_partial_nominal_argument() {
-        let source = SourceFile::new("abstract-higher-kind.ash", "x")
-            .expect("the higher-kinded abstract fixture should fit");
-        let span = source
-            .span(ByteRange::new(0, 1).expect("the occurrence range should be ordered"))
-            .expect("the occurrence range should belong to the fixture");
-        let option_module = ModuleId::new(800);
-        let option = crate::types::NominalTypeId::new(option_module, 0);
-        let option_parameter = ResolvedTypeVariable {
-            id: TypeVariableId::resolved(option_module, 0),
-            spelling: "A".to_owned(),
-            kind: Kind::Type,
-            origin: Origin::Source(span),
-        };
-        let base = ResolvedRegistry::new(
-            vec![ResolvedNominalType {
-                representation_provenance: None,
-                declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
-                usage: crate::types::ValueUsage::Unrestricted,
-                support: None,
-                representation: None,
-                id: option,
-                spelling: "Option".to_owned(),
-                constructors: Box::new([]),
-                origin: Origin::Source(span),
-            }],
-            Vec::new(),
-        )
-        .with_type_parameters(vec![(option, vec![option_parameter])]);
-        let function_kind = Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type));
-        let abstract_module = ModuleId::new(804);
-        let abstract_nominal = crate::types::NominalTypeId::new(abstract_module, 0);
-        let mut imported = ImportedFacts::default();
-        imported
-            .merge_nominal(
-                ImportedNominalFact {
-                    representation_provenance: None,
-                    declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
-                    usage: crate::types::ValueUsage::Unrestricted,
-                    support: None,
-                    representation: None,
-                    id: abstract_nominal,
-                    parameter_count: 1,
-                    constructor_count: 1,
-                    parameters: Box::new([ResolvedTypeVariable {
-                        id: TypeVariableId::resolved(abstract_module, 0),
-                        spelling: "F".to_owned(),
-                        kind: function_kind.clone(),
-                        origin: Origin::Source(span),
-                    }]),
-                    constructors: Box::new([]),
-                    access: ImportedTypeAccess::Hidden,
-                    display_spelling: Some("Higher".to_owned()),
-                    display_is_private: false,
-                    origin: Origin::Source(span),
-                },
-                &mut TypeWorkBudget::unbounded(),
-            )
-            .expect("the higher-kinded abstract fact should be unique");
-        let registry = base
-            .checker_view(&imported, &mut TypeWorkBudget::unbounded())
-            .expect("the checker view should retain local and abstract Kind facts");
-        let identity = InferenceVariableId::new(0);
-        let mut inference_variables = InferenceVariableRegistry::default();
-        let mut budget = TypeWorkBudget::unbounded();
-        inference_variables
-            .insert(identity, &Kind::Type, span, &mut budget)
-            .expect("the result inference should register");
-        let candidate = Type::Application(
-            Box::new(Type::Nominal(abstract_nominal)),
-            Box::new(Type::Nominal(option)),
-        );
-
-        assert_eq!(
-            authenticate_inference_solution_kind(
-                identity,
-                &candidate,
-                &registry,
-                &GeneratedTypeVariableRegistry::default(),
-                &inference_variables,
-                &mut budget,
-            ),
-            Ok(()),
-        );
-
-        let wrong_domain = InferenceVariableId::new(1);
-        inference_variables
-            .insert(
-                wrong_domain,
-                &Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type)),
-                span,
-                &mut budget,
-            )
-            .expect("the incompatible function-kind inference should register");
-        assert_eq!(
-            authenticate_inference_solution_kind(
-                wrong_domain,
-                &Type::Nominal(abstract_nominal),
-                &registry,
-                &GeneratedTypeVariableRegistry::default(),
-                &inference_variables,
-                &mut budget,
-            ),
-            Err(UnificationFailure::Mismatch),
-            "a well-kinded constructor with the wrong function domain is a mismatch",
-        );
     }
 
     #[test]
@@ -42666,56 +35754,6 @@ mod tests {
     }
 
     #[test]
-    fn parameterized_newtype_constructor_generated_binder_registration_retries_same_identity() {
-        const ONE_SHORT_REGISTRATION: usize = 4;
-        let source =
-            SourceFile::new("newtype-constructor-binder.ash", "Box").expect("source should fit");
-        let span = source
-            .span(ByteRange::new(0, 3).expect("ordered range"))
-            .expect("span should fit");
-        let module = ModuleId::new(805);
-        let owner = crate::types::NominalTypeId::new(module, 0);
-        let parameter = TypeVariableId::resolved(module, 0);
-        let scheme = Type::Forall(
-            Box::new([(parameter, Kind::Type)]),
-            Box::new(Type::Function(
-                Box::new(Type::Variable(parameter)),
-                Box::new(Type::Application(
-                    Box::new(Type::Nominal(owner)),
-                    Box::new(Type::Variable(parameter)),
-                )),
-            )),
-        );
-        let origin = Origin::Source(span);
-        let mut elaborator = Elaborator::new();
-        elaborator.type_work = TypeWorkBudget::with_limit(ONE_SHORT_REGISTRATION);
-
-        assert_eq!(
-            elaborator.lower_constructor_function(owner, None, scheme.clone(), &origin, span),
-            Err(TypeError::Internal(
-                ElaborationFailure::TypeResourceExhausted
-            ))
-        );
-        assert_eq!(elaborator.generated_type_variables.len(), 0);
-        assert_eq!(elaborator.next_generated_type_variable, u32::MAX);
-
-        elaborator.type_work = TypeWorkBudget::unbounded();
-        elaborator
-            .lower_constructor_function(owner, None, scheme, &origin, span)
-            .expect("a fresh budget should retry the unpublished generated identity");
-        let generated = TypeVariableId::generated(u32::MAX);
-        assert_eq!(elaborator.generated_type_variables.len(), 1);
-        assert_eq!(elaborator.next_generated_type_variable, u32::MAX - 1);
-        let mut lookup_budget = TypeWorkBudget::unbounded();
-        let fact = elaborator
-            .generated_type_variables
-            .fact(generated, &mut lookup_budget)
-            .expect("the retry should register the generated binder fact");
-        assert_eq!(fact.kind, Kind::Type);
-        assert_eq!(fact.origin, span);
-    }
-
-    #[test]
     fn late_newtype_constructor_failure_rolls_back_core_for_same_elaborator_retry() {
         // Generated-parameter and replacement scratch (2), generated-type
         // registration (3), retained generated Kind (1), the three-cell
@@ -42858,9 +35896,7 @@ mod tests {
                 crate::core::effect::EffectExprKind::Pure(crate::core::PureExprKind::Value(
                     crate::core::PureValue::Function(function),
                 )) => Some(function),
-                crate::core::effect::EffectExprKind::Operation(
-                    crate::core::effect::EffectOperation::RegionClosure(closure),
-                ) => closure.code.function(),
+
                 _ => None,
             };
             if let Some(function) = function {
@@ -42881,16 +35917,11 @@ mod tests {
                     generated_wrap_functions += 1;
                 }
             }
-            let constructor = match &node.kind {
-                crate::core::effect::EffectExprKind::Operation(
-                    crate::core::effect::EffectOperation::RegionTuple(tuple),
-                ) => tuple.constructor,
-                kind => match EffectOperationFamily::pure(kind) {
-                    Some(crate::core::PureExprKind::Value(
-                        crate::core::PureValue::Constructor(value),
-                    )) => Some(value.constructor()),
-                    _ => None,
-                },
+            let constructor = match EffectOperationFamily::pure(&node.kind) {
+                Some(crate::core::PureExprKind::Value(crate::core::PureValue::Constructor(
+                    value,
+                ))) => Some(value.constructor()),
+                _ => None,
             };
             if let Some(constructor) = constructor {
                 let constructor = registry
@@ -43147,77 +36178,6 @@ mod tests {
                 "main () = classify(O, A((true, Wrapped(true))))\n",
             ),
         );
-    }
-
-    #[test]
-    fn ordinary_match_without_newtypes_keeps_the_direct_core_match_path() {
-        let source = SourceFile::new("ordinary-direct-match.ash", "true false")
-            .expect("the ordinary match source should fit");
-        let true_span = source
-            .span(ByteRange::new(0, 4).expect("ordered true range"))
-            .expect("the true span should fit");
-        let false_span = source
-            .span(ByteRange::new(5, 10).expect("ordered false range"))
-            .expect("the false span should fit");
-        let mut elaborator = Elaborator::new();
-        let scrutinee = elaborator
-            .builder
-            .boolean(true, Type::Bool, Origin::Source(true_span))
-            .expect("the ordinary scrutinee should fit");
-        let true_body = elaborator
-            .builder
-            .integer(
-                crate::integer::Integer::parse_decimal("1").expect("valid integer"),
-                Type::Int,
-                Origin::Source(true_span),
-            )
-            .expect("the true body should fit");
-        let false_body = elaborator
-            .builder
-            .integer(
-                crate::integer::Integer::parse_decimal("0").expect("valid integer"),
-                Type::Int,
-                Origin::Source(false_span),
-            )
-            .expect("the false body should fit");
-        let root = elaborator
-            .lower_match_expression(
-                scrutinee,
-                vec![
-                    CoreMatchArm::new(
-                        CorePattern::new(
-                            Type::Bool,
-                            Origin::Source(true_span),
-                            CorePatternKind::Boolean(true),
-                        ),
-                        true_body,
-                        Origin::Source(true_span),
-                    ),
-                    CoreMatchArm::new(
-                        CorePattern::new(
-                            Type::Bool,
-                            Origin::Source(false_span),
-                            CorePatternKind::Boolean(false),
-                        ),
-                        false_body,
-                        Origin::Source(false_span),
-                    ),
-                ],
-                Type::Int,
-                Origin::Source(true_span),
-                false,
-                2,
-            )
-            .expect("the ordinary match should retain the direct builder path");
-        let unchecked = elaborator
-            .finish(root)
-            .expect("the ordinary direct match should finish");
-        assert!(matches!(
-            unchecked.expression_kinds_for_test().last(),
-            Some(crate::core::PureExprKind::Computation(
-                crate::core::PureComputation::Match(_)
-            ))
-        ));
     }
 
     #[test]
@@ -44419,39 +37379,6 @@ mod tests {
     }
 
     #[test]
-    fn reachable_solution_cost_is_independent_of_unrelated_omega_width() {
-        const WIDTH: usize = 4_096;
-        let source = SourceFile::new("omega-width.ash", "()\n").expect("source should fit");
-        let span = source
-            .span(ByteRange::new(0, 2).expect("ordered range"))
-            .expect("span should fit");
-
-        let mut baseline = Elaborator::new();
-        let baseline_target = baseline
-            .fresh_inference(&Kind::Type, span)
-            .expect("the baseline inference should register");
-        baseline.type_work = TypeWorkBudget::unbounded();
-        baseline
-            .unify(&baseline_target, &Type::Int)
-            .expect("the baseline Type solution should fit");
-        let baseline_work = baseline.type_work.used();
-
-        let mut wide = Elaborator::new();
-        let wide_target = wide
-            .fresh_inference(&Kind::Type, span)
-            .expect("the target inference should register first");
-        for _ in 1..WIDTH {
-            wide.fresh_inference(&Kind::Type, span)
-                .expect("the unrelated inference fact should register");
-        }
-        wide.type_work = TypeWorkBudget::unbounded();
-        wide.unify(&wide_target, &Type::Int)
-            .expect("unrelated Omega facts must not enter the solve environment");
-
-        assert_eq!(wide.type_work.used(), baseline_work);
-    }
-
-    #[test]
     fn constructor_pattern_kind_batch_rolls_back_after_a_late_registration_failure() {
         // Initial target zonk (3), constructor batch storage (3), complete
         // function-kinded parameter registration (5), and two of the three
@@ -44621,153 +37548,6 @@ mod tests {
             HashMap::from([(InferenceVariableId::new(0), Type::Int)])
         );
         assert_eq!(exact.type_work.used(), EXACT_WORK);
-    }
-
-    #[test]
-    fn wide_unification_resource_boundary_is_exact_and_rolls_back_a_late_mismatch() {
-        const WIDTH: usize = 32_768;
-        // Concrete-prefix comparison, both borrowed operand zonks, the
-        // candidate environment and Kind synthesis, the solution copy,
-        // occurs tasks, and three transaction records total `7W + 18`.
-        const ACCEPTED_WORK: usize = 7 * WIDTH + 18;
-        // Two wide tuples with the first left element solved and the last
-        // element mismatched reach that stable failure at `5W + 21`.
-        // The root's four-cell concrete prefix is not repeated. Its inference
-        // child admits a two-cell concrete gate before full normalization.
-        const REJECTED_WORK: usize = 5 * WIDTH + 21;
-        const { assert!(ACCEPTED_WORK <= crate::types::TYPE_WORK_LIMIT) };
-
-        let source = SourceFile::new("wide-unification-budget.ash", "()")
-            .expect("the fixture source should fit");
-        let span = source
-            .span(ByteRange::new(0, 2).expect("the range should be ordered"))
-            .expect("the fixture span should fit");
-
-        std::thread::Builder::new()
-            .name("wide-unification-budget".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                let candidate = Type::Tuple(vec![Type::Int; WIDTH].into_boxed_slice());
-
-                let mut accepted_short = Elaborator::new();
-                let inference = accepted_short
-                    .fresh_inference(&Kind::Type, span)
-                    .expect("the inference should register");
-                accepted_short.type_work = TypeWorkBudget::with_limit(ACCEPTED_WORK - 1);
-                assert_eq!(
-                    accepted_short.unify(&inference, &candidate),
-                    Err(UnificationFailure::Resource),
-                );
-                assert_eq!(
-                    accepted_short.type_work.used(),
-                    ACCEPTED_WORK - 3,
-                    "the final three-record transaction charge is atomic",
-                );
-                assert!(accepted_short.inference_solutions.is_empty());
-                assert!(accepted_short.authenticated_inference_solutions.is_empty());
-
-                let mut accepted_exact = Elaborator::new();
-                let inference = accepted_exact
-                    .fresh_inference(&Kind::Type, span)
-                    .expect("the inference should register");
-                accepted_exact.type_work = TypeWorkBudget::with_limit(ACCEPTED_WORK);
-                assert_eq!(accepted_exact.unify(&inference, &candidate), Ok(()));
-                assert_eq!(accepted_exact.type_work.used(), ACCEPTED_WORK);
-                let solution = accepted_exact
-                    .inference_solutions
-                    .get(&InferenceVariableId::new(0))
-                    .expect("the accepted inference should retain its solution");
-                assert_eq!(solution, &candidate);
-                assert!(matches!(
-                    solution,
-                    Type::Tuple(elements)
-                        if elements.len() == WIDTH
-                            && elements.iter().all(|element| matches!(element, Type::Int))
-                ));
-                assert!(matches!(
-                    &candidate,
-                    Type::Tuple(elements)
-                        if elements.len() == WIDTH
-                            && elements.iter().all(|element| matches!(element, Type::Int))
-                ));
-                drop(accepted_exact);
-
-                let late_left = |inference| {
-                    let mut elements = vec![Type::Int; WIDTH];
-                    elements[0] = inference;
-                    Type::Tuple(elements.into_boxed_slice())
-                };
-                let mut right_elements = vec![Type::Int; WIDTH];
-                right_elements[WIDTH - 1] = Type::Bool;
-                let right = Type::Tuple(right_elements.into_boxed_slice());
-                assert!(matches!(
-                    &right,
-                    Type::Tuple(elements)
-                        if matches!(elements.first(), Some(Type::Int))
-                            && matches!(elements.last(), Some(Type::Bool))
-                ));
-
-                let mut rejected_short = Elaborator::new();
-                let inference = rejected_short
-                    .fresh_inference(&Kind::Type, span)
-                    .expect("the inference should register");
-                let left = late_left(inference);
-                assert!(matches!(
-                    &left,
-                    Type::Tuple(elements)
-                        if matches!(elements.first(), Some(Type::Inference(id)) if id.value() == 0)
-                            && matches!(elements.last(), Some(Type::Int))
-                ));
-                rejected_short.type_work = TypeWorkBudget::with_limit(REJECTED_WORK - 1);
-                assert_eq!(
-                    rejected_short.unify(&left, &right),
-                    Err(UnificationFailure::Resource),
-                );
-                assert_eq!(
-                    rejected_short.type_work.used(),
-                    REJECTED_WORK - 2,
-                    "the last concrete pair charges both operand cells atomically",
-                );
-                assert!(rejected_short.inference_solutions.is_empty());
-                assert!(rejected_short.authenticated_inference_solutions.is_empty());
-
-                let mut rejected_exact = Elaborator::new();
-                let inference = rejected_exact
-                    .fresh_inference(&Kind::Type, span)
-                    .expect("the inference should register");
-                let left = late_left(inference);
-                assert!(matches!(
-                    &left,
-                    Type::Tuple(elements)
-                        if matches!(elements.first(), Some(Type::Inference(id)) if id.value() == 0)
-                            && matches!(elements.last(), Some(Type::Int))
-                ));
-                rejected_exact.type_work = TypeWorkBudget::with_limit(REJECTED_WORK);
-                assert_eq!(
-                    rejected_exact.unify(&left, &right),
-                    Err(UnificationFailure::Mismatch),
-                );
-                assert_eq!(rejected_exact.type_work.used(), REJECTED_WORK);
-                assert!(rejected_exact.inference_solutions.is_empty());
-                assert!(rejected_exact.authenticated_inference_solutions.is_empty());
-                assert!(matches!(
-                    &left,
-                    Type::Tuple(elements)
-                        if elements.len() == WIDTH
-                            && matches!(elements.first(), Some(Type::Inference(id)) if id.value() == 0)
-                            && matches!(elements.last(), Some(Type::Int))
-                ));
-                assert!(matches!(
-                    &right,
-                    Type::Tuple(elements)
-                        if elements.len() == WIDTH
-                            && matches!(elements.first(), Some(Type::Int))
-                            && matches!(elements.last(), Some(Type::Bool))
-                ));
-            })
-            .expect("the wide-unification thread should start")
-            .join()
-            .expect("accepted, rejected, and rollback paths should tear down on 256 KiB");
     }
 
     #[test]
@@ -45433,47 +38213,6 @@ mod tests {
     }
 
     #[test]
-    fn successful_pattern_check_transfers_a_deep_type_on_a_small_stack() {
-        const DEPTH: usize = 32_768;
-
-        std::thread::Builder::new()
-            .name("successful-deep-pattern-check".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let source = SourceFile::new("deep-pattern-success.ash", "_")
-                    .expect("the fixture should fit");
-                let span = source
-                    .span(ByteRange::new(0, 1).expect("the range should be ordered"))
-                    .expect("the range should fit");
-                let pattern = ResolvedPattern {
-                    diagnostic: None,
-                    kind: ResolvedPatternKind::Wildcard,
-                    span,
-                };
-                let expected = deep_application_type(DEPTH);
-                let mut elaborator = Elaborator::new();
-                elaborator.type_work = TypeWorkBudget::with_limit(usize::MAX);
-                let mut context = TypeContext::new();
-                let mut binders = Vec::new();
-
-                let checked = elaborator
-                    .check_core_pattern(
-                        &pattern,
-                        &expected,
-                        &mut context,
-                        &mut binders,
-                        GeneratedReason::BindingLowering,
-                    )
-                    .expect("the wildcard should retain the expected type");
-                checked.pattern.discard_iteratively();
-                discard_type_iteratively(expected);
-            })
-            .expect("the successful pattern thread should start")
-            .join()
-            .expect("a successful pattern check must transfer its deep type safely");
-    }
-
-    #[test]
     fn pattern_mismatch_discards_its_deep_owned_expected_type_on_a_small_stack() {
         const DEPTH: usize = 32_768;
 
@@ -45690,68 +38429,6 @@ mod tests {
     }
 
     #[test]
-    fn late_expression_failure_drops_pending_and_completed_types_on_a_small_stack() {
-        const DEPTH: usize = 32_768;
-
-        std::thread::Builder::new()
-            .name("late-expression-work-disposal".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let resolved = resolved_module_fixture(
-                    "late-expression-work.ash",
-                    "",
-                    "Int",
-                    "fn(function) {\nfn(value) {\nfunction((value, fn(argument) {\nargument\n}))\n}\n}",
-                );
-                let ResolvedExprKind::Function(outer) = &fixture_result(&resolved).kind else {
-                    panic!("the fixture should retain the outer function");
-                };
-                let ResolvedPatternKind::Binder(function) = &outer.pattern.kind else {
-                    panic!("the outer parameter should be a binder");
-                };
-                let ResolvedExprKind::Function(inner) = &outer.body.result.kind else {
-                    panic!("the fixture should retain the inner function");
-                };
-                let ResolvedPatternKind::Binder(value) = &inner.pattern.kind else {
-                    panic!("the inner parameter should be a binder");
-                };
-                let application = &inner.body.result;
-                assert!(matches!(application.kind, ResolvedExprKind::Apply(_)));
-
-                let function_type = Type::Function(
-                    Box::new(Type::Tuple(
-                        vec![deep_application_type(DEPTH), Type::Unit].into_boxed_slice(),
-                    )),
-                    Box::new(deep_application_type(DEPTH)),
-                );
-                let mut context = TypeContext::new();
-                context.insert(function.id, function_type);
-                context.insert(value.id, deep_application_type(DEPTH));
-                let mut elaborator =
-                    Elaborator::for_module(&resolved).expect("the fixture namespace should fit");
-                elaborator.type_work = TypeWorkBudget::with_limit(usize::MAX);
-
-                let failure = elaborator
-                    .elaborate_expression_with_context(
-                        ElaborationTask::Synthesize {
-                            expression: application,
-                            cause: None,
-                        },
-                        &mut context,
-                    )
-                    .expect_err("the unannotated tuple function must fail late");
-                assert!(matches!(
-                    failure,
-                    TypeError::Source(diagnostic)
-                        if diagnostic.reason == TypeReason::FunctionNeedsContext
-                ));
-            })
-            .expect("the late-failure thread should start")
-            .join()
-            .expect("pending and completed expression work must dismantle iteratively");
-    }
-
-    #[test]
     fn popped_finish_payloads_are_owned_before_missing_value_errors() {
         const DEPTH: usize = 32_768;
 
@@ -45787,7 +38464,6 @@ mod tests {
                             pattern_count: 0,
                             infer_effects: false,
                             pending_expected: None,
-                            cleanup_completion: None,
                         },
                         &mut TypeContext::new(),
                     ),
@@ -46016,7 +38692,6 @@ mod tests {
                             pattern_count: 0,
                             infer_effects: false,
                             pending_expected: None,
-                            cleanup_completion: None,
                         },
                         &mut TypeContext::new(),
                     ),
@@ -46080,7 +38755,6 @@ mod tests {
                             pattern_count: 1,
                             infer_effects: false,
                             pending_expected: None,
-                            cleanup_completion: None,
                         },
                         &mut TypeContext::new(),
                     ),
@@ -46147,7 +38821,6 @@ mod tests {
                             pattern_count: 1,
                             infer_effects: false,
                             pending_expected: None,
-                            cleanup_completion: None,
                         },
                         &mut TypeContext::new(),
                     ),
@@ -46793,88 +39466,6 @@ mod tests {
     }
 
     #[test]
-    fn central_finish_check_success_returns_a_public_deep_typed_node_on_a_small_stack() {
-        const DEPTH: usize = 32_768;
-
-        std::thread::Builder::new()
-            .name("central-finish-check-success".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let resolved =
-                    resolved_module_fixture("central-finish-check.ash", "", "Unit", "()");
-                let span = fixture_result(&resolved).span;
-                let binder = BinderId::new(0);
-                let nominal = crate::types::NominalTypeId::new(resolved.module(), 0);
-                let expression = ResolvedExpr {
-                    diagnostic: None,
-                    kind: ResolvedExprKind::Occurrence(crate::resolved::ResolvedOccurrence {
-                        term: crate::resolved::ResolvedTermName::Global(binder),
-                        spelling: "deep".to_owned(),
-                        origin: Origin::Source(span),
-                        import_span: None,
-                        evidence: Box::new([]),
-                    }),
-                    span,
-                };
-                let parameters = (0..DEPTH)
-                    .map(|index| crate::resolved::ResolvedTypeVariable {
-                        id: TypeVariableId::new(
-                            u32::try_from(index).expect("the parameter identity should fit"),
-                        ),
-                        spelling: format!("T{index}"),
-                        kind: crate::types::Kind::Type,
-                        origin: Origin::Source(span),
-                    })
-                    .collect::<Vec<_>>();
-                let registry = Arc::new(
-                    ResolvedRegistry::new(
-                        vec![crate::resolved::ResolvedNominalType {
-                            representation_provenance: None,
-                            declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
-                            usage: crate::types::ValueUsage::Unrestricted,
-                            support: None,
-                            representation: None,
-                            id: nominal,
-                            spelling: "Deep".to_owned(),
-                            constructors: Box::new([]),
-                            origin: Origin::Source(span),
-                        }],
-                        Vec::new(),
-                    )
-                    .with_type_parameters(vec![(nominal, parameters)]),
-                );
-                let deep = || {
-                    Type::apply_arguments(
-                        Type::Nominal(nominal),
-                        std::iter::repeat_with(|| Type::Unit).take(DEPTH),
-                    )
-                };
-                let expected_ty = deep();
-                let mut context = TypeContext::new();
-                context.insert(binder, deep());
-                let mut elaborator = Elaborator::for_resolved_expression(&resolved, &expression)
-                    .expect("the standalone binder reservation should fit");
-                let mut builder = CoreBuilder::with_registry(Arc::clone(&registry));
-                builder
-                    .reserve_resolved_binders([binder])
-                    .expect("the standalone binder identity should reserve once");
-                elaborator.builder = builder;
-                elaborator.registry = registry;
-                elaborator.type_work = TypeWorkBudget::with_limit(usize::MAX);
-
-                let result = elaborator
-                    .check(&expression, &expected_ty, &context)
-                    .expect("the central FinishCheck path should retain the deep result");
-                assert!(matches!(result.ty, Type::Application(_, _)));
-                result.discard_iteratively();
-                discard_type_iteratively(expected_ty);
-            })
-            .expect("the central FinishCheck thread should start")
-            .join()
-            .expect("a public deep TypedNode must be safely disposable on the small stack");
-    }
-
-    #[test]
     fn late_redundant_match_arm_discards_popped_progress_on_a_small_stack() {
         const DEPTH: usize = 32_768;
 
@@ -47507,102 +40098,6 @@ mod tests {
     }
 
     #[test]
-    fn row_solver_refuses_nested_and_mutual_inference_cycles_before_publication() {
-        use crate::types::{KindedArgument, ResourceDefinitionId};
-        std::thread::Builder::new()
-            .name("nested-row-occurs".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let span = row_test_span("nested-row-occurs.ash");
-                let mut elaborator = Elaborator::new();
-                let x = elaborator.fresh_effect_row(span).expect("fresh X row");
-                let y = elaborator.fresh_effect_row(span).expect("fresh Y row");
-                let EffectRowVariable::Inference(x_id) = x.tail().expect("X tail").variable()
-                else {
-                    panic!("X inference");
-                };
-                let EffectRowVariable::Inference(y_id) = y.tail().expect("Y tail").variable()
-                else {
-                    panic!("Y inference");
-                };
-                let module = ModuleId::new(0);
-                let effect = crate::types::EffectId::new(module, 0);
-                let resource = ResourceDefinitionId::new(module, 0);
-                let nested = |row| {
-                    EffectRow::singleton(EffectInstance::new_kinded(
-                        effect,
-                        Box::new([KindedArgument::RowArg(row)]),
-                    ))
-                };
-                // This raw structural fixture observes the actual private row
-                // solution-publication seam. It does not establish source,
-                // effect-signature or resource-category admission.
-                let mut deep = x.clone();
-                for _ in 0..2_048 {
-                    deep = EffectRow::singleton(EffectInstance::new_kinded(
-                        effect,
-                        Box::new([KindedArgument::TypeArg(Type::ResourceApply(
-                            resource,
-                            Box::new([
-                                KindedArgument::TypeArg(Type::Unit),
-                                KindedArgument::RowArg(deep),
-                            ]),
-                        ))]),
-                    ));
-                }
-                let mut inserted = Vec::new();
-                assert_eq!(
-                    elaborator.solve_effect_row_variable(x_id, &[], deep, &mut inserted),
-                    Err(UnificationFailure::Infinite)
-                );
-                assert!(inserted.is_empty());
-                assert!(elaborator.row_inference_solutions.is_empty());
-                assert!(!elaborator.authenticated_inference_solutions.contains(&x_id));
-                let lacks_only = EffectRow::open(
-                    EffectRowVariable::rigid(TypeVariableId::generated(0)),
-                    Box::new([EffectInstance::new_kinded(
-                        effect,
-                        Box::new([KindedArgument::RowArg(x.clone())]),
-                    )]),
-                );
-                assert_eq!(
-                    elaborator.solve_effect_row_variable(x_id, &[], lacks_only, &mut inserted),
-                    Err(UnificationFailure::Infinite)
-                );
-                assert!(inserted.is_empty());
-                elaborator
-                    .solve_effect_row_variable(x_id, &[], nested(y.clone()), &mut inserted)
-                    .expect("acyclic X depends on Y");
-                assert_eq!(inserted, vec![x_id]);
-                let before = elaborator
-                    .row_inference_solutions
-                    .get(&x_id)
-                    .expect("original X solution")
-                    .clone();
-                assert_eq!(
-                    elaborator.solve_effect_row_variable(
-                        y_id,
-                        &[],
-                        nested(x.clone()),
-                        &mut inserted
-                    ),
-                    Err(UnificationFailure::Infinite)
-                );
-                assert_eq!(inserted, vec![x_id]);
-                assert_eq!(elaborator.row_inference_solutions.get(&x_id), Some(&before));
-                assert!(!elaborator.row_inference_solutions.contains_key(&y_id));
-                assert!(!elaborator.authenticated_inference_solutions.contains(&y_id));
-                elaborator
-                    .solve_effect_row_variable(y_id, &[], EffectRow::empty(), &mut inserted)
-                    .expect("cycle refusal permits a later acyclic retry");
-                assert_eq!(inserted, vec![x_id, y_id]);
-            })
-            .expect("spawn nested row occurs worker")
-            .join()
-            .expect("nested row occurs worker");
-    }
-
-    #[test]
     fn row_inference_has_a_fixed_effect_row_kind() {
         let span = row_test_span("row-kind.ash");
         let mut elaborator = Elaborator::new();
@@ -47618,196 +40113,6 @@ mod tests {
                 span,
             ),
             Err(invalid_state()),
-        );
-    }
-
-    #[test]
-    fn contextual_callback_inference_retains_known_rows_and_solves_only_the_residual() {
-        use crate::core::effect::{EffectExprKind, EffectOperation};
-        let relay = "relay<R : EffectRow, T> : (Unit -> T ! {| R}) -> T ! {| R}\nrelay f = f ()\n";
-        let projected_relay = relay.replace(
-            "(Unit -> T ! {| R})",
-            "((Unit -> T ! {| R}) @ {support(T)})",
-        );
-        for (name, source, public_residual) in [
-            (
-                "pure",
-                format!("{relay}main : Unit -> Bool\nmain () = relay (fn(ignored) {{\ntrue\n}})\n"),
-                false,
-            ),
-            (
-                "allocating",
-                format!(
-                    "{relay}main : Unit -> Bool\nmain () = relay (fn(ignored) {{\nlet pair = (true, false)\nmatch pair {{\n(left, _) => left\n}}\n}})\n"
-                ),
-                false,
-            ),
-            (
-                "projected-pure",
-                format!(
-                    "{projected_relay}main : Unit -> Bool\nmain () = relay (fn(ignored) {{\ntrue\n}})\n"
-                ),
-                false,
-            ),
-            (
-                "projected-allocating",
-                format!(
-                    "{projected_relay}main : Unit -> Bool\nmain () = relay (fn(ignored) {{\nlet pair = (true, false)\nmatch pair {{\n(left, _) => left\n}}\n}})\n"
-                ),
-                false,
-            ),
-            (
-                "public",
-                format!(
-                    "effect Ask<A> {{\nask : Unit -> Bool\n}}\n{relay}main : Unit -> Bool\nmain () = handle (relay (fn(ignored) {{\nperform Ask<Int>.ask ()\n}})) with Ask<Int> {{\nask ignored => resume true\n}}\n"
-                ),
-                true,
-            ),
-            (
-                "captured-method",
-                format!(
-                    "{}interface Read<A> {{\nread<T> : (A, T) -> T\n}}\nimpl Read<Int> {{\nread (ignored, extra) = relay (fn(ignored) {{\nextra\n}})\n}}\nmain : Unit -> Bool\nmain () = read (0, true)\n",
-                    relay.replace(
-                        "(Unit -> T ! {| R})",
-                        "((Unit -> T ! {| R}) @ {support(T)})"
-                    )
-                ),
-                false,
-            ),
-        ] {
-            let program =
-                admitted_newtype_pattern_fixture(&format!("callback-{name}.ash"), &source);
-            let registry = program.registry();
-            let mut rows = registry.global_parameter_rows().iter().filter(|row| {
-                row.parameters()
-                    .iter()
-                    .any(|id| registry.type_variable(*id).unwrap().kind == Kind::EffectRow)
-            });
-            let row = rows.next().expect("the original relay row owner");
-            assert!(rows.next().is_none());
-            let row_parameter = row
-                .parameters()
-                .iter()
-                .find_map(|id| {
-                    let parameter = registry.type_variable(*id).unwrap();
-                    (parameter.kind == Kind::EffectRow).then_some(parameter)
-                })
-                .unwrap();
-            let entry_source = row_parameter.origin.primary_span().source();
-            let residual = if public_residual {
-                let ask = registry
-                    .effects()
-                    .iter()
-                    .find(|effect| {
-                        effect.spelling == "Ask"
-                            && effect.origin.primary_span().source() == entry_source
-                    })
-                    .unwrap();
-                EffectRow::singleton(EffectInstance::new(ask.id, Box::new([Type::Int])))
-            } else {
-                EffectRow::empty()
-            };
-            let default = registry
-                .effects()
-                .iter()
-                .find_map(|effect| {
-                    crate::resolved::RegionApi::for_module(effect.id.module())
-                        .filter(|api| effect.id == api.default_alloc())
-                        .map(|_| effect.id)
-                })
-                .unwrap();
-            let contextual = EffectRow::singleton(EffectInstance::new(default, Box::new([])))
-                .union(&residual)
-                .unwrap();
-            let mut applications = 0;
-            let mut callbacks = 0;
-            for node in program.nodes() {
-                match &node.kind {
-                    EffectExprKind::Pure(crate::core::PureExprKind::Computation(
-                        crate::core::PureComputation::TypeApplication(application),
-                    )) if matches!(&program.node(application.function()).unwrap().kind,
-                            EffectExprKind::Pure(crate::core::PureExprKind::Variable(variable))
-                                if variable.binder() == row.owner()) =>
-                    {
-                        assert_eq!(
-                            application.row_arguments(),
-                            std::slice::from_ref(&residual),
-                            "{name}"
-                        );
-                        applications += 1;
-                    }
-                    EffectExprKind::Operation(EffectOperation::RegionClosure(closure)) => {
-                        let Some(function) = closure.code.function() else {
-                            continue;
-                        };
-                        let span = function.parameter().origin().primary_span();
-                        if span.source() == entry_source
-                            && &source[span.range().start() as usize..span.range().end() as usize]
-                                == "ignored"
-                            && node
-                                .ty
-                                .function_view()
-                                .is_some_and(|ty| ty.domain() == &Type::Unit)
-                        {
-                            assert_eq!(
-                                node.ty.function_view().unwrap().effects(),
-                                Some(&contextual),
-                                "{name}"
-                            );
-                            callbacks += 1;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            assert_eq!(applications, 1, "{name}");
-            assert_eq!(callbacks, 1, "{name}");
-            assert_eq!(
-                crate::eval::evaluate_effect(&program)
-                    .unwrap()
-                    .value
-                    .to_string(),
-                "true"
-            );
-        }
-    }
-
-    #[test]
-    fn row_argument_unification_rolls_back_before_retry() {
-        let span = row_test_span("row-argument-transaction.ash");
-        let mut elaborator = Elaborator::new();
-        let inference = elaborator
-            .fresh_inference(&Kind::Type, span)
-            .expect("the exact effect argument inference should fit");
-        let Type::Inference(variable) = inference else {
-            panic!("fresh ordinary inference should retain its identity");
-        };
-        let owner = crate::types::EffectId::new(ModuleId::new(0), 0);
-        let left = EffectRow::singleton(crate::types::EffectInstance::new(
-            owner,
-            Box::new([Type::Inference(variable), Type::Int]),
-        ));
-        let mismatch = EffectRow::singleton(crate::types::EffectInstance::new(
-            owner,
-            Box::new([Type::Bool, Type::Bool]),
-        ));
-
-        assert_eq!(
-            elaborator.unify_effect_rows(&left, &mismatch),
-            Err(UnificationFailure::Mismatch),
-        );
-        assert!(!elaborator.inference_solutions.contains_key(&variable));
-
-        let retry = EffectRow::singleton(crate::types::EffectInstance::new(
-            owner,
-            Box::new([Type::Bool, Type::Int]),
-        ));
-        elaborator
-            .unify_effect_rows(&left, &retry)
-            .expect("the rolled-back row argument should solve on retry");
-        assert_eq!(
-            elaborator.inference_solutions.get(&variable),
-            Some(&Type::Bool)
         );
     }
 
@@ -47943,48 +40248,6 @@ mod tests {
                 elaborator.zonk_effect_row(right).unwrap()
             );
         }
-    }
-
-    #[test]
-    fn row_choices_are_bounded_atomic_and_fresh_retryable() {
-        std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let (mut measured, left, right) = row_choice_fixture(Type::Bool, Type::Int);
-                assert_eq!(measured.unify(&left, &right), Ok(()));
-                let exact = measured.type_work.used();
-                for limit in [0, exact / 2, exact - 1] {
-                    let (mut retry, left, right) = row_choice_fixture(Type::Bool, Type::Int);
-                    let variables = retry.inference_variables.len();
-                    let next = retry.next_inference;
-                    let cleanup = retry.cleanup_rows.checkpoint();
-                    retry.type_work = TypeWorkBudget::with_limit(limit);
-                    assert_eq!(
-                        retry.unify(&left, &right),
-                        Err(UnificationFailure::Resource)
-                    );
-                    assert!(retry.inference_solutions.is_empty());
-                    assert!(retry.row_inference_solutions.is_empty());
-                    assert!(retry.row_inference_obligations.is_empty());
-                    assert!(retry.authenticated_inference_solutions.is_empty());
-                    assert_eq!(retry.inference_variables.len(), variables);
-                    assert_eq!(retry.next_inference, next);
-                    assert_eq!(retry.cleanup_rows.checkpoint(), cleanup);
-                    retry.type_work = TypeWorkBudget::with_limit(exact);
-                    assert_eq!(retry.unify(&left, &right), Ok(()));
-                    assert_eq!(retry.type_work.used(), exact);
-                }
-                let (mut rejected, left, right) = row_choice_fixture(Type::Bool, Type::Bool);
-                assert_eq!(
-                    rejected.unify(&left, &right),
-                    Err(UnificationFailure::Mismatch)
-                );
-                assert!(rejected.inference_solutions.is_empty());
-                assert!(rejected.authenticated_inference_solutions.is_empty());
-            })
-            .unwrap()
-            .join()
-            .expect("row search, retries and rollback fit the existing small stack");
     }
 
     #[test]
@@ -48161,96 +40424,6 @@ mod tests {
     }
 
     #[test]
-    fn tagged_resource_unification_is_bounded_atomic_and_retryable_on_a_small_stack() {
-        use crate::types::{KindedArgument, ResourceDefinitionId};
-        let span = row_test_span("tagged-resource-unification.ash");
-        std::thread::Builder::new()
-            .name("tagged-resource-unification".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                let module = ModuleId::new(0);
-                let resource = ResourceDefinitionId::new(module, 0);
-                let effect = crate::types::EffectId::new(module, 0);
-                // These structural graphs exercise the private unifier. They
-                // do not establish source admission for an undeclared owner.
-                let nested = |leaf, depth| {
-                    let mut ty = leaf;
-                    for _ in 0..depth {
-                        ty = Type::ResourceApply(
-                            resource,
-                            Box::new([
-                                KindedArgument::TypeArg(Type::Unit),
-                                KindedArgument::RowArg(EffectRow::singleton(
-                                    EffectInstance::new_kinded(
-                                        effect,
-                                        Box::new([KindedArgument::TypeArg(ty)]),
-                                    ),
-                                )),
-                            ]),
-                        );
-                    }
-                    IterativeTypeOwner::new(ty)
-                };
-                let fixture = || {
-                    let mut elaborator = Elaborator::new();
-                    let leaf = elaborator.fresh_inference(&Kind::Type, span).unwrap();
-                    let left = nested(leaf, 8);
-                    let right = nested(Type::Int, 8);
-                    elaborator.type_work = TypeWorkBudget::default();
-                    (elaborator, left, right)
-                };
-                let (mut calibration, left, right) = fixture();
-                assert_eq!(calibration.unify(&left, &right), Ok(()));
-                let exact = calibration.type_work.used();
-                assert!(exact <= crate::types::TYPE_WORK_LIMIT);
-                let (mut elaborator, left, right) = fixture();
-                let marker = elaborator.inference_variables.len();
-                let next = elaborator.next_inference;
-                let cleanup = elaborator.cleanup_rows.checkpoint();
-                elaborator.type_work = TypeWorkBudget::with_limit(exact - 1);
-                assert_eq!(
-                    elaborator.unify(&left, &right),
-                    Err(UnificationFailure::Resource)
-                );
-                assert!(elaborator.inference_solutions.is_empty());
-                assert!(elaborator.row_inference_solutions.is_empty());
-                assert!(elaborator.row_inference_obligations.is_empty());
-                assert!(elaborator.authenticated_inference_solutions.is_empty());
-                assert_eq!(elaborator.inference_variables.len(), marker);
-                assert_eq!(elaborator.next_inference, next);
-                assert_eq!(elaborator.cleanup_rows.checkpoint(), cleanup);
-                elaborator.type_work = TypeWorkBudget::with_limit(exact);
-                assert_eq!(elaborator.unify(&left, &right), Ok(()));
-                assert_eq!(elaborator.type_work.used(), exact);
-                assert_eq!(elaborator.inference_solutions.len(), 1);
-                elaborator.type_work = TypeWorkBudget::default();
-                assert_eq!(
-                    elaborator
-                        .zonk(&Type::Inference(InferenceVariableId::new(0)))
-                        .unwrap(),
-                    Type::Int
-                );
-
-                // Admission still refuses deeper work at the existing ceiling;
-                // unwinding and disposal must fit the same small host stack.
-                let mut refusal = Elaborator::new();
-                let leaf = refusal.fresh_inference(&Kind::Type, span).unwrap();
-                let left = nested(leaf, 1_024);
-                let right = nested(Type::Int, 1_024);
-                refusal.type_work = TypeWorkBudget::default();
-                assert_eq!(
-                    refusal.unify(&left, &right),
-                    Err(UnificationFailure::Resource)
-                );
-                assert!(refusal.inference_solutions.is_empty());
-                assert!(refusal.row_inference_solutions.is_empty());
-                assert!(refusal.authenticated_inference_solutions.is_empty());
-            })
-            .expect("the mixed owner unification thread should start")
-            .join()
-            .expect("mixed owner unification and rollback must fit the small stack");
-    }
-    #[test]
     fn final_core_zonk_authenticates_type_inference_introduced_by_row_substitution() {
         let span = row_test_span("core-row-introduced-type-inference.ash");
         let value = InferenceVariableId::new(0);
@@ -48355,177 +40528,6 @@ mod tests {
             ),
             Err(BuildError::InvalidPayload)
         );
-    }
-
-    #[test]
-    fn tagged_resource_zonk_preserves_lacks_and_rebuilds_nested_rows_on_a_small_stack() {
-        use crate::types::{KindedArgument, ResourceDefinitionId};
-        let module = ModuleId::new(0);
-        let resource = ResourceDefinitionId::new(module, 0);
-        let known = crate::types::EffectId::new(module, 0);
-        let excluded = crate::types::EffectId::new(module, 1);
-        let inserted = crate::types::EffectId::new(module, 2);
-        let inference = InferenceVariableId::new(0);
-        let tail = InferenceVariableId::new(1);
-        std::thread::Builder::new()
-            .name("tagged-resource-zonk".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                // Raw structural graphs exercise the shared rebuild engine;
-                // this is not source or resource-signature admission evidence.
-                let source = || {
-                    let actual = |effect| {
-                        EffectInstance::new_kinded(
-                            effect,
-                            Box::new([KindedArgument::TypeArg(Type::Inference(inference))]),
-                        )
-                    };
-                    let row = EffectRow::with_tail(
-                        Box::new([actual(known)]),
-                        EffectRowVariable::inference(tail),
-                        Box::new([actual(excluded)]),
-                    );
-                    let mut ty = Type::ResourceApply(
-                        resource,
-                        Box::new([
-                            KindedArgument::TypeArg(Type::Unit),
-                            KindedArgument::RowArg(row),
-                        ]),
-                    );
-                    for _ in 0..1_024 {
-                        ty = Type::ResourceApply(
-                            resource,
-                            Box::new([
-                                KindedArgument::TypeArg(Type::Unit),
-                                KindedArgument::RowArg(EffectRow::singleton(
-                                    EffectInstance::new_kinded(
-                                        known,
-                                        Box::new([KindedArgument::TypeArg(ty)]),
-                                    ),
-                                )),
-                            ]),
-                        );
-                    }
-                    ty
-                };
-                let types = HashMap::from([(inference, Type::Int)]);
-                let rows = HashMap::from([(
-                    tail,
-                    EffectRow::singleton(EffectInstance::new_kinded(
-                        inserted,
-                        Box::new([KindedArgument::TypeArg(Type::Inference(inference))]),
-                    )),
-                )]);
-                let mut status_work = TypeWorkBudget::unbounded();
-                let (ordinary, unresolved, has_rows) =
-                    zonk_type_with_status_and_inference_and_rows(
-                        &IterativeTypeOwner::new(source()),
-                        &types,
-                        |work| match work {
-                            ZonkWork::TypeCells(cells) => status_work.charge(cells),
-                            ZonkWork::Inference(_)
-                            | ZonkWork::ScopeInference(_)
-                            | ZonkWork::RowInference => Ok(()),
-                        },
-                    )
-                    .expect("tagged status scan");
-                assert!(!unresolved);
-                assert!(has_rows);
-                let ordinary = IterativeTypeOwner::new(ordinary);
-                let mut scan_work = TypeWorkBudget::unbounded();
-                assert_eq!(
-                    collect_unsolved_inference(&ordinary, &mut scan_work)
-                        .expect("complete unresolved owner scan"),
-                    vec![tail]
-                );
-                assert!(
-                    type_contains_unsolved_row_inference(
-                        &ordinary,
-                        &HashMap::new(),
-                        &mut scan_work
-                    )
-                    .expect("nested unsolved row scan")
-                );
-                assert!(
-                    !type_contains_unsolved_row_inference(&ordinary, &rows, &mut scan_work)
-                        .expect("nested solved row scan")
-                );
-                let mut measured = TypeWorkBudget::unbounded();
-                let expected = IterativeTypeOwner::new(
-                    zonk_owned_type_with_rows(source(), &types, &rows, &mut measured)
-                        .expect("tagged owned rebuild"),
-                );
-                let exact = measured.used();
-                let mut retry = TypeWorkBudget::with_limit(exact);
-                let actual = IterativeTypeOwner::new(
-                    zonk_owned_type_with_rows(source(), &types, &rows, &mut retry)
-                        .expect("exact tagged rebuild budget"),
-                );
-                assert_eq!(*actual, *expected);
-                assert_eq!(retry.used(), exact);
-                for limit in [0, 1, 17, exact / 2, exact - 1] {
-                    let mut refusal = TypeWorkBudget::with_limit(limit);
-                    let result = zonk_owned_type_with_rows(source(), &types, &rows, &mut refusal)
-                        .map(IterativeTypeOwner::new);
-                    assert!(result.is_err());
-                }
-                let mut leaf = &*expected;
-                for _ in 0..1_024 {
-                    let Type::ResourceApply(_, arguments) = leaf else {
-                        panic!("resource layer");
-                    };
-                    let KindedArgument::RowArg(row) = &arguments[1] else {
-                        panic!("row layer");
-                    };
-                    let KindedArgument::TypeArg(next) = &row.known()[0].arguments()[0] else {
-                        panic!("Type child");
-                    };
-                    leaf = next;
-                }
-                let Type::ResourceApply(_, arguments) = leaf else {
-                    panic!("resource leaf");
-                };
-                let KindedArgument::RowArg(row) = &arguments[1] else {
-                    panic!("row leaf");
-                };
-                assert!(row.tail().is_none());
-                assert_eq!(row.known().len(), 2);
-                for instance in row.known() {
-                    assert_eq!(instance.arguments(), &[KindedArgument::TypeArg(Type::Int)]);
-                }
-                // Without row substitution the written lacks identity survives
-                // Type substitution through the same complete tagged engine.
-                let mut ordinary_leaf = &*ordinary;
-                for _ in 0..1_024 {
-                    let Type::ResourceApply(_, arguments) = ordinary_leaf else {
-                        panic!("resource layer");
-                    };
-                    let KindedArgument::RowArg(row) = &arguments[1] else {
-                        panic!("row layer");
-                    };
-                    let KindedArgument::TypeArg(next) = &row.known()[0].arguments()[0] else {
-                        panic!("Type child");
-                    };
-                    ordinary_leaf = next;
-                }
-                let Type::ResourceApply(_, arguments) = ordinary_leaf else {
-                    panic!("resource leaf");
-                };
-                let KindedArgument::RowArg(row) = &arguments[1] else {
-                    panic!("row leaf");
-                };
-                assert!(
-                    row.tail()
-                        .expect("unsubstituted tail")
-                        .lacks()
-                        .iter()
-                        .any(|instance| instance.effect() == excluded
-                            && instance.arguments() == [KindedArgument::TypeArg(Type::Int)])
-                );
-            })
-            .expect("spawn tagged zonk worker")
-            .join()
-            .expect("tagged zonk worker");
     }
 
     #[test]
@@ -48703,353 +40705,6 @@ mod tests {
             .expect("the Core row wrapper thread should start")
             .join()
             .expect("Core row wrappers must be dropped iteratively");
-    }
-
-    #[test]
-    fn nonstrict_handler_suffix_normalization_has_an_exact_fresh_retry_boundary() {
-        let span = row_test_span("handler-suffix-normalization.ash");
-        let prepare = || {
-            let mut elaborator = CoreElaborator::<EffectOperationFamily>::new();
-            let unresolved = elaborator.fresh_inference(&Kind::Type, span).unwrap();
-            let solved = elaborator.fresh_inference(&Kind::Type, span).unwrap();
-            elaborator.unify(&solved, &Type::Int).unwrap();
-            let checkpoint = elaborator.builder.type_rewrite_checkpoint();
-            elaborator
-                .builder
-                .unit(unresolved, Origin::Source(span))
-                .unwrap();
-            elaborator
-                .builder
-                .unit(solved, Origin::Source(span))
-                .unwrap();
-            elaborator.type_work = TypeWorkBudget::unbounded();
-            (elaborator, checkpoint)
-        };
-        let (mut measured, checkpoint) = prepare();
-        measured
-            .zonk_builder_types_since(Some(checkpoint), false)
-            .unwrap();
-        let exact = measured.type_work.used();
-        assert!(exact > 0);
-        assert!(
-            measured.builder.requires_type_rewrite(),
-            "nonstrict normalization must retain unresolved identities"
-        );
-        let (mut short, checkpoint) = prepare();
-        short.type_work = TypeWorkBudget::with_limit(exact - 1);
-        assert_eq!(
-            short.zonk_builder_types_since(Some(checkpoint), false),
-            Err(ElaborationFailure::TypeResourceExhausted)
-        );
-        assert!(short.final_root.is_none());
-        assert!(short.selection.is_none());
-        // Suffix rewriting is progressive: discard the failed elaborator,
-        // then retry a fresh owner rather than publishing its partial builder.
-        drop(short);
-        let (mut retry, checkpoint) = prepare();
-        retry.type_work = TypeWorkBudget::with_limit(exact);
-        retry
-            .zonk_builder_types_since(Some(checkpoint), false)
-            .unwrap();
-        assert_eq!(retry.type_work.used(), exact);
-        retry.type_work = TypeWorkBudget::unbounded();
-        assert!(
-            retry.zonk_builder_types().is_err(),
-            "strict final admission still rejects the unresolved identity"
-        );
-    }
-
-    #[test]
-    fn resume_constructor_payload_zonk_preserves_checking_provenance_and_work() {
-        let run = |payload: &str, prefix: usize, limit: usize| {
-            let module = resolved_module_fixture(
-                "resume-constructor-payload-zonk.ash",
-                "type Box<T> = Box(T)\ntype Outcome<T> = Good(T)\n| Bad(Int)\neffect Ask {\nask : Unit -> Outcome<Box<Int>>\n}\n",
-                "Outcome<Box<Int>>",
-                &format!(
-                    "handle (perform Ask.ask ()) with Ask {{\nask ignored => resume (Bad {payload})\n}}"
-                ),
-            );
-            let mut work = TypeWorkBudget::with_limit(limit);
-            work.charge(prefix).unwrap();
-            let result = check_module_with_budget(
-                module,
-                &mut work,
-                &mut UsefulnessBudget::default(),
-                &mut InterfaceConstraintBudget::with_limit(usize::MAX),
-            );
-            (result, work.used())
-        };
-        let (measured, cost) = run("0", 0, usize::MAX);
-        measured.expect("resume must infer the unused constructor payload as Box<Int>");
-        assert!(cost > 0);
-        for prefix in [0usize, 17] {
-            let (exact, used) = run("0", prefix, prefix + cost);
-            exact.expect("the exact fresh work budget must include provenance rebuilding");
-            assert_eq!(used, prefix + cost);
-            let (short, used) = run("0", prefix, prefix + cost - 1);
-            assert_eq!(short.unwrap_err(), type_resource());
-            assert!(used < prefix + cost);
-        }
-        let (wrong, _) = run("true", 0, usize::MAX);
-        assert!(
-            matches!(wrong, Err(TypeError::Source(diagnostic))
-            if diagnostic.reason == TypeReason::Argument),
-            "provenance rebuilding must preserve the constructor's ordinary Int argument check"
-        );
-    }
-
-    #[test]
-    fn hook_body_and_identity_elaboration_are_exact_and_fresh_retryable() {
-        let (module, _, _, _) = cell_module_fixture_sources(
-            "effect Adjust<T, U> {\npublish : (Unit -> Int) -> (Unit -> Int)\n}\nmain : Unit -> Int\nmain () = hook Adjust<(Int, Bool), Unit> {\n42\n}\n",
-        );
-        let run = |limit| {
-            let mut elaborator = cell_resource_elaborator(&module);
-            elaborator.type_work = TypeWorkBudget::with_limit(limit);
-            let mut context = elaborator.base_context.clone();
-            let result = elaborator
-                .elaborate_expression_with_context(
-                    ElaborationTask::Synthesize {
-                        expression: fixture_result(&module),
-                        cause: None,
-                    },
-                    &mut context,
-                )
-                .map(|typed| drop(TypedNodeOwner::new(typed)));
-            (result, elaborator.type_work.used())
-        };
-        let (result, exact) = run(usize::MAX);
-        result.unwrap();
-        assert!(exact > 0);
-        for limit in 0..exact {
-            assert_eq!(
-                run(limit).0,
-                Err(TypeError::Internal(
-                    ElaborationFailure::TypeResourceExhausted
-                )),
-                "limit {limit}"
-            );
-        }
-        for _ in 0..2 {
-            assert_eq!(run(exact), (Ok(()), exact));
-        }
-    }
-
-    #[test]
-    fn registration_contextual_function_disposes_deep_payload_when_provenance_budget_fails() {
-        let (module, _, _, _) = cell_module_fixture_sources(
-            "main : Unit -> (Int -> Int)\nmain () = fn(value) {\nvalue\n}\n",
-        );
-        std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                let expression = fixture_result(&module);
-                let ResolvedExprKind::Function(function) = &expression.kind else {
-                    panic!("the fixture should expose its anonymous function");
-                };
-                let mut payload = Type::Int;
-                for _ in 0..4_096 {
-                    payload = Type::Function(Box::new(Type::Unit), Box::new(payload));
-                }
-                let payload = IterativeTypeOwner::new(payload);
-                let mut measured = TypeWorkBudget::unbounded();
-                charge_type_cells(&payload, &mut measured).unwrap();
-                let mut elaborator = CoreElaborator::<EffectOperationFamily>::new();
-                // Admit both payload clones and the ordinary function carrier,
-                // then fail at the first provenance charge.
-                elaborator.type_work = TypeWorkBudget::with_limit(3 + 2 * measured.used());
-                let mut tasks = ElaborationTaskBuffer(Vec::new());
-                assert_eq!(
-                    elaborator.schedule_inferred_function(
-                        function,
-                        expression.span,
-                        &mut tasks,
-                        Some(&payload),
-                    ),
-                    Err(TypeError::Internal(
-                        ElaborationFailure::TypeResourceExhausted
-                    )),
-                );
-                assert!(tasks.is_empty());
-            })
-            .unwrap()
-            .join()
-            .expect("contextual callback failure must dispose its payload iteratively");
-    }
-
-    #[test]
-    fn registration_callback_check_disposes_first_deep_clone_when_second_clone_fails() {
-        std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let mut payload = Type::Int;
-                for _ in 0..4_096 {
-                    payload = Type::Function(Box::new(Type::Unit), Box::new(payload));
-                }
-                let payload = IterativeTypeOwner::new(payload);
-                let callback = Type::Function(Box::new(payload.clone()), Box::new(payload.clone()));
-                let mut measured = TypeWorkBudget::unbounded();
-                charge_type_cells(&payload, &mut measured).unwrap();
-                let mut short = CoreElaborator::<EffectOperationFamily>::new();
-                short.type_work = TypeWorkBudget::with_limit(measured.used());
-                let span = row_test_span("registration-callback-failure.ash");
-                assert_eq!(
-                    short.check_registration_callback_type(&payload, callback, span, span),
-                    Err(TypeError::Internal(
-                        ElaborationFailure::TypeResourceExhausted
-                    )),
-                );
-            })
-            .unwrap()
-            .join()
-            .expect("callback comparison failure must dispose its first clone iteratively");
-    }
-
-    #[test]
-    fn registration_lowering_disposes_deep_result_when_resume_row_budget_fails() {
-        let (module, _, _, _) = cell_module_fixture_sources(
-            "effect Adjust {\npublish : Int -> Int\n}\nmain : Unit -> Int ! {Adjust}\nmain () = register Adjust (fn(value) {\nvalue + 1\n}) {\n42\n}\n",
-        );
-        std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                let ResolvedExprKind::Block(block) = &fixture_result(&module).kind else {
-                    panic!("registration should retain its initializer block");
-                };
-                let ResolvedExprKind::Handle(handler) = &block.result.kind else {
-                    panic!("registration should retain its generated handler");
-                };
-                let contract = handler.hook_registration.as_ref().unwrap();
-                let run = |limit| {
-                    let mut elaborator = cell_resource_elaborator(&module);
-                    let node = elaborator
-                        .builder
-                        .unit(Type::Unit, Origin::Source(contract.span))
-                        .unwrap();
-                    let checkpoint = elaborator.builder.type_rewrite_checkpoint();
-                    let mut result_type = Type::Unit;
-                    for _ in 0..4_096 {
-                        result_type = Type::Function(Box::new(Type::Unit), Box::new(result_type));
-                    }
-                    let body = TypedNodeOwner::new(TypedNode {
-                        diagnostic: None,
-                        node,
-                        ty: result_type,
-                        effects: EffectRow::empty(),
-                        provenance: TypeProvenance::atom(Some(contract.span)),
-                    });
-                    let mut context = TypeContext::new();
-                    context.insert(
-                        contract.callback,
-                        Type::Function(Box::new(Type::Int), Box::new(Type::Int)),
-                    );
-                    elaborator.type_work = TypeWorkBudget::with_limit(limit);
-                    let result = elaborator
-                        .lower_hook_registration(
-                            handler,
-                            body,
-                            EffectRow::singleton(contract.target.clone()),
-                            checkpoint,
-                            &context,
-                        )
-                        .map(|typed| drop(TypedNodeOwner::new(typed)));
-                    (result, elaborator.type_work.used())
-                };
-                // The synthetic intermediate body is deliberately too deep for
-                // Core admission. No successful Core is forged: the unbounded
-                // run identifies work through the first resume admission.
-                let (admission, through_resume_row) = run(usize::MAX);
-                assert_eq!(
-                    admission,
-                    Err(TypeError::Internal(ElaborationFailure::Core(
-                        BuildError::TypeDepthExceeded
-                    )))
-                );
-                assert_eq!(
-                    run(through_resume_row - 1).0,
-                    Err(TypeError::Internal(
-                        ElaborationFailure::TypeResourceExhausted
-                    ))
-                );
-            })
-            .unwrap()
-            .join()
-            .expect("registration lowering failure must dispose its pending result iteratively");
-    }
-
-    #[test]
-    fn cleanup_contextual_row_join_is_exact_and_fresh_retryable() {
-        let (module, _, _, _) = cell_module_fixture_sources(
-            "effect Report {\nreport : Int -> Unit\n}\nmain : Unit -> Int\nmain () = handle (cleanup (match true {\ntrue => fn(ignored) {\ncleanup fn(ignored) {\nperform Report.report 1\n} {\n()\n}\n}\nfalse => fn(ignored) {\n()\n}\n}) {\n42\n}) with Report {\nreport error => resume ()\n}\n",
-        );
-        let run = |limit| {
-            let mut elaborator = cell_resource_elaborator(&module);
-            elaborator.type_work = TypeWorkBudget::with_limit(limit);
-            let mut context = elaborator.base_context.clone();
-            let result = elaborator
-                .elaborate_expression_with_context(
-                    ElaborationTask::Synthesize {
-                        expression: fixture_result(&module),
-                        cause: None,
-                    },
-                    &mut context,
-                )
-                .map(|typed| drop(TypedNodeOwner::new(typed)));
-            (result, elaborator.type_work.used())
-        };
-        let (result, exact) = run(usize::MAX);
-        result.unwrap();
-        assert!(exact > 0);
-        for limit in 0..exact {
-            assert_eq!(
-                run(limit).0,
-                Err(TypeError::Internal(
-                    ElaborationFailure::TypeResourceExhausted
-                )),
-                "limit {limit}"
-            );
-        }
-        for _ in 0..2 {
-            assert_eq!(run(exact), (Ok(()), exact));
-        }
-    }
-
-    #[test]
-    fn registration_body_callback_and_owner_elaboration_are_exact_and_fresh_retryable() {
-        let (module, _, _, _) = cell_module_fixture_sources(
-            "effect Adjust<T, U> {\npublish : Int -> Int\n}\nmain : Unit -> Bool\nmain () = hook Adjust<(Int, Bool), Unit> {\nregister Adjust<(Int, Bool), Unit> (fn(value) {\nvalue + 1\n}) {\ntrue\n}\n}\n",
-        );
-        let run = |limit| {
-            let mut elaborator = cell_resource_elaborator(&module);
-            elaborator.type_work = TypeWorkBudget::with_limit(limit);
-            let mut context = elaborator.base_context.clone();
-            let result = elaborator
-                .elaborate_expression_with_context(
-                    ElaborationTask::Synthesize {
-                        expression: fixture_result(&module),
-                        cause: None,
-                    },
-                    &mut context,
-                )
-                .map(|typed| drop(TypedNodeOwner::new(typed)));
-            (result, elaborator.type_work.used())
-        };
-        let (result, exact) = run(usize::MAX);
-        result.unwrap();
-        assert!(exact > 0);
-        for limit in 0..exact {
-            assert_eq!(
-                run(limit).0,
-                Err(TypeError::Internal(
-                    ElaborationFailure::TypeResourceExhausted
-                )),
-                "limit {limit}"
-            );
-        }
-        for _ in 0..2 {
-            assert_eq!(run(exact), (Ok(()), exact));
-        }
     }
 
     #[test]
@@ -49359,7 +41014,6 @@ mod tests {
                     pattern_count: 0,
                     infer_effects: false,
                     pending_expected: Some(root),
-                    cleanup_completion: None,
                 }
             }
             fn body(e: &mut Elaborator, span: Span) -> TypedNode {
@@ -49431,85 +41085,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn row_inference_generalizes_and_instantiates_without_entering_value_positions() {
-        let span = row_test_span("row-polymorphism.ash");
-        let mut elaborator = Elaborator::new();
-        let inferred = elaborator
-            .fresh_effect_row(span)
-            .expect("a generalized row should fit");
-        let crate::types::EffectRowVariable::Inference(identity) = inferred
-            .tail()
-            .expect("the fresh row should be open")
-            .variable()
-        else {
-            panic!("a fresh row tail must be inferential");
-        };
-        let lacks = row_test_effect("row-polymorphism-lacks.ash");
-        let inferred = EffectRow::open(
-            EffectRowVariable::inference(identity),
-            Box::new([lacks.clone()]),
-        );
-        let initializer = Type::function_computation(
-            Type::Unit,
-            crate::types::ComputationType::new(Type::Int, inferred),
-        );
-        let (quantified, generalized) = elaborator
-            .generalize_inference_variables(&[identity], &initializer)
-            .expect("an eligible row inference variable should generalize");
-        let [(binder, Kind::EffectRow)] = quantified.as_slice() else {
-            panic!("generalization should retain one row-kind binder");
-        };
-        let Type::EffectfulFunction(_, generalized_codomain) = &generalized else {
-            panic!("the generalized function should retain its latent row");
-        };
-        assert_eq!(
-            generalized_codomain
-                .effects()
-                .tail()
-                .expect("the generalized row remains open")
-                .variable(),
-            crate::types::EffectRowVariable::rigid(*binder),
-        );
-        assert_eq!(
-            generalized_codomain
-                .effects()
-                .tail()
-                .expect("the generalized row remains open")
-                .lacks(),
-            std::slice::from_ref(&lacks),
-        );
-
-        let fact = TypeFact {
-            ty: generalized,
-            provenance: TypeProvenance::unknown(&initializer),
-            quantified: quantified.into_boxed_slice(),
-        };
-        let (instantiated, ordinary_arguments, row_arguments) = Elaborator::new()
-            .instantiate(&fact, false, span)
-            .expect("a row-kind binder should instantiate freshly");
-        assert!(ordinary_arguments.is_empty());
-        assert_eq!(row_arguments.len(), 1);
-        let Type::EffectfulFunction(_, instantiated_codomain) = instantiated else {
-            panic!("instantiation should retain the latent row");
-        };
-        assert!(matches!(
-            instantiated_codomain
-                .effects()
-                .tail()
-                .expect("the instantiated row remains open")
-                .variable(),
-            crate::types::EffectRowVariable::Inference(_),
-        ));
-        assert_eq!(
-            instantiated_codomain
-                .effects()
-                .tail()
-                .expect("the instantiated row remains open")
-                .lacks(),
-            &[lacks],
-        );
-    }
     #[test]
     fn established_local_row_normalization_is_atomic_scoped_and_exactly_retryable() {
         let delta = TypeVariableId::new(1);
@@ -49646,27 +41221,30 @@ mod tests {
         }
 
         fn fixture(solve_actual: bool) -> Fixture {
-            let resolved = resolved_module_fixture(
-                "private-projection-row-zonk.ash",
-                "effect Hold<A> {\nhold : A -> Unit\n}\n",
-                "Unit",
-                "()",
+            let source = SourceFile::new("private-projection-row-zonk.ash", "A").unwrap();
+            let origin = source.span(ByteRange::new(0, 1).unwrap()).unwrap();
+            let module = ModuleId::new(823);
+            let effect = EffectId::new(module, 0);
+            let parameter = ResolvedTypeVariable {
+                id: TypeVariableId::resolved(module, 0),
+                spelling: "A".into(),
+                kind: Kind::Type,
+                origin: Origin::Source(origin),
+            };
+            let registry = Arc::new(
+                ResolvedRegistry::default()
+                    .with_additional_type_variables(vec![parameter.clone()])
+                    .with_effects(vec![crate::resolved::ResolvedEffectDeclaration {
+                        native_contract: None,
+                        id: effect,
+                        public: false,
+                        spelling: "Hold".into(),
+                        parameters: Box::new([parameter]),
+                        operations: Box::new([]),
+                        origin: Origin::Source(origin),
+                        span: origin,
+                    }]),
             );
-            let registry = Arc::clone(resolved.registry());
-            let hold = registry
-                .effects()
-                .iter()
-                .find(|e| e.spelling == "Hold")
-                .unwrap();
-            assert_eq!(hold.parameters.len(), 1);
-            let parameter = &hold.parameters[0];
-            assert_eq!(parameter.kind, Kind::Type);
-            assert_eq!(
-                registry.type_variable(parameter.id).unwrap().kind,
-                Kind::Type
-            );
-            let effect = hold.id;
-            let origin = hold.span;
             let mut e = EffectElaborator::new();
             e.builder = CoreBuilder::with_registry_for_family(Arc::clone(&registry));
             e.registry = registry;
@@ -49725,7 +41303,6 @@ mod tests {
                 origin,
             }
         }
-
         #[test]
         fn private_support_occurs_edge_follows_authenticated_row_solutions() {
             let mut f = fixture(false);
@@ -49954,5 +41531,455 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn resolved_module_fixture_component(
+        display_path: &str,
+        declarations: &str,
+        result_type: &str,
+        result: &str,
+    ) -> (ResolvedModule, Vec<CheckedModule>) {
+        let separator = if !declarations.is_empty() && !declarations.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let text =
+            format!("{declarations}{separator}main : Unit -> {result_type}\nmain () = {result}\n");
+        let (resolved, _, _, dependencies) = cell_module_fixture_sources_at(display_path, &text);
+        let wrapper = resolved
+            .definitions()
+            .last()
+            .expect("the module fixture should retain its result wrapper");
+        let ResolvedDefinitionKind::Equational(wrapper) = &wrapper.kind else {
+            panic!("the module fixture result should be equational");
+        };
+        assert_eq!(wrapper.interface.name.spelling, "main");
+        assert_eq!(wrapper.equations.len(), 1);
+        (resolved, dependencies)
+    }
+
+    fn fixture_result(module: &ResolvedModule) -> &ResolvedExpr {
+        let wrapper = module
+            .definitions()
+            .last()
+            .expect("the module fixture should retain its result wrapper");
+        let ResolvedDefinitionKind::Equational(wrapper) = &wrapper.kind else {
+            panic!("the module fixture result should be equational");
+        };
+        &wrapper
+            .equations
+            .first()
+            .expect("the module fixture should retain one result body")
+            .body
+    }
+
+    fn lexical_resource_elaborator(module: &ResolvedModule, synthesis: bool) -> Elaborator {
+        let mut elaborator = Elaborator::for_module(module).expect("the fixture should reserve");
+        let mut constraints = InterfaceConstraintBudget::default();
+        let checked = check_interface_declarations(module, &mut constraints).expect("interface");
+        let facts = checked_interface_facts(
+            module,
+            &checked,
+            &mut elaborator.type_work,
+            &mut constraints,
+        )
+        .expect("checked interface facts");
+        if synthesis {
+            let fact = &facts[0];
+            elaborator.evidence_lowering = Some(EvidenceLowering {
+                lexical_binders: HashMap::new(),
+                interfaces: HashMap::from([(
+                    fact.id,
+                    Arc::new(LoweredInterface {
+                        methods: fact.methods.iter().map(|method| method.id).collect(),
+                        determination: fact.determination().map(|key| key.positions().into()),
+                    }),
+                )]),
+                interface_methods: fact
+                    .methods
+                    .iter()
+                    .map(|method| {
+                        (
+                            method.id,
+                            Arc::new(LoweredInterfaceMethod {
+                                interface: fact.id,
+                                parameters: fact
+                                    .parameters
+                                    .iter()
+                                    .map(|parameter| parameter.id)
+                                    .collect(),
+                                type_parameters: Box::new([]),
+                                value_type: method.value_type.clone(),
+                                declaration_span: method.span,
+                            }),
+                        )
+                    })
+                    .collect(),
+                global_schemes: HashMap::new(),
+                implementation_methods: HashMap::new(),
+                active_binders: HashMap::new(),
+            });
+        } else {
+            elaborator.selection = Some(
+                build_evidence_selector(
+                    module,
+                    &elaborator.registry,
+                    &[],
+                    &facts,
+                    &[],
+                    &mut elaborator.type_work,
+                    &mut constraints,
+                )
+                .expect("the selector should retain the interface"),
+            );
+        }
+        elaborator.type_work = TypeWorkBudget::with_limit(usize::MAX);
+        elaborator
+    }
+
+    fn checker_view_with_abstract_nominal(
+        access: ImportedTypeAccess,
+        parameter_kinds: Vec<Kind>,
+        span: Span,
+    ) -> (ResolvedRegistry, crate::types::NominalTypeId) {
+        let module = ModuleId::new(match access {
+            ImportedTypeAccess::Hidden => 801,
+            ImportedTypeAccess::Opaque => 802,
+            ImportedTypeAccess::Transparent => 803,
+        });
+        let nominal = crate::types::NominalTypeId::new(module, 0);
+        let parameters = parameter_kinds
+            .into_iter()
+            .enumerate()
+            .map(|(index, kind)| ResolvedTypeVariable {
+                id: TypeVariableId::resolved(
+                    module,
+                    u32::try_from(index).expect("the parameter index should fit"),
+                ),
+                spelling: format!("P{index}"),
+                kind,
+                origin: Origin::Source(span),
+            })
+            .collect::<Vec<_>>();
+        let mut imported = ImportedFacts::default();
+        imported
+            .merge_nominal(
+                ImportedNominalFact {
+                    representation_provenance: None,
+                    declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                    usage: crate::types::ValueUsage::Unrestricted,
+                    support: None,
+                    representation: None,
+                    id: nominal,
+                    parameter_count: parameters.len(),
+                    constructor_count: 1,
+                    parameters: parameters.into_boxed_slice(),
+                    constructors: Box::new([]),
+                    access,
+                    display_spelling: Some("Abstract".to_owned()),
+                    display_is_private: false,
+                    origin: Origin::Source(span),
+                },
+                &mut TypeWorkBudget::unbounded(),
+            )
+            .expect("the abstract nominal fixture should be unique");
+        let registry = ResolvedRegistry::default()
+            .checker_view(&imported, &mut TypeWorkBudget::unbounded())
+            .expect("the checker view should retain the abstract nominal Kind fact");
+        (registry, nominal)
+    }
+    #[test]
+    fn checked_parameter_clone_discards_a_deep_origin_on_partial_failure_and_exact_retry() {
+        const DEPTH: usize = 16_384;
+        // Vector records, spelling plus record, two cells per provenance node,
+        // and the Type-kind node. The prefix retains only the deep first clone.
+        const FIRST_PARAMETER_PREFIX: usize = 2 + 5 + 2 * (DEPTH + 1) + 1;
+        const EXACT_TYPE_WORK: usize = FIRST_PARAMETER_PREFIX + 6 + 1;
+
+        std::thread::Builder::new()
+            .name("checked-parameter-partial-clone-owner".to_owned())
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let source = SourceFile::new("checked-parameter-clone.ash", "Pair")
+                    .expect("the parameter fixture should fit");
+                let span = source
+                    .span(ByteRange::new(0, 4).expect("the fixture range is ordered"))
+                    .expect("the fixture span should fit");
+                let module = ModuleId::from(source.id());
+                let parameters = CheckedTypeVariableBuffer(vec![
+                    ResolvedTypeVariable {
+                        id: TypeVariableId::resolved(module, 0),
+                        spelling: "Left".to_owned(),
+                        kind: Kind::Type,
+                        origin: deep_generated_origin(DEPTH, span),
+                    },
+                    ResolvedTypeVariable {
+                        id: TypeVariableId::resolved(module, 1),
+                        spelling: "Right".to_owned(),
+                        kind: Kind::Type,
+                        origin: Origin::Source(span),
+                    },
+                ]);
+
+                let mut one_short = TypeWorkBudget::with_limit(FIRST_PARAMETER_PREFIX);
+                assert!(matches!(
+                    clone_checked_type_variables(&parameters.0, &mut one_short),
+                    Err(TypeError::Internal(
+                        ElaborationFailure::TypeResourceExhausted
+                    )),
+                ));
+                assert_eq!(one_short.used(), FIRST_PARAMETER_PREFIX);
+
+                let mut exact = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
+                let cloned = clone_checked_type_variables(&parameters.0, &mut exact)
+                    .expect("a fresh exact parameter budget should retain both records");
+                assert_eq!(cloned.len(), 2);
+                assert_eq!(exact.used(), EXACT_TYPE_WORK);
+                let fact = CheckedInterfaceFact::without_methods_for_test(
+                    InterfaceId::new(module, 0),
+                    "Pair".to_owned(),
+                    cloned.into_boxed_slice(),
+                    Origin::Source(span),
+                    span,
+                );
+                drop(fact);
+                drop(parameters);
+            })
+            .expect("the small-stack parameter worker should start")
+            .join()
+            .expect("partial and complete parameter clones must dismantle origins iteratively");
+    }
+
+    #[test]
+    fn lexical_block_cleanup_charges_retained_map_capacity_at_exact_boundaries() {
+        let (resolved, mut dependencies) = lexical_resource_fixture_component();
+        let source = lexical_resource_source(&resolved).clone();
+        let module = resolved.module();
+        let checked = check_module(resolved).expect("the lexical fixture should check");
+        let linked = link_modules(
+            {
+                dependencies.push(checked);
+                dependencies
+            },
+            module,
+        )
+        .expect("the lexical fixture should link");
+        let program = crate::evidence_validation::validate_interface_evidence(linked)
+            .expect("the lexical fixture should authenticate");
+        let method = source.method_groups[0].method.expect("one supplied method");
+        let span = source.span;
+        for width in [1, 128] {
+            for one_short in [true, false, false] {
+                let mut elaborator =
+                    Elaborator::for_module_program(&program).expect("final elaborator");
+                elaborator.type_work = TypeWorkBudget::with_limit(usize::MAX);
+                let application = InterfaceApplication::new_kinded(
+                    method.interface(),
+                    source
+                        .application
+                        .arguments
+                        .iter()
+                        .map(|argument| argument.ty.clone())
+                        .collect(),
+                );
+                let method_type = Type::Function(
+                    Box::new(test_owner_type(&application.arguments()[0]).clone()),
+                    Box::new(Type::Int),
+                );
+                let binder = elaborator
+                    .builder
+                    .resolved_binder(
+                        source.method_groups[0].binder.id,
+                        method_type.clone(),
+                        Origin::Source(span),
+                    )
+                    .expect("binder");
+                let binder_id = binder.id();
+                let parameter = elaborator
+                    .builder
+                    .binder(
+                        test_owner_type(&application.arguments()[0]).clone(),
+                        Origin::Source(span),
+                    )
+                    .expect("method parameter");
+                let result = elaborator
+                    .builder
+                    .integer(
+                        crate::integer::Integer::parse_decimal("42").expect("integer"),
+                        Type::Int,
+                        Origin::Source(span),
+                    )
+                    .expect("method result");
+                let initializer = elaborator
+                    .builder
+                    .function(parameter, result, method_type.clone(), Origin::Source(span))
+                    .expect("initializer");
+                let body = elaborator
+                    .builder
+                    .unit(Type::Unit, Origin::Source(span))
+                    .expect("body");
+                let lowering = elaborator.evidence_lowering.as_mut().expect("lowering");
+                // A finished wide source leaves its backing allocation for a
+                // later narrow scope. HashMap scans visit capacity, not len.
+                for ordinal in 0..width {
+                    lowering.lexical_binders.insert(
+                        (source.id, MethodId::new(method.interface(), ordinal)),
+                        ActiveEvidenceBinder {
+                            binder: binder_id,
+                            application: application.clone(),
+                            ty: method_type.clone(),
+                        },
+                    );
+                }
+                lowering.lexical_binders.clear();
+                lowering.lexical_binders.insert(
+                    (source.id, method),
+                    ActiveEvidenceBinder {
+                        binder: binder_id,
+                        application,
+                        ty: method_type,
+                    },
+                );
+                let capacity = lowering.lexical_binders.capacity();
+                assert_eq!(lowering.lexical_binders.len(), 1);
+                assert!(capacity >= width as usize);
+                // One full lookup scan and one full retain scan.
+                let work = 2 * capacity;
+                elaborator.constraint_work =
+                    InterfaceConstraintBudget::with_limit(work - usize::from(one_short));
+                let mut declarations =
+                    ElaboratedDeclarationBuffer(vec![ElaboratedDeclaration::Evidence {
+                        source: source.id,
+                        previous: None,
+                        members: vec![(binder, initializer)],
+                        origin: Origin::Source(span),
+                    }]);
+                let result = elaborator.finish_expression_block(
+                    &[ResolvedLocalDeclaration::Evidence(Box::new(source.clone()))],
+                    0,
+                    &mut declarations,
+                    TypedNodeOwner::new(TypedNode {
+                        diagnostic: None,
+                        node: body,
+                        ty: Type::Unit,
+                        effects: EffectRow::empty(),
+                        provenance: TypeProvenance::atom(Some(span)),
+                    }),
+                    &mut TypeContext::new(),
+                    span,
+                    span,
+                );
+                if one_short {
+                    assert_eq!(result.map(|_| ()), Err(constraint_resource()));
+                    assert_eq!(
+                        elaborator
+                            .evidence_lowering
+                            .as_ref()
+                            .expect("lowering")
+                            .lexical_binders
+                            .len(),
+                        1
+                    );
+                } else {
+                    result.expect("the exact capacity scan charge should finish the block");
+                    assert_eq!(elaborator.constraint_work.used(), work);
+                    assert!(
+                        elaborator
+                            .evidence_lowering
+                            .as_ref()
+                            .expect("lowering")
+                            .lexical_binders
+                            .is_empty()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn link_retains_public_authorization_tables_at_an_exact_limit() {
+        const WIDTH: usize = 8;
+
+        let (measured, exact_limit) =
+            link_public_authorization_fixture_with_limit(WIDTH, 1_000_000);
+        measured.expect("the generous link budget should measure complete table retention");
+
+        let (short, _) = link_public_authorization_fixture_with_limit(WIDTH, exact_limit - 1);
+        let error = short.expect_err("one missing unit should reject linked table retention");
+        assert_eq!(
+            error,
+            TypeError::Internal(ElaborationFailure::ConstraintResourceExhausted)
+        );
+
+        let (exact, exact_used) = link_public_authorization_fixture_with_limit(WIDTH, exact_limit);
+        let program = exact.expect("the measured link budget should retain every public route");
+        assert_eq!(exact_used, exact_limit);
+        assert_eq!(program.groups().len(), 3);
+
+        let group_for_route_length = |route_length| {
+            let groups = program
+                .groups()
+                .iter()
+                .filter(|group| {
+                    let table = group.public_implementation_authorizations();
+                    table.len() == WIDTH
+                        && table.iter().all(|authorization| {
+                            authorization.authorization().hops().len() == route_length
+                        })
+                })
+                .collect::<Vec<_>>();
+            let [group] = groups.as_slice() else {
+                panic!(
+                    "each source dependency layer should retain exactly one uniform lightweight table"
+                );
+            };
+            *group
+        };
+        let base = group_for_route_length(0);
+        let facade = group_for_route_length(1);
+        let entry = group_for_route_length(2);
+        let expected_ids = HashSet::from([base.module(), facade.module(), entry.module()]);
+        assert_eq!(expected_ids.len(), 3);
+        assert_eq!(
+            program
+                .groups()
+                .iter()
+                .map(ResolvedModuleGroup::module)
+                .collect::<HashSet<_>>(),
+            expected_ids
+        );
+        assert_eq!(entry.module(), program.entry());
+        let dependency_ids = |group: &ResolvedModuleGroup| {
+            group
+                .direct_dependencies()
+                .iter()
+                .map(|edge| edge.target())
+                .collect::<Vec<_>>()
+        };
+        assert!(base.direct_dependencies().is_empty());
+        assert_eq!(dependency_ids(facade), [base.module()]);
+        assert_eq!(dependency_ids(entry), [facade.module()]);
+        let implementation_ids = |group: &ResolvedModuleGroup| {
+            group
+                .public_implementation_authorizations()
+                .iter()
+                .map(|authorization| authorization.id())
+                .collect::<Vec<_>>()
+        };
+
+        assert!(
+            implementation_ids(base)
+                .iter()
+                .all(|identity| identity.module() == base.module())
+        );
+        assert_eq!(implementation_ids(facade), implementation_ids(base));
+        assert_eq!(implementation_ids(entry), implementation_ids(base));
+        assert_eq!(base.implementations().len(), WIDTH);
+        assert_eq!(base.implementation_facts().len(), WIDTH);
+        assert!(facade.implementations().is_empty());
+        assert!(facade.implementation_facts().is_empty());
+        assert!(entry.implementations().is_empty());
+        assert!(entry.implementation_facts().is_empty());
     }
 }

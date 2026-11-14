@@ -44,34 +44,12 @@ pub enum TokenKind {
     Type,
     /// The `newtype` reserved word.
     Newtype,
-    /// The `effect` reserved word.
-    Effect,
     /// The `match` reserved word.
     Match,
-    /// The `perform` reserved word.
-    Perform,
-    /// The `handle` reserved word.
-    Handle,
     /// The `with` reserved word.
     With,
-    /// The `resume` reserved word.
-    Resume,
-    /// Scoped acquisition of the builtin cell resource.
-    Resource,
-    /// The `region` lexical allocation-owner declaration.
-    Region,
-    /// The `using` lexical allocation-selection expression.
+    /// The `using` keyword for macro associations.
     Using,
-    /// The `hook` reserved word.
-    Hook,
-    /// The `register` reserved word.
-    Register,
-    /// The `cleanup` reserved word.
-    Cleanup,
-    /// The `discard` reserved word.
-    Discard,
-    /// Clause-scoped transfer of a captured continuation.
-    Retain,
     /// The `import` reserved word.
     Import,
     /// The `syntax` reserved word.

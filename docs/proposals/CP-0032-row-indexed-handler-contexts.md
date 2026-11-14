@@ -1,15 +1,15 @@
 # CP-0032: Effects and Resources through Typed Interfaces
 
 - ID: `CP-0032`
-- Status: nominal usage, qualified capture/fresh authority, sequential control and generic-capture/coroutine slices authorized; broader foundation proposed
+- Status: bounded foundation and wholesale legacy removal authorized; implementation and general proofs incomplete
 - Related: [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md),
   [DN-0061](../design/DN-0061-effects-and-resources-first-slice.md),
   [DN-0059](../design/DN-0059-compositional-contracts-and-evidence.md),
   [TASK-0065](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md).
 
 > This is the joint effects/resource foundation proposal following DN-0063.
-> The bounded nominal-usage, qualified-capture/fresh-authority, sequential-control and generic-capture slices below
-> are authorized for implementation. The whole foundation remains incomplete.
+> The bounded nominal-usage, qualified-capture/fresh-authority, sequential-control, generic-capture and managed-construction slices below
+> and wholesale legacy removal are authorized for implementation. The whole foundation remains incomplete.
 > This is transition authority, not current Ash or resumption of the frozen delivery.
 
 ## Revision scope
@@ -191,8 +191,10 @@ malformed-record refusal. Under
 independent Core validation precedes encoding; private-image startup does not
 repeat that proof or authenticate arbitrary well-formed executable-graph edits.
 
-Managed closures/tuples/dictionaries remain on the authenticated default host
-allocation route. Native code cannot accept/retain managed Ash values or
+The earlier native slice retained closures, tuples and evidence on the
+then-authenticated default Host allocation route. The later
+[managed-construction slice](#authorized-managed-construction-slice) replaces
+that storage contract. Native code cannot accept/retain managed Ash values or
 callbacks. Type abstractions and recursive closures with unsupported restricted
 captures or lexical support, arbitrary heap placement, owning stack cloning,
 rollback and concurrency are excluded
@@ -668,23 +670,206 @@ integer wrapper and existing binaries; it establishes neither scoped backing
 validity nor the proposed capability annotations. See its
 [evidence and limits](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md#observed-returned-callback-behavior).
 
+## Foundation acceptance and wholesale-removal checkpoint
+
+The 2026-11-13 instruction selects the next design/planning checkpoint: reconcile
+the retained bounded foundation, specify the wholesale-removal delta and prepare
+one connected implementation plan. It does not declare the broader foundation
+implemented. The [task-owned plan](../tasks/foundation-acceptance-and-legacy-removal-plan.md)
+maps rules, published witnesses, consumers and evidence at `a25d8653`, and records
+the remaining implementation and proof obligations. The specification remains
+current authority; the removal contract below describes transition semantics.
+
+On 2026-11-14 the user authorized deleting all retiring legacy machinery and
+its dedicated tests rather than rebuilding their fixtures. Preserve retained
+ordinary typing, managed construction, native calls and compiler macros. Move
+the last native/compiler-host consumers before deleting shared implicit-control
+machinery. This authorizes the retirement below, not new control semantics or a
+replacement resource builtin. The connected plan records the deletion order
+and minimal verification; implementation and acceptance remain incomplete.
+
+### Retained foundation and proof boundary
+
+Retain the implemented fixed linear/affine/unrestricted permissions, actual
+capture-derived callable qualifications, retained support, complete lexical
+Names, fresh constructorless Scope, monotone authority transitions, held-value
+framing and ordinary interface evidence. These rules apply to explicit values
+and calls, including one-shot, discardable and repeated-entry protocols.
+Permissions belong to the actual captured state: a linear capture cannot acquire
+weakening or contraction by being called a continuation. An affine capture
+permits omission but prevents repeated entry. Repetition requires reusable
+captures; owned residual work instead travels through explicit linear successors
+and a consuming settlement protocol. The retained cases are sequential and
+normal-return; they do not promise implicit stack capture, cloning or rollback.
+
+The full type, support and phase contract crosses an opaque interface. Importers
+check that contract rather than inspect the provider's body. Independent Core
+validation derives the same general usage, support and authority obligations
+from the linked representation. It is not a second effect-specific policy.
+
+This checkpoint distinguishes checked contracts from their realization. A
+foreign-abstract authority prevents Ash construction and representation
+elimination, but its signature does not prove native freshness, isolation or
+release. Those are explicit primitive assumptions until verified native code
+and a correspondence argument discharge them. The existing Lean results prove
+their named finite models, including fixed-U support substitution; they are not
+a soundness theorem for Ash inference, elaboration, the evaluator or native ABI.
+Full substitution, preservation/progress and compiler/runtime correspondence
+remain proof work. General permission/phase polymorphism and abnormal-outcome
+cleanup remain language extensions, rather than prerequisites for deleting APIs
+whose semantics are deliberately retired.
+
+### Authorized managed-construction slice
+
+The subsequent 2026-11-13 instruction to continue authorizes implementing this
+ordinary construction contract under the
+[connected plan](../tasks/foundation-acceptance-and-legacy-removal-plan.md#managed-construction-implementation-agreement).
+It includes removal of Source region/using and custom-provider selection in the
+same slice. It does not authorize a parallel storage profile, replacement
+resource builtin or silent extension of the remaining control rules. The rest
+of the wholesale-removal contract below was subsequently authorized on
+2026-11-14 and remains undelivered.
+
+Use existing common Core construction and authenticated intrinsic families
+where their independently checked contracts suffice. Source callable rows no
+longer acquire an implicit allocation requirement; ordinary constructors,
+closures, evidence/recursive wrappers and buffer/integer operations follow the
+same contract in every admitted graph. Preserve exact explicit requirements,
+open-row/lacks constraints, q/support/Names/chi and nominal/evidence identity.
+Retire allocation-provider admission without removing the separate handler
+`using store` association. Distinct retiring resource operations may retain
+their own Core representation until their consumers are replaced, but cannot
+intercept ordinary construction.
+
+Storage reservation and checked initialization must precede publication.
+This requires fallible preparation of the actual persistent backing, not a
+temporary reservation followed by another unchecked persistent allocation.
+Existing paid temporary integer arithmetic remains an implementation helper;
+this slice does not promise recovery from every host-library or global-allocator
+failure. Its result still needs actual prepared managed digit backing before
+publication. The distinction preserves the existing arithmetic boundary rather
+than introducing another integer type or arithmetic dependency.
+Native flat pointer-pair replies require all fallible preparation before C and
+infallible publication afterward; replace both the independent Core Host-backing
+proof and runtime Host-owner dependency with this actual managed preparation.
+Preserve exact binding/ABI/Scope checks. Transport authenticated quotation and
+constructor provenance to the retained common nodes without weakening origin,
+membership or work checks. Compiler-host dispatch and broader native/control
+retirement remain for the following slice.
+
+The first opaque Packet/factory example is a connected implementation checkpoint,
+not completion. Acceptance covers tuples/nominals, callable environments,
+evidence/recursion, String/Bytes, unbounded Int/intrinsics and native pair replies,
+including imports, independent Core, transforms, images, actual native execution,
+post-return observation ownership and precise removed-form refusals. Preserve
+structured exhaustion, unchanged stack/work limits and fresh retry evidence.
+The selected storage contract is:
+
+Remove source-selected allocation and the default allocation service as an
+Ash-visible requirement. Ordinary construction of tuples, nominals, closure and
+evidence environments, buffers and unbounded integers uses implementation-managed
+storage. It cannot call an Ash allocator, dispatch to a handler or expose a
+release capability. This changes current allocation rows and interception
+behavior; it is not a rename of the region provider API.
+
+Preserve operand evaluation order, initialization before publication, ordinary
+value semantics, recursive-construction checks and all dependencies of actual
+fields and captures. Managed backing remains valid throughout evaluation and
+while the supported evaluation/observation owner retains the result. Returning
+from the evaluator is not permission to free backing still needed to observe
+that result. This does not add an API for invoking an extracted Rust closure
+value after evaluation, or choose tracing collection, reference counting or a
+particular arena implementation.
+
+Implicit managed backing introduces no source-selectable Scope. Explicit
+Scope-indexed foreign values still retain their actual support and obey early
+close, frame and lexical-exit checks. Construction cannot erase those facts.
+An immediate integer and a backed integer retain the same mathematical meaning;
+backend representation no longer makes an ordinary result depend on a removed
+selected-region identity. Foreign address validity and an explicit user-owned
+arena are separate contracts. No replacement resource builtin is introduced.
+
+### Proposed control and requirement disposition
+
+Retire source `effect`, `perform`, `handle`, `resume`, `discard`, `hook` and
+`register`, and their implicit dynamic selection, delimited-frame ownership and
+structural close semantics. Retire the resource/cell, region/using, cleanup,
+retained Store and pinned-worker APIs listed in the
+[removal catalogue](../design/effects-logic/legacy-resource-removal-catalogue.md).
+Neither a compatibility interpreter nor automatic CPS conversion is required.
+Later macro notation must expand to the accepted ordinary contracts; it cannot
+restore a hidden capability or exempt a program from usage and lifetime checks.
+
+Normal implicit-capture abandonment and its cleanup traversal are among the
+retired semantics. Explicit abandonment remains permitted only when the actual
+value admits omission, or an ordinary consuming operation settles the same
+owned obligations. Consuming a linear wrapper alone does not prove invocation
+of its saved action. There is no implicit finalizer or guarantee that arbitrary
+exception, cancellation, engine failure or divergence completes a protocol.
+
+Keep exact computation requirements, their identity/argument authentication,
+substitution, equality, open tails and lacks rules for retained primitive
+boundaries. Passive foreign symbols still introduce exact symbol requirements;
+their optional ordinary callable retains the original binding, ordered Scope
+actuals and phase contract. Native admission consumes only the corresponding
+authenticated requirement. It must invoke the native boundary without capturing
+an unpassed Ash remainder, and must preserve the existing ABI and work limits.
+Source handlers can no longer override a foreign symbol. An unbound or residual
+runtime requirement still rejects entry; this proposal adds no arbitrary row
+union, requirement kind or permission polymorphism.
+
+Compiler-only syntax host requirements also have a real consumer. Preserve
+the existing expression/declaration macro functionality and its authenticated
+expansion environment, provenance and budgets. The proposed boundary admits
+these operations only under the compiler host, without a runtime service or
+user-defined effect declaration. That phase separation is an implementation
+obligation, not an existing guarantee of runtime linking. Before deleting shared
+request/control machinery, give both the foreign and compiler-host consumers an
+explicit typed invocation path. Choose its minimal Core representation under
+AD-0007, without requiring a new source type form. Broader effects/resource
+sugar and the two recorded macro interoperability limitations remain separate
+work; preserving a currently supported macro host is part of this removal.
+
+### Removal acceptance boundary
+
+The implementation must remove producers and final consumers together across
+Source, checked-module summaries, linked Core, supported transforms, private
+images and execution. General operation rows, foreign invocation and compiler
+work accounting survive because they have retained consumers. Dedicated owner,
+Store, worker and implicit-continuation records do not survive under new names.
+Old private images cannot authorize a deleted facility; update image identity
+and retain bounded rejection against the new expected facts.
+
+Tests for retained construction, usage, lifetime, evidence and completion
+properties move to their ordinary production consumers with their distinguishing
+oracles intact. Tests that establish only retired identity-specific behavior
+leave with that behavior. Legacy scheduling/network libraries have no mandatory
+compatibility API: retain only explicitly rewritten ordinary examples, and
+preserve independent resource-free types and codecs. Update the specification
+with each implemented semantic delta. The broader task stays open until the
+connected retained and removed-feature paths, independent review and fresh
+checkpoint gates cover the whole transition.
+
 ## Current behavior
 
 The [specification](../../spec/README.md) remains normative. Current Ash has
 ordinary functions, closures, nominal types, constrained schemes and interface
-evidence. The [effect rules](../../spec/static-semantics.md#effects) separately
+evidence. The [effect rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#effects) separately
 define exact effect identities, runtime nearest matching handling, structural
 one-shot/nonescaping resume capabilities and checked discard.
 
-Current [generic cells](../../spec/static-semantics.md#generic-cell-foundation),
-[lexical regions](../../spec/static-semantics.md#lexical-regions-and-construction-dependencies),
-[cleanup](../../spec/static-semantics.md#scoped-cleanup-actions) and
-[Store](../../spec/static-semantics.md#scoped-retained-control) have dedicated
-contracts and consumers. Region access is separate from release ownership;
-many allocations can share one backing owner. Current value types do not
-provide DN-0063's proposed general value capability rows or general usage
-typing. `EffectRow` is not currently admitted as an ordinary nominal or
-interface argument; see the [kind rules](../../spec/static-semantics.md#kinds-monotypes-and-schemes).
+Current [generic cells](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#generic-cell-foundation),
+[cleanup](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#scoped-cleanup-actions) and
+[Store](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#scoped-retained-control) retain dedicated
+contracts and consumers. [Managed construction](../../spec/static-semantics.md#managed-construction-and-dependencies)
+uses implementation storage without Source region/provider selection.
+[Fixed usage permissions](../../spec/static-semantics.md#value-usage-permissions)
+and [qualified values and lexical authority](../../spec/static-semantics.md#qualified-values-and-lexical-authority)
+check actual capture, support, lexical formation and monotone authority
+transitions. These bounded rules do not provide general permission or phase
+polymorphism, arbitrary capability rows or abnormal-outcome completion.
+`EffectRow` remains a computation requirement rather than an ordinary nominal
+or interface argument; see the [kind rules](../../spec/static-semantics.md#kinds-monotypes-and-schemes).
 
 ## Proposed behavior
 
@@ -777,7 +962,8 @@ completion is distinct from finishing it. State which control paths are
 admitted and which general rules establish release ordering and preserve
 required outside completion. A post-return callback alone is insufficient.
 
-General usage typing remains a known gap. Ordinary arrow types do not prove
+The implemented bounded usage rules do not provide general usage polymorphism.
+Bare ordinary arrow types do not prove
 one-shot invocation, nonescape, consuming splits or cleanup when dropped.
 The foundation now designs one-shot, multi-shot and discardable control
 together, including retained-template settlement. A narrower implementation
@@ -833,8 +1019,9 @@ boundary must preserve its actual admission and completion obligations.
 The intended transition is a common typed foundation for explicit CPS effect
 services and lexical resource services. Policies belong in Ash; any needed
 language extensions establish general callable, evidence, scope, dependency
-and completion relationships. The exact extensions, changed accepted programs
-and removed dedicated paths remain to be specified and reviewed.
+and completion relationships. The bounded slices above select implemented
+extensions. The wholesale-removal checkpoint specifies the next proposed changed
+programs and removed dedicated paths; implementation and verification remain.
 
 Lexically selected explicit service values add no automatic ambient-handler
 lookup. Mapping existing effect syntax and its nearest-handler behavior onto
@@ -849,9 +1036,9 @@ change is accepted implicitly by this base design.
 - [Interfaces](../../spec/static-semantics.md#interfaces-and-constrained-schemes)
   and [effect rows](../../spec/static-semantics.md#computation-types-and-effect-rows):
   ordinary evidence, row composition and compatibility where required.
-- [Regions and construction](../../spec/static-semantics.md#lexical-regions-and-construction-dependencies),
-  [cleanup](../../spec/static-semantics.md#scoped-cleanup-actions) and
-  [retained control](../../spec/static-semantics.md#scoped-retained-control):
+- [Managed construction and dependencies](../../spec/static-semantics.md#managed-construction-and-dependencies),
+  [cleanup](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#scoped-cleanup-actions) and
+  [retained control](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#scoped-retained-control):
   the explicit retained/replaced boundary, without silently removing guarantees.
 - [Elaboration and typed Core](../../spec/elaboration.md): general contracts,
   publication, relocation, validation and execution consumers.
@@ -890,8 +1077,8 @@ No new `effect`, `perform`, `handle`, `resume`, `discard` or `let mut` sugar,
 automatic function conversion, or expansion-specific DX is implemented here.
 Ordinary diagnostics and source provenance remain required.
 
-This revision does not yet select complete general usage or repeated-resumption
-rules; both are initial design targets. Backtracking, independent-process
+The bounded slices select concrete usage and sequential repeated-entry rules;
+they do not select complete permission/phase polymorphism. Backtracking, independent-process
 lifetime relations, reclamation or revocation outside checked lexical owner
 transitions, a complete filesystem/FFI API and an obligatory memory policy
 remain outside its target.

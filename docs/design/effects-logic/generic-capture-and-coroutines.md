@@ -317,13 +317,16 @@ every-short/fresh/same-elaborator retry obligations.
 ### Contextual inference and qualified heads
 
 A separate [paired higher-order row checkpoint](../../../target/codex-generic-capture/verification/nested-row-limitation/receipt.json)
-executes the context-checked factory to 42 but rejects returning a locally
-inferred callback through its written nested header. The diagnostic expects a
-nested DefaultAlloc row and finds a pure callable, even with written `! {}`.
-This records a contextual higher-order row limit; it is not a support-erasure
-failure or authority to remove allocation effects. The transport controls use
-the passing directly context-checked body. Local inferred capture is checked
-separately, and no new row-conversion rule is selected here.
+recorded a context-checked factory returning 42 and a returned locally inferred
+callback rejected through its written nested header. At that historical pin,
+the diagnostic expected nested DefaultAlloc and found a pure callable, even
+with written `! {}`. The
+[managed-construction transition](../../proposals/CP-0032-row-indexed-handler-contexts.md#authorized-managed-construction-slice)
+removes that implicit requirement. The old receipt is not a fresh rejection
+claim or a general theorem about current higher-order rows. Its transport
+controls used the passing context-checked body. Local inferred capture remains
+a separate obligation; this historical result establishes no general
+row-conversion rule or compiler correspondence theorem.
 
 The [fixed-CLI consumer comparison](../../../target/codex-generic-capture/verification/consumer-probe/cases/measurement-report.md)
 also distinguishes constructor-pattern inference. Standalone unannotated Plain

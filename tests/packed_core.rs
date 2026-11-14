@@ -23,13 +23,14 @@ fn packed_string_preserves_utf8_nul_and_identity_transform() {
         .unwrap();
     let program = validate(builder.finish(root).unwrap(), &[&source]).unwrap();
     let copied = identity_traversal(&program).unwrap();
-    let Value::String(value) = evaluate(&validate(copied, &[&source]).unwrap())
+    let Value::Data(value) = evaluate(&validate(copied, &[&source]).unwrap())
         .unwrap()
         .value
     else {
-        panic!("string value")
+        panic!("the managed string retains its public observation owner")
     };
-    assert_eq!(value.as_ref(), "é\0z");
+    // Display preserves the entire string with lossless UTF8/NUL escaping.
+    assert_eq!(value.to_string(), "\"é\\0z\"");
 }
 
 #[test]
@@ -264,45 +265,6 @@ fn intrinsic_result_rejects_constructor_substitution() {
 }
 
 #[test]
-fn pure_intrinsic_application_and_transform_preserve_packed_data() {
-    let (graph, _) = builtin_fixture();
-    let builtin = graph
-        .modules()
-        .iter()
-        .find(|module| module.source().display_path() == "@builtin.string")
-        .unwrap();
-    let origin = Origin::Source(
-        builtin
-            .source()
-            .span(ByteRange::new(0, 1).unwrap())
-            .unwrap(),
-    );
-    let mut builder = CoreBuilder::new();
-    let callable = builder
-        .intrinsic(
-            Intrinsic::StringToUtf8,
-            builtin.id(),
-            Type::Function(Box::new(Type::String), Box::new(Type::Bytes)),
-            origin.clone(),
-        )
-        .unwrap();
-    let input = builder
-        .string("é\0".as_bytes(), Type::String, origin.clone())
-        .unwrap();
-    let root = builder
-        .application(callable, input, Type::Bytes, origin)
-        .unwrap();
-    let program = validate_builtin_core(&graph, builder.finish(root).unwrap()).unwrap();
-    let transformed = validate_builtin_core(&graph, identity_traversal(&program).unwrap()).unwrap();
-    for program in [&program, &transformed] {
-        let Value::Bytes(bytes) = evaluate(program).unwrap().value else {
-            panic!("bytes")
-        };
-        assert_eq!(bytes.as_ref(), "é\0".as_bytes());
-    }
-}
-
-#[test]
 fn effect_core_string_constant_and_transform_preserve_utf8_nul() {
     use ash::core::{EffectCoreBuilder, transform::identity_effect_traversal, validate_effect};
     let (source, origin) = fixture();
@@ -316,10 +278,10 @@ fn effect_core_string_constant_and_transform_preserve_utf8_nul() {
     let transformed =
         validate_effect(identity_effect_traversal(&program).unwrap(), &[&source]).unwrap();
     for program in [&program, &transformed] {
-        let Value::String(text) = ash::eval::evaluate_effect(program).unwrap().value else {
-            panic!("string")
+        let Value::Data(text) = ash::eval::evaluate_effect(program).unwrap().value else {
+            panic!("the managed string retains its public observation owner")
         };
-        assert_eq!(text.as_ref(), "世界\0");
+        assert_eq!(text.to_string(), "\"世界\\0\"");
     }
 }
 

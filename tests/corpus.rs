@@ -242,13 +242,6 @@ const VALID_CASES: &[ValidCase] = &[
         expected_type: "UserId",
         expected_stdout: "42 : UserId\n",
     },
-    ValidCase {
-        id: "effect-kernel-combined",
-        path: "tests/fixtures/effects/valid/effect-kernel-combined.ash",
-        expected_value: "42",
-        expected_type: "Int",
-        expected_stdout: "42 : Int\n",
-    },
 ];
 
 const INVALID_CASES: &[InvalidCase] = &[
@@ -761,97 +754,6 @@ fn relational_interface_corpus_preserves_the_new_and_predecessor_boundaries() {
     }
 }
 
-fn assert_source_reason(case: &InvalidCase, failure: &FileFailure) {
-    match (case.stage, case.reason, failure) {
-        (
-            Stage::Lexical,
-            ExpectedReason::Lexical { lexical, parser },
-            FileFailure::Graph(context),
-        ) => {
-            let LoadGraphError::Syntax(actual) = context.failure() else {
-                panic!("{} must retain its syntax stage", case.id);
-            };
-            assert_eq!(actual.resource, None, "{}", case.id);
-            assert_eq!(
-                actual
-                    .lexical
-                    .iter()
-                    .map(|item| item.reason)
-                    .collect::<Vec<_>>(),
-                lexical,
-                "{}",
-                case.id
-            );
-            assert_eq!(
-                actual
-                    .parser
-                    .iter()
-                    .map(|item| item.reason)
-                    .collect::<Vec<_>>(),
-                parser,
-                "{}",
-                case.id
-            );
-        }
-        (
-            Stage::Parser,
-            ExpectedReason::Parser { parser, lexical },
-            FileFailure::Graph(context),
-        ) => {
-            let LoadGraphError::Syntax(actual) = context.failure() else {
-                panic!("{} must retain its syntax stage", case.id);
-            };
-            assert_eq!(actual.resource, None, "{}", case.id);
-            assert_eq!(
-                actual
-                    .lexical
-                    .iter()
-                    .map(|item| item.reason)
-                    .collect::<Vec<_>>(),
-                lexical,
-                "{}",
-                case.id
-            );
-            assert_eq!(
-                actual
-                    .parser
-                    .iter()
-                    .map(|item| item.reason)
-                    .collect::<Vec<_>>(),
-                parser,
-                "{}",
-                case.id
-            );
-        }
-        (
-            Stage::Resolution,
-            ExpectedReason::Resolution(expected),
-            FileFailure::Pipeline(context),
-        ) => {
-            let PipelineFailure::Resolution(actual) = context.failure() else {
-                panic!("{} must retain its resolution stage", case.id);
-            };
-            assert_eq!(actual.reason, expected, "{}", case.id);
-        }
-        (Stage::Kinding, ExpectedReason::Kinding(expected), FileFailure::Pipeline(context)) => {
-            let PipelineFailure::Kind(KindFailure::Source(actual)) = context.failure() else {
-                panic!("{} must retain its kind stage", case.id);
-            };
-            assert_eq!(actual.reason, expected, "{}", case.id);
-        }
-        (Stage::Typing, ExpectedReason::Typing(expected), FileFailure::Pipeline(context)) => {
-            let PipelineFailure::Typing(TypeError::Source(actual)) = context.failure() else {
-                panic!("{} must retain its typing stage", case.id);
-            };
-            assert_eq!(actual.reason, expected, "{}", case.id);
-        }
-        _ => panic!(
-            "{} expected {:?} at {:?}, found {failure:?}",
-            case.id, case.reason, case.stage
-        ),
-    }
-}
-
 #[test]
 fn bare_carriage_return_is_a_structured_lexical_rejection() {
     let source = TempSource::write("\rmain : Unit -> Int\nmain () = 1\n");
@@ -1025,5 +927,96 @@ fn ordinary_negative_literal_signs_keep_exact_lexical_and_parser_diagnostics() {
             }
             None => assert!(actual.parser.is_empty()),
         }
+    }
+}
+
+fn assert_source_reason(case: &InvalidCase, failure: &FileFailure) {
+    match (case.stage, case.reason, failure) {
+        (
+            Stage::Lexical,
+            ExpectedReason::Lexical { lexical, parser },
+            FileFailure::Graph(context),
+        ) => {
+            let LoadGraphError::Syntax(actual) = context.failure() else {
+                panic!("{} must retain its syntax stage", case.id);
+            };
+            assert_eq!(actual.resource, None, "{}", case.id);
+            assert_eq!(
+                actual
+                    .lexical
+                    .iter()
+                    .map(|item| item.reason)
+                    .collect::<Vec<_>>(),
+                lexical,
+                "{}",
+                case.id
+            );
+            assert_eq!(
+                actual
+                    .parser
+                    .iter()
+                    .map(|item| item.reason)
+                    .collect::<Vec<_>>(),
+                parser,
+                "{}",
+                case.id
+            );
+        }
+        (
+            Stage::Parser,
+            ExpectedReason::Parser { parser, lexical },
+            FileFailure::Graph(context),
+        ) => {
+            let LoadGraphError::Syntax(actual) = context.failure() else {
+                panic!("{} must retain its syntax stage", case.id);
+            };
+            assert_eq!(actual.resource, None, "{}", case.id);
+            assert_eq!(
+                actual
+                    .lexical
+                    .iter()
+                    .map(|item| item.reason)
+                    .collect::<Vec<_>>(),
+                lexical,
+                "{}",
+                case.id
+            );
+            assert_eq!(
+                actual
+                    .parser
+                    .iter()
+                    .map(|item| item.reason)
+                    .collect::<Vec<_>>(),
+                parser,
+                "{}",
+                case.id
+            );
+        }
+        (
+            Stage::Resolution,
+            ExpectedReason::Resolution(expected),
+            FileFailure::Pipeline(context),
+        ) => {
+            let PipelineFailure::Resolution(actual) = context.failure() else {
+                panic!("{} must retain its resolution stage", case.id);
+            };
+            assert_eq!(actual.reason, expected, "{}", case.id);
+        }
+        (Stage::Kinding, ExpectedReason::Kinding(expected), FileFailure::Pipeline(context)) => {
+            let PipelineFailure::Kind(KindFailure::Source(actual)) = context.failure() else {
+                panic!("{} must retain its kind stage", case.id);
+            };
+            assert_eq!(actual.reason, expected, "{}", case.id);
+        }
+        (Stage::Typing, ExpectedReason::Typing(expected), FileFailure::Pipeline(context)) => {
+            let PipelineFailure::Typing(TypeError::Source(actual)) = context.failure() else {
+                panic!("{} must retain its typing stage", case.id);
+            };
+            assert_eq!(actual.reason, expected, "{}", case.id);
+        }
+        _ => panic!(
+            "{} expected {:?} at {:?}, found {failure:?}",
+            case.id, case.reason, case.stage
+        ),
     }
 }

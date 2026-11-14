@@ -33,16 +33,19 @@ ownership contexts, and typed state transitions. Lexical scope is the first
 ownership scheme; a fixed arena with bulk reclamation is the first storage
 and reclamation composition.
 
-The lexical-region product supplies default placement, explicit selection,
-lexical ownership, bulk reclamation, stored closures and recursive immutable
-graphs. The [specification](../../spec/README.md) governs that base; the
-[finite model evidence](lexical-regions/evidence.md) records its separate bounded
-preservation result and assumptions. The broader permission, channel and
-alternative-ownership explorations below remain informative future work, not
-completed product behavior or additional M2 prerequisites. Usage- and
-lifetime-based placement inference remains a later optimization, not a substitute
-for the implemented default. [DN-0054](DN-0054-base-lexical-region-memory-contracts.md)
-retains related composition questions.
+The completed M2 lexical-region product supplied default placement, explicit
+selection, lexical ownership, bulk reclamation, stored closures and recursive
+immutable graphs. [DN-0054](DN-0054-base-lexical-region-memory-contracts.md)
+records its subsequent retirement for ordinary construction. Current ordinary
+values use managed backing, with no source-selected Region or implicit backing
+Scope.
+Their actual fields/captures and explicit foreign Scope support still obey the
+[current specification](../../spec/README.md). The
+[finite model evidence](lexical-regions/evidence.md) retains its historical
+preservation result and assumptions; it does not prove managed storage.
+The broader permission, channel, placement and alternative-ownership
+explorations below remain informative future work, not completed product
+behavior or additional M2 prerequisites.
 
 Copied-byte communication between two pinned workers is implemented under
 [AD-0017](../decisions/AD-0017-pinned-worker-host-and-transport.md). Transfer of
@@ -52,9 +55,9 @@ algebra are not implemented.
 ## Context
 
 The [specification](../../spec/README.md) governs current Ash. Its
-[resource rules](../../spec/static-semantics.md#scoped-cells-and-resource-dependencies)
+[resource rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#scoped-cells-and-resource-dependencies)
 track dependencies through values, captures, selected evidence, and operation
-metadata. [Execution](../../spec/dynamic-semantics.md#scoped-cell-execution)
+metadata. [Execution](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/dynamic-semantics.md#scoped-cell-execution)
 separates non-owning access from scope-owned completion. Capture and resume
 move the same owner; checked discard completes owned abandoned scopes.
 These are constraints on a future region algebra, not a general implemented
@@ -66,7 +69,8 @@ counterexamples. Its context product and lifetime envelope do not merge storage
 regions, select their allocators, or transfer their ownership.
 
 [DN-0035](DN-0035-region-memory-management-and-verified-providers.md) and
-[DN-0054](DN-0054-base-lexical-region-memory-contracts.md) record the direction:
+[DN-0054](DN-0054-base-lexical-region-memory-contracts.md) record the historical
+region direction and its continuing composition questions:
 
 - Regions provide placement and allocation.
 - An ownership scheme determines who owns a region and its lifetime. Lexical

@@ -12,9 +12,8 @@ use super::{CompiledCore, compile_path};
 use crate::{
     build::{BuildConfiguration, NativeLinkInput, build_prepared, prepare_program},
     core::{
-        EffectExprKind, EffectOperation, Primitive, ValidatedEffectProgram,
-        region::RegionBufferOperation, transform::fold_effect_literal_primitives,
-        validate_effect_modules,
+        EffectExprKind, EffectOperation, Primitive, PureComputation, PureExprKind,
+        ValidatedEffectProgram, transform::fold_effect_literal_primitives, validate_effect_modules,
     },
     driver::RunConfiguration,
     module::ModuleRoots,
@@ -83,8 +82,8 @@ fn transformed_resource_reauthenticates_scope_native_and_capture_metadata_and_ru
             .nodes()
             .iter()
             .filter(|node| {
-                matches!(&node.kind, EffectExprKind::Operation(EffectOperation::RegionBuffer(buffer))
-                    if matches!(buffer.operation, RegionBufferOperation::IntegerArithmetic(Primitive::Add)))
+                matches!(&node.kind, EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Primitive(operation)))
+                    if operation.primitive() == Primitive::Add)
             })
             .count()
     };
@@ -102,7 +101,7 @@ fn transformed_resource_reauthenticates_scope_native_and_capture_metadata_and_ru
     };
     assert!(
         additions(original) > 0,
-        "the transform must retain effectful Source arithmetic"
+        "the fixture contains ordinary Source arithmetic"
     );
     assert!(!original.scope_nominals().is_empty());
     assert!(native_boundaries(original) > 0);
@@ -117,9 +116,7 @@ fn transformed_resource_reauthenticates_scope_native_and_capture_metadata_and_ru
     let folded = fold_effect_literal_primitives(original).expect("the connected Core rebuilds");
     let folded = validate_effect_modules(folded, &sources, &module_sources)
         .expect("transformed captures, lexical sites and original native contracts reauthenticate");
-    // Source arithmetic retains its default-allocation effects. The existing
-    // fold rebuilds it without replacing it with an unallocated scalar literal.
-    assert_eq!(additions(&folded), additions(original));
+    assert_eq!(additions(&folded), 0);
     assert_ne!(
         folded.root(),
         original.root(),

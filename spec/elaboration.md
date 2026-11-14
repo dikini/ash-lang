@@ -46,13 +46,8 @@ node. The interface-specific identities and checked records established during
 module checking are retained for linked composition and independent Core
 validation. Determination metadata erases as described below.
 
-Effect declarations also produce no runtime declaration node. A checked module
-summary retains each body-free effect identity, ordered fixed-kinded
-parameters, visibility, and ordered operation identities and types. `perform`,
-`handle`, handler clauses, `resume`, `discard`, and `retain` remain typed
-semantic operations with their exact effect, operation, handler, and
-resume-owner identities. A row tail
-or effect argument is zonked before a checked summary or Core node is retained.
+Exact primitive operation signatures remain authenticated registry facts. Row
+tails and operation arguments are zonked before checked publication.
 
 Foreign symbols retain immutable defining library, effect, operation, profile,
 source signature and native link-name facts. Imports and hidden signature
@@ -154,8 +149,7 @@ The dynamic semantics writes this internal carrier as
 entry environment, and native request return preserves that continuation.
 The boundary and body have the same value type; its outward row subtracts only
 the exact listed instances. This compiler-generated boundary introduces no source
-expression or host identity. Pure Core remains closed. Ordinary source handlers
-may target a symbol and retain nearest-handler precedence.
+expression or host identity. Pure Core remains closed.
 
 Validation reconstructs the duplicate-free interpretation membership, body type,
 row subtraction and defining symbol correspondence. Compiler-side transforms
@@ -169,72 +163,6 @@ pointer arguments, Address results and actual void results from the supported
 source mapping. Bytes backing is retained through synchronous invocation. These
 operations grant no memory-access, ownership or lifetime authority.
 
-A builtin resource expression lowers to one Effect `Resource` carrier with an
-initializer and body. It retains the acquisition's identity binder, handle
-binder, exact builtin API relation, generated provider methods and causal
-origin. The initializer remains outside the acquired scope. The body receives
-the authenticated lexical provider, whose ordinary method functions request
-the corresponding `Ops<R>` operations. This is not a generic provider registry
-or an ordinary source `with` declaration. Pure Core admits no resource carrier.
-
-The generic-cell foundation reuses this carrier. Its authenticated builtin
-origin selects the separate family; its handle type retains the complete
-`Cell<R,T>` application, with owned position zero. The initializer retains `T`,
-and generated provider methods retain the matching `Provider<R,T>` and
-`Ops<R,T>` arguments. Independent ordinary validation reconstructs these facts,
-checks initializer/body types, evidence, origins and exact outward rows, and
-then reconstructs generic dependency admission. Copying and row replay retain
-the complete handle type and exact effect instance.
-
-Private program images distinguish the generic builtin module role from an
-ordinary module. They retain the complete compiler-validated carrier through
-the existing handle, child, origin and acquisition records. The generated host
-reconstructs that representation without repeating the ordinary and dependency
-checks. Pure computational signatures retain conditional relationships; Effect
-scopes require the compiler's independently reconstructed control/value proof.
-
-The existing finite capture graphs retain immutable value ports and ordered
-control states. Generic cell states hold current root alternatives. Reads link their result ports
-to those current roots; replacements change successor states without modifying
-earlier result edges. Joins retain all possible targets and payloads. Actual
-builtin dispatch intersects exact effect matching with access-owner occurrences;
-nonmatching alternatives continue outward. Source handlers retain their ordinary
-selected-clause and continuation behavior.
-
-Acquisition fixes each activation's enclosure relation. Focused reconstruction
-introduces a fresh designated owner and checks all actual replacements against
-that relation, including after capture and restoration. Recursive context
-folding cannot supply an enclosure proof merely because two symbolic owners
-differ. Original free-input ports, frozen before the fresh owner exists, retain
-conditional predecessor-value relationships. Their validity follows from the
-original call/control environment and ordinary crossing/completion checks;
-subtree binders, absent future inputs and the fresh owner's own access cannot
-supply such a witness. Original owner atoms remain available for subsequent
-caller and escape checks.
-
-Public helper summaries retain the authenticated finite equations and ordered
-control relationships, with conditional target/payload ports. Actual imports
-and Type/Row/owner substitutions must discharge those relationships. Linked
-Core validation builds them again from actual admitted Core. Compiler-side
-copying and transforms repeat that reconstruction before packaging. A generated
-host preserves the verified result while reconstructing its representation.
-No source-summary boolean substitutes for the compiler proof. All graph
-insertion, state copying, joins and recursive replay charge their owning work
-ledger before proportional work;
-refusal publishes no partial checked module or permission.
-
-Execution admission remains separate from dependency proof. Interpreted and
-generated execution use the same resource machine after independent validation.
-A generic boundary retains its complete instantiated `Ops<R,T>` authority and
-an ordinary shared value root. Operation selection authenticates that complete
-instance and the live activation before reading or replacing the root. No
-runtime activation is allocated by Core validation or private image restoration.
-
-The carrier selects the closed cell API and retains the body's result type.
-Source checking and independent Core validation authenticate the exact builtin
-cell, sealed provider, generated methods, ownership, origins and result/row
-relation.
-Both transforms re-establish those checks. Core contains no allocated owner.
 Resolution has already replaced source type spellings with stable nominal and
 type-parameter identities. Elaboration may introduce inference variables while
 checking, but it solves and removes every inference variable before constructing
@@ -281,7 +209,7 @@ After every module checks, linking combines the complete defining nominal,
 constructor, interface, effect, operation, and implementation registries of all
 admitted modules.
 Each checked module contributes its completed lowered definition group, global
-schemes, evidence records, closure layouts and cleanup metadata. Linking
+schemes, evidence records, closure layouts and capture metadata. Linking
 structurally relocates the group and its metadata rather than re-elaborating
 its source or selecting evidence again. Each declaration retains its
 module-qualified identity. Distinct identities remain distinct even when
@@ -343,6 +271,18 @@ order. Module finalization consumes those exact selections to build the module's
 evidence arguments, wrappers and authentication records before publication.
 It neither joins evidence by source location nor performs implementation
 selection again. Linking transfers the completed records with their nodes.
+
+When compiler Syntax dependencies are present, runtime assembly retains the
+entry's transitive dependency closure over checked physical initializers.
+Dependencies include nested term references and authenticated evidence
+producers, including captures; an empty outward row does not establish that a
+definition is runtime-safe. The retained binder set selects executable roots
+and transferred evidence anchors; checked body-free declarations and schemes
+remain available for authentication. Catalogue
+projection preserves every retained producer reference and its authentication.
+All source bodies have already checked before this projection. Transformer
+assembly retains its separately checked compile-time entry and dependencies;
+runtime validation still rejects reachable compiler-host operations.
 
 Linked interface composition receives the completed definition groups, their
 combined registries, effective implementation inventories, and public
@@ -409,132 +349,69 @@ phase.
 Elaboration generates an occurrence of the entry module's local `main` and
 applies it to unit. This application is the innermost body of the linked module
 groups. It retains the entry's closed result type and complete row. An explicit
-host-backed region root encloses all groups before their closure construction
-starts; native interpretation covers required admitted symbol effects. The final
-outer expression has an empty row. Imports add no runtime module value, lookup
+native interpreter covers required admitted symbol effects. Ordinary module
+construction uses managed storage; no allocation service or protecting Region
+root is generated. The final outer expression has an empty row. Imports add no runtime module value, lookup
 or interface/provider selection; ordinary module definitions initialize through
 their recursive groups.
 
 ## Effect Core lowering
 
-Ash has two production Core dialects over one arena, program, validation, and
+Ash has two production Core dialects over one arena, program, validation and
 transform substrate. Pure Core retains the uninhabited operation family and an
-empty row at every node. Ordinary Source value-function defaults and persistent
-construction select Effect Core; deliberately closed Pure contracts remain Pure.
-A linked program lowers to Effect Core when any
-retained scheme, nominal representation, constructor payload, or expression
-requires an effectful function type, an `EffectRow` binder or argument, or an
-effect operation. Importing or declaring an effect whose identity does not
-occur in any such retained fact or expression does not by itself select Effect
-Core.
-Every successfully admitted public file graph retains the compiler-owned Region
-dependency and its nonempty allocation-row schemes, so that path selects Effect
-Core even when the entry's own row is empty. Standalone and manually assembled
-Pure Core remain available under their existing rules.
+empty row at every node. Its constructor payloads and expression types fit its
+empty-row forms. The public file pipeline assembles and independently validates
+Effect Core, including ordinary-only programs; standalone and module-level Pure
+checking remain available. Selection of a dialect grants no allocation policy.
+Transfer of checked Pure fragments into Effect Core rebuilds common nodes with
+their actual children, identities, types and rows under the ordinary checked
+remap and independent destination validation.
 
-Region lowering retains explicit selected-context and request operands, exact
-callback rows/targets, supplied pending storage, local fields/captures,
-initialization/publication and paired completion. Its operations are `Region`,
-`RegionAllocate`, `RegionValueRequest`, `RegionTuple`, `RegionBuffer` and
-`RegionClosure`, together with ordinary request/handler/control nodes. Source
-region access lowers to dependency-bearing access; selection lowers to explicit
-action-local default forwarding. A Unit context query saves the selected view
-beside the once-evaluated cleanup action. The owner service invokes allocation
-at its structural owner position under its saved preceding selection, including
-during required close. Body-local handlers do not become callback interpreters.
-No younger field/capture is transported through the independent request.
+Ordinary tuples, nominal constructors, functions, evidence and recursive
+wrappers use common Core nodes in either dialect. The evaluator prepares their
+actual managed backing and initializes it before publication, retaining actual
+certified captures and lexical instantiation. String/Bytes and unbounded integer
+operations use their authenticated literal, primitive or intrinsic families.
+Ordinary Source lowering, including generated wrappers, retains no RegionApi,
+allocation-service row or protecting construction root.
+
+Legacy allocation-provider Core payloads and their private-image records are
+not admitted. Ordinary construction uses the common managed nodes above.
 
 The canonical integer split lowers to an authenticated intrinsic retaining its
-defining module and result constructors. Ordinary application evaluates the
-function and argument first. At builtin entry, Effect Core queries and saves the
-selected context, then its `RegionBuffer` reads the argument and constructs the
-quotient backing if needed, ordered tuple and constructor in that saved context.
-Linked validation checks the module, result identity, operand and allocation
-control; imports and supported transformations preserve or revalidate these
-facts. A same-typed replacement is not the canonical intrinsic.
+defining module and result constructors. Ordinary application evaluates its
+function and argument first. The intrinsic prepares any needed quotient backing,
+ordered tuple and constructor in managed storage. Linked validation checks the
+actual defining module, result identities, operand and complete type; imports
+and supported transforms preserve or independently revalidate those facts.
+A same-typed replacement is not the canonical intrinsic.
 
-Private immediate Request descriptors encode checked usable bytes/alignment
-without recursively allocating a tuple or BigInt to formulate that request.
-Host startup/control storage supplies the first default pair before ordinary
-module records are materialized; there is no hidden Source heap fallback.
+Native fixed pointer-pair replies preserve exact binding, ABI and ordered Scope
+contracts. All fallible work and actual persistent tuple reservation precede
+the synchronous foreign call; normal result publication afterward is infallible.
+Independent Core admission no longer relies on a generated Host allocator
+handler. This storage fact supplies no new native validity or release proof.
 
 Every Effect Core node retains its structural value type, exact computation
 row, and causal origin. Ordinary value and computation nodes reuse the shared
-Pure Core families. Effect Core also retains these effect/control operation-family nodes:
+Pure Core families. Its operation family contains only:
 
-- `Request(effect_instance, operation, operand)` evaluates the operand and has
-  the operand row union the requested exact instance;
-- `Handler(handler, body, effect_instance, clauses)` removes that instance from
-  the body row and retains the shared output row; authenticated hook scopes
-  additionally retain their distinct scope-discharge contract;
-- each clause retains its operation identity, checked irrefutable pattern,
-  body, handler identity, and one resume-owner identity;
-- `Resume(handler, owner, value)` remains a clause-scoped Core operation rather
-  than a value or function;
-- `Discard(handler, owner)` is a clause-scoped, childless operation with value
-  type `Unit` and the least residual row of owned close execution;
-- `Resource(acquisition, handle, initializer, body)` retains the authenticated
-  builtin relation, evaluates the initializer outside the acquired scope, and
-  removes exactly its `Ops<R>` instance from the body row before union with
-  the initializer row;
-- `Store(acquisition, handle, initializer, body)` retains its fresh identity,
-  actual handle and fixed descriptor. It evaluates the Unit initializer in the
-  preceding scope and discharges that Store's exact Drive and Probe instances
-  from the body row before union with the initializer row;
-- `RetainedRoot(store, handler)` evaluates the actual Store operand before
-  entering its private Handler. Its answer is the Store descriptor's answer,
-  and its row combines the operand and handler rows;
-- `Retain(handler, owner)` is a childless structural completion of that
-  private clause, producing its Store's `Key<N>` with `Drive<N>`;
-- `Continue(store, key, adapter)` evaluates the actual Store and key in that
-  order. Its deferred adapter retains an answer binder and distinct Some and
-  None bodies; only the selected body runs after restoration or absence;
-- `Registration(handler, callback, body)` retains the non-interpreting
-  registration owner and its relation to the evaluated callback and generated
-  handler; and
-- `Cleanup(callback, action, body)` retains the preceding `Unit -> Unit`
-  callback binding and its authenticated ordinary invocation. The scope owns
-  completion, preserves the body's result, and carries the least outward row
-  for body execution and required invocation.
+- `Request(effect_instance, operation, operand)`, a sealed synchronous primitive
+  call whose row is the operand row union the exact requested instance; and
+- `NativeInterpret(body, interpretations)`, an exact lexical native binding
+  boundary with the body's value type and its discharged requirement row.
 
-Effect and operation declarations remain authenticated registry facts. Core
-contains no provider choice or machine-global registration registry. Lowering does not
-encode continuations as Rust closures or expose evaluator frames as Core data.
-The final generated root/native-interpreted expression is retained only with an
-empty row; the enclosed entry application retains its complete computation row.
+Request admission checks the original native signature or the exact compiler
+Syntax operation under its private macro-entry contract. Runtime and image
+admission have no compiler-host context. Compiler Syntax callables retain
+canonical operation/binder identities and generated provenance; independent
+reconstruction uses the same canonical signature inventory. This context is
+not a serialized permit. Primitive dispatch invokes the authenticated native
+binding or invocation-owned Syntax host without handler search or implicit
+caller capture. No retired resource/control records are admitted.
 
-The two canonical advance callables lower to `Continue` through ordinary
-imports, aliases and calls. Lowering obtains the fixed Unit reply, answer and
-resumed row from the actual typed Store operand. The private root association
-does not become an ordinary closure capture, a scheduler node or a value that
-owns a continuation. Its Handler and each Retain retain their real structural
-owner relationships for independent checking.
-
-A hook root lowers to an authenticated identity clause, `publish input =>
-resume input`. A registration first binds its transformer in the preceding
-context. Its explicit owner surrounds a generated handler whose clause binds
-the result of forwarding the original payload, applies the already evaluated
-callback to that result, then resumes with the transformed value. These are
-ordinary request, binding, application and resume nodes; there is no callback
-evaluator or source-visible registration value.
-
-The root and registration contracts retain the exact target, source relation
-and generated structure needed to authenticate scope discharge. Lowering does
-not fabricate a request, inflate a literal's least row or wrap the body in a
-function that would change its enclosing resume scope. Callback applications
-retain ordinary least-row qualification from the enclosing lexical authority.
-The owner and generated handler remain through generic specialization, even
-when target parameters may later coincide. Pure Core gains no inhabited hook
-carrier.
-
-Module checking infers private control summaries from typed semantic control
-and publishes them only after capture checking succeeds. A function summary
-retains possible calls, requests, handlers and completion control, rather than
-only a preselected outward-request list. Imported calls specialize retained
-type and effect identities before selecting handlers. Defining publication
-checks the function and those hidden identities. No source
-capture annotation, dependency source body, or runtime capture registry is
-introduced.
+The final generated native-interpreted expression has an empty row; the enclosed
+entry application retains its complete computation row.
 
 When a polymorphic occurrence instantiates an `EffectRow` binder, the shared
 `TypeApplication` node retains one complete row argument alongside the ordinary
@@ -700,7 +577,7 @@ ordinary function materialization, inert constructor value or variable, a
 transparent type-operation wrapper,
 or an authenticated generated method adapter whose checked applications only
 construct evidence functions. Each nested abstraction satisfies the same
-check. Arbitrary applications, bindings, aggregates, handlers and requests do
+check. Arbitrary applications, bindings, aggregates and requests do
 not qualify merely because their immediate row is empty. This invariant
 matches source generalization and generated evidence; it permits execution to
 materialize a direct generic function or authenticated deferred capture record
@@ -874,7 +751,7 @@ evaluation. At each Effect group entry, reserve recursive identities and
 uninitialized data slots, then materialize direct ordinary function members once
 in source member order. Run the existing source-order guarded data/alias
 initializers afterward, then enter the group body. Templates are code metadata;
-lookup returns the stored callable. Capture/resume retains completed member
+lookup returns the stored callable. Retained callables preserve completed member
 allocation and initialization progress; refusal introduces no group rollback.
 
 The recursive binding validator requires a nonempty group, distinct binders,
@@ -910,46 +787,9 @@ rejects every effect operation. Effect Core validation independently checks:
 - every node's value type and exact row equation;
 - effect and operation ownership, type arguments, positional kinds, and
   substituted operation types;
-- exhaustive handler clauses, exact-instance removal, pattern scope and type,
-  and one shared handler result and output row;
-- each resume's handler and owner, input and result types, and output row;
-- each discard's handler and owner, `Unit` type, least residual close row after
-  action-local and retained builtin resource interpretation,
-  owned-capture closure and inferred safety;
-- each resource's builtin origin, unique acquisition identity and handle,
-  sealed provider and operation relation, initializer scope and `Int` type,
-  body scope, exact row discharge and result contract;
-- each Store's authenticated builtin identity, fresh owner, actual handle,
-  Unit initializer, descriptor kinds and effect instances, body scope and
-  exact Drive/Probe discharge, including when the handle is unused;
-- each private root's actual Store operand, fixed answer and row, unique
-  Handler edge and clause owners; each Retain's nearest private owner and Unit
-  reply; and each Continue's actual Store/key identities, ports, row and
-  distinct deferred adapter bodies;
-- actual retained capture, support and interpreter requirements, structural
-  driver authority, completion and converged normal-release relationships,
-  including source-handler interception and actual callback control;
-- each hook API's declaration-level endomorphic shape, exact target and
-  authenticated scope-discharge relation;
-- each registration's unique owner, preceding callback binding, callback
-  type/row, generated handler, forward–callback–resume order, result relation
-  and source origins;
-- each cleanup scope's unique owner, preceding action binding, `Unit -> Unit`
-  callback contract, ordinary invocation, preserved body result, least outward
-  row and source origins;
-- each abandoned action's structural closing position and actual transitive
-  interpreter requirements, preserving exact-instance precedence and lexical
-  type/row authority without restoring removed handlers;
-- exactly-once structural completion through resume, discard or admitted
-  retain, and barriers against escape into functions, recursive members,
-  supplied methods, or nested clauses;
-- handler nesting, dialect membership, provenance, child handles, and
-  reachability; and
-- exact region/API and prospective/live activation relationships, complete paired
-  provider types/rows, selected and preceding contexts, layout, actual supplied
-  fields/captures, pending/initialized publication, bootstrap and paired release;
-- protecting owner/control and close-service correspondence, including actual
-  transitive backend requirements; and
+- sealed primitive admission, exact original native bindings, Scope/phase/ABI
+  correspondence and compiler-host exclusion without a macro-entry contract;
+- ordinary capture, lexical support, complete Names and authority contracts;
 - an empty row at the final generated root/native-interpreted expression.
 
 A construction API does not authenticate these relations. Identity and folding
@@ -957,48 +797,17 @@ transforms traverse the effect operation family, preserve or rebuild its
 authentication data, and return the result to the same independent validator.
 Effect nodes presented to Pure Core, or forged rows, identities, owners, or
 scope relations presented to Effect Core, fail before evaluation.
-Capture validation independently derives request obligations from the actual
-linked Core control after ordinary validation. It does not trust an elaborator
-permission or imported summary in place of that derivation. A transformed
-program must re-establish the same safety property.
-Cleanup row validation also reconstructs invoked actions from those actual
-relationships. A same-typed callback substitution cannot retain a stale
-discard row, dependency, completion or interpreter permission.
+Capture validation independently derives actual ordinary captured dependencies
+and callable contracts from linked Core. Elaborator permissions and imported
+summaries do not replace that derivation; transformations re-establish it.
 
-Resource and registration validation also reconstruct stored value and callable
-dependencies and completion obligations from actual linked Core, even when
-there is no discard. Registration requires this proof even without cells or
-publication. It checks closing results, operation payloads crossing each
-owner and skipped completion, including restored control. Retained imported
-facts and elaborator results do not replace this independent derivation.
-Identity and folding transforms rebuild resource children and authentication
-facts and return to the same full check before execution. Forged builtin
-origins, identity/handle/provider relations, lexical owners, dependencies or
-rows cannot authorize evaluation.
-
-Registration proof includes dependencies newly introduced by callback results
-and completion reached through actual linked callback targets. A source
-summary or a same-typed callback substitution does not establish that proof.
-Detached or duplicated owners and altered forwarding relationships reject;
-both transforms must re-establish the complete contract before execution.
-
-Static acquisition identities remain distinct from runtime activation keys.
-Core carries the former and contains no preallocated activation or mutable
-cell. Dynamic lexical instantiation binds each executed
-acquisition to a fresh activation; it cannot introduce an inference variable
-into validated Core or
-feed execution metadata back into source typing.
-
-The lexical registration owner is likewise distinct from each runtime
-activation of that scope. Core contains no pre-acquired callback entry or
-runtime activation key.
-
-For every resolved global with a nonempty outer binder list, validation
+For every resolved global bound in retained Core with a nonempty outer binder list, validation
 requires its `TypeAbstraction` to be the immediate initializer of exactly one
 matching `RecursiveBind` member. The abstraction parameters must match that
 global's canonical identities, kinds, and declaration order and must match the
-outer scheme in the same order. Every such resolved-global binder-list fact is
-authenticated exactly once. A sequential `Bind` is local Core and cannot claim
+outer scheme in the same order. Every retained owner's binder-list fact is
+authenticated exactly once; all registry rows retain Source authentication,
+including declarations omitted from executable roots. A sequential `Bind` is local Core and cannot claim
 this resolved-global ownership, and a shared initializer cannot authenticate a
 second owner.
 
@@ -1071,11 +880,8 @@ One cumulative validator resource ledger covers the registry, envelope, graph,
 binder, node, term-scope, and type-scope passes. It is neither reset between
 passes nor supplemented by a separate kind allowance. Core validation applies
 once to the whole linked Core program, including every module group and the
-generated entry application. Effect instances, rows, operations, clauses,
-resume owners, handler scopes, resource relations, stored dependencies,
-capture metadata and capture queries charge
-that same ledger before retention or
-traversal. Failure of this boundary is an internal compiler failure, not a
+generated entry application. Exact instances, rows, primitive operations and
+capture metadata charge that same ledger before retention or traversal. Failure of this boundary is an internal compiler failure, not a
 source-language typing result.
 
 This requirement does not prescribe a Rust representation, storage strategy,

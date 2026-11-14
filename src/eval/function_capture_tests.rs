@@ -1,5 +1,6 @@
 //! Pure closure storage contains its actual free value bindings.
 use super::*;
+use crate::types::TypeVariableId;
 use crate::{
     core::{CoreBuilder, validate::validate},
     integer::Integer,
@@ -121,11 +122,12 @@ fn capture_projection_preserves_frozen_instantiation_and_cumulative_work() {
         .unwrap();
     environment.instantiation = environment
         .instantiation
-        .acquire(
-            parameter,
-            ActivationKey(17),
+        .apply(
+            &Instantiation::default(),
+            &[(parameter, crate::types::Kind::Type)],
+            &[Type::Int],
+            &[],
             &mut TypeWorkBudget::unbounded(),
-            Some(RuntimePhase::Acquisition),
         )
         .unwrap();
     let mut measured = TypeWorkBudget::unbounded();
@@ -134,32 +136,33 @@ fn capture_projection_preserves_frozen_instantiation_and_cumulative_work() {
         .unwrap();
     let required = measured.used();
     assert_eq!(projected.len(), 1);
-    assert!(!Arc::ptr_eq(
+    assert!(!EnvironmentArc::ptr_eq(
         projected.head.as_ref().unwrap(),
         environment.head.as_ref().unwrap()
     ));
     environment.instantiation = environment
         .instantiation
-        .acquire(
-            parameter,
-            ActivationKey(18),
+        .apply(
+            &Instantiation::default(),
+            &[(parameter, crate::types::Kind::Type)],
+            &[Type::Bool],
+            &[],
             &mut TypeWorkBudget::unbounded(),
-            Some(RuntimePhase::Acquisition),
         )
         .unwrap();
     assert_eq!(
         projected
             .instantiation
-            .owner(parameter, &mut TypeWorkBudget::unbounded())
+            .ty(&Type::Variable(parameter), &mut TypeWorkBudget::unbounded())
             .unwrap(),
-        ActivationKey(17)
+        Type::Int
     );
     assert_eq!(
         environment
             .instantiation
-            .owner(parameter, &mut TypeWorkBudget::unbounded())
+            .ty(&Type::Variable(parameter), &mut TypeWorkBudget::unbounded())
             .unwrap(),
-        ActivationKey(18)
+        Type::Bool
     );
     for prefix in [0, 7] {
         let mut short = TypeWorkBudget::with_limit(prefix + required - 1);
@@ -240,20 +243,160 @@ fn stored_closure_retains_selected_evidence_for_an_imported_opaque_receiver() {
         roots: ModuleRoots::empty(),
     };
     let compiled = compile_path(configuration()).unwrap();
-    let (program, _) = compiled.effect_build_input().unwrap();
+    let (program, sources) = compiled.effect_build_input().unwrap();
     let result = evaluate_effect(program).unwrap();
-    let Value::RegionFunction(closure) = &result.value else {
-        panic!("the entry returns the constrained helper's stored closure");
+    let Value::Function(closure) = &result.value else {
+        panic!("the entry returns the constrained helper's common closure");
     };
-    let fields = result.heap.cells_for_test()[closure.record]
-        .stored_fields()
-        .expect("the stored closure owns its capture fields");
-    assert!(matches!(fields.first(), Some(Value::ClosureCode(_))));
+    let ExecutableProgram::Effect(core) = &closure.program else {
+        panic!("the closure retains the first compilation's Effect arena");
+    };
+    assert!(Arc::ptr_eq(core, &program.shared()));
+    assert_eq!(core.root(), program.root());
+    let mut pending = vec![core.root()];
+    let mut visited = std::collections::HashSet::new();
+    let mut functions = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let node = core.node(id).unwrap();
+        if let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) = &node.kind
+            && function.parameter().id() == closure.parameter
+            && function.body() == closure.body
+            && node.origin == closure.origin
+        {
+            functions.push((id, node, function));
+        }
+        pending.extend((0..node.kind.child_count()).filter_map(|i| node.kind.child_at(i)));
+    }
+    let [(function_id, node, function)] = functions.as_slice() else {
+        panic!("one exact returned function in its retained arena");
+    };
+    assert_eq!(node.ty, Type::function(Type::Unit, Type::Bool));
+    assert!(node.effects().is_empty());
+    assert_eq!(function.parameter().ty(), &Type::Unit);
+    assert_eq!(core.node(function.body()).unwrap().ty, Type::Bool);
+    let span = node.origin.primary_span();
+    let source = sources
+        .iter()
+        .find_map(|(_, source)| (source.id() == span.source()).then_some(source))
+        .unwrap();
+    assert!(source.display_path().ends_with("cases.ash"));
     assert_eq!(
-        fields.len(),
-        3,
-        "retain code, opaque receiver and selected check method, without unused evidence",
+        &source.text()[span.range().start() as usize..span.range().end() as usize],
+        "fn(()) {\ncheck(value)\n}",
     );
+
+    // The actual body supplies both capture identities; an unrelated global
+    // implementation binder would not prove which evidence this closure kept.
+    let mut pending = vec![function.body()];
+    let mut visited = std::collections::HashSet::new();
+    let mut definitions = std::collections::HashSet::from([closure.parameter]);
+    let mut uses = std::collections::HashSet::new();
+    let mut calls = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let node = core.node(id).unwrap();
+        assert!(node.effects().is_empty());
+        match &node.kind {
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Match(choice))) => {
+                for arm in choice.arms() {
+                    definitions.extend(arm.pattern().binder_iter().map(|binder| binder.id()));
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(call))) => {
+                calls.push(*call);
+            }
+            EffectExprKind::Pure(PureExprKind::Variable(variable)) => {
+                uses.insert(variable.binder());
+            }
+            _ => panic!("the closure body contains only its parameter match and check call"),
+        }
+        pending.extend((0..node.kind.child_count()).filter_map(|i| node.kind.child_at(i)));
+    }
+    let [call] = calls.as_slice() else {
+        panic!("the body contains exactly the selected method application");
+    };
+    let EffectExprKind::Pure(PureExprKind::Variable(method)) =
+        &core.node(call.function()).unwrap().kind
+    else {
+        panic!("the call uses the captured method evidence");
+    };
+    let receiver_node = core.node(call.argument()).unwrap();
+    let EffectExprKind::Pure(PureExprKind::Variable(receiver)) = &receiver_node.kind else {
+        panic!("the call uses the captured opaque receiver");
+    };
+    let Type::Nominal(hidden) = receiver_node.ty else {
+        panic!("the receiver keeps its nominal type");
+    };
+    let hidden_fact = core.registry().nominal(hidden).unwrap();
+    assert_eq!(hidden_fact.spelling, "Hidden");
+    assert_eq!(hidden_fact.origin.primary_span().source(), source.id());
+    assert_eq!(
+        core.node(call.function()).unwrap().ty,
+        Type::function(Type::Nominal(hidden), Type::Bool),
+    );
+    let expected = std::collections::HashSet::from([receiver.binder(), method.binder()]);
+    assert_eq!(expected.len(), 2);
+    assert_eq!(
+        uses.difference(&definitions)
+            .copied()
+            .collect::<std::collections::HashSet<_>>(),
+        expected
+    );
+    let captures = core.function_capture_binders(*function_id).unwrap();
+    assert_eq!(captures.len(), 2);
+    assert_eq!(
+        captures
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>(),
+        expected
+    );
+    assert_eq!(closure.environment.len(), 2);
+    let Some(Value::Location(receiver_location)) = closure
+        .environment
+        .lookup_with_work(
+            receiver.binder(),
+            &closure.program,
+            &mut TypeWorkBudget::unbounded(),
+        )
+        .unwrap()
+    else {
+        panic!("the first capture is the opaque data value");
+    };
+    let (constructor, payload) = result.heap.cells_for_test()[receiver_location]
+        .constructor_fields()
+        .unwrap();
+    let [hidden_constructor] = hidden_fact.constructors.as_ref() else {
+        panic!("Hidden owns exactly its declared constructor");
+    };
+    assert_eq!(constructor, *hidden_constructor);
+    assert_eq!(constructor.owner(), hidden);
+    assert_eq!(
+        core.registry().constructor(constructor).unwrap().payload,
+        Some(Type::Int)
+    );
+    assert!(matches!(payload, Some(Value::SmallInteger(21))));
+    let Some(Value::Function(selected)) = closure
+        .environment
+        .lookup_with_work(
+            method.binder(),
+            &closure.program,
+            &mut TypeWorkBudget::unbounded(),
+        )
+        .unwrap()
+    else {
+        panic!("the second capture is the selected method");
+    };
+    let ExecutableProgram::Effect(selected_core) = &selected.program else {
+        panic!("the selected method retains the first arena");
+    };
+    assert!(Arc::ptr_eq(core, selected_core));
+    assert_eq!(selected_core.node(selected.body).unwrap().ty, Type::Bool);
 
     fs::write(
         &entry,

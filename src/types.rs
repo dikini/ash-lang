@@ -57,12 +57,14 @@ pub use qualification::{
 pub(crate) use qualification::{QualificationFailure, same_callable_contract_with_charge};
 #[cfg(test)]
 mod qualified_tests;
+#[cfg(test)]
+pub(crate) use owner_arguments::type_arguments_to_kinded_with_budget;
 pub(crate) use owner_arguments::{
     IterativeArgumentOwner, clone_kinded_argument_with_budget, clone_kinded_arguments_with_budget,
     discard_kinded_argument_iteratively, extend_owner_type_children_with_charge,
     extend_owner_type_pairs_with_charge, map_kinded_argument_types_with_budget,
-    type_arguments_to_kinded_with_budget, visit_owner_components_with_charge,
-    visit_owner_type_children_with_charge, visit_owner_type_pairs_with_charge,
+    visit_owner_components_with_charge, visit_owner_type_children_with_charge,
+    visit_owner_type_pairs_with_charge,
 };
 use owner_arguments::{
     StructuralRoot, StructuralValue, charge_structural, clone_kind_precharged, clone_structural,
@@ -372,6 +374,7 @@ pub(crate) fn visit_argument_structure_with_budget<B: TypeWorkMeter>(
 
 /// Includes each complete effect identity inside known and lacks rows, even
 /// when those rows occur only as owner arguments. Uses the same paid worklist.
+#[cfg(test)]
 pub(crate) fn visit_type_structure_and_instances_with_budget<B: TypeWorkMeter>(
     root: &Type,
     budget: &mut B,
@@ -476,11 +479,7 @@ fn visit_structural_components<B: TypeWorkMeter>(
                             push(&mut pending, StructuralRoot::Type(ty), budget)?;
                         }
                     }
-                    Type::ResourceApply(_, arguments) => {
-                        for argument in arguments.iter().rev() {
-                            push(&mut pending, StructuralRoot::Argument(argument), budget)?;
-                        }
-                    }
+
                     Type::Application(left, right) | Type::Function(left, right) => {
                         push(&mut pending, StructuralRoot::Type(right), budget)?;
                         push(&mut pending, StructuralRoot::Type(left), budget)?;
@@ -732,31 +731,6 @@ impl EffectRowVariable {
     }
 }
 
-/// Defining identity of an experimental source resource assembly.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ResourceDefinitionId {
-    module: ModuleId,
-    ordinal: u32,
-}
-
-impl ResourceDefinitionId {
-    /// Constructs a module-owned declaration identity.
-    #[must_use]
-    pub const fn new(module: ModuleId, ordinal: u32) -> Self {
-        Self { module, ordinal }
-    }
-    /// Returns the defining module identity.
-    #[must_use]
-    pub const fn module(self) -> ModuleId {
-        self.module
-    }
-    /// Returns the category-local declaration ordinal.
-    #[must_use]
-    pub const fn ordinal(self) -> u32 {
-        self.ordinal
-    }
-}
-
 /// One complete owner argument in declaration order. Rows are not value types.
 pub enum KindedArgument {
     /// An ordinary value or constructor-kinded type argument.
@@ -841,17 +815,6 @@ pub struct EffectInstance {
 }
 
 impl EffectInstance {
-    pub(crate) fn from_type_arguments_with_budget<B: TypeWorkMeter>(
-        effect: EffectId,
-        arguments: Box<[Type]>,
-        budget: &mut B,
-    ) -> Result<Self, B::Error> {
-        Ok(Self::new_kinded(
-            effect,
-            type_arguments_to_kinded_with_budget(arguments, budget)?,
-        ))
-    }
-
     /// Creates one exact effect instance from its stable identity and arguments.
     #[must_use]
     pub fn new(effect: EffectId, arguments: Box<[Type]>) -> Self {
@@ -1177,6 +1140,7 @@ impl EffectRow {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn substitute_type_variables_borrowed_with_budget(
         &self,
         replacements: &HashMap<TypeVariableId, &Type>,
@@ -1739,6 +1703,7 @@ fn compare_kinded_arguments_with_budget(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn compare_types_with_charge<B: TypeWorkMeter>(
     left: &Type,
     right: &Type,
@@ -1781,7 +1746,6 @@ fn compare_structural_with_charge<B: TypeWorkMeter>(
             Type::Variable(_) => 5,
             Type::Inference(_) => 6,
             Type::Application(_, _) => 7,
-            Type::ResourceApply(_, _) => 10,
 
             Type::Forall(_, _) => 8,
             Type::Function(_, _) | Type::EffectfulFunction(_, _) => 9,
@@ -1870,22 +1834,6 @@ fn compare_structural_with_charge<B: TypeWorkMeter>(
                         (Type::Nominal(left), Type::Nominal(right)) => left.cmp(right),
                         (Type::Variable(left), Type::Variable(right)) => left.cmp(right),
 
-                        (
-                            Type::ResourceApply(left_id, left),
-                            Type::ResourceApply(right_id, right),
-                        ) => {
-                            let identity = left_id.cmp(right_id);
-                            if identity != Ordering::Equal {
-                                return Ok(identity);
-                            }
-                            let lengths = left.len().cmp(&right.len());
-                            if lengths == Ordering::Equal {
-                                for (left, right) in left.iter().zip(right).rev() {
-                                    schedule!(Task::Arguments(left, right));
-                                }
-                            }
-                            lengths
-                        }
                         (Type::Inference(left), Type::Inference(right)) => {
                             left.value().cmp(&right.value())
                         }
@@ -2233,8 +2181,6 @@ pub enum Type {
     Inference(InferenceVariableId),
     /// One structural application of a type function to one type argument.
     Application(Box<Type>, Box<Type>),
-    /// One saturated row-bearing resource owner application.
-    ResourceApply(ResourceDefinitionId, Box<[KindedArgument]>),
     /// One saturated row-bearing source foreign State or checked Access application.
 
     /// A rank-1 type scheme binding variables in its monotype body.
@@ -2522,7 +2468,7 @@ pub fn discard_type_iteratively(root: Type) {
         if let Task::Visit(ty) = &task {
             let children = match ty {
                 Type::Tuple(elements) => elements.len(),
-                Type::ResourceApply(_, arguments) => argument_type_child_count(arguments),
+
                 Type::Application(_, _) => 2,
                 Type::Function(_, _) => 2,
                 Type::EffectfulFunction(_, codomain) => {
@@ -2553,9 +2499,6 @@ pub fn discard_type_iteratively(root: Type) {
             observe_type_discard_visit(children);
         }
         match task {
-            Task::Visit(Type::ResourceApply(_, arguments)) => {
-                work.push(Task::Arguments(arguments.into_vec().into_iter()));
-            }
             Task::Visit(Type::Tuple(elements)) => {
                 work.push(Task::Sequence(elements.into_vec().into_iter()));
             }
@@ -2784,12 +2727,6 @@ fn write_structural_inner(
                 work.push(Task::Sequence(elements.iter()));
                 work.push(Task::Text("("));
             }
-            Task::Visit(Type::ResourceApply(id, arguments)) => {
-                write!(formatter, "<resource:{}:{}>", id.module(), id.ordinal())?;
-                work.push(Task::Text(">"));
-                work.push(Task::Arguments(arguments.iter()));
-                work.push(Task::Text("<"));
-            }
 
             Task::Visit(Type::Nominal(identity)) => {
                 if identity.is_lexical() {
@@ -2994,11 +2931,6 @@ pub fn same_type(left: &Type, right: &Type) -> bool {
             (Type::Nominal(left), Type::Nominal(right)) if left == right => {}
             (Type::Variable(left), Type::Variable(right)) if left == right => {}
 
-            (Type::ResourceApply(left_id, left), Type::ResourceApply(right_id, right))
-                if left_id == right_id && left.len() == right.len() =>
-            {
-                pending.push(Task::ArgumentSequence(left.iter().zip(right.iter())));
-            }
             (Type::Inference(left), Type::Inference(right)) if left == right => {}
             (
                 Type::Application(left_function, left_argument),
@@ -3239,12 +3171,6 @@ pub(crate) fn same_type_with_budget(
             (Type::Nominal(left), Type::Nominal(right)) if left == right => {}
             (Type::Variable(left), Type::Variable(right)) if left == right => {}
 
-            (Type::ResourceApply(left_id, left), Type::ResourceApply(right_id, right))
-                if left_id == right_id && left.len() == right.len() =>
-            {
-                reserve_row(&mut pending, 1, RowReservationSite::ComparisonWork).map_err(|_| ())?;
-                pending.push(Task::ArgumentSequence(left.iter().zip(right.iter())));
-            }
             (Type::Inference(left), Type::Inference(right)) if left == right => {}
             (
                 Type::Application(left_function, left_argument),
@@ -3462,12 +3388,6 @@ fn hash_type_or_effect_row_with_reservation<'a, H: Hasher>(
                 6_u8.hash(state);
                 identity.hash(state);
             }
-            TypeHashTask::Visit(Type::ResourceApply(id, arguments)) => {
-                10_u8.hash(state);
-                id.hash(state);
-                arguments.len().hash(state);
-                push!(TypeHashTask::Arguments(arguments.iter()));
-            }
 
             TypeHashTask::Visit(Type::Application(function, argument)) => {
                 7_u8.hash(state);
@@ -3501,6 +3421,7 @@ fn hash_type_or_effect_row_with_reservation<'a, H: Hasher>(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn hash_type_with_budget<H: Hasher>(
     ty: &Type,
     state: &mut H,
@@ -3551,6 +3472,7 @@ pub(crate) fn substitute_type_variables_with<E>(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn substitute_type_variables_borrowed_with<E>(
     ty: &Type,
     replacements: &HashMap<TypeVariableId, &Type>,
@@ -3623,33 +3545,6 @@ struct TemplateRowReplacements<'a> {
     inference_rows: &'a HashMap<InferenceVariableId, EffectRow>,
     renaming: Option<&'a TemplateIdentityRenaming<'a>>,
     require_generated_mapping: bool,
-}
-
-#[cfg(test)]
-pub(crate) fn substitute_type_for_template_with<E>(
-    ty: &Type,
-    replacements: &HashMap<TypeVariableId, Type>,
-    row_replacements: &HashMap<TypeVariableId, EffectRow>,
-    inference_rows: &HashMap<InferenceVariableId, EffectRow>,
-    renaming: &TemplateIdentityRenaming<'_>,
-    mut charge: impl FnMut(usize) -> Result<(), E>,
-    mut allocation_error: impl FnMut() -> E,
-) -> Result<Result<Type, EffectRowError>, E> {
-    substitute_structural_type_and_row_variables(
-        SubstitutionRoot::Type(ty),
-        replacements,
-        row_replacements,
-        Some(TemplateRowReplacements {
-            inference_rows,
-            renaming: Some(renaming),
-            require_generated_mapping: false,
-        }),
-        &mut charge,
-        &mut allocation_error,
-        None,
-        None,
-    )
-    .map(|result| result.map(StructuralValue::into_inner))
 }
 
 #[cfg(test)]
@@ -3935,11 +3830,7 @@ pub(crate) fn kinded_arguments_have_rigid_rows_with_budget<'a>(
                     push(Task::Type(ty))?;
                 }
             }
-            Task::Type(Type::ResourceApply(_, arguments)) => {
-                for argument in arguments {
-                    push(Task::Argument(argument))?;
-                }
-            }
+
             Task::Type(Type::Forall(_, body)) => push(Task::Type(body))?,
             Task::Row(row) => {
                 found |= matches!(
@@ -3990,6 +3881,7 @@ pub(crate) fn substitute_kinded_argument_with(
     .map(|result| result.map(|value| value.into_argument().expect("argument substitution root")))
 }
 
+#[cfg(test)]
 pub(crate) fn substitute_kinded_argument_borrowed_with(
     argument: &KindedArgument,
     replacements: &HashMap<TypeVariableId, &Type>,
@@ -4291,7 +4183,6 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
         VisitRow(&'a EffectRow, bool),
         FinishTypeArgument,
         FinishRowArgument,
-        FinishResource(ResourceDefinitionId, usize),
 
         FinishRow(RowShape<'a>),
         Sequence(std::slice::Iter<'a, Type>, bool),
@@ -4502,21 +4393,6 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
                 work.push(Task::VisitRow(&codomain.effects, substitute));
                 work.push(Task::Visit(&codomain.value, substitute));
                 work.push(Task::Visit(domain, substitute));
-            }
-            Task::Visit(Type::ResourceApply(definition, arguments), substitute) => {
-                charge(1)?;
-                charge(arguments.len())?;
-                work.try_reserve(
-                    arguments
-                        .len()
-                        .checked_add(1)
-                        .ok_or_else(&mut *allocation_error)?,
-                )
-                .map_err(|_| allocation_error())?;
-                work.push(Task::FinishResource(*definition, arguments.len()));
-                for argument in arguments.iter().rev() {
-                    work.push(Task::VisitArgument(argument, substitute));
-                }
             }
 
             Task::VisitArgument(KindedArgument::TypeArg(ty), substitute) => {
@@ -4798,20 +4674,6 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
                     .into_row()
                     .expect("row shape");
                 rebuilt.push(StructuralValue::argument_value(KindedArgument::RowArg(row)));
-            }
-            Task::FinishResource(definition, count) => {
-                charge(count)?;
-                let mut arguments = Vec::new();
-                arguments
-                    .try_reserve_exact(count)
-                    .map_err(|_| allocation_error())?;
-                for value in rebuilt.drain(rebuilt.len() - count..) {
-                    arguments.push(value.into_argument_inner());
-                }
-                rebuilt.push(StructuralValue::type_value(Type::ResourceApply(
-                    definition,
-                    arguments.into_boxed_slice(),
-                )));
             }
 
             Task::FinishRow(shape) => {
@@ -5414,139 +5276,6 @@ mod tests {
         collections::hash_map::DefaultHasher,
         hash::{Hash, Hasher},
     };
-
-    #[test]
-    fn copied_templates_freshen_local_schemes_and_solve_nested_owner_rows_once() {
-        let module = ModuleId::new(71);
-        let formal = TypeVariableId::resolved(module, 0);
-        let local = TypeVariableId::resolved(module, 1);
-        let local_row = TypeVariableId::resolved(module, 2);
-        let fresh = TypeVariableId::generated(91);
-        let fresh_row = TypeVariableId::generated(92);
-        let pending = InferenceVariableId::new(3);
-        let nominal = NominalTypeId::new(module, 0);
-        let copied_nominal = NominalTypeId::new(module, 1);
-        let effect = EffectId::new(module, 0);
-        let excluded = EffectId::new(module, 1);
-        let instance = |id, argument| EffectInstance::new(id, vec![argument].into_boxed_slice());
-        let source = IterativeTypeOwner::new(Type::Forall(
-            vec![(local, Kind::Type), (local_row, Kind::EffectRow)].into_boxed_slice(),
-            Box::new(Type::Tuple(
-                vec![
-                    Type::Variable(local),
-                    Type::Nominal(nominal),
-                    Type::ResourceApply(
-                        ResourceDefinitionId::new(module, 0),
-                        vec![
-                            KindedArgument::TypeArg(Type::Variable(formal)),
-                            KindedArgument::RowArg(EffectRow::with_tail(
-                                Box::new([]),
-                                EffectRowVariable::Inference(pending),
-                                vec![instance(excluded, Type::Variable(formal))].into_boxed_slice(),
-                            )),
-                            KindedArgument::RowArg(EffectRow::with_tail(
-                                Box::new([]),
-                                EffectRowVariable::Rigid(local_row),
-                                vec![instance(excluded, Type::Variable(local))].into_boxed_slice(),
-                            )),
-                        ]
-                        .into_boxed_slice(),
-                    ),
-                ]
-                .into_boxed_slice(),
-            )),
-        ));
-        let types = HashMap::from([(formal, Type::Nominal(nominal))]);
-        let rows = HashMap::new();
-        let solved = HashMap::from([(
-            pending,
-            EffectRow::singleton(instance(effect, Type::Variable(formal))),
-        )]);
-        let nominals = HashMap::from([(nominal, copied_nominal)]);
-        let variables = HashMap::from([(local, fresh), (local_row, fresh_row)]);
-        let renaming = TemplateIdentityRenaming {
-            nominals: &nominals,
-            variables: &variables,
-            variable_overlay: None,
-        };
-        let mut work = TypeWorkBudget::unbounded();
-        let copied = IterativeTypeOwner::new(
-            substitute_type_for_template_with(
-                &source,
-                &types,
-                &rows,
-                &solved,
-                &renaming,
-                |units| work.charge(units),
-                || (),
-            )
-            .unwrap()
-            .unwrap(),
-        );
-        let Type::Forall(parameters, body) = &*copied else {
-            panic!("scheme preserved")
-        };
-        assert_eq!(
-            parameters.as_ref(),
-            &[(fresh, Kind::Type), (fresh_row, Kind::EffectRow)]
-        );
-        let Type::Tuple(fields) = &**body else {
-            panic!("tuple preserved")
-        };
-        assert_eq!(fields[0], Type::Variable(fresh));
-        assert_eq!(fields[1], Type::Nominal(copied_nominal));
-        let Type::ResourceApply(_, arguments) = &fields[2] else {
-            panic!("owner application preserved")
-        };
-        assert_eq!(
-            arguments[0],
-            KindedArgument::TypeArg(Type::Nominal(nominal))
-        );
-        let KindedArgument::RowArg(solved_row) = &arguments[1] else {
-            panic!("row tag preserved")
-        };
-        assert_eq!(
-            solved_row.known(),
-            &[instance(effect, Type::Variable(formal))]
-        );
-        assert!(solved_row.tail().is_none());
-        let KindedArgument::RowArg(bound_row) = &arguments[2] else {
-            panic!("bound row tag preserved")
-        };
-        let tail = bound_row.tail().unwrap();
-        assert_eq!(tail.variable(), EffectRowVariable::Rigid(fresh_row));
-        assert_eq!(tail.lacks(), &[instance(excluded, Type::Variable(fresh))]);
-        let mut short = TypeWorkBudget::with_limit(work.used() - 1);
-        assert!(
-            substitute_type_for_template_with(
-                &source,
-                &types,
-                &rows,
-                &solved,
-                &renaming,
-                |units| short.charge(units),
-                || (),
-            )
-            .is_err()
-        );
-        let forbidden = HashMap::from([(
-            pending,
-            EffectRow::singleton(instance(excluded, Type::Nominal(nominal))),
-        )]);
-        assert!(
-            substitute_type_for_template_with(
-                &source,
-                &types,
-                &rows,
-                &forbidden,
-                &renaming,
-                |units| work.charge(units),
-                || (),
-            )
-            .unwrap()
-            .is_err()
-        );
-    }
 
     #[test]
     fn fragment_relocation_maps_forall_and_rows_with_exact_retry() {
@@ -6212,79 +5941,6 @@ mod tests {
             .expect("deep-disposal thread should start")
             .join()
             .expect("canonical application disposal should remain within 256 KiB");
-    }
-
-    #[test]
-    fn complete_budgeted_type_hash_preserves_rows_kinds_and_pure_function_equivalence() {
-        let module = ModuleId::new(0);
-        let variable = TypeVariableId::new(0);
-        let owner = ResourceDefinitionId::new(module, 0);
-        let effect = EffectId::new(module, 0);
-        let row = EffectRow::with_tail(
-            Box::new([EffectInstance::new_kinded(
-                effect,
-                Box::new([
-                    KindedArgument::RowArg(EffectRow::empty()),
-                    KindedArgument::TypeArg(Type::Bytes),
-                ]),
-            )]),
-            EffectRowVariable::rigid(variable),
-            Box::new([EffectInstance::new(EffectId::new(module, 1), Box::new([]))]),
-        );
-        let complete = Type::Forall(
-            Box::new([(
-                variable,
-                Kind::Arrow(Box::new(Kind::EffectRow), Box::new(Kind::Type)),
-            )]),
-            Box::new(Type::EffectfulFunction(
-                Box::new(Type::ResourceApply(
-                    owner,
-                    Box::new([
-                        KindedArgument::RowArg(row),
-                        KindedArgument::TypeArg(Type::String),
-                    ]),
-                )),
-                Box::new(ComputationType::new(Type::Int, EffectRow::empty())),
-            )),
-        );
-        let mut admission = TypeWorkBudget::unbounded();
-        charge_type_cells(&complete, &mut admission).unwrap();
-        let mut raw = DefaultHasher::new();
-        complete.hash(&mut raw);
-        for prefix in [0, 9] {
-            let mut exact = TypeWorkBudget::with_limit(prefix + admission.used());
-            exact.charge(prefix).unwrap();
-            let mut hashed = DefaultHasher::new();
-            hash_type_with_budget(&complete, &mut hashed, &mut exact).unwrap();
-            assert_eq!(exact.used(), prefix + admission.used());
-            assert_eq!(hashed.finish(), raw.finish());
-            let mut short = TypeWorkBudget::with_limit(prefix + admission.used() - 1);
-            short.charge(prefix).unwrap();
-            assert_eq!(
-                hash_type_with_budget(&complete, &mut DefaultHasher::new(), &mut short,),
-                Err(())
-            );
-        }
-        let pure = Type::function(Type::Unit, Type::Int);
-        let empty_effectful = Type::EffectfulFunction(
-            Box::new(Type::Unit),
-            Box::new(ComputationType::new(Type::Int, EffectRow::empty())),
-        );
-        assert!(
-            same_type_with_budget(&pure, &empty_effectful, &mut TypeWorkBudget::unbounded(),)
-                .unwrap()
-        );
-        let mut left = DefaultHasher::new();
-        let mut right = DefaultHasher::new();
-        hash_type_with_budget(&pure, &mut left, &mut TypeWorkBudget::unbounded()).unwrap();
-        hash_type_with_budget(
-            &empty_effectful,
-            &mut right,
-            &mut TypeWorkBudget::unbounded(),
-        )
-        .unwrap();
-        assert_eq!(left.finish(), right.finish());
-        discard_type_iteratively(complete);
     }
 
     #[test]
@@ -7711,93 +7367,6 @@ mod tests {
             .join()
             .expect("a partial row rebuild should dismantle staged arguments iteratively");
     }
-
-    #[test]
-    fn mixed_owner_structural_budget_and_partial_storage_refusal_use_small_stack() {
-        std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let module = ModuleId::new(0);
-                let resource = ResourceDefinitionId::new(module, 0);
-                let effect = EffectId::new(module, 0);
-                // Raw graph ownership evidence, not a well-kinded resource application.
-                let mut ty = Type::Unit;
-                for _ in 0..4_096 {
-                    ty = Type::ResourceApply(
-                        resource,
-                        Box::new([KindedArgument::RowArg(EffectRow::singleton(
-                            EffectInstance::new_kinded(
-                                effect,
-                                Box::new([KindedArgument::TypeArg(ty)]),
-                            ),
-                        ))]),
-                    );
-                }
-                let source = IterativeTypeOwner::new(ty);
-                let mut measured = TypeWorkBudget::unbounded();
-                assert_eq!(
-                    same_type_with_budget(&source, &source, &mut measured),
-                    Ok(true)
-                );
-                assert_eq!(
-                    same_type_with_budget(
-                        &source,
-                        &source,
-                        &mut TypeWorkBudget::with_limit(measured.used() - 1)
-                    ),
-                    Err(())
-                );
-                assert_eq!(
-                    same_type_with_budget(
-                        &source,
-                        &source,
-                        &mut TypeWorkBudget::with_limit(measured.used())
-                    ),
-                    Ok(true)
-                );
-                {
-                    let _fault =
-                        row_reservation_fault::fail(RowReservationSite::ComparisonWork, 32);
-                    assert_eq!(
-                        same_type_with_budget(&source, &source, &mut TypeWorkBudget::unbounded()),
-                        Err(())
-                    );
-                    assert_eq!(row_reservation_fault::hits(), 33);
-                }
-                {
-                    // Fail after complete inner alternating fragments were staged.
-                    let _fault =
-                        row_reservation_fault::fail(RowReservationSite::CloneArguments, 1_024);
-                    assert_eq!(
-                        clone_type_with_budget(&source, &mut TypeWorkBudget::unbounded()),
-                        Err(())
-                    );
-                    assert_eq!(row_reservation_fault::hits(), 1_025);
-                }
-                let mut copied_work = TypeWorkBudget::unbounded();
-                let copied = IterativeTypeOwner::new(
-                    clone_type_with_budget(&source, &mut copied_work).unwrap(),
-                );
-                assert_eq!(&*source, &*copied);
-                assert_eq!(
-                    clone_type_with_budget(
-                        &source,
-                        &mut TypeWorkBudget::with_limit(copied_work.used() - 1)
-                    ),
-                    Err(())
-                );
-                let _exact = IterativeTypeOwner::new(
-                    clone_type_with_budget(
-                        &source,
-                        &mut TypeWorkBudget::with_limit(copied_work.used()),
-                    )
-                    .unwrap(),
-                );
-            })
-            .expect("the mixed structural refusal thread starts")
-            .join()
-            .expect("staged mixed owners drain within the predecessor stack bound");
-    }
 }
 
 /// Checks existing rigid-tail absence authority without strengthening any row.
@@ -7917,11 +7486,7 @@ pub(crate) fn qualify_scheme_row_replacements_with_budget(
                 push(&mut pending, budget, Task::Type(left))?;
                 push(&mut pending, budget, Task::Type(right))?;
             }
-            Task::Type(Type::ResourceApply(_, arguments)) => {
-                for argument in arguments {
-                    push(&mut pending, budget, Task::Argument(argument))?;
-                }
-            }
+
             Task::Type(Type::EffectfulFunction(domain, codomain)) => {
                 push(&mut pending, budget, Task::Type(domain))?;
                 push(&mut pending, budget, Task::Type(&codomain.value))?;

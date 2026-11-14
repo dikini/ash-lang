@@ -113,18 +113,6 @@ const SCOPED_EVIDENCE_MISSING_KEY_MODULE: &str = concat!(
     "}\n",
 );
 
-const EFFECT_MODULE: &str = concat!(
-    "effect Cell {\n",
-    "    read : Unit -> Int\n",
-    "    write : Int -> Unit\n",
-    "}\n\n",
-    "main : Unit -> Int\n",
-    "main () = handle (perform Cell.read ()) with Cell {\n",
-    "    read ignored => resume 42\n",
-    "    write value => resume ()\n",
-    "}\n",
-);
-
 const MAIN_MODULE: &str = "main : Unit -> Int\nmain () = 42\n";
 const SIBLING_ENTRY_MODULE: &str =
     "import arithmetic as Arithmetic\n\nmain : Unit -> Int\nmain () = Arithmetic.answer(())\n";
@@ -847,36 +835,488 @@ fn exact_last_range(source: &str, needle: &str) -> (u32, u32) {
 }
 
 #[test]
-fn overview_main_application_example_is_executable() {
-    assert_observation("main.ash", MAIN_MODULE, "42", "Int");
-    assert_documented("README.md", MAIN_MODULE);
+fn overview_name_only_import_has_structured_unsatisfied_constraint() {
+    let tree = TempDirectory::create();
+    let entry = tree.write("app/main.ash", NAME_ONLY_IMPORT_ENTRY_MODULE);
+    tree.write("app/equality.ash", EQUALITY_IMPLEMENTATION_MODULE);
+
+    let failure = run_path(RunConfiguration {
+        entry,
+        roots: ModuleRoots::empty(),
+    })
+    .expect_err("a name-only import should not make implementation evidence available");
+    let PipelineFailure::Typing(TypeError::Interface(diagnostic)) =
+        failure.pipeline_failure().expect("pipeline failure")
+    else {
+        panic!("the name-only method use should retain an interface diagnostic")
+    };
+
+    assert_eq!(diagnostic.reason, InterfaceReason::Unsatisfied);
+    assert_eq!(diagnostic.reason.to_string(), "constraint.unsatisfied");
+    assert_eq!(
+        diagnostic.primary.message(),
+        "no available implementation satisfies this interface obligation"
+    );
+    let primary = diagnostic.primary.span();
+    assert_eq!(
+        (primary.range().start(), primary.range().end()),
+        exact_last_range(NAME_ONLY_IMPORT_ENTRY_MODULE, "equal")
+    );
+    let [declaration, import, interface] = diagnostic.related.as_slice() else {
+        panic!("the name-only failure should retain exactly three ordered causes")
+    };
+    assert_eq!(
+        declaration.message(),
+        "this declaration introduced the interface obligation"
+    );
+    assert_eq!(
+        (
+            declaration.span().range().start(),
+            declaration.span().range().end()
+        ),
+        exact_range(EQUALITY_IMPLEMENTATION_MODULE, "equal : (A, A) -> Bool")
+    );
+    assert_eq!(
+        import.message(),
+        "this import made the declaration available"
+    );
+    let selector_start = NAME_ONLY_IMPORT_ENTRY_MODULE
+        .find("Equal, equal")
+        .expect("the name-only fixture should contain its method selector")
+        + "Equal, ".len();
+    let selector_end = selector_start + "equal".len();
+    assert_eq!(
+        (import.span().range().start(), import.span().range().end()),
+        (
+            u32::try_from(selector_start).expect("the selector offset should fit in a source span"),
+            u32::try_from(selector_end).expect("the selector offset should fit in a source span")
+        )
+    );
+    assert_eq!(
+        interface.message(),
+        "this interface declaration participates in the failing selection"
+    );
+    assert_eq!(
+        (
+            interface.span().range().start(),
+            interface.span().range().end()
+        ),
+        exact_range(
+            EQUALITY_IMPLEMENTATION_MODULE,
+            "pub interface Equal<A> {\n    equal : (A, A) -> Bool\n}"
+        )
+    );
+    assert_eq!(primary.source(), import.span().source());
+    assert_eq!(declaration.span().source(), interface.span().source());
+    assert_ne!(primary.source(), declaration.span().source());
+    assert!(diagnostic.expected.is_none());
+    assert!(diagnostic.found.is_none());
+    assert!(diagnostic.help.is_none());
+    assert_documented("spec/name-resolution.md", NAME_ONLY_IMPORT_ENTRY_MODULE);
+    assert_documented("spec/name-resolution.md", EQUALITY_IMPLEMENTATION_MODULE);
 }
 
 #[test]
-fn effect_examples_have_exact_observations_and_reasons() {
-    assert_observation("effect-positive.ash", EFFECT_MODULE, "42", "Int");
-    assert_documented("spec/static-semantics.md", EFFECT_MODULE);
+fn resolution_binder_policies_are_executable_and_ordered() {
+    let source = TempFile::write_named("binder-policy.ash", BINDER_POLICY_MODULE);
+    let graph = load_module_graph(source.path(), &ModuleRoots::empty())
+        .expect("the documented binder-policy module should load");
+    let (resolved, _) = resolve_entry_with_prefix(&graph);
 
-    let nonempty_entry = concat!(
-        "effect Choice {\nchoose : Unit -> Int\n}\n",
-        "main : Unit -> Int ! {Choice}\n",
-        "main () = perform Choice.choose ()\n",
+    let phantom = resolved
+        .registry()
+        .nominals()
+        .iter()
+        .find(|nominal| nominal.spelling == "Phantom")
+        .expect("the phantom nominal should resolve");
+    assert_eq!(
+        resolved
+            .registry()
+            .nominal_parameters(phantom.id)
+            .expect("the phantom nominal should retain its parameters")
+            .iter()
+            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
+            .collect::<Vec<_>>(),
+        [("Unused", &Kind::Type), ("A", &Kind::Type)],
+    );
+
+    let [interface] = resolved.interfaces() else {
+        panic!("the binder-policy module should have one interface")
+    };
+    assert_eq!(
+        (
+            interface.parameters[0].spelling.as_str(),
+            &interface.parameters[0].kind
+        ),
+        ("Value", &Kind::Type),
+    );
+
+    let mut equational_parameters = Vec::new();
+    let mut operational_parameters = None;
+    for definition in resolved.definitions() {
+        match &definition.kind {
+            ResolvedDefinitionKind::Equational(global)
+            | ResolvedDefinitionKind::ForeignConstant(global) => {
+                equational_parameters.push((
+                    global.interface.name.spelling.as_str(),
+                    global
+                        .interface
+                        .type_parameters
+                        .iter()
+                        .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
+                        .collect::<Vec<_>>(),
+                ));
+            }
+            ResolvedDefinitionKind::InlineOperational(global) => {
+                operational_parameters = Some(
+                    global
+                        .header
+                        .type_parameters
+                        .iter()
+                        .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
+                        .collect::<Vec<_>>(),
+                );
+            }
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {
+                panic!("binder-policy fixture should declare ordinary functions")
+            }
+        }
+    }
+    assert_eq!(
+        equational_parameters
+            .iter()
+            .find(|(name, _)| *name == "ordered")
+            .expect("ordered should resolve")
+            .1,
+        [("B", &Kind::Type), ("A", &Kind::Type)],
     );
     assert_eq!(
-        run("effect-entry-row.ash", nonempty_entry)
-            .expect_err("an entry effect must be handled")
-            .reason_code(),
-        "entry.main-effects",
+        operational_parameters.expect("operational should resolve"),
+        [("D", &Kind::Type), ("C", &Kind::Type)],
+    );
+    assert_eq!(
+        equational_parameters
+            .iter()
+            .find(|(name, _)| *name == "legacy")
+            .expect("legacy should resolve")
+            .1,
+        [("Y", &Kind::Type), ("X", &Kind::Type)],
     );
 
-    let unconsumed_resume =
-        EFFECT_MODULE.replace("read ignored => resume 42", "read ignored => 42");
+    let [explicit, implicit] = resolved.implementations() else {
+        panic!("the binder-policy module should have two implementations")
+    };
     assert_eq!(
-        run("effect-resume-required.ash", &unconsumed_resume)
-            .expect_err("a handler clause must consume its resume capability")
-            .reason_code(),
-        "effect.resume-not-consumed",
+        explicit
+            .head_parameters
+            .iter()
+            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
+            .collect::<Vec<_>>(),
+        [("F", &Kind::Type), ("E", &Kind::Type)],
     );
+    assert_eq!(
+        implicit
+            .head_parameters
+            .iter()
+            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
+            .collect::<Vec<_>>(),
+        [("S", &Kind::Type), ("R", &Kind::Type)],
+    );
+
+    assert_observation("binder-policy.ash", BINDER_POLICY_MODULE, "42", "Int");
+    assert_documented("spec/name-resolution.md", BINDER_POLICY_MODULE);
+}
+
+#[test]
+fn static_semantics_kind_failures_are_structured_and_phase_scoped() {
+    let expected_type = source_kind_error(
+        "kind-expected-type.ash",
+        EXPECTED_TYPE_KIND_REJECTION_MODULE,
+    );
+    assert_eq!(expected_type.reason, KindReason::ExpectedType);
+    assert_eq!(
+        expected_type.expectation(),
+        &KindExpectation::Exact(Kind::Type),
+    );
+    assert_eq!(expected_type.found_kind(), Some(&type_to_type_kind()));
+    assert_eq!(
+        (
+            expected_type.primary.span().range().start(),
+            expected_type.primary.span().range().end(),
+        ),
+        exact_last_range(EXPECTED_TYPE_KIND_REJECTION_MODULE, "Option"),
+    );
+    let [expected_type_declaration] = expected_type.related.as_slice() else {
+        panic!("kind.expected-type should retain its nominal declaration")
+    };
+    assert_eq!(
+        expected_type_declaration.message(),
+        "the found kind is fixed by this declaration",
+    );
+    assert_eq!(
+        (
+            expected_type_declaration.span().range().start(),
+            expected_type_declaration.span().range().end(),
+        ),
+        exact_range(
+            EXPECTED_TYPE_KIND_REJECTION_MODULE,
+            "type Option<A> =\n    None\n    | Some(A)",
+        ),
+    );
+
+    let no_inference =
+        source_kind_error("no-kind-inference.ash", NO_KIND_INFERENCE_REJECTION_MODULE);
+    assert_eq!(no_inference.reason, KindReason::NotApplicable);
+    assert_eq!(
+        no_inference.expectation(),
+        &KindExpectation::Function { domain: Kind::Type },
+    );
+    assert_eq!(no_inference.found_kind(), Some(&Kind::Type));
+    assert_eq!(
+        (
+            no_inference.primary.span().range().start(),
+            no_inference.primary.span().range().end(),
+        ),
+        exact_range(NO_KIND_INFERENCE_REJECTION_MODULE, "F<Int>"),
+    );
+    let [implicit_binder] = no_inference.related.as_slice() else {
+        panic!("the implicit kind should retain its defining binder site")
+    };
+    assert_eq!(
+        implicit_binder.message(),
+        "the applied type's kind is fixed by this declaration",
+    );
+    assert_eq!(
+        (
+            implicit_binder.span().range().start(),
+            implicit_binder.span().range().end(),
+        ),
+        exact_range(NO_KIND_INFERENCE_REJECTION_MODULE, "F"),
+    );
+
+    let interface_argument = source_kind_error(
+        "interface-kind-argument.ash",
+        INTERFACE_KIND_ARGUMENT_REJECTION_MODULE,
+    );
+    assert_eq!(interface_argument.reason, KindReason::Argument);
+    assert_eq!(
+        interface_argument.expectation(),
+        &KindExpectation::Exact(type_to_type_kind()),
+    );
+    assert_eq!(interface_argument.found_kind(), Some(&Kind::Type));
+    assert_eq!(
+        (
+            interface_argument.primary.span().range().start(),
+            interface_argument.primary.span().range().end(),
+        ),
+        exact_last_range(INTERFACE_KIND_ARGUMENT_REJECTION_MODULE, "Int"),
+    );
+    let [interface_parameter] = interface_argument.related.as_slice() else {
+        panic!("kind.argument should retain its interface parameter")
+    };
+    assert_eq!(
+        interface_parameter.message(),
+        "the interface parameter kind is declared here",
+    );
+    assert_eq!(
+        (
+            interface_parameter.span().range().start(),
+            interface_parameter.span().range().end(),
+        ),
+        exact_range(INTERFACE_KIND_ARGUMENT_REJECTION_MODULE, "F"),
+    );
+
+    for source in [
+        EXPECTED_TYPE_KIND_REJECTION_MODULE,
+        NO_KIND_INFERENCE_REJECTION_MODULE,
+        INTERFACE_KIND_ARGUMENT_REJECTION_MODULE,
+    ] {
+        assert_documented("spec/static-semantics.md", source);
+    }
+    assert_normative_fragment(
+        "spec/static-semantics.md",
+        PHASE_DEPENDENT_NO_KIND_INFERENCE,
+    );
+}
+
+#[test]
+fn elaboration_distinguishes_structural_application_from_simultaneous_instantiation() {
+    let source = TempFile::write_named("core-kinds.ash", CORE_KIND_MODULE);
+    let graph = load_module_graph(source.path(), &ModuleRoots::empty())
+        .expect("the documented Core kind module should load");
+    let (resolved, mut checked) = resolve_entry_with_prefix(&graph);
+    let option = resolved
+        .registry()
+        .nominals()
+        .iter()
+        .find(|nominal| nominal.spelling == "Option")
+        .expect("Option should resolve")
+        .id;
+    let keep = resolved
+        .definitions()
+        .iter()
+        .find_map(|definition| match &definition.kind {
+            ResolvedDefinitionKind::Equational(global)
+            | ResolvedDefinitionKind::ForeignConstant(global)
+                if global.interface.name.spelling == "keep" =>
+            {
+                Some(&global.interface)
+            }
+            ResolvedDefinitionKind::Equational(_)
+            | ResolvedDefinitionKind::ForeignConstant(_)
+            | ResolvedDefinitionKind::InlineOperational(_)
+            | ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => None,
+        })
+        .expect("keep should resolve");
+    let keep_binder = keep.name.id;
+    let [f_parameter, a_parameter] = keep.type_parameters.as_ref() else {
+        panic!("keep should retain two ordered kinded parameters")
+    };
+    assert_eq!(f_parameter.kind, type_to_type_kind());
+    assert_eq!(a_parameter.kind, Kind::Type);
+    let f = f_parameter.id;
+    let a = a_parameter.id;
+
+    checked.push(check_module(resolved).expect("the documented Core kind module should check"));
+    let linked =
+        link_modules(checked, graph.entry()).expect("the documented Core kind module should link");
+    let linked = validate_interface_evidence(linked)
+        .expect("the documented Core kind module should authenticate evidence");
+    let mut elaborator = EffectElaborator::for_module_program(&linked)
+        .expect("the documented Core kind module should establish its binder namespace");
+    let typed = elaborator
+        .synthesize_effect_module_program(&linked)
+        .expect("the documented Core kind module should synthesize Core");
+    let unchecked = elaborator
+        .finish(typed.node)
+        .expect("the documented Core kind module should finish Core construction");
+    let sources = graph
+        .modules()
+        .iter()
+        .map(|module| module.source())
+        .collect::<Vec<_>>();
+    let module_sources = graph
+        .modules()
+        .iter()
+        .map(|module| (module.id(), module.source().id()))
+        .collect::<Vec<_>>();
+    let validated = validate_effect_modules(unchecked, &sources, &module_sources)
+        .expect("the documented Core kind module should independently validate");
+
+    let mut work = vec![validated.root()];
+    let mut abstraction_id = None;
+    let mut simultaneous_arguments = None;
+    while let Some(id) = work.pop() {
+        let node = validated
+            .node(id)
+            .expect("every documented Core child should exist");
+        match &node.kind {
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
+                group,
+            ))) => {
+                for member in group.members() {
+                    if member.binder().id() == keep_binder {
+                        assert!(
+                            abstraction_id.replace(member.initializer()).is_none(),
+                            "keep should have one Core initializer",
+                        );
+                    }
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+                application,
+            ))) => {
+                let function = validated
+                    .node(application.function())
+                    .expect("the Core type-application function should exist");
+                if matches!(
+                    function.kind,
+                    EffectExprKind::Pure(PureExprKind::Variable(variable)) if variable.binder() == keep_binder
+                ) {
+                    assert!(
+                        simultaneous_arguments
+                            .replace(application.arguments().to_vec())
+                            .is_none(),
+                        "keep should have one simultaneous Core instantiation",
+                    );
+                }
+            }
+            _ => {}
+        }
+        work.extend((0..node.kind.child_count()).filter_map(|index| node.kind.child_at(index)));
+    }
+
+    let abstraction = validated
+        .node(abstraction_id.expect("keep should retain its Core abstraction"))
+        .expect("keep's Core abstraction should exist");
+    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+        type_abstraction,
+    ))) = &abstraction.kind
+    else {
+        panic!("keep's initializer should be one Core type abstraction")
+    };
+    assert_eq!(
+        type_abstraction.parameters(),
+        [(f, type_to_type_kind()), (a, Kind::Type)],
+    );
+    let Type::Forall(scheme_parameters, scheme_body) = &abstraction.ty else {
+        panic!("keep's abstraction should expose its outer scheme")
+    };
+    assert_eq!(scheme_parameters.as_ref(), type_abstraction.parameters());
+    let applied = Type::Application(Box::new(Type::Variable(f)), Box::new(Type::Variable(a)));
+    let function = scheme_body
+        .function_view()
+        .expect("the full quantified body remains callable");
+    assert_eq!(function.domain(), &applied);
+    assert_eq!(function.value(), &applied);
+    assert_eq!(function.effects(), None);
+    assert_eq!(
+        simultaneous_arguments.expect("keep should be instantiated"),
+        [Type::Nominal(option), Type::Int],
+    );
+
+    assert_observation(
+        "core-kinds.ash",
+        CORE_KIND_MODULE,
+        "Some(42)",
+        "Option<Int>",
+    );
+    assert_documented("spec/elaboration.md", CORE_KIND_MODULE);
+}
+
+#[test]
+fn tool_example_temp_source_requires_exclusive_directory_ownership() {
+    let harness = include_str!("spec_examples.rs");
+    let exclusive_creation = ["match fs::", "create_dir(&path)"].concat();
+    let process_only_path = ["\"ash-spec-function-result-", "{}.ash\""].concat();
+    let file_guard = ["let owned = Self ", "{"].concat();
+    let guarded_write = ["fs::", "write(&owned.path"].concat();
+    assert!(
+        harness.contains(&exclusive_creation),
+        "the documentation harness must acquire a unique temporary directory"
+    );
+    assert!(
+        !harness.contains(&process_only_path),
+        "a process-only filename can overwrite an unowned shared-temp path"
+    );
+    let guard_position = harness
+        .find(&file_guard)
+        .expect("the temporary file needs an RAII cleanup guard");
+    let write_position = harness
+        .find(&guarded_write)
+        .expect("the guarded temporary source should be written");
+    assert!(
+        guard_position < write_position,
+        "the cleanup guard must exist before a partial write can fail"
+    );
+}
+
+#[test]
+fn overview_main_application_example_is_executable() {
+    assert_observation("main.ash", MAIN_MODULE, "42", "Int");
+    assert_documented("README.md", MAIN_MODULE);
 }
 
 #[test]
@@ -1068,88 +1508,6 @@ fn overview_implementation_only_selector_beside_qualified_import_is_executable()
 }
 
 #[test]
-fn overview_name_only_import_has_structured_unsatisfied_constraint() {
-    let tree = TempDirectory::create();
-    let entry = tree.write("app/main.ash", NAME_ONLY_IMPORT_ENTRY_MODULE);
-    tree.write("app/equality.ash", EQUALITY_IMPLEMENTATION_MODULE);
-
-    let failure = run_path(RunConfiguration {
-        entry,
-        roots: ModuleRoots::empty(),
-    })
-    .expect_err("a name-only import should not make implementation evidence available");
-    let PipelineFailure::Typing(TypeError::Interface(diagnostic)) =
-        failure.pipeline_failure().expect("pipeline failure")
-    else {
-        panic!("the name-only method use should retain an interface diagnostic")
-    };
-
-    assert_eq!(diagnostic.reason, InterfaceReason::Unsatisfied);
-    assert_eq!(diagnostic.reason.to_string(), "constraint.unsatisfied");
-    assert_eq!(
-        diagnostic.primary.message(),
-        "no available implementation satisfies this interface obligation"
-    );
-    let primary = diagnostic.primary.span();
-    assert_eq!(
-        (primary.range().start(), primary.range().end()),
-        exact_last_range(NAME_ONLY_IMPORT_ENTRY_MODULE, "equal")
-    );
-    let [declaration, import, interface] = diagnostic.related.as_slice() else {
-        panic!("the name-only failure should retain exactly three ordered causes")
-    };
-    assert_eq!(
-        declaration.message(),
-        "this declaration introduced the interface obligation"
-    );
-    assert_eq!(
-        (
-            declaration.span().range().start(),
-            declaration.span().range().end()
-        ),
-        exact_range(EQUALITY_IMPLEMENTATION_MODULE, "equal : (A, A) -> Bool")
-    );
-    assert_eq!(
-        import.message(),
-        "this import made the declaration available"
-    );
-    let selector_start = NAME_ONLY_IMPORT_ENTRY_MODULE
-        .find("Equal, equal")
-        .expect("the name-only fixture should contain its method selector")
-        + "Equal, ".len();
-    let selector_end = selector_start + "equal".len();
-    assert_eq!(
-        (import.span().range().start(), import.span().range().end()),
-        (
-            u32::try_from(selector_start).expect("the selector offset should fit in a source span"),
-            u32::try_from(selector_end).expect("the selector offset should fit in a source span")
-        )
-    );
-    assert_eq!(
-        interface.message(),
-        "this interface declaration participates in the failing selection"
-    );
-    assert_eq!(
-        (
-            interface.span().range().start(),
-            interface.span().range().end()
-        ),
-        exact_range(
-            EQUALITY_IMPLEMENTATION_MODULE,
-            "pub interface Equal<A> {\n    equal : (A, A) -> Bool\n}"
-        )
-    );
-    assert_eq!(primary.source(), import.span().source());
-    assert_eq!(declaration.span().source(), interface.span().source());
-    assert_ne!(primary.source(), declaration.span().source());
-    assert!(diagnostic.expected.is_none());
-    assert!(diagnostic.found.is_none());
-    assert!(diagnostic.help.is_none());
-    assert_documented("spec/name-resolution.md", NAME_ONLY_IMPORT_ENTRY_MODULE);
-    assert_documented("spec/name-resolution.md", EQUALITY_IMPLEMENTATION_MODULE);
-}
-
-#[test]
 fn overview_three_module_implementation_facade_is_executable() {
     let observation = assert_module_tree(
         IMPLEMENTATION_FACADE_ENTRY_MODULE,
@@ -1277,117 +1635,6 @@ fn syntax_contextual_type_nominal_is_executable() {
 }
 
 #[test]
-fn resolution_binder_policies_are_executable_and_ordered() {
-    let source = TempFile::write_named("binder-policy.ash", BINDER_POLICY_MODULE);
-    let graph = load_module_graph(source.path(), &ModuleRoots::empty())
-        .expect("the documented binder-policy module should load");
-    let (resolved, _) = resolve_entry_with_prefix(&graph);
-
-    let phantom = resolved
-        .registry()
-        .nominals()
-        .iter()
-        .find(|nominal| nominal.spelling == "Phantom")
-        .expect("the phantom nominal should resolve");
-    assert_eq!(
-        resolved
-            .registry()
-            .nominal_parameters(phantom.id)
-            .expect("the phantom nominal should retain its parameters")
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-            .collect::<Vec<_>>(),
-        [("Unused", &Kind::Type), ("A", &Kind::Type)],
-    );
-
-    let [interface] = resolved.interfaces() else {
-        panic!("the binder-policy module should have one interface")
-    };
-    assert_eq!(
-        (
-            interface.parameters[0].spelling.as_str(),
-            &interface.parameters[0].kind
-        ),
-        ("Value", &Kind::Type),
-    );
-
-    let mut equational_parameters = Vec::new();
-    let mut operational_parameters = None;
-    for definition in resolved.definitions() {
-        match &definition.kind {
-            ResolvedDefinitionKind::Equational(global)
-            | ResolvedDefinitionKind::ForeignConstant(global) => {
-                equational_parameters.push((
-                    global.interface.name.spelling.as_str(),
-                    global
-                        .interface
-                        .type_parameters
-                        .iter()
-                        .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-                        .collect::<Vec<_>>(),
-                ));
-            }
-            ResolvedDefinitionKind::InlineOperational(global) => {
-                operational_parameters = Some(
-                    global
-                        .header
-                        .type_parameters
-                        .iter()
-                        .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-                        .collect::<Vec<_>>(),
-                );
-            }
-            ResolvedDefinitionKind::ForeignCallable(_) => {
-                panic!("binder-policy fixture should declare ordinary functions")
-            }
-        }
-    }
-    assert_eq!(
-        equational_parameters
-            .iter()
-            .find(|(name, _)| *name == "ordered")
-            .expect("ordered should resolve")
-            .1,
-        [("B", &Kind::Type), ("A", &Kind::Type)],
-    );
-    assert_eq!(
-        operational_parameters.expect("operational should resolve"),
-        [("D", &Kind::Type), ("C", &Kind::Type)],
-    );
-    assert_eq!(
-        equational_parameters
-            .iter()
-            .find(|(name, _)| *name == "legacy")
-            .expect("legacy should resolve")
-            .1,
-        [("Y", &Kind::Type), ("X", &Kind::Type)],
-    );
-
-    let [explicit, implicit] = resolved.implementations() else {
-        panic!("the binder-policy module should have two implementations")
-    };
-    assert_eq!(
-        explicit
-            .head_parameters
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-            .collect::<Vec<_>>(),
-        [("F", &Kind::Type), ("E", &Kind::Type)],
-    );
-    assert_eq!(
-        implicit
-            .head_parameters
-            .iter()
-            .map(|parameter| (parameter.spelling.as_str(), &parameter.kind))
-            .collect::<Vec<_>>(),
-        [("S", &Kind::Type), ("R", &Kind::Type)],
-    );
-
-    assert_observation("binder-policy.ash", BINDER_POLICY_MODULE, "42", "Int");
-    assert_documented("spec/name-resolution.md", BINDER_POLICY_MODULE);
-}
-
-#[test]
 fn resolution_interleaved_explicit_implementation_and_implicit_global_reach_core() {
     assert_observation(
         "interleaved-binder-registry.ash",
@@ -1406,118 +1653,6 @@ fn static_semantics_kind_synthesis_and_interface_argument_are_executable() {
         "(Option<Int>, Bool, Unit)",
     );
     assert_documented("spec/static-semantics.md", HIGHER_KINDED_INTERFACE_MODULE);
-}
-
-#[test]
-fn static_semantics_kind_failures_are_structured_and_phase_scoped() {
-    let expected_type = source_kind_error(
-        "kind-expected-type.ash",
-        EXPECTED_TYPE_KIND_REJECTION_MODULE,
-    );
-    assert_eq!(expected_type.reason, KindReason::ExpectedType);
-    assert_eq!(
-        expected_type.expectation(),
-        &KindExpectation::Exact(Kind::Type),
-    );
-    assert_eq!(expected_type.found_kind(), Some(&type_to_type_kind()));
-    assert_eq!(
-        (
-            expected_type.primary.span().range().start(),
-            expected_type.primary.span().range().end(),
-        ),
-        exact_last_range(EXPECTED_TYPE_KIND_REJECTION_MODULE, "Option"),
-    );
-    let [expected_type_declaration] = expected_type.related.as_slice() else {
-        panic!("kind.expected-type should retain its nominal declaration")
-    };
-    assert_eq!(
-        expected_type_declaration.message(),
-        "the found kind is fixed by this declaration",
-    );
-    assert_eq!(
-        (
-            expected_type_declaration.span().range().start(),
-            expected_type_declaration.span().range().end(),
-        ),
-        exact_range(
-            EXPECTED_TYPE_KIND_REJECTION_MODULE,
-            "type Option<A> =\n    None\n    | Some(A)",
-        ),
-    );
-
-    let no_inference =
-        source_kind_error("no-kind-inference.ash", NO_KIND_INFERENCE_REJECTION_MODULE);
-    assert_eq!(no_inference.reason, KindReason::NotApplicable);
-    assert_eq!(
-        no_inference.expectation(),
-        &KindExpectation::Function { domain: Kind::Type },
-    );
-    assert_eq!(no_inference.found_kind(), Some(&Kind::Type));
-    assert_eq!(
-        (
-            no_inference.primary.span().range().start(),
-            no_inference.primary.span().range().end(),
-        ),
-        exact_range(NO_KIND_INFERENCE_REJECTION_MODULE, "F<Int>"),
-    );
-    let [implicit_binder] = no_inference.related.as_slice() else {
-        panic!("the implicit kind should retain its defining binder site")
-    };
-    assert_eq!(
-        implicit_binder.message(),
-        "the applied type's kind is fixed by this declaration",
-    );
-    assert_eq!(
-        (
-            implicit_binder.span().range().start(),
-            implicit_binder.span().range().end(),
-        ),
-        exact_range(NO_KIND_INFERENCE_REJECTION_MODULE, "F"),
-    );
-
-    let interface_argument = source_kind_error(
-        "interface-kind-argument.ash",
-        INTERFACE_KIND_ARGUMENT_REJECTION_MODULE,
-    );
-    assert_eq!(interface_argument.reason, KindReason::Argument);
-    assert_eq!(
-        interface_argument.expectation(),
-        &KindExpectation::Exact(type_to_type_kind()),
-    );
-    assert_eq!(interface_argument.found_kind(), Some(&Kind::Type));
-    assert_eq!(
-        (
-            interface_argument.primary.span().range().start(),
-            interface_argument.primary.span().range().end(),
-        ),
-        exact_last_range(INTERFACE_KIND_ARGUMENT_REJECTION_MODULE, "Int"),
-    );
-    let [interface_parameter] = interface_argument.related.as_slice() else {
-        panic!("kind.argument should retain its interface parameter")
-    };
-    assert_eq!(
-        interface_parameter.message(),
-        "the interface parameter kind is declared here",
-    );
-    assert_eq!(
-        (
-            interface_parameter.span().range().start(),
-            interface_parameter.span().range().end(),
-        ),
-        exact_range(INTERFACE_KIND_ARGUMENT_REJECTION_MODULE, "F"),
-    );
-
-    for source in [
-        EXPECTED_TYPE_KIND_REJECTION_MODULE,
-        NO_KIND_INFERENCE_REJECTION_MODULE,
-        INTERFACE_KIND_ARGUMENT_REJECTION_MODULE,
-    ] {
-        assert_documented("spec/static-semantics.md", source);
-    }
-    assert_normative_fragment(
-        "spec/static-semantics.md",
-        PHASE_DEPENDENT_NO_KIND_INFERENCE,
-    );
 }
 
 #[test]
@@ -1713,176 +1848,6 @@ fn elaboration_payload_constructor_is_higher_order() {
 }
 
 #[test]
-fn elaboration_distinguishes_structural_application_from_simultaneous_instantiation() {
-    let source = TempFile::write_named("core-kinds.ash", CORE_KIND_MODULE);
-    let graph = load_module_graph(source.path(), &ModuleRoots::empty())
-        .expect("the documented Core kind module should load");
-    let (resolved, mut checked) = resolve_entry_with_prefix(&graph);
-    let service = checked
-        .iter()
-        .find(|checked| {
-            graph
-                .module(checked.module())
-                .unwrap()
-                .source()
-                .display_path()
-                == "@compiler.region"
-        })
-        .unwrap();
-    let [allocation] = service.effects() else {
-        panic!("the canonical service defines one allocation effect");
-    };
-    assert_eq!(allocation.spelling, "DefaultAlloc");
-    assert!(allocation.parameters.is_empty());
-    let allocation_id = allocation.id;
-    let option = resolved
-        .registry()
-        .nominals()
-        .iter()
-        .find(|nominal| nominal.spelling == "Option")
-        .expect("Option should resolve")
-        .id;
-    let keep = resolved
-        .definitions()
-        .iter()
-        .find_map(|definition| match &definition.kind {
-            ResolvedDefinitionKind::Equational(global)
-            | ResolvedDefinitionKind::ForeignConstant(global)
-                if global.interface.name.spelling == "keep" =>
-            {
-                Some(&global.interface)
-            }
-            ResolvedDefinitionKind::Equational(_)
-            | ResolvedDefinitionKind::ForeignConstant(_)
-            | ResolvedDefinitionKind::InlineOperational(_)
-            | ResolvedDefinitionKind::ForeignCallable(_) => None,
-        })
-        .expect("keep should resolve");
-    let keep_binder = keep.name.id;
-    let [f_parameter, a_parameter] = keep.type_parameters.as_ref() else {
-        panic!("keep should retain two ordered kinded parameters")
-    };
-    assert_eq!(f_parameter.kind, type_to_type_kind());
-    assert_eq!(a_parameter.kind, Kind::Type);
-    let f = f_parameter.id;
-    let a = a_parameter.id;
-
-    checked.push(check_module(resolved).expect("the documented Core kind module should check"));
-    let linked =
-        link_modules(checked, graph.entry()).expect("the documented Core kind module should link");
-    let linked = validate_interface_evidence(linked)
-        .expect("the documented Core kind module should authenticate evidence");
-    let mut elaborator = EffectElaborator::for_module_program(&linked)
-        .expect("the documented Core kind module should establish its binder namespace");
-    let typed = elaborator
-        .synthesize_effect_module_program(&linked)
-        .expect("the documented Core kind module should synthesize Core");
-    let unchecked = elaborator
-        .finish(typed.node)
-        .expect("the documented Core kind module should finish Core construction");
-    let sources = graph
-        .modules()
-        .iter()
-        .map(|module| module.source())
-        .collect::<Vec<_>>();
-    let module_sources = graph
-        .modules()
-        .iter()
-        .map(|module| (module.id(), module.source().id()))
-        .collect::<Vec<_>>();
-    let validated = validate_effect_modules(unchecked, &sources, &module_sources)
-        .expect("the documented Core kind module should independently validate");
-
-    let mut work = vec![validated.root()];
-    let mut abstraction_id = None;
-    let mut simultaneous_arguments = None;
-    while let Some(id) = work.pop() {
-        let node = validated
-            .node(id)
-            .expect("every documented Core child should exist");
-        match &node.kind {
-            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
-                group,
-            ))) => {
-                for member in group.members() {
-                    if member.binder().id() == keep_binder {
-                        assert!(
-                            abstraction_id.replace(member.initializer()).is_none(),
-                            "keep should have one Core initializer",
-                        );
-                    }
-                }
-            }
-            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
-                application,
-            ))) => {
-                let function = validated
-                    .node(application.function())
-                    .expect("the Core type-application function should exist");
-                if matches!(
-                    function.kind,
-                    EffectExprKind::Pure(PureExprKind::Variable(variable)) if variable.binder() == keep_binder
-                ) {
-                    assert!(
-                        simultaneous_arguments
-                            .replace(application.arguments().to_vec())
-                            .is_none(),
-                        "keep should have one simultaneous Core instantiation",
-                    );
-                }
-            }
-            _ => {}
-        }
-        work.extend((0..node.kind.child_count()).filter_map(|index| node.kind.child_at(index)));
-    }
-
-    let abstraction = validated
-        .node(abstraction_id.expect("keep should retain its Core abstraction"))
-        .expect("keep's Core abstraction should exist");
-    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
-        type_abstraction,
-    ))) = &abstraction.kind
-    else {
-        panic!("keep's initializer should be one Core type abstraction")
-    };
-    assert_eq!(
-        type_abstraction.parameters(),
-        [(f, type_to_type_kind()), (a, Kind::Type)],
-    );
-    let Type::Forall(scheme_parameters, scheme_body) = &abstraction.ty else {
-        panic!("keep's abstraction should expose its outer scheme")
-    };
-    assert_eq!(scheme_parameters.as_ref(), type_abstraction.parameters());
-    let applied = Type::Application(Box::new(Type::Variable(f)), Box::new(Type::Variable(a)));
-    let function = scheme_body
-        .function_view()
-        .expect("the full quantified body remains callable");
-    assert_eq!(function.domain(), &applied);
-    assert_eq!(function.value(), &applied);
-    let row = function
-        .effects()
-        .expect("the Source arrow retains allocation");
-    let [allocation] = row.known() else {
-        panic!("the exact latent row is the canonical singleton");
-    };
-    assert!(row.tail().is_none());
-    assert_eq!(allocation.effect(), allocation_id);
-    assert!(allocation.arguments().is_empty());
-    assert_eq!(
-        simultaneous_arguments.expect("keep should be instantiated"),
-        [Type::Nominal(option), Type::Int],
-    );
-
-    assert_observation(
-        "core-kinds.ash",
-        CORE_KIND_MODULE,
-        "Some(42)",
-        "Option<Int>",
-    );
-    assert_documented("spec/elaboration.md", CORE_KIND_MODULE);
-}
-
-#[test]
 fn dynamic_cyclic_data_observation_is_finite() {
     assert_observation(
         "spec-cyclic-stream.ash",
@@ -1936,76 +1901,6 @@ fn tool_success_example_has_exact_cli_observation() {
 }
 
 #[test]
-fn resource_cell_documentation_example_has_exact_cli_output() {
-    let text = "import @builtin.cell as Cell\n\nmain : Unit -> Int\nmain () = resource cell<R> c = 41 {\n    let _ = Cell.write (c, 42)\n    Cell.read c\n}\n";
-    let source = TempFile::write(text);
-    let output = Command::new(env!("CARGO_BIN_EXE_ash"))
-        .arg(source.path())
-        .output()
-        .expect("the documented resource executable should start");
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"42 : Int\n");
-    assert!(output.stderr.is_empty());
-    assert_documented("docs/tools/ash.md", text);
-}
-
-#[test]
-fn generic_cell_documentation_example_has_exact_cli_output() {
-    let text = "import @builtin.generic_cell as Cell\n\nmain : Unit -> Bool\nmain () = resource Cell.Cell<R,Bool> c = false {\n    let _ = Cell.write (c, true)\n    Cell.read c\n}\n";
-    let source = TempFile::write(text);
-    let output = Command::new(env!("CARGO_BIN_EXE_ash"))
-        .arg(source.path())
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"true : Bool\n");
-    assert!(output.stderr.is_empty());
-    assert_documented("docs/tools/ash.md", text);
-}
-
-#[test]
-fn synchronous_hooks_documentation_example_has_exact_cli_output() {
-    let text = "effect Adjust {\n    publish : Int -> Int\n}\n\nincrement : Int -> Int\nincrement value = value + 1\n\ndouble : Int -> Int\ndouble value = value * 2\n\nmain : Unit -> Int\nmain () = hook Adjust {\n    register Adjust increment {\n        register Adjust double {\n            perform Adjust.publish 3\n        }\n    }\n}\n";
-    let source = TempFile::write(text);
-    let output = Command::new(env!("CARGO_BIN_EXE_ash"))
-        .arg(source.path())
-        .output()
-        .expect("the documented hook executable should start");
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"8 : Int\n");
-    assert!(output.stderr.is_empty());
-    assert_documented("docs/tools/ash.md", text);
-}
-
-#[test]
-fn reliable_cleanup_documentation_example_has_exact_cli_output() {
-    let document = include_str!("../docs/tools/ash.md");
-    let example = document
-        .split_once("Save it as `cleanup.ash` and run `ash cleanup.ash`:")
-        .expect("the cleanup example must retain its documented invocation")
-        .1
-        .split_once("```ash\n")
-        .expect("the cleanup example must contain an Ash block")
-        .1
-        .split_once("```")
-        .expect("the cleanup source block must be closed")
-        .0;
-    let source = TempFile::write(example);
-    let output = Command::new(env!("CARGO_BIN_EXE_ash"))
-        .arg(source.path())
-        .output()
-        .expect("the documented cleanup executable should start");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(output.stdout, b"72211 : Int\n");
-    assert!(output.stderr.is_empty());
-}
-
-#[test]
 fn tool_module_newtype_observation_has_exact_cli_output() {
     let source = TempFile::write(MODULE_NEWTYPE_MODULE);
     let output = Command::new(env!("CARGO_BIN_EXE_ash"))
@@ -2020,33 +1915,6 @@ fn tool_module_newtype_observation_has_exact_cli_output() {
 }
 
 #[test]
-fn tool_example_temp_source_requires_exclusive_directory_ownership() {
-    let harness = include_str!("spec_examples.rs");
-    let exclusive_creation = ["match fs::", "create_dir(&path)"].concat();
-    let process_only_path = ["\"ash-spec-function-result-", "{}.ash\""].concat();
-    let file_guard = ["let owned = Self ", "{"].concat();
-    let guarded_write = ["fs::", "write(&owned.path"].concat();
-    assert!(
-        harness.contains(&exclusive_creation),
-        "the documentation harness must acquire a unique temporary directory"
-    );
-    assert!(
-        !harness.contains(&process_only_path),
-        "a process-only filename can overwrite an unowned shared-temp path"
-    );
-    let guard_position = harness
-        .find(&file_guard)
-        .expect("the temporary file needs an RAII cleanup guard");
-    let write_position = harness
-        .find(&guarded_write)
-        .expect("the guarded temporary source should be written");
-    assert!(
-        guard_position < write_position,
-        "the cleanup guard must exist before a partial write can fail"
-    );
-}
-
-#[test]
 fn tool_function_result_uses_opaque_rendering() {
     let source = TempFile::write(FUNCTION_RESULT_MODULE);
     let output = Command::new(env!("CARGO_BIN_EXE_ash"))
@@ -2055,7 +1923,7 @@ fn tool_function_result_uses_opaque_rendering() {
         .expect("the documented executable should start");
 
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"<function> : Int -> Int ! {DefaultAlloc}\n");
+    assert_eq!(output.stdout, b"<function> : Int -> Int\n");
     assert!(output.stderr.is_empty());
     assert_documented("docs/tools/ash.md", FUNCTION_RESULT_MODULE);
 }

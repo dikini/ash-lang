@@ -1,10 +1,8 @@
 use ash::{
     core::{
         BuildError, CORE_PAYLOAD_DEPTH_LIMIT, CoreBuilder, CoreMatchArm, CorePattern,
-        CorePatternKind, EffectExprKind, EffectOperation, EffectOperationFamily, Primitive,
-        PureComputation, PureExprKind, PureValue, ValidatedEffectProgram, ValidatedProgram,
-        ValidationReason,
-        dialect::CoreOperationFamily,
+        CorePatternKind, EffectExprKind, Primitive, PureComputation, PureExprKind, PureValue,
+        ValidatedEffectProgram, ValidatedProgram, ValidationReason,
         transform::{
             fold_effect_literal_primitives, fold_literal_primitives, identity_effect_traversal,
             identity_traversal,
@@ -71,31 +69,6 @@ impl Drop for InterfaceCoreFixture {
             let _ = fs::remove_dir_all(directory);
         }
     }
-}
-
-fn checked_before(graph: &ModuleGraph, target: &LoadedModule) -> Vec<CheckedModule> {
-    let mut checked: Vec<CheckedModule> = Vec::new();
-    for module in graph.modules() {
-        if module.id() == target.id() {
-            return checked;
-        }
-        let dependencies = module
-            .dependencies()
-            .iter()
-            .map(|edge| {
-                let dependency = checked
-                    .iter()
-                    .find(|checked| checked.module() == edge.target())
-                    .expect("dependency order should retain the exact target first");
-                DependencyExports::new(edge, dependency.exports())
-                    .expect("the summary should authenticate its actual edge")
-            })
-            .collect::<Vec<_>>();
-        let resolved =
-            resolve_module(module, &dependencies).expect("the preceding module should resolve");
-        checked.push(check_module(resolved).expect("the preceding module should check"));
-    }
-    panic!("the graph should contain its target")
 }
 
 fn resolve_with_dependencies(
@@ -167,26 +140,6 @@ fn reachable_effect_nodes(program: &ValidatedEffectProgram) -> Vec<ash::core::No
     owned_effect_nodes(program, program.root())
 }
 
-fn owned_effect_nodes(
-    program: &ValidatedEffectProgram,
-    root: ash::core::NodeId,
-) -> Vec<ash::core::NodeId> {
-    let mut pending = vec![root];
-    let mut visited = HashSet::new();
-    let mut nodes = Vec::new();
-    while let Some(id) = pending.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        let node = program
-            .node(id)
-            .expect("every reachable Core handle should belong to the program");
-        pending.extend((0..node.kind.child_count()).filter_map(|index| node.kind.child_at(index)));
-        nodes.push(id);
-    }
-    nodes
-}
-
 fn effect_source_initializer(
     program: &ValidatedEffectProgram,
     graph: &ModuleGraph,
@@ -235,23 +188,21 @@ fn owned_effect_parameter(
             &node.ty == callable
                 && matches!(
                     node.kind,
-                    EffectExprKind::Operation(EffectOperation::RegionClosure(_))
+                    EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_)))
                 )
         })
         .collect::<Vec<_>>();
     let [closure] = closures.as_slice() else {
         panic!("the owned subtree should contain one complete typed evidence closure")
     };
-    let mut parameters = Vec::new();
-    EffectOperationFamily::visit_operation_binders(
-        &program.node(*closure).unwrap().kind,
-        &mut |parameter| parameters.push((parameter.id(), parameter.ty().clone())),
-    );
-    let [(binder, domain)] = parameters.as_slice() else {
-        panic!("the evidence closure should have one parameter")
+    let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) =
+        &program.node(*closure).unwrap().kind
+    else {
+        unreachable!()
     };
-    assert_eq!(domain, callable.function_view().unwrap().domain());
-    (*closure, *binder)
+    let parameter = function.parameter();
+    assert_eq!(parameter.ty(), callable.function_view().unwrap().domain());
+    (*closure, parameter.id())
 }
 
 fn effect_adapters(
@@ -327,13 +278,6 @@ fn assert_authenticated_user_id_wrap(program: &ValidatedEffectProgram, owner: No
                     "UserId must not lower through an allocating constructor node",
                 );
             }
-            EffectExprKind::Operation(EffectOperation::RegionTuple(_)) => {
-                assert_ne!(
-                    node.ty,
-                    Type::Nominal(owner),
-                    "a newtype wrap must not allocate an ordinary nominal record"
-                );
-            }
             _ => {}
         }
     }
@@ -402,79 +346,6 @@ fn module_newtype_conversion_authenticates_representation() {
     assert_authenticated_user_id_wrap(&folded, owner);
 }
 
-#[test]
-fn core_transforms_preserve_local_nominal_scope_authentication() {
-    let (program, graph) = validated_interface_effect_with_graph(concat!(
-        "main : Unit -> Int\n",
-        "main () = {\n",
-        "    newtype Hidden = Hidden(Int)\n",
-        "    match Hidden(40 + 2) {\n",
-        "        Hidden(value) => value\n",
-        "    }\n",
-        "}\n",
-    ));
-    let sources = graph
-        .modules()
-        .iter()
-        .map(|module| module.source())
-        .collect::<Vec<_>>();
-    let module_sources = graph
-        .modules()
-        .iter()
-        .map(|module| (module.id(), module.source().id()))
-        .collect::<Vec<_>>();
-    let hidden = program
-        .registry()
-        .lexical_nominals()
-        .iter()
-        .filter(|nominal| nominal.spelling == "Hidden" && nominal.id.module() == graph.entry())
-        .map(|nominal| nominal.id)
-        .collect::<Vec<_>>();
-    let [hidden] = hidden.as_slice() else {
-        panic!("the entry should retain its unique lexical Hidden identity");
-    };
-    for transformed in [
-        identity_effect_traversal(&program).expect("identity transform should rebuild the scope"),
-        fold_effect_literal_primitives(&program).expect("literal fold should rebuild the scope"),
-    ] {
-        let transformed =
-            ash::core::validate_effect_modules(transformed, &sources, &module_sources)
-                .expect("the transformed local scope should reauthenticate");
-        let scopes = reachable_effect_nodes(&transformed)
-            .into_iter()
-            .filter(|id| {
-                matches!(
-                    transformed.node(*id).map(|node| &node.kind),
-                    Some(EffectExprKind::Pure(PureExprKind::Computation(
-                        PureComputation::LocalNominalScope(_)
-                    )))
-                )
-            })
-            .count();
-        assert_eq!(scopes, 1);
-        let conversions = reachable_effect_nodes(&transformed)
-            .into_iter()
-            .filter_map(|id| {
-                let node = transformed.node(id).unwrap();
-                if let EffectExprKind::Operation(EffectOperation::RegionTuple(_)) = &node.kind {
-                    assert_ne!(node.ty, Type::Nominal(*hidden));
-                }
-                let EffectExprKind::Pure(PureExprKind::Computation(
-                    PureComputation::NewtypeConversion(conversion),
-                )) = &node.kind
-                else {
-                    return None;
-                };
-                assert_eq!(conversion.owner(), *hidden);
-                Some(conversion.direction())
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(conversions.len(), 2);
-        assert!(conversions.contains(&ash::core::NewtypeConversionDirection::Wrap));
-        assert!(conversions.contains(&ash::core::NewtypeConversionDirection::Unwrap));
-    }
-}
-
 fn linked_product_entry() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/explicit-kinds/linked-product/entry.ash")
@@ -498,128 +369,6 @@ fn assert_type_to_type(kind: &Kind) {
         kind,
         &Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type)),
     );
-}
-
-fn assert_surface_type_to_type(kind: &SurfaceKindKind) {
-    let SurfaceKindKind::Function { domain, codomain } = kind else {
-        panic!("the projected kind should retain its source arrow");
-    };
-    assert!(matches!(domain.kind, SurfaceKindKind::Type));
-    assert!(matches!(codomain.kind, SurfaceKindKind::Type));
-}
-
-fn assert_higher_kinded_linked_core(
-    program: &ValidatedEffectProgram,
-    option: NominalTypeId,
-    relay: BinderId,
-    relay_parameter: TypeVariableId,
-) {
-    let mut work = vec![program.root()];
-    let mut relay_abstraction = None;
-    let mut relay_instantiation = None;
-    while let Some(id) = work.pop() {
-        let node = program
-            .node(id)
-            .expect("every linked Core child should belong to the validated arena");
-        match &node.kind {
-            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
-                group,
-            ))) => {
-                for member in group.members() {
-                    if member.binder().id() == relay {
-                        assert!(
-                            relay_abstraction.replace(member.initializer()).is_none(),
-                            "relay should have exactly one linked recursive definition",
-                        );
-                    }
-                }
-            }
-            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
-                application,
-            ))) => {
-                let function = program
-                    .node(application.function())
-                    .expect("the linked type application function should exist");
-                if matches!(
-                    function.kind,
-                    EffectExprKind::Pure(PureExprKind::Variable(variable)) if variable.binder() == relay
-                ) {
-                    assert!(
-                        relay_instantiation.replace(id).is_none(),
-                        "relay should have exactly one linked type instantiation",
-                    );
-                }
-            }
-            EffectExprKind::Pure(PureExprKind::Value(_))
-            | EffectExprKind::Pure(PureExprKind::Variable(_))
-            | EffectExprKind::Pure(PureExprKind::Computation(
-                PureComputation::Bind(_)
-                | PureComputation::Apply(_)
-                | PureComputation::Primitive(_)
-                | PureComputation::Tuple(_)
-                | PureComputation::Match(_)
-                | PureComputation::NewtypeConversion(_)
-                | PureComputation::LocalNominalScope(_)
-                | PureComputation::TypeAbstraction(_),
-            )) => {}
-            EffectExprKind::Operation(_) => {}
-        }
-        work.extend((0..node.kind.child_count()).filter_map(|index| node.kind.child_at(index)));
-    }
-
-    let abstraction_id = relay_abstraction.expect("relay should retain its linked initializer");
-    let abstraction_node = program
-        .node(abstraction_id)
-        .expect("relay's linked initializer should exist");
-    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
-        abstraction,
-    ))) = &abstraction_node.kind
-    else {
-        panic!("relay should retain an explicit outer type abstraction");
-    };
-    assert_eq!(abstraction.parameters().len(), 1);
-    assert_eq!(abstraction.parameters()[0].0, relay_parameter);
-    assert!(matches!(abstraction.parameters()[0].1, Kind::Arrow(_, _)));
-    let Type::Forall(scheme_parameters, scheme_body) = &abstraction_node.ty else {
-        panic!("relay's abstraction should expose its outer Forall");
-    };
-    assert_eq!(scheme_parameters.as_ref(), abstraction.parameters());
-    assert!(same_type(
-        &program
-            .node(abstraction.body())
-            .expect("relay's abstraction body should exist")
-            .ty,
-        scheme_body,
-    ));
-
-    let instantiation_id =
-        relay_instantiation.expect("the entry module should instantiate linked relay");
-    let instantiation_node = program
-        .node(instantiation_id)
-        .expect("relay's linked type application should exist");
-    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
-        instantiation,
-    ))) = &instantiation_node.kind
-    else {
-        panic!("relay should be used through an explicit type application");
-    };
-    let function = program
-        .node(instantiation.function())
-        .expect("relay's type-application function should exist");
-    assert!(same_type(&function.ty, &abstraction_node.ty));
-    assert_eq!(instantiation.arguments(), &[Type::Nominal(option)]);
-    let option_int = Type::Application(Box::new(Type::Nominal(option)), Box::new(Type::Int));
-    let substituted = instantiation_node
-        .ty
-        .function_view()
-        .expect("relay retains its complete callable row");
-    assert_eq!(substituted.domain(), &option_int);
-    assert_eq!(substituted.value(), &option_int);
-    assert_eq!(
-        substituted.effects(),
-        scheme_body.function_view().unwrap().effects()
-    );
-    assert!(instantiation.row_arguments().is_empty());
 }
 
 fn assert_primitive_profile(
@@ -666,196 +415,6 @@ fn assert_integer_evaluation(program: &ValidatedProgram, expected: &str) {
         panic!("the transformed linked program should evaluate to an integer");
     };
     assert_eq!(value.to_string(), expected);
-}
-
-#[test]
-fn abstract_polymorphic_method_evidence_instantiates_at_retained_arguments() {
-    let (program, graph) = validated_interface_effect_with_graph(concat!(
-        "interface Pairing<I> {\n",
-        "pair<A, B> : (I, A, B) -> (A, B)\n",
-        "}\n\n",
-        "impl Pairing<Int> {\n",
-        "pair (owner, left, right) = (left, right)\n",
-        "}\n\n",
-        "use_pairing<I> : I -> (Int, Bool) where Pairing<I>\n",
-        "use_pairing owner = pair((owner, 1, true))\n\n",
-        "main : Unit -> (Int, Bool)\n",
-        "main () = use_pairing(42)\n",
-    ));
-
-    let initializer = effect_source_initializer(&program, &graph, "use_pairing");
-    let Type::Forall(_, evidence_type) = &program.node(initializer).unwrap().ty else {
-        panic!("use_pairing should retain its outer scheme");
-    };
-    let evidence_domain = evidence_type
-        .function_view()
-        .expect("the source scheme should retain its complete evidence arrow")
-        .domain();
-    let Type::Forall(parameters, _) = evidence_domain else {
-        panic!("the evidence domain should retain its method scheme");
-    };
-    assert_eq!(
-        parameters
-            .iter()
-            .map(|(_, kind)| kind.clone())
-            .collect::<Vec<_>>(),
-        vec![Kind::Type, Kind::Type]
-    );
-    let closures = owned_effect_nodes(&program, initializer)
-        .into_iter()
-        .filter(|id| {
-            let node = program.node(*id).unwrap();
-            node.ty == **evidence_type
-                && matches!(
-                    node.kind,
-                    EffectExprKind::Operation(EffectOperation::RegionClosure(_))
-                )
-        })
-        .collect::<Vec<_>>();
-    let [closure] = closures.as_slice() else {
-        panic!("use_pairing should own one fulltyped evidence closure");
-    };
-    let mut parameters = Vec::new();
-    EffectOperationFamily::visit_operation_binders(
-        &program.node(*closure).unwrap().kind,
-        &mut |parameter| parameters.push((parameter.id(), parameter.ty().clone())),
-    );
-    let [(evidence_binder, parameter_type)] = parameters.as_slice() else {
-        panic!("the evidence closure should retain its sole parameter");
-    };
-    assert_eq!(parameter_type, evidence_domain);
-    let evidence_binder = *evidence_binder;
-
-    let applications = owned_effect_nodes(&program, initializer)
-        .into_iter()
-        .filter_map(|id| {
-            let node = program.node(id)?;
-            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(application))) =
-                &node.kind
-            else {
-                return None;
-            };
-            let function = program.node(application.function())?;
-            matches!(
-                function.kind,
-                EffectExprKind::Pure(PureExprKind::Variable(variable)) if variable.binder() == evidence_binder
-            )
-            .then(|| application.arguments().to_vec())
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        applications,
-        [vec![Type::Int, Type::Bool]],
-        "the abstract evidence occurrence must instantiate the complete retained method arguments once",
-    );
-}
-
-#[test]
-fn complete_interface_application_authenticates_before_method_arguments() {
-    let (program, graph) = validated_interface_effect_with_graph(concat!(
-        "type Option<A> =\nNone\n| Some(A)\n\n",
-        "type Wrap<A> = Wrap(A)\n\n",
-        "interface Combine<F : Type -> Type, Item> {\n",
-        "combine<X> : (F<Item>, Item, X) -> Int\n",
-        "}\n\n",
-        "impl<F : Type -> Type, A> Combine<F, Wrap<A>> {\n",
-        "combine (container, item, ignored) = 42\n",
-        "}\n\n",
-        "use_combine<F : Type -> Type, A> : (F<Wrap<A>>, Wrap<A>) -> Int where Combine<F, Wrap<A>>\n",
-        "use_combine (container, item) = combine((container, item, true))\n\n",
-        "main : Unit -> Int\n",
-        "main () = use_combine((Some(Wrap(0)), Wrap(42)))\n",
-    ));
-
-    assert_effect_integer_evaluation(&program, "42");
-    let option = program
-        .registry()
-        .nominals()
-        .iter()
-        .find(|nominal| nominal.spelling == "Option" && nominal.id.module() == graph.entry())
-        .expect("the higher-kinded interface argument should retain Option")
-        .id;
-    let mut aligned_adapter_application = None;
-    let mut method_local_application = None;
-    for id in reachable_effect_nodes(&program) {
-        let node = program
-            .node(id)
-            .expect("the reachable Core node should exist");
-        let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
-            application,
-        ))) = &node.kind
-        else {
-            continue;
-        };
-        let function = program
-            .node(application.function())
-            .expect("the aligned method application function should exist");
-        assert!(application.row_arguments().is_empty());
-        if node.origin.primary_span().source() != graph.module(graph.entry()).unwrap().source().id()
-        {
-            continue;
-        }
-        match application.arguments() {
-            [
-                Type::Nominal(actual_option),
-                Type::Int,
-                Type::Variable(method_argument),
-            ] if *actual_option == option => {
-                let Type::Forall(parameters, _) = &function.ty else {
-                    panic!("the aligned adapter application should consume one Core scheme");
-                };
-                assert_eq!(parameters.len(), 3);
-                assert_type_to_type(&parameters[0].1);
-                assert_eq!(parameters[1].1, Kind::Type);
-                assert_eq!(parameters[2].1, Kind::Type);
-                assert!(matches!(method_argument, TypeVariableId::Generated(_)));
-                assert!(
-                    aligned_adapter_application.replace(id).is_none(),
-                    "the adapter should apply the interface-derived head prefix once",
-                );
-            }
-            [Type::Bool] => {
-                let Type::Forall(parameters, _) = &function.ty else {
-                    continue;
-                };
-                if parameters.len() == 1 && parameters[0].1 == Kind::Type {
-                    assert!(
-                        method_local_application.replace(id).is_none(),
-                        "the method-local suffix should instantiate once",
-                    );
-                }
-            }
-            _ => {}
-        }
-    }
-    assert!(
-        aligned_adapter_application.is_some(),
-        "Core must apply interface-derived [F, A] before the forwarded method-local X",
-    );
-    assert!(
-        method_local_application.is_some(),
-        "the source call must instantiate method-local X only after the interface application",
-    );
-    let sources = graph
-        .modules()
-        .iter()
-        .map(|module| module.source())
-        .collect::<Vec<_>>();
-    let module_sources = graph
-        .modules()
-        .iter()
-        .map(|module| (module.id(), module.source().id()))
-        .collect::<Vec<_>>();
-    let identity = identity_effect_traversal(&program)
-        .expect("identity traversal should preserve the complete interface application");
-    let identity = ash::core::validate_effect_modules(identity, &sources, &module_sources)
-        .expect("identity traversal should independently revalidate complete authentication");
-    assert_effect_integer_evaluation(&identity, "42");
-    let folded = fold_effect_literal_primitives(&program)
-        .expect("literal folding should preserve the complete interface application");
-    let folded = ash::core::validate_effect_modules(folded, &sources, &module_sources)
-        .expect("literal folding should independently revalidate complete authentication");
-    assert_effect_integer_evaluation(&folded, "42");
 }
 
 #[test]
@@ -1173,8 +732,8 @@ fn nested_same_implementation_selections_keep_distinct_polymorphic_adapters() {
             assert_eq!(actual_parameters.len(), expected_parameters.len());
             let [(actual_parameter, Kind::Type)] = actual_parameters.as_ref() else { panic!("the adapter prerequisite has one ordinary type binder") };
             let [(expected_parameter, Kind::Type)] = expected_parameters.as_ref() else { panic!("the required prerequisite has one ordinary type binder") };
-            let Type::EffectfulFunction(actual_domain, actual_result) = actual_body.as_ref() else { panic!("the stored prerequisite keeps its full effectful arrow") };
-            let Type::EffectfulFunction(expected_domain, expected_result) = expected_body.as_ref() else { panic!("the required prerequisite keeps its full effectful arrow") };
+            let Type::Function(actual_domain, actual_result) = actual_body.as_ref() else { panic!("the stored prerequisite keeps its complete pure arrow") };
+            let Type::Function(expected_domain, expected_result) = expected_body.as_ref() else { panic!("the required prerequisite keeps its complete pure arrow") };
             let Type::Tuple(actual_fields) = actual_domain.as_ref() else { panic!("the prerequisite domain is the original pair") };
             let Type::Tuple(expected_fields) = expected_domain.as_ref() else { panic!("the required domain is the original pair") };
             let [actual_head, Type::Variable(actual_use)] = actual_fields.as_ref() else { panic!("the adapter pair uses its bound method parameter") };
@@ -1182,7 +741,7 @@ fn nested_same_implementation_selections_keep_distinct_polymorphic_adapters() {
             assert_eq!(actual_use, actual_parameter);
             assert_eq!(expected_use, expected_parameter);
             assert_eq!(actual_head, expected_head);
-            assert_eq!(actual_result, expected_result, "complete result type and latent effects are retained");
+            assert_eq!(actual_result, expected_result, "the complete result type is retained by the pure prerequisite");
             Some((head.clone(), application.argument()))
         }).collect::<Vec<_>>();
         if pairs.is_empty() {
@@ -1245,65 +804,63 @@ fn arithmetic_span(source: &SourceFile) -> Span {
         .unwrap()
 }
 
-fn assert_source_arithmetic(program: &ValidatedEffectProgram, graph: &ModuleGraph, span: Span) {
+fn assert_source_arithmetic(program: &ValidatedEffectProgram, span: Span, folded: bool) {
     let arithmetic = reachable_effect_nodes(program)
         .into_iter()
         .filter(|id| {
             let node = program.node(*id).unwrap();
             node.origin.primary_span() == span
                 && matches!(
-                    node.kind,
-                    EffectExprKind::Operation(EffectOperation::RegionBuffer(_))
+                    (&node.kind, folded),
+                    (
+                        EffectExprKind::Pure(PureExprKind::Value(PureValue::Integer(_))),
+                        true
+                    ) | (
+                        EffectExprKind::Pure(PureExprKind::Computation(
+                            PureComputation::Primitive(_)
+                        )),
+                        false
+                    )
                 )
         })
         .collect::<Vec<_>>();
     let [arithmetic] = arithmetic.as_slice() else {
-        panic!("the exact source arithmetic retains one allocating buffer operation")
+        panic!("the exact source arithmetic retains one expected common node")
     };
     let node = program.node(*arithmetic).unwrap();
     assert_eq!(node.ty, Type::Int);
-    let region = module_named(graph, "@compiler.region");
-    let checked = check_module(resolve_with_dependencies(graph, region)).unwrap();
-    let effects = checked
-        .effects()
-        .iter()
-        .filter(|effect| effect.spelling == "DefaultAlloc")
-        .collect::<Vec<_>>();
-    let [effect] = effects.as_slice() else {
-        panic!("the defining allocation effect is unique")
+    assert!(node.effects().is_empty());
+    if folded {
+        let EffectExprKind::Pure(PureExprKind::Value(PureValue::Integer(integer))) = &node.kind
+        else {
+            unreachable!()
+        };
+        assert_eq!(integer.value().to_string(), "42");
+        assert_eq!(
+            node.origin.generated_reason(),
+            Some(GeneratedReason::ConstantFolding)
+        );
+        return;
+    }
+    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Primitive(operation))) =
+        &node.kind
+    else {
+        unreachable!()
     };
-    assert_eq!(effect.id.module(), region.id());
-    assert_eq!(
-        node.effects(),
-        &ash::types::EffectRow::singleton(ash::types::EffectInstance::new(effect.id, Box::new([])))
-    );
-    let operands = (0..node.kind.child_count())
-        .filter_map(|index| node.kind.child_at(index))
-        .filter_map(|id| {
-            let child = program.node(id).unwrap();
-            let EffectExprKind::Pure(PureExprKind::Value(PureValue::Integer(integer))) =
-                &child.kind
-            else {
-                return None;
-            };
-            assert_eq!(child.ty, Type::Int);
-            Some(integer.value().to_string())
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        operands
-            .iter()
-            .filter(|value| value.as_str() == "40")
-            .count(),
-        1
-    );
-    assert_eq!(
-        operands
-            .iter()
-            .filter(|value| value.as_str() == "2")
-            .count(),
-        1
-    );
+    assert_eq!(operation.primitive(), Primitive::Add);
+    let operands = [operation.left(), operation.right()].map(|id| {
+        let child = program
+            .node(id)
+            .expect("the actual source operand belongs to this arena");
+        let EffectExprKind::Pure(PureExprKind::Value(PureValue::Integer(integer))) = &child.kind
+        else {
+            panic!("the source addition keeps its direct literal operands");
+        };
+        assert_eq!(child.ty, Type::Int);
+        assert!(child.effects().is_empty());
+        integer.value().to_string()
+    });
+    assert_eq!(operands, ["40", "2"]);
 }
 
 fn assert_pure_arithmetic_folding(source: &SourceFile, span: Span) {
@@ -1341,761 +898,6 @@ fn assert_pure_arithmetic_folding(source: &SourceFile, span: Span) {
         Some(GeneratedReason::ConstantFolding)
     );
     assert_integer_evaluation(&folded, "42");
-}
-
-#[test]
-fn linked_higher_kinded_core_revalidates_after_both_transforms() {
-    let entry = linked_product_entry();
-    let graph = load_module_graph(&entry, &ModuleRoots::empty())
-        .expect("the linked higher-kinded Core graph should load");
-    let dependency = module_named(&graph, "dependency.ash");
-    let [surface_observe] = dependency.surface().interfaces.as_slice() else {
-        panic!("the projected dependency should retain Observe");
-    };
-    assert_eq!(surface_observe.name.text, "Observe");
-    assert_surface_type_to_type(
-        &surface_observe.parameters[0]
-            .kind
-            .as_ref()
-            .expect("Observe should retain its explicit kind")
-            .kind,
-    );
-    let surface_relay = dependency
-        .surface()
-        .definitions
-        .iter()
-        .find_map(|definition| match &definition.kind {
-            ash::surface::SurfaceDefinitionKind::Equational(global)
-                if global.interface.name.text == "relay" =>
-            {
-                Some(&global.interface)
-            }
-            ash::surface::SurfaceDefinitionKind::Equational(_)
-            | ash::surface::SurfaceDefinitionKind::InlineOperational(_) => None,
-        })
-        .expect("the projected dependency should retain relay");
-    let [surface_relay_parameter] = surface_relay
-        .type_parameters
-        .as_deref()
-        .expect("relay should retain its complete explicit binder list")
-    else {
-        panic!("relay should project exactly one explicit binder");
-    };
-    assert_surface_type_to_type(
-        &surface_relay_parameter
-            .kind
-            .as_ref()
-            .expect("relay should retain its explicit kind")
-            .kind,
-    );
-
-    let dependency_prefix = checked_before(&graph, dependency);
-    let resolved_dependency = resolve_with_checked_dependencies(dependency, &dependency_prefix);
-    let option = resolved_dependency
-        .registry()
-        .nominals()
-        .iter()
-        .find(|nominal| nominal.spelling == "Option")
-        .expect("the defining Option identity should resolve")
-        .id;
-    let [option_parameter] = resolved_dependency
-        .registry()
-        .nominal_parameters(option)
-        .expect("Option should retain its canonical parameter")
-    else {
-        panic!("Option should have one canonical parameter");
-    };
-    assert_eq!(option_parameter.kind, Kind::Type);
-    let option_parameter = option_parameter.id;
-    let some = resolved_dependency
-        .registry()
-        .constructors()
-        .iter()
-        .find(|constructor| constructor.spelling == "Some")
-        .expect("the defining Some identity should resolve")
-        .id;
-    let [resolved_observe] = resolved_dependency.interfaces() else {
-        panic!("Observe should be the only resolved interface");
-    };
-    assert_eq!(resolved_observe.spelling, "Observe");
-    assert_type_to_type(&resolved_observe.parameters[0].kind);
-    let observe: InterfaceId = resolved_observe.id;
-    let [resolved_observe_method] = resolved_observe.methods.as_ref() else {
-        panic!("Observe should resolve exactly one method");
-    };
-    let observe_method = resolved_observe_method.id;
-    let [resolved_implementation] = resolved_dependency.implementations() else {
-        panic!("the dependency should retain one implementation");
-    };
-    assert_eq!(resolved_implementation.head.interface.id, observe);
-    let implementation: ImplId = resolved_implementation.id;
-    let resolved_relay = resolved_dependency
-        .definitions()
-        .iter()
-        .find_map(|definition| match &definition.kind {
-            ResolvedDefinitionKind::Equational(global)
-            | ResolvedDefinitionKind::ForeignConstant(global)
-                if global.interface.name.spelling == "relay" =>
-            {
-                Some(&global.interface)
-            }
-            ResolvedDefinitionKind::Equational(_)
-            | ResolvedDefinitionKind::ForeignConstant(_)
-            | ResolvedDefinitionKind::InlineOperational(_)
-            | ResolvedDefinitionKind::ForeignCallable(_) => None,
-        })
-        .expect("relay should retain its resolved global identity");
-    let relay = resolved_relay.name.id;
-    let [resolved_relay_parameter] = resolved_relay.type_parameters.as_ref() else {
-        panic!("relay should resolve exactly one binder");
-    };
-    assert_type_to_type(&resolved_relay_parameter.kind);
-    let relay_parameter = resolved_relay_parameter.id;
-
-    let checked_dependency = check_module(resolved_dependency)
-        .expect("the kinded dependency should complete ordinary type checking");
-    let [checked_observe] = checked_dependency.interface_facts() else {
-        panic!("the checked dependency should retain one interface fact");
-    };
-    assert_eq!(checked_observe.id, observe);
-    let [checked_observe_parameter] = checked_observe.parameters.as_ref() else {
-        panic!("the checked interface should retain one parameter");
-    };
-    assert_type_to_type(&checked_observe_parameter.kind);
-    let [checked_implementation] = checked_dependency.implementation_facts() else {
-        panic!("the checked dependency should retain one implementation fact");
-    };
-    assert_eq!(checked_implementation.id, implementation);
-    assert_eq!(checked_implementation.interface(), observe);
-    assert_eq!(
-        checked_implementation.arguments(),
-        [ash::types::KindedArgument::TypeArg(Type::Nominal(option))]
-    );
-    let checked_relay = checked_dependency
-        .schemes()
-        .iter()
-        .find(|scheme| scheme.binder == relay)
-        .expect("the checked dependency should retain relay's scheme");
-    assert_eq!(
-        checked_relay.scheme.type_parameters.as_ref(),
-        [(
-            relay_parameter,
-            Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type))
-        )],
-    );
-
-    let dependency_summary = checked_dependency.into_exports();
-    let entry_module = module_named(&graph, "entry.ash");
-    let source_edges = entry_module
-        .dependencies()
-        .iter()
-        .filter(|edge| edge.target() == dependency.id())
-        .collect::<Vec<_>>();
-    let [entry_edge] = source_edges.as_slice() else {
-        panic!("the entry should have one direct source dependency edge");
-    };
-    let detached_dependencies = entry_module
-        .dependencies()
-        .iter()
-        .map(|edge| {
-            let summary = if edge.target() == entry_edge.target() {
-                &dependency_summary
-            } else {
-                dependency_prefix
-                    .iter()
-                    .find(|module| module.module() == edge.target())
-                    .expect("the service dependency should precede the defining source")
-                    .exports()
-            };
-            DependencyExports::new(edge, summary)
-                .expect("each actual edge should authenticate its own detached summary")
-        })
-        .collect::<Vec<_>>();
-    let resolved_entry = resolve_module(entry_module, &detached_dependencies)
-        .expect("the entry should resolve and kind-check solely from the detached summary");
-    let imported = resolved_entry.imported_facts();
-    let imported_option = imported
-        .nominal(option)
-        .expect("the entry should import Option's canonical fact");
-    assert_eq!(imported_option.id, option);
-    let [imported_option_parameter] = imported_option.parameters.as_ref() else {
-        panic!("the imported Option fact should retain one parameter");
-    };
-    assert_eq!(imported_option_parameter.id, option_parameter);
-    assert_eq!(imported_option_parameter.kind, Kind::Type);
-    assert!(imported_option.constructors.contains(&some));
-    let imported_some = imported
-        .constructor(some)
-        .expect("the entry should import Some's physical constructor fact");
-    assert_eq!(imported_some.id, some);
-    assert_eq!(imported_some.spelling, "Some");
-    assert_eq!(
-        imported_some.payload.as_ref(),
-        Some(&Type::Variable(option_parameter)),
-    );
-    assert_eq!(
-        imported_some.scheme.type_parameters.as_ref(),
-        [(option_parameter, Kind::Type)],
-    );
-    assert!(imported_some.scheme.requirements.is_empty());
-    assert_eq!(
-        imported_some.scheme.value_type(),
-        &Type::Function(
-            Box::new(Type::Variable(option_parameter)),
-            Box::new(Type::Application(
-                Box::new(Type::Nominal(option)),
-                Box::new(Type::Variable(option_parameter)),
-            )),
-        ),
-    );
-    let imported_observe = imported
-        .interface(observe)
-        .expect("the entry should import Observe's canonical fact");
-    assert_eq!(imported_observe.id, observe);
-    let [imported_observe_parameter] = imported_observe.parameters.as_ref() else {
-        panic!("the imported interface should retain one parameter");
-    };
-    assert_type_to_type(&imported_observe_parameter.kind);
-    let imported_relay = imported
-        .global(relay)
-        .expect("the entry should import relay's canonical scheme");
-    assert_eq!(
-        imported_relay.scheme.type_parameters.as_ref(),
-        [(
-            relay_parameter,
-            Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type))
-        )],
-    );
-    let imported_implementation = imported
-        .implementation(implementation)
-        .expect("the entry should import the selected Observe<Option> implementation");
-    assert_eq!(imported_implementation.id, implementation);
-    assert_eq!(imported_implementation.interface(), observe);
-    assert_eq!(
-        imported_implementation.arguments(),
-        [ash::types::KindedArgument::TypeArg(Type::Nominal(option))]
-    );
-    let checked_entry = check_module(resolved_entry)
-        .expect("the entry should type-check from detached imported facts");
-    let main = checked_entry
-        .definitions()
-        .iter()
-        .find_map(|definition| match definition.kind() {
-            ResolvedDefinitionKind::Equational(global)
-            | ResolvedDefinitionKind::ForeignConstant(global)
-                if global.interface.name.spelling == "main" =>
-            {
-                Some(global)
-            }
-            ResolvedDefinitionKind::Equational(_)
-            | ResolvedDefinitionKind::ForeignConstant(_)
-            | ResolvedDefinitionKind::InlineOperational(_)
-            | ResolvedDefinitionKind::ForeignCallable(_) => None,
-        })
-        .expect("the checked entry should retain main");
-    let [main_equation] = main.equations.as_slice() else {
-        panic!("main should retain exactly one equation");
-    };
-    let ResolvedExprKind::Apply(observe_application) = &main_equation.body.kind else {
-        panic!("main's body should apply observe");
-    };
-    let ResolvedExprKind::Occurrence(observe_occurrence) = &observe_application.function.kind
-    else {
-        panic!("main's outer function should be the observe occurrence");
-    };
-    assert_eq!(
-        observe_occurrence.term,
-        ResolvedTermName::Method(observe_method),
-    );
-    let [observe_slot] = observe_occurrence.evidence.as_ref() else {
-        panic!("observe should retain one occurrence-local evidence slot");
-    };
-    let observe_selection = observe_slot
-        .selection()
-        .expect("entry checking should fill observe's evidence slot");
-    assert_eq!(observe_selection.interface(), observe);
-    assert_eq!(
-        observe_selection.arguments(),
-        [ash::types::KindedArgument::TypeArg(Type::Nominal(option))]
-    );
-    assert_eq!(observe_selection.node_count(), 1);
-    let Some(EvidenceNode::Implementation {
-        implementation: selected_implementation,
-        substitution,
-        prerequisites,
-        methods,
-    }) = observe_selection.node(observe_selection.root())
-    else {
-        panic!("observe should select concrete implementation evidence");
-    };
-    assert_eq!(selected_implementation, implementation);
-    assert!(substitution.is_empty());
-    assert!(prerequisites.is_empty());
-    assert_eq!(
-        methods,
-        &[ImplMethodId::new(implementation, observe_method)]
-    );
-    drop(checked_entry);
-    drop(dependency_summary);
-
-    let rechecked_dependency = check_module(resolve_with_checked_dependencies(
-        dependency,
-        &dependency_prefix,
-    ))
-    .expect("the dependency bodies should recheck for final linking");
-    let mut linkable = dependency_prefix;
-    linkable.push(rechecked_dependency);
-    let linked_entry = check_module(resolve_with_checked_dependencies(entry_module, &linkable))
-        .expect("the entry should check against the linked dependency publications");
-    linkable.push(linked_entry);
-    let linked =
-        link_modules(linkable, graph.entry()).expect("the checked higher-kinded graph should link");
-    let linked = validate_interface_evidence(linked)
-        .expect("linked higher-kinded evidence should authenticate");
-    let dependency_group = linked
-        .groups()
-        .iter()
-        .find(|group| group.module() == dependency.id())
-        .expect("linked evidence should retain the dependency group");
-    let [linked_observe] = dependency_group.interface_facts() else {
-        panic!("linked evidence should retain one interface fact");
-    };
-    assert_eq!(linked_observe.id, observe);
-    let [linked_implementation] = dependency_group.implementation_facts() else {
-        panic!("linked evidence should retain one implementation fact");
-    };
-    assert_eq!(linked_implementation.id, implementation);
-    assert_eq!(linked_implementation.interface(), observe);
-    let mut elaborator = EffectElaborator::for_module_program(&linked)
-        .expect("the linked binder namespace should fit");
-    let typed = elaborator
-        .synthesize_effect_module_program(&linked)
-        .expect("authenticated linked kinds should lower to Core");
-    assert_eq!(typed.ty, Type::Int);
-    let unchecked = elaborator
-        .finish(typed.node)
-        .expect("the linked Core root should finish");
-    let sources = graph
-        .modules()
-        .iter()
-        .map(|module| module.source())
-        .collect::<Vec<_>>();
-    let module_sources = graph
-        .modules()
-        .iter()
-        .map(|module| (module.id(), module.source().id()))
-        .collect::<Vec<_>>();
-    let original = ash::core::validate_effect_modules(unchecked, &sources, &module_sources)
-        .expect("linked higher-kinded Core should independently validate");
-    let arithmetic_span = arithmetic_span(dependency.source());
-    assert_pure_arithmetic_folding(dependency.source(), arithmetic_span);
-    let original_registry = Arc::clone(original.registry());
-    assert_higher_kinded_linked_core(&original, option, relay, relay_parameter);
-    assert_source_arithmetic(&original, &graph, arithmetic_span);
-    assert_effect_integer_evaluation(&original, "42");
-    let identity =
-        identity_effect_traversal(&original).expect("the identity transform should rebuild");
-    let identity = ash::core::validate_effect_modules(identity, &sources, &module_sources)
-        .expect("the identity transform should independently revalidate");
-    assert!(Arc::ptr_eq(identity.registry(), &original_registry));
-    assert_higher_kinded_linked_core(&identity, option, relay, relay_parameter);
-    assert_source_arithmetic(&identity, &graph, arithmetic_span);
-    assert_effect_integer_evaluation(&identity, "42");
-    let folded = fold_effect_literal_primitives(&original)
-        .expect("literal folding should independently rebuild");
-    let folded = ash::core::validate_effect_modules(folded, &sources, &module_sources)
-        .expect("literal folding should independently revalidate");
-    assert!(Arc::ptr_eq(folded.registry(), &original_registry));
-    assert_higher_kinded_linked_core(&folded, option, relay, relay_parameter);
-    assert_source_arithmetic(&folded, &graph, arithmetic_span);
-    assert_effect_integer_evaluation(&folded, "42");
-
-    let observation = run_path(RunConfiguration {
-        entry: entry.clone(),
-        roots: ModuleRoots::empty(),
-    })
-    .expect("the static linked product should run through the public library path");
-    let Value::SmallInteger(value) = observation.value() else {
-        panic!("the public library path should observe an integer");
-    };
-    assert_eq!(value.to_string(), "42");
-    assert_eq!(observation.ty(), &Type::Int);
-
-    let output = Command::new(env!("CARGO_BIN_EXE_ash"))
-        .arg(&entry)
-        .output()
-        .expect("the Ash executable should run the static linked product");
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"42 : Int\n");
-    assert!(output.stderr.is_empty());
-}
-
-#[test]
-fn linked_relational_program_crosses_facade_diamond_transforms_and_runtime() {
-    let entry = linked_relational_entry();
-    let graph = load_module_graph(&entry, &ModuleRoots::empty())
-        .expect("the linked relational graph should load");
-    let base_module = module_named(&graph, "base.ash");
-    let entry_module = module_named(&graph, "entry.ash");
-    let short_module = module_named(&graph, "short.ash");
-    let long_one_module = module_named(&graph, "long_one.ash");
-    let long_two_module = module_named(&graph, "long_two.ash");
-
-    let mut checked = Vec::new();
-    let mut relation = None;
-    let mut relation_parameters = None;
-    let mut relation_method = None;
-    let mut implementation = None;
-    let mut implementation_method_binder = None;
-    let mut wrap = None;
-
-    for module in graph.modules() {
-        let dependencies = module
-            .dependencies()
-            .iter()
-            .map(|edge| {
-                let dependency = checked
-                    .iter()
-                    .find(|checked: &&ash::resolved::CheckedModule| {
-                        checked.module() == edge.target()
-                    })
-                    .expect("the dependency should already have checked body-free exports");
-                DependencyExports::new(edge, dependency.exports())
-                    .expect("the detached relational summary should authenticate its edge")
-            })
-            .collect::<Vec<_>>();
-        let resolved = resolve_module(module, &dependencies)
-            .expect("every relational fixture module should resolve from summaries");
-
-        if module.id() == base_module.id() {
-            let [resolved_relation] = resolved.interfaces() else {
-                panic!("the base should resolve one relational interface");
-            };
-            assert_eq!(resolved_relation.spelling, "Relation");
-            assert_eq!(
-                resolved_relation
-                    .parameters
-                    .iter()
-                    .map(|parameter| parameter.spelling.as_str())
-                    .collect::<Vec<_>>(),
-                ["F", "Key", "Dep"],
-            );
-            assert_type_to_type(&resolved_relation.parameters[0].kind);
-            assert_eq!(resolved_relation.parameters[1].kind, Kind::Type);
-            assert_eq!(resolved_relation.parameters[2].kind, Kind::Type);
-            relation = Some(resolved_relation.id);
-            relation_parameters = Some([
-                resolved_relation.parameters[0].id,
-                resolved_relation.parameters[1].id,
-                resolved_relation.parameters[2].id,
-            ]);
-            let [method] = resolved_relation.methods.as_ref() else {
-                panic!("Relation should resolve one polymorphic method");
-            };
-            let [method_parameter] = method.type_parameters.as_ref() else {
-                panic!("relate should retain one method-local parameter");
-            };
-            assert_eq!(method_parameter.spelling, "X");
-            relation_method = Some(method.id);
-
-            let [resolved_implementation] = resolved.implementations() else {
-                panic!("the base should resolve one public implementation");
-            };
-            implementation = Some(resolved_implementation.id);
-            let [head_parameter] = resolved_implementation.head_parameters.as_ref() else {
-                panic!("the relational implementation should retain one head parameter");
-            };
-            assert_eq!(head_parameter.spelling, "A");
-            let [method_group] = resolved_implementation.method_groups.as_ref() else {
-                panic!("the implementation should retain one method body");
-            };
-            implementation_method_binder = Some(method_group.binder.id);
-            wrap = Some(
-                resolved
-                    .registry()
-                    .nominals()
-                    .iter()
-                    .find(|nominal| nominal.spelling == "Wrap")
-                    .expect("the base should retain Wrap")
-                    .id,
-            );
-        } else {
-            if matches!(
-                module.id(),
-                id if id == short_module.id()
-                    || id == long_one_module.id()
-                    || id == long_two_module.id()
-                    || id == entry_module.id()
-            ) {
-                let relation = relation.expect("the base should resolve before its facades");
-                let implementation =
-                    implementation.expect("the base implementation should already exist");
-                assert_eq!(
-                    resolved
-                        .imported_facts()
-                        .interface(relation)
-                        .map(|fact| fact.id),
-                    Some(relation),
-                    "every facade route must preserve the defining interface identity",
-                );
-                assert_eq!(
-                    resolved
-                        .imported_facts()
-                        .implementation(implementation)
-                        .map(|fact| fact.id),
-                    Some(implementation),
-                    "every facade route must preserve the defining implementation identity",
-                );
-            }
-        }
-
-        let module_checked = check_module(resolved)
-            .expect("every relational fixture module should check independently");
-        if module.id() == base_module.id() {
-            let relation = relation.expect("the base relation identity should be retained");
-            let relation_parameters =
-                relation_parameters.expect("the interface parameter order should be retained");
-            let relation_method = relation_method.expect("the method identity should be retained");
-            let implementation =
-                implementation.expect("the implementation identity should be retained");
-            let wrap = wrap.expect("the Wrap identity should be retained");
-            let [interface_fact] = module_checked.interface_facts() else {
-                panic!("the checked base should retain one interface fact");
-            };
-            assert_eq!(interface_fact.id, relation);
-            assert_eq!(
-                interface_fact
-                    .parameters
-                    .iter()
-                    .map(|parameter| parameter.id)
-                    .collect::<Vec<_>>(),
-                relation_parameters,
-            );
-            let [implementation_fact] = module_checked.implementation_facts() else {
-                panic!("the checked base should retain one implementation fact");
-            };
-            assert_eq!(implementation_fact.id, implementation);
-            assert_eq!(implementation_fact.interface(), relation);
-            assert_eq!(implementation_fact.arguments().len(), 3);
-            assert_eq!(
-                implementation_fact.arguments()[0],
-                ash::types::KindedArgument::TypeArg(Type::Nominal(wrap))
-            );
-            assert!(matches!(
-                &implementation_fact.arguments()[1],
-                ash::types::KindedArgument::TypeArg(Type::Application(function, argument))
-                    if function.as_ref() == &Type::Nominal(wrap)
-                        && argument.as_ref()
-                            == &Type::Variable(implementation_fact.head_parameters[0].id)
-            ));
-            assert_eq!(
-                implementation_fact.arguments()[2],
-                ash::types::KindedArgument::TypeArg(Type::Variable(
-                    implementation_fact.head_parameters[0].id
-                )),
-            );
-
-            let relay = module_checked
-                .definitions()
-                .iter()
-                .find_map(|definition| match definition.kind() {
-                    ResolvedDefinitionKind::Equational(global)
-                    | ResolvedDefinitionKind::ForeignConstant(global)
-                        if global.interface.name.spelling == "relay" =>
-                    {
-                        Some(global)
-                    }
-                    ResolvedDefinitionKind::Equational(_)
-                    | ResolvedDefinitionKind::ForeignConstant(_)
-                    | ResolvedDefinitionKind::InlineOperational(_)
-                    | ResolvedDefinitionKind::ForeignCallable(_) => None,
-                })
-                .expect("the checked base should retain relay");
-            let ResolvedExprKind::Apply(call) = &relay.equations[0].body.kind else {
-                panic!("relay should call the interface method");
-            };
-            let ResolvedExprKind::Occurrence(occurrence) = &call.function.kind else {
-                panic!("relay should retain the abstract method occurrence");
-            };
-            assert_eq!(occurrence.term, ResolvedTermName::Method(relation_method));
-            let [slot] = occurrence.evidence.as_ref() else {
-                panic!("the abstract method occurrence should own one evidence slot");
-            };
-            let selection = slot
-                .selection()
-                .expect("base checking should fill abstract method evidence");
-            assert_eq!(selection.interface(), relation);
-            assert_eq!(selection.arguments().len(), 3);
-            assert_eq!(slot.method_arguments().len(), 1);
-            assert!(matches!(
-                selection.node(selection.root()),
-                Some(EvidenceNode::Abstract { methods, .. }) if methods == [relation_method]
-            ));
-        }
-        if module.id() == entry_module.id() {
-            let relation = relation.expect("the entry should preserve Relation");
-            let implementation = implementation.expect("the entry should preserve the impl");
-            let wrap = wrap.expect("the entry should preserve Wrap");
-            let [available] = module_checked.available_implementations() else {
-                panic!("the diamond should deduplicate one effective implementation");
-            };
-            assert_eq!(available.id(), implementation);
-            assert_eq!(
-                available.authorization().hops().len(),
-                2,
-                "the unequal diamond must retain the shorter entry-short-base route",
-            );
-
-            let main = module_checked
-                .definitions()
-                .iter()
-                .find_map(|definition| match definition.kind() {
-                    ResolvedDefinitionKind::Equational(global)
-                    | ResolvedDefinitionKind::ForeignConstant(global)
-                        if global.interface.name.spelling == "main" =>
-                    {
-                        Some(global)
-                    }
-                    ResolvedDefinitionKind::Equational(_)
-                    | ResolvedDefinitionKind::ForeignConstant(_)
-                    | ResolvedDefinitionKind::InlineOperational(_)
-                    | ResolvedDefinitionKind::ForeignCallable(_) => None,
-                })
-                .expect("the checked entry should retain main");
-            let ResolvedExprKind::Apply(reveal_call) = &main.equations[0].body.kind else {
-                panic!("main should call reveal");
-            };
-            let ResolvedExprKind::Apply(relay_call) = &reveal_call.argument.kind else {
-                panic!("main should call relay before reveal");
-            };
-            let ResolvedExprKind::Occurrence(relay_occurrence) = &relay_call.function.kind else {
-                panic!("main should retain the constrained relay occurrence");
-            };
-            let [slot] = relay_occurrence.evidence.as_ref() else {
-                panic!("relay should own one concrete evidence slot");
-            };
-            let selection = slot
-                .selection()
-                .expect("entry checking should fill concrete implementation evidence");
-            assert_eq!(selection.interface(), relation);
-            assert_eq!(
-                selection.arguments(),
-                [
-                    ash::types::KindedArgument::TypeArg(Type::Nominal(wrap)),
-                    ash::types::KindedArgument::TypeArg(Type::Application(
-                        Box::new(Type::Nominal(wrap)),
-                        Box::new(Type::Int)
-                    )),
-                    ash::types::KindedArgument::TypeArg(Type::Int),
-                ],
-            );
-            assert!(matches!(
-                selection.node(selection.root()),
-                Some(EvidenceNode::Implementation {
-                    implementation: selected,
-                    substitution,
-                    prerequisites: [],
-                    ..
-                }) if selected == implementation
-                    && substitution.len() == 1
-                    && substitution[0].argument() == &Type::Int
-            ));
-        }
-        checked.push(module_checked);
-    }
-
-    let linked =
-        link_modules(checked, graph.entry()).expect("the checked relational diamond should link");
-    let linked = validate_interface_evidence(linked)
-        .expect("the complete relational applications and routes should authenticate");
-    let mut elaborator = EffectElaborator::for_module_program(&linked)
-        .expect("the relational namespace should reserve");
-    let typed = elaborator
-        .synthesize_effect_module_program(&linked)
-        .expect("the authenticated relational program should lower");
-    assert_eq!(typed.ty, Type::Int);
-    let unchecked = elaborator
-        .finish(typed.node)
-        .expect("the relational Core root should finish");
-    let sources = graph
-        .modules()
-        .iter()
-        .map(|module| module.source())
-        .collect::<Vec<_>>();
-    let module_sources = graph
-        .modules()
-        .iter()
-        .map(|module| (module.id(), module.source().id()))
-        .collect::<Vec<_>>();
-    let original = ash::core::validate_effect_modules(unchecked, &sources, &module_sources)
-        .expect("relational Core should independently validate");
-    let arithmetic_span = arithmetic_span(base_module.source());
-    assert_pure_arithmetic_folding(base_module.source(), arithmetic_span);
-    let implementation_method_binder =
-        implementation_method_binder.expect("the implementation binder should be retained");
-    let adapter_applications = reachable_effect_nodes(&original)
-        .into_iter()
-        .filter_map(|node| {
-            let payload = original.node(node)?;
-            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
-                application,
-            ))) = &payload.kind
-            else {
-                return None;
-            };
-            let function = original.node(application.function())?;
-            matches!(
-                function.kind,
-                EffectExprKind::Pure(PureExprKind::Variable(variable))
-                    if variable.binder() == implementation_method_binder
-            )
-            .then_some((node, application.arguments()))
-        })
-        .collect::<Vec<_>>();
-    let [(adapter_application, adapter_arguments)] = adapter_applications.as_slice() else {
-        panic!("the generic implementation should retain one generated adapter application");
-    };
-    let [Type::Int, Type::Variable(method_argument)] = adapter_arguments else {
-        panic!("the implementation-head argument must precede the method-local argument");
-    };
-    assert!(reachable_effect_nodes(&original).into_iter().any(|node| {
-        matches!(
-            &original
-                .node(node)
-                .expect("the adapter abstraction should remain reachable")
-                .kind,
-            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(abstraction)))
-                if abstraction.body() == *adapter_application
-                    && abstraction.parameters() == [(*method_argument, Kind::Type)]
-        )
-    }));
-    assert_source_arithmetic(&original, &graph, arithmetic_span);
-    assert_effect_integer_evaluation(&original, "42");
-
-    let identity = identity_effect_traversal(&original)
-        .expect("the identity transform should rebuild relational Core");
-    let identity = ash::core::validate_effect_modules(identity, &sources, &module_sources)
-        .expect("identity-transformed relational Core should independently revalidate");
-    assert_source_arithmetic(&identity, &graph, arithmetic_span);
-    assert_effect_integer_evaluation(&identity, "42");
-    let folded = fold_effect_literal_primitives(&original)
-        .expect("literal folding should rebuild relational Core");
-    let folded = ash::core::validate_effect_modules(folded, &sources, &module_sources)
-        .expect("folded relational Core should independently revalidate");
-    assert_source_arithmetic(&folded, &graph, arithmetic_span);
-    assert_effect_integer_evaluation(&folded, "42");
-
-    let observation = run_path(RunConfiguration {
-        entry,
-        roots: ModuleRoots::empty(),
-    })
-    .expect("the public driver path should run the body-free relational entry");
-    assert_eq!(observation.ty(), &Type::Int);
-    assert!(matches!(
-        observation.value(),
-        Value::SmallInteger(value)
-            if value.to_string() == "42"
-    ));
 }
 
 #[test]
@@ -2280,37 +1082,6 @@ fn rejects_outer_instantiation_argument_of_the_wrong_kind() {
 
     let error = validate(builder.finish(root).expect("Core root"), &[&file])
         .expect_err("a Type argument cannot instantiate a Type-to-Type binder");
-
-    assert_eq!(error.reason(), ValidationReason::TypeOperation);
-    assert_eq!(error.node(), Some(root));
-}
-
-#[test]
-fn rejects_disagreement_between_abstraction_and_outer_scheme_kinds() {
-    let file = source("forged abstraction kind");
-    let origin = whole_origin(&file);
-    let parameter = TypeVariableId::new(0);
-    let mut builder = CoreBuilder::new();
-    let body = builder
-        .unit(Type::Unit, origin.clone())
-        .expect("outer abstraction body");
-    let root = builder
-        .type_abstraction(
-            vec![(
-                parameter,
-                Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type)),
-            )],
-            body,
-            Type::Forall(
-                vec![(parameter, Kind::Type)].into_boxed_slice(),
-                Box::new(Type::Unit),
-            ),
-            origin,
-        )
-        .expect("unchecked mismatched abstraction");
-
-    let error = validate(builder.finish(root).expect("Core root"), &[&file])
-        .expect_err("the abstraction payload and scheme must retain the same kinds");
 
     assert_eq!(error.reason(), ValidationReason::TypeOperation);
     assert_eq!(error.node(), Some(root));
@@ -4652,23 +3423,6 @@ fn rejects_related_provenance_that_crosses_source_files() {
 }
 
 #[test]
-fn rejects_a_root_handle_from_another_arena_even_when_its_index_exists() {
-    let file = source("()");
-    let origin = whole_origin(&file);
-    let mut first = CoreBuilder::new();
-    let foreign_root = first
-        .unit(Type::Unit, origin.clone())
-        .expect("small first arena");
-    let mut second = CoreBuilder::new();
-    let _local_root = second.unit(Type::Unit, origin).expect("small second arena");
-
-    let error = second
-        .finish(foreign_root)
-        .expect_err("a root handle must identify its own arena");
-    assert_eq!(error, ash::core::BuildError::InvalidNodeId);
-}
-
-#[test]
 fn validation_rejects_a_foreign_child_even_when_its_index_exists_locally() {
     let file = source("1 + 2");
     let origin = whole_origin(&file);
@@ -4710,4 +3464,1038 @@ fn validated_lookup_rejects_a_handle_from_another_arena() {
         .expect("valid second arena");
 
     assert!(first.node(second_root).is_none());
+}
+
+fn checked_before(graph: &ModuleGraph, target: &LoadedModule) -> Vec<CheckedModule> {
+    let mut checked: Vec<CheckedModule> = Vec::new();
+    for module in graph.modules() {
+        if module.id() == target.id() {
+            return checked;
+        }
+        let dependencies = module
+            .dependencies()
+            .iter()
+            .map(|edge| {
+                let dependency = checked
+                    .iter()
+                    .find(|checked| checked.module() == edge.target())
+                    .expect("dependency order should retain the exact target first");
+                DependencyExports::new(edge, dependency.exports())
+                    .expect("the summary should authenticate its actual edge")
+            })
+            .collect::<Vec<_>>();
+        let resolved =
+            resolve_module(module, &dependencies).expect("the preceding module should resolve");
+        checked.push(check_module(resolved).expect("the preceding module should check"));
+    }
+    panic!("the graph should contain its target")
+}
+
+fn owned_effect_nodes(
+    program: &ValidatedEffectProgram,
+    root: ash::core::NodeId,
+) -> Vec<ash::core::NodeId> {
+    let mut pending = vec![root];
+    let mut visited = HashSet::new();
+    let mut nodes = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let node = program
+            .node(id)
+            .expect("every reachable Core handle should belong to the program");
+        pending.extend((0..node.kind.child_count()).filter_map(|index| node.kind.child_at(index)));
+        nodes.push(id);
+    }
+    nodes
+}
+
+#[test]
+fn complete_interface_application_authenticates_before_method_arguments() {
+    let (program, graph) = validated_interface_effect_with_graph(concat!(
+        "type Option<A> =\nNone\n| Some(A)\n\n",
+        "type Wrap<A> = Wrap(A)\n\n",
+        "interface Combine<F : Type -> Type, Item> {\n",
+        "combine<X> : (F<Item>, Item, X) -> Int\n",
+        "}\n\n",
+        "impl<F : Type -> Type, A> Combine<F, Wrap<A>> {\n",
+        "combine (container, item, ignored) = 42\n",
+        "}\n\n",
+        "use_combine<F : Type -> Type, A> : (F<Wrap<A>>, Wrap<A>) -> Int where Combine<F, Wrap<A>>\n",
+        "use_combine (container, item) = combine((container, item, true))\n\n",
+        "main : Unit -> Int\n",
+        "main () = use_combine((Some(Wrap(0)), Wrap(42)))\n",
+    ));
+
+    assert_effect_integer_evaluation(&program, "42");
+    let option = program
+        .registry()
+        .nominals()
+        .iter()
+        .find(|nominal| nominal.spelling == "Option" && nominal.id.module() == graph.entry())
+        .expect("the higher-kinded interface argument should retain Option")
+        .id;
+    let mut aligned_adapter_application = None;
+    let mut method_local_application = None;
+    for id in reachable_effect_nodes(&program) {
+        let node = program
+            .node(id)
+            .expect("the reachable Core node should exist");
+        let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+            application,
+        ))) = &node.kind
+        else {
+            continue;
+        };
+        let function = program
+            .node(application.function())
+            .expect("the aligned method application function should exist");
+        assert!(application.row_arguments().is_empty());
+        if node.origin.primary_span().source() != graph.module(graph.entry()).unwrap().source().id()
+        {
+            continue;
+        }
+        match application.arguments() {
+            [
+                Type::Nominal(actual_option),
+                Type::Int,
+                Type::Variable(method_argument),
+            ] if *actual_option == option => {
+                let Type::Forall(parameters, _) = &function.ty else {
+                    panic!("the aligned adapter application should consume one Core scheme");
+                };
+                assert_eq!(parameters.len(), 3);
+                assert_type_to_type(&parameters[0].1);
+                assert_eq!(parameters[1].1, Kind::Type);
+                assert_eq!(parameters[2].1, Kind::Type);
+                assert!(matches!(method_argument, TypeVariableId::Generated(_)));
+                assert!(
+                    aligned_adapter_application.replace(id).is_none(),
+                    "the adapter should apply the interface-derived head prefix once",
+                );
+            }
+            [Type::Bool] => {
+                let Type::Forall(parameters, _) = &function.ty else {
+                    continue;
+                };
+                if parameters.len() == 1 && parameters[0].1 == Kind::Type {
+                    assert!(
+                        method_local_application.replace(id).is_none(),
+                        "the method-local suffix should instantiate once",
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        aligned_adapter_application.is_some(),
+        "Core must apply interface-derived [F, A] before the forwarded method-local X",
+    );
+    assert!(
+        method_local_application.is_some(),
+        "the source call must instantiate method-local X only after the interface application",
+    );
+    let sources = graph
+        .modules()
+        .iter()
+        .map(|module| module.source())
+        .collect::<Vec<_>>();
+    let module_sources = graph
+        .modules()
+        .iter()
+        .map(|module| (module.id(), module.source().id()))
+        .collect::<Vec<_>>();
+    let identity = identity_effect_traversal(&program)
+        .expect("identity traversal should preserve the complete interface application");
+    let identity = ash::core::validate_effect_modules(identity, &sources, &module_sources)
+        .expect("identity traversal should independently revalidate complete authentication");
+    assert_effect_integer_evaluation(&identity, "42");
+    let folded = fold_effect_literal_primitives(&program)
+        .expect("literal folding should preserve the complete interface application");
+    let folded = ash::core::validate_effect_modules(folded, &sources, &module_sources)
+        .expect("literal folding should independently revalidate complete authentication");
+    assert_effect_integer_evaluation(&folded, "42");
+}
+
+#[test]
+fn linked_higher_kinded_core_revalidates_after_both_transforms() {
+    let entry = linked_product_entry();
+    let graph = load_module_graph(&entry, &ModuleRoots::empty())
+        .expect("the linked higher-kinded Core graph should load");
+    let dependency = module_named(&graph, "dependency.ash");
+    let [surface_observe] = dependency.surface().interfaces.as_slice() else {
+        panic!("the projected dependency should retain Observe");
+    };
+    assert_eq!(surface_observe.name.text, "Observe");
+    assert_surface_type_to_type(
+        &surface_observe.parameters[0]
+            .kind
+            .as_ref()
+            .expect("Observe should retain its explicit kind")
+            .kind,
+    );
+    let surface_relay = dependency
+        .surface()
+        .definitions
+        .iter()
+        .find_map(|definition| match &definition.kind {
+            ash::surface::SurfaceDefinitionKind::Equational(global)
+                if global.interface.name.text == "relay" =>
+            {
+                Some(&global.interface)
+            }
+            ash::surface::SurfaceDefinitionKind::Equational(_)
+            | ash::surface::SurfaceDefinitionKind::InlineOperational(_) => None,
+        })
+        .expect("the projected dependency should retain relay");
+    let [surface_relay_parameter] = surface_relay
+        .type_parameters
+        .as_deref()
+        .expect("relay should retain its complete explicit binder list")
+    else {
+        panic!("relay should project exactly one explicit binder");
+    };
+    assert_surface_type_to_type(
+        &surface_relay_parameter
+            .kind
+            .as_ref()
+            .expect("relay should retain its explicit kind")
+            .kind,
+    );
+
+    let dependency_prefix = checked_before(&graph, dependency);
+    let resolved_dependency = resolve_with_checked_dependencies(dependency, &dependency_prefix);
+    let option = resolved_dependency
+        .registry()
+        .nominals()
+        .iter()
+        .find(|nominal| nominal.spelling == "Option")
+        .expect("the defining Option identity should resolve")
+        .id;
+    let [option_parameter] = resolved_dependency
+        .registry()
+        .nominal_parameters(option)
+        .expect("Option should retain its canonical parameter")
+    else {
+        panic!("Option should have one canonical parameter");
+    };
+    assert_eq!(option_parameter.kind, Kind::Type);
+    let option_parameter = option_parameter.id;
+    let some = resolved_dependency
+        .registry()
+        .constructors()
+        .iter()
+        .find(|constructor| constructor.spelling == "Some")
+        .expect("the defining Some identity should resolve")
+        .id;
+    let [resolved_observe] = resolved_dependency.interfaces() else {
+        panic!("Observe should be the only resolved interface");
+    };
+    assert_eq!(resolved_observe.spelling, "Observe");
+    assert_type_to_type(&resolved_observe.parameters[0].kind);
+    let observe: InterfaceId = resolved_observe.id;
+    let [resolved_observe_method] = resolved_observe.methods.as_ref() else {
+        panic!("Observe should resolve exactly one method");
+    };
+    let observe_method = resolved_observe_method.id;
+    let [resolved_implementation] = resolved_dependency.implementations() else {
+        panic!("the dependency should retain one implementation");
+    };
+    assert_eq!(resolved_implementation.head.interface.id, observe);
+    let implementation: ImplId = resolved_implementation.id;
+    let resolved_relay = resolved_dependency
+        .definitions()
+        .iter()
+        .find_map(|definition| match &definition.kind {
+            ResolvedDefinitionKind::Equational(global)
+            | ResolvedDefinitionKind::ForeignConstant(global)
+                if global.interface.name.spelling == "relay" =>
+            {
+                Some(&global.interface)
+            }
+            ResolvedDefinitionKind::Equational(_)
+            | ResolvedDefinitionKind::ForeignConstant(_)
+            | ResolvedDefinitionKind::InlineOperational(_)
+            | ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => None,
+        })
+        .expect("relay should retain its resolved global identity");
+    let relay = resolved_relay.name.id;
+    let [resolved_relay_parameter] = resolved_relay.type_parameters.as_ref() else {
+        panic!("relay should resolve exactly one binder");
+    };
+    assert_type_to_type(&resolved_relay_parameter.kind);
+    let relay_parameter = resolved_relay_parameter.id;
+
+    let checked_dependency = check_module(resolved_dependency)
+        .expect("the kinded dependency should complete ordinary type checking");
+    let [checked_observe] = checked_dependency.interface_facts() else {
+        panic!("the checked dependency should retain one interface fact");
+    };
+    assert_eq!(checked_observe.id, observe);
+    let [checked_observe_parameter] = checked_observe.parameters.as_ref() else {
+        panic!("the checked interface should retain one parameter");
+    };
+    assert_type_to_type(&checked_observe_parameter.kind);
+    let [checked_implementation] = checked_dependency.implementation_facts() else {
+        panic!("the checked dependency should retain one implementation fact");
+    };
+    assert_eq!(checked_implementation.id, implementation);
+    assert_eq!(checked_implementation.interface(), observe);
+    assert_eq!(
+        checked_implementation.arguments(),
+        [ash::types::KindedArgument::TypeArg(Type::Nominal(option))]
+    );
+    let checked_relay = checked_dependency
+        .schemes()
+        .iter()
+        .find(|scheme| scheme.binder == relay)
+        .expect("the checked dependency should retain relay's scheme");
+    assert_eq!(
+        checked_relay.scheme.type_parameters.as_ref(),
+        [(
+            relay_parameter,
+            Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type))
+        )],
+    );
+
+    let dependency_summary = checked_dependency.into_exports();
+    let entry_module = module_named(&graph, "entry.ash");
+    let source_edges = entry_module
+        .dependencies()
+        .iter()
+        .filter(|edge| edge.target() == dependency.id())
+        .collect::<Vec<_>>();
+    let [entry_edge] = source_edges.as_slice() else {
+        panic!("the entry should have one direct source dependency edge");
+    };
+    let detached_dependencies = entry_module
+        .dependencies()
+        .iter()
+        .map(|edge| {
+            let summary = if edge.target() == entry_edge.target() {
+                &dependency_summary
+            } else {
+                dependency_prefix
+                    .iter()
+                    .find(|module| module.module() == edge.target())
+                    .expect("the service dependency should precede the defining source")
+                    .exports()
+            };
+            DependencyExports::new(edge, summary)
+                .expect("each actual edge should authenticate its own detached summary")
+        })
+        .collect::<Vec<_>>();
+    let resolved_entry = resolve_module(entry_module, &detached_dependencies)
+        .expect("the entry should resolve and kind-check solely from the detached summary");
+    let imported = resolved_entry.imported_facts();
+    let imported_option = imported
+        .nominal(option)
+        .expect("the entry should import Option's canonical fact");
+    assert_eq!(imported_option.id, option);
+    let [imported_option_parameter] = imported_option.parameters.as_ref() else {
+        panic!("the imported Option fact should retain one parameter");
+    };
+    assert_eq!(imported_option_parameter.id, option_parameter);
+    assert_eq!(imported_option_parameter.kind, Kind::Type);
+    assert!(imported_option.constructors.contains(&some));
+    let imported_some = imported
+        .constructor(some)
+        .expect("the entry should import Some's physical constructor fact");
+    assert_eq!(imported_some.id, some);
+    assert_eq!(imported_some.spelling, "Some");
+    assert_eq!(
+        imported_some.payload.as_ref(),
+        Some(&Type::Variable(option_parameter)),
+    );
+    assert_eq!(
+        imported_some.scheme.type_parameters.as_ref(),
+        [(option_parameter, Kind::Type)],
+    );
+    assert!(imported_some.scheme.requirements.is_empty());
+    assert_eq!(
+        imported_some.scheme.value_type(),
+        &Type::Function(
+            Box::new(Type::Variable(option_parameter)),
+            Box::new(Type::Application(
+                Box::new(Type::Nominal(option)),
+                Box::new(Type::Variable(option_parameter)),
+            )),
+        ),
+    );
+    let imported_observe = imported
+        .interface(observe)
+        .expect("the entry should import Observe's canonical fact");
+    assert_eq!(imported_observe.id, observe);
+    let [imported_observe_parameter] = imported_observe.parameters.as_ref() else {
+        panic!("the imported interface should retain one parameter");
+    };
+    assert_type_to_type(&imported_observe_parameter.kind);
+    let imported_relay = imported
+        .global(relay)
+        .expect("the entry should import relay's canonical scheme");
+    assert_eq!(
+        imported_relay.scheme.type_parameters.as_ref(),
+        [(
+            relay_parameter,
+            Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type))
+        )],
+    );
+    let imported_implementation = imported
+        .implementation(implementation)
+        .expect("the entry should import the selected Observe<Option> implementation");
+    assert_eq!(imported_implementation.id, implementation);
+    assert_eq!(imported_implementation.interface(), observe);
+    assert_eq!(
+        imported_implementation.arguments(),
+        [ash::types::KindedArgument::TypeArg(Type::Nominal(option))]
+    );
+    let checked_entry = check_module(resolved_entry)
+        .expect("the entry should type-check from detached imported facts");
+    let main = checked_entry
+        .definitions()
+        .iter()
+        .find_map(|definition| match definition.kind() {
+            ResolvedDefinitionKind::Equational(global)
+            | ResolvedDefinitionKind::ForeignConstant(global)
+                if global.interface.name.spelling == "main" =>
+            {
+                Some(global)
+            }
+            ResolvedDefinitionKind::Equational(_)
+            | ResolvedDefinitionKind::ForeignConstant(_)
+            | ResolvedDefinitionKind::InlineOperational(_)
+            | ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => None,
+        })
+        .expect("the checked entry should retain main");
+    let [main_equation] = main.equations.as_slice() else {
+        panic!("main should retain exactly one equation");
+    };
+    let ResolvedExprKind::Apply(observe_application) = &main_equation.body.kind else {
+        panic!("main's body should apply observe");
+    };
+    let ResolvedExprKind::Occurrence(observe_occurrence) = &observe_application.function.kind
+    else {
+        panic!("main's outer function should be the observe occurrence");
+    };
+    assert_eq!(
+        observe_occurrence.term,
+        ResolvedTermName::Method(observe_method),
+    );
+    let [observe_slot] = observe_occurrence.evidence.as_ref() else {
+        panic!("observe should retain one occurrence-local evidence slot");
+    };
+    let observe_selection = observe_slot
+        .selection()
+        .expect("entry checking should fill observe's evidence slot");
+    assert_eq!(observe_selection.interface(), observe);
+    assert_eq!(
+        observe_selection.arguments(),
+        [ash::types::KindedArgument::TypeArg(Type::Nominal(option))]
+    );
+    assert_eq!(observe_selection.node_count(), 1);
+    let Some(EvidenceNode::Implementation {
+        implementation: selected_implementation,
+        substitution,
+        prerequisites,
+        methods,
+    }) = observe_selection.node(observe_selection.root())
+    else {
+        panic!("observe should select concrete implementation evidence");
+    };
+    assert_eq!(selected_implementation, implementation);
+    assert!(substitution.is_empty());
+    assert!(prerequisites.is_empty());
+    assert_eq!(
+        methods,
+        &[ImplMethodId::new(implementation, observe_method)]
+    );
+    drop(checked_entry);
+    drop(dependency_summary);
+
+    let rechecked_dependency = check_module(resolve_with_checked_dependencies(
+        dependency,
+        &dependency_prefix,
+    ))
+    .expect("the dependency bodies should recheck for final linking");
+    let mut linkable = dependency_prefix;
+    linkable.push(rechecked_dependency);
+    let linked_entry = check_module(resolve_with_checked_dependencies(entry_module, &linkable))
+        .expect("the entry should check against the linked dependency publications");
+    linkable.push(linked_entry);
+    let linked =
+        link_modules(linkable, graph.entry()).expect("the checked higher-kinded graph should link");
+    let linked = validate_interface_evidence(linked)
+        .expect("linked higher-kinded evidence should authenticate");
+    let dependency_group = linked
+        .groups()
+        .iter()
+        .find(|group| group.module() == dependency.id())
+        .expect("linked evidence should retain the dependency group");
+    let [linked_observe] = dependency_group.interface_facts() else {
+        panic!("linked evidence should retain one interface fact");
+    };
+    assert_eq!(linked_observe.id, observe);
+    let [linked_implementation] = dependency_group.implementation_facts() else {
+        panic!("linked evidence should retain one implementation fact");
+    };
+    assert_eq!(linked_implementation.id, implementation);
+    assert_eq!(linked_implementation.interface(), observe);
+    let mut elaborator = EffectElaborator::for_module_program(&linked)
+        .expect("the linked binder namespace should fit");
+    let typed = elaborator
+        .synthesize_effect_module_program(&linked)
+        .expect("authenticated linked kinds should lower to Core");
+    assert_eq!(typed.ty, Type::Int);
+    let unchecked = elaborator
+        .finish(typed.node)
+        .expect("the linked Core root should finish");
+    let sources = graph
+        .modules()
+        .iter()
+        .map(|module| module.source())
+        .collect::<Vec<_>>();
+    let module_sources = graph
+        .modules()
+        .iter()
+        .map(|module| (module.id(), module.source().id()))
+        .collect::<Vec<_>>();
+    let original = ash::core::validate_effect_modules(unchecked, &sources, &module_sources)
+        .expect("linked higher-kinded Core should independently validate");
+    let arithmetic_span = arithmetic_span(dependency.source());
+    assert_pure_arithmetic_folding(dependency.source(), arithmetic_span);
+    let original_registry = Arc::clone(original.registry());
+    assert_higher_kinded_linked_core(&original, option, relay, relay_parameter);
+    assert_source_arithmetic(&original, arithmetic_span, false);
+    assert_effect_integer_evaluation(&original, "42");
+    let identity =
+        identity_effect_traversal(&original).expect("the identity transform should rebuild");
+    let identity = ash::core::validate_effect_modules(identity, &sources, &module_sources)
+        .expect("the identity transform should independently revalidate");
+    assert!(Arc::ptr_eq(identity.registry(), &original_registry));
+    assert_higher_kinded_linked_core(&identity, option, relay, relay_parameter);
+    assert_source_arithmetic(&identity, arithmetic_span, false);
+    assert_effect_integer_evaluation(&identity, "42");
+    let folded = fold_effect_literal_primitives(&original)
+        .expect("literal folding should independently rebuild");
+    let folded = ash::core::validate_effect_modules(folded, &sources, &module_sources)
+        .expect("literal folding should independently revalidate");
+    assert!(Arc::ptr_eq(folded.registry(), &original_registry));
+    assert_higher_kinded_linked_core(&folded, option, relay, relay_parameter);
+    assert_source_arithmetic(&folded, arithmetic_span, true);
+    assert_effect_integer_evaluation(&folded, "42");
+
+    let observation = run_path(RunConfiguration {
+        entry: entry.clone(),
+        roots: ModuleRoots::empty(),
+    })
+    .expect("the static linked product should run through the public library path");
+    let Value::SmallInteger(value) = observation.value() else {
+        panic!("the public library path should observe an integer");
+    };
+    assert_eq!(value.to_string(), "42");
+    assert_eq!(observation.ty(), &Type::Int);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ash"))
+        .arg(&entry)
+        .output()
+        .expect("the Ash executable should run the static linked product");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"42 : Int\n");
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn linked_relational_program_crosses_facade_diamond_transforms_and_runtime() {
+    let entry = linked_relational_entry();
+    let graph = load_module_graph(&entry, &ModuleRoots::empty())
+        .expect("the linked relational graph should load");
+    let base_module = module_named(&graph, "base.ash");
+    let entry_module = module_named(&graph, "entry.ash");
+    let short_module = module_named(&graph, "short.ash");
+    let long_one_module = module_named(&graph, "long_one.ash");
+    let long_two_module = module_named(&graph, "long_two.ash");
+
+    let mut checked = Vec::new();
+    let mut relation = None;
+    let mut relation_parameters = None;
+    let mut relation_method = None;
+    let mut implementation = None;
+    let mut implementation_method_binder = None;
+    let mut wrap = None;
+
+    for module in graph.modules() {
+        let dependencies = module
+            .dependencies()
+            .iter()
+            .map(|edge| {
+                let dependency = checked
+                    .iter()
+                    .find(|checked: &&ash::resolved::CheckedModule| {
+                        checked.module() == edge.target()
+                    })
+                    .expect("the dependency should already have checked body-free exports");
+                DependencyExports::new(edge, dependency.exports())
+                    .expect("the detached relational summary should authenticate its edge")
+            })
+            .collect::<Vec<_>>();
+        let resolved = resolve_module(module, &dependencies)
+            .expect("every relational fixture module should resolve from summaries");
+
+        if module.id() == base_module.id() {
+            let [resolved_relation] = resolved.interfaces() else {
+                panic!("the base should resolve one relational interface");
+            };
+            assert_eq!(resolved_relation.spelling, "Relation");
+            assert_eq!(
+                resolved_relation
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.spelling.as_str())
+                    .collect::<Vec<_>>(),
+                ["F", "Key", "Dep"],
+            );
+            assert_type_to_type(&resolved_relation.parameters[0].kind);
+            assert_eq!(resolved_relation.parameters[1].kind, Kind::Type);
+            assert_eq!(resolved_relation.parameters[2].kind, Kind::Type);
+            relation = Some(resolved_relation.id);
+            relation_parameters = Some([
+                resolved_relation.parameters[0].id,
+                resolved_relation.parameters[1].id,
+                resolved_relation.parameters[2].id,
+            ]);
+            let [method] = resolved_relation.methods.as_ref() else {
+                panic!("Relation should resolve one polymorphic method");
+            };
+            let [method_parameter] = method.type_parameters.as_ref() else {
+                panic!("relate should retain one method-local parameter");
+            };
+            assert_eq!(method_parameter.spelling, "X");
+            relation_method = Some(method.id);
+
+            let [resolved_implementation] = resolved.implementations() else {
+                panic!("the base should resolve one public implementation");
+            };
+            implementation = Some(resolved_implementation.id);
+            let [head_parameter] = resolved_implementation.head_parameters.as_ref() else {
+                panic!("the relational implementation should retain one head parameter");
+            };
+            assert_eq!(head_parameter.spelling, "A");
+            let [method_group] = resolved_implementation.method_groups.as_ref() else {
+                panic!("the implementation should retain one method body");
+            };
+            implementation_method_binder = Some(method_group.binder.id);
+            wrap = Some(
+                resolved
+                    .registry()
+                    .nominals()
+                    .iter()
+                    .find(|nominal| nominal.spelling == "Wrap")
+                    .expect("the base should retain Wrap")
+                    .id,
+            );
+        } else {
+            if matches!(
+                module.id(),
+                id if id == short_module.id()
+                    || id == long_one_module.id()
+                    || id == long_two_module.id()
+                    || id == entry_module.id()
+            ) {
+                let relation = relation.expect("the base should resolve before its facades");
+                let implementation =
+                    implementation.expect("the base implementation should already exist");
+                assert_eq!(
+                    resolved
+                        .imported_facts()
+                        .interface(relation)
+                        .map(|fact| fact.id),
+                    Some(relation),
+                    "every facade route must preserve the defining interface identity",
+                );
+                assert_eq!(
+                    resolved
+                        .imported_facts()
+                        .implementation(implementation)
+                        .map(|fact| fact.id),
+                    Some(implementation),
+                    "every facade route must preserve the defining implementation identity",
+                );
+            }
+        }
+
+        let module_checked = check_module(resolved)
+            .expect("every relational fixture module should check independently");
+        if module.id() == base_module.id() {
+            let relation = relation.expect("the base relation identity should be retained");
+            let relation_parameters =
+                relation_parameters.expect("the interface parameter order should be retained");
+            let relation_method = relation_method.expect("the method identity should be retained");
+            let implementation =
+                implementation.expect("the implementation identity should be retained");
+            let wrap = wrap.expect("the Wrap identity should be retained");
+            let [interface_fact] = module_checked.interface_facts() else {
+                panic!("the checked base should retain one interface fact");
+            };
+            assert_eq!(interface_fact.id, relation);
+            assert_eq!(
+                interface_fact
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.id)
+                    .collect::<Vec<_>>(),
+                relation_parameters,
+            );
+            let [implementation_fact] = module_checked.implementation_facts() else {
+                panic!("the checked base should retain one implementation fact");
+            };
+            assert_eq!(implementation_fact.id, implementation);
+            assert_eq!(implementation_fact.interface(), relation);
+            assert_eq!(implementation_fact.arguments().len(), 3);
+            assert_eq!(
+                implementation_fact.arguments()[0],
+                ash::types::KindedArgument::TypeArg(Type::Nominal(wrap))
+            );
+            assert!(matches!(
+                &implementation_fact.arguments()[1],
+                ash::types::KindedArgument::TypeArg(Type::Application(function, argument))
+                    if function.as_ref() == &Type::Nominal(wrap)
+                        && argument.as_ref()
+                            == &Type::Variable(implementation_fact.head_parameters[0].id)
+            ));
+            assert_eq!(
+                implementation_fact.arguments()[2],
+                ash::types::KindedArgument::TypeArg(Type::Variable(
+                    implementation_fact.head_parameters[0].id
+                )),
+            );
+
+            let relay = module_checked
+                .definitions()
+                .iter()
+                .find_map(|definition| match definition.kind() {
+                    ResolvedDefinitionKind::Equational(global)
+                    | ResolvedDefinitionKind::ForeignConstant(global)
+                        if global.interface.name.spelling == "relay" =>
+                    {
+                        Some(global)
+                    }
+                    ResolvedDefinitionKind::Equational(_)
+                    | ResolvedDefinitionKind::ForeignConstant(_)
+                    | ResolvedDefinitionKind::InlineOperational(_)
+                    | ResolvedDefinitionKind::ForeignCallable(_)
+                    | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => None,
+                })
+                .expect("the checked base should retain relay");
+            let ResolvedExprKind::Apply(call) = &relay.equations[0].body.kind else {
+                panic!("relay should call the interface method");
+            };
+            let ResolvedExprKind::Occurrence(occurrence) = &call.function.kind else {
+                panic!("relay should retain the abstract method occurrence");
+            };
+            assert_eq!(occurrence.term, ResolvedTermName::Method(relation_method));
+            let [slot] = occurrence.evidence.as_ref() else {
+                panic!("the abstract method occurrence should own one evidence slot");
+            };
+            let selection = slot
+                .selection()
+                .expect("base checking should fill abstract method evidence");
+            assert_eq!(selection.interface(), relation);
+            assert_eq!(selection.arguments().len(), 3);
+            assert_eq!(slot.method_arguments().len(), 1);
+            assert!(matches!(
+                selection.node(selection.root()),
+                Some(EvidenceNode::Abstract { methods, .. }) if methods == [relation_method]
+            ));
+        }
+        if module.id() == entry_module.id() {
+            let relation = relation.expect("the entry should preserve Relation");
+            let implementation = implementation.expect("the entry should preserve the impl");
+            let wrap = wrap.expect("the entry should preserve Wrap");
+            let [available] = module_checked.available_implementations() else {
+                panic!("the diamond should deduplicate one effective implementation");
+            };
+            assert_eq!(available.id(), implementation);
+            assert_eq!(
+                available.authorization().hops().len(),
+                2,
+                "the unequal diamond must retain the shorter entry-short-base route",
+            );
+
+            let main = module_checked
+                .definitions()
+                .iter()
+                .find_map(|definition| match definition.kind() {
+                    ResolvedDefinitionKind::Equational(global)
+                    | ResolvedDefinitionKind::ForeignConstant(global)
+                        if global.interface.name.spelling == "main" =>
+                    {
+                        Some(global)
+                    }
+                    ResolvedDefinitionKind::Equational(_)
+                    | ResolvedDefinitionKind::ForeignConstant(_)
+                    | ResolvedDefinitionKind::InlineOperational(_)
+                    | ResolvedDefinitionKind::ForeignCallable(_)
+                    | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => None,
+                })
+                .expect("the checked entry should retain main");
+            let ResolvedExprKind::Apply(reveal_call) = &main.equations[0].body.kind else {
+                panic!("main should call reveal");
+            };
+            let ResolvedExprKind::Apply(relay_call) = &reveal_call.argument.kind else {
+                panic!("main should call relay before reveal");
+            };
+            let ResolvedExprKind::Occurrence(relay_occurrence) = &relay_call.function.kind else {
+                panic!("main should retain the constrained relay occurrence");
+            };
+            let [slot] = relay_occurrence.evidence.as_ref() else {
+                panic!("relay should own one concrete evidence slot");
+            };
+            let selection = slot
+                .selection()
+                .expect("entry checking should fill concrete implementation evidence");
+            assert_eq!(selection.interface(), relation);
+            assert_eq!(
+                selection.arguments(),
+                [
+                    ash::types::KindedArgument::TypeArg(Type::Nominal(wrap)),
+                    ash::types::KindedArgument::TypeArg(Type::Application(
+                        Box::new(Type::Nominal(wrap)),
+                        Box::new(Type::Int)
+                    )),
+                    ash::types::KindedArgument::TypeArg(Type::Int),
+                ],
+            );
+            assert!(matches!(
+                selection.node(selection.root()),
+                Some(EvidenceNode::Implementation {
+                    implementation: selected,
+                    substitution,
+                    prerequisites: [],
+                    ..
+                }) if selected == implementation
+                    && substitution.len() == 1
+                    && substitution[0].argument() == &Type::Int
+            ));
+        }
+        checked.push(module_checked);
+    }
+
+    let linked =
+        link_modules(checked, graph.entry()).expect("the checked relational diamond should link");
+    let linked = validate_interface_evidence(linked)
+        .expect("the complete relational applications and routes should authenticate");
+    let mut elaborator = EffectElaborator::for_module_program(&linked)
+        .expect("the relational namespace should reserve");
+    let typed = elaborator
+        .synthesize_effect_module_program(&linked)
+        .expect("the authenticated relational program should lower");
+    assert_eq!(typed.ty, Type::Int);
+    let unchecked = elaborator
+        .finish(typed.node)
+        .expect("the relational Core root should finish");
+    let sources = graph
+        .modules()
+        .iter()
+        .map(|module| module.source())
+        .collect::<Vec<_>>();
+    let module_sources = graph
+        .modules()
+        .iter()
+        .map(|module| (module.id(), module.source().id()))
+        .collect::<Vec<_>>();
+    let original = ash::core::validate_effect_modules(unchecked, &sources, &module_sources)
+        .expect("relational Core should independently validate");
+    let arithmetic_span = arithmetic_span(base_module.source());
+    assert_pure_arithmetic_folding(base_module.source(), arithmetic_span);
+    let implementation_method_binder =
+        implementation_method_binder.expect("the implementation binder should be retained");
+    let adapter_applications = reachable_effect_nodes(&original)
+        .into_iter()
+        .filter_map(|node| {
+            let payload = original.node(node)?;
+            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+                application,
+            ))) = &payload.kind
+            else {
+                return None;
+            };
+            let function = original.node(application.function())?;
+            matches!(
+                function.kind,
+                EffectExprKind::Pure(PureExprKind::Variable(variable))
+                    if variable.binder() == implementation_method_binder
+            )
+            .then_some((node, application.arguments()))
+        })
+        .collect::<Vec<_>>();
+    let [(adapter_application, adapter_arguments)] = adapter_applications.as_slice() else {
+        panic!("the generic implementation should retain one generated adapter application");
+    };
+    let [Type::Int, Type::Variable(method_argument)] = adapter_arguments else {
+        panic!("the implementation-head argument must precede the method-local argument");
+    };
+    assert!(reachable_effect_nodes(&original).into_iter().any(|node| {
+        matches!(
+            &original
+                .node(node)
+                .expect("the adapter abstraction should remain reachable")
+                .kind,
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(abstraction)))
+                if abstraction.body() == *adapter_application
+                    && abstraction.parameters() == [(*method_argument, Kind::Type)]
+        )
+    }));
+    assert_source_arithmetic(&original, arithmetic_span, false);
+    assert_effect_integer_evaluation(&original, "42");
+
+    let identity = identity_effect_traversal(&original)
+        .expect("the identity transform should rebuild relational Core");
+    let identity = ash::core::validate_effect_modules(identity, &sources, &module_sources)
+        .expect("identity-transformed relational Core should independently revalidate");
+    assert_source_arithmetic(&identity, arithmetic_span, false);
+    assert_effect_integer_evaluation(&identity, "42");
+    let folded = fold_effect_literal_primitives(&original)
+        .expect("literal folding should rebuild relational Core");
+    let folded = ash::core::validate_effect_modules(folded, &sources, &module_sources)
+        .expect("folded relational Core should independently revalidate");
+    assert_source_arithmetic(&folded, arithmetic_span, true);
+    assert_effect_integer_evaluation(&folded, "42");
+
+    let observation = run_path(RunConfiguration {
+        entry,
+        roots: ModuleRoots::empty(),
+    })
+    .expect("the public driver path should run the body-free relational entry");
+    assert_eq!(observation.ty(), &Type::Int);
+    assert!(matches!(
+        observation.value(),
+        Value::SmallInteger(value)
+            if value.to_string() == "42"
+    ));
+}
+
+fn assert_surface_type_to_type(kind: &SurfaceKindKind) {
+    let SurfaceKindKind::Function { domain, codomain } = kind else {
+        panic!("the projected kind should retain its source arrow");
+    };
+    assert!(matches!(domain.kind, SurfaceKindKind::Type));
+    assert!(matches!(codomain.kind, SurfaceKindKind::Type));
+}
+
+fn assert_higher_kinded_linked_core(
+    program: &ValidatedEffectProgram,
+    option: NominalTypeId,
+    relay: BinderId,
+    relay_parameter: TypeVariableId,
+) {
+    let mut work = vec![program.root()];
+    let mut relay_abstraction = None;
+    let mut relay_instantiation = None;
+    while let Some(id) = work.pop() {
+        let node = program
+            .node(id)
+            .expect("every linked Core child should belong to the validated arena");
+        match &node.kind {
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
+                group,
+            ))) => {
+                for member in group.members() {
+                    if member.binder().id() == relay {
+                        assert!(
+                            relay_abstraction.replace(member.initializer()).is_none(),
+                            "relay should have exactly one linked recursive definition",
+                        );
+                    }
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+                application,
+            ))) => {
+                let function = program
+                    .node(application.function())
+                    .expect("the linked type application function should exist");
+                if matches!(
+                    function.kind,
+                    EffectExprKind::Pure(PureExprKind::Variable(variable)) if variable.binder() == relay
+                ) {
+                    assert!(
+                        relay_instantiation.replace(id).is_none(),
+                        "relay should have exactly one linked type instantiation",
+                    );
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Value(_))
+            | EffectExprKind::Pure(PureExprKind::Variable(_))
+            | EffectExprKind::Pure(PureExprKind::Computation(
+                PureComputation::Bind(_)
+                | PureComputation::Apply(_)
+                | PureComputation::Primitive(_)
+                | PureComputation::Tuple(_)
+                | PureComputation::Match(_)
+                | PureComputation::NewtypeConversion(_)
+                | PureComputation::LocalNominalScope(_)
+                | PureComputation::TypeAbstraction(_),
+            )) => {}
+            EffectExprKind::Operation(_) => {}
+        }
+        work.extend((0..node.kind.child_count()).filter_map(|index| node.kind.child_at(index)));
+    }
+
+    let abstraction_id = relay_abstraction.expect("relay should retain its linked initializer");
+    let abstraction_node = program
+        .node(abstraction_id)
+        .expect("relay's linked initializer should exist");
+    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+        abstraction,
+    ))) = &abstraction_node.kind
+    else {
+        panic!("relay should retain an explicit outer type abstraction");
+    };
+    assert_eq!(abstraction.parameters().len(), 1);
+    assert_eq!(abstraction.parameters()[0].0, relay_parameter);
+    assert!(matches!(abstraction.parameters()[0].1, Kind::Arrow(_, _)));
+    let Type::Forall(scheme_parameters, scheme_body) = &abstraction_node.ty else {
+        panic!("relay's abstraction should expose its outer Forall");
+    };
+    assert_eq!(scheme_parameters.as_ref(), abstraction.parameters());
+    assert!(same_type(
+        &program
+            .node(abstraction.body())
+            .expect("relay's abstraction body should exist")
+            .ty,
+        scheme_body,
+    ));
+
+    let instantiation_id =
+        relay_instantiation.expect("the entry module should instantiate linked relay");
+    let instantiation_node = program
+        .node(instantiation_id)
+        .expect("relay's linked type application should exist");
+    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+        instantiation,
+    ))) = &instantiation_node.kind
+    else {
+        panic!("relay should be used through an explicit type application");
+    };
+    let function = program
+        .node(instantiation.function())
+        .expect("relay's type-application function should exist");
+    assert!(same_type(&function.ty, &abstraction_node.ty));
+    assert_eq!(instantiation.arguments(), &[Type::Nominal(option)]);
+    let option_int = Type::Application(Box::new(Type::Nominal(option)), Box::new(Type::Int));
+    let substituted = instantiation_node
+        .ty
+        .function_view()
+        .expect("relay retains its complete callable row");
+    assert_eq!(substituted.domain(), &option_int);
+    assert_eq!(substituted.value(), &option_int);
+    assert_eq!(
+        substituted.effects(),
+        scheme_body.function_view().unwrap().effects()
+    );
+    assert!(instantiation.row_arguments().is_empty());
 }
