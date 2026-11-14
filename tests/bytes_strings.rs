@@ -70,56 +70,6 @@ B.InvalidByte => (false, false, false)
     );
 }
 #[test]
-fn intrinsics_execute_in_effect_core_with_strict_operands() {
-    assert_eq!(
-        run(r#"import @builtin.bytes as B
-import @builtin.string as T
-effect Read {
-value : Unit -> String
-}
-main : Unit -> Bool
-main () = handle (T.equal ((perform Read.value ()), "世界")) with Read {
-value ignored => resume "世界"
-}
-"#),
-        "true"
-    );
-}
-#[test]
-fn callable_aliases_preserve_function_then_tuple_operand_order() {
-    assert_eq!(
-        run(r#"import @builtin.string as T
-import @builtin.cell as Cell
-effect Read {
-choose : Unit -> ((String, String) -> Bool)
-left : Unit -> String
-right : Unit -> String
-}
-main : Unit -> Int
-main () = resource cell<R> trace = 0 {
-let result = handle ((perform Read.choose ()) ((perform Read.left ()), (perform Read.right ()))) with Read {
-choose ignored => {
-let _ = Cell.write (trace, (Cell.read trace) * 10 + 1)
-resume (fn(pair) {
-T.equal pair
-})
-}
-left ignored => {
-let _ = Cell.write (trace, (Cell.read trace) * 10 + 2)
-resume "世界"
-}
-right ignored => {
-let _ = Cell.write (trace, (Cell.read trace) * 10 + 3)
-resume "世界"
-}
-}
-Cell.read trace
-}
-"#),
-        "123"
-    );
-}
-#[test]
 fn byte_boundaries_preserve_the_original_alias() {
     assert_eq!(
         run(r#"import @builtin.bytes as B

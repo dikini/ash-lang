@@ -1,19 +1,17 @@
 use std::{
-    collections::HashSet,
     fs,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use ash::{
-    core::{EffectExprKind, EffectOperation, validate_effect_modules},
+    core::validate_effect_modules,
     elaborate::{EffectElaborator, TypeError, TypeReason, check_module, link_modules},
-    eval::{EffectTraceEvent, Value, evaluate_effect},
+    eval::{Value, evaluate_effect},
     evidence_validation::validate_interface_evidence,
     module::{ModuleGraph, ModuleRoots, load_module_graph},
-    resolve::{DependencyExports, ResolveModuleError, ResolveReason, resolve_module},
+    resolve::{DependencyExports, ResolveModuleError, resolve_module},
     resolved::{CheckedModule, ResolvedModule},
-    types::{EffectInstance, Type},
 };
 
 static TEMP_IDS: AtomicU64 = AtomicU64::new(0);
@@ -53,119 +51,6 @@ fn assert_execution(text: &str) {
     assert_execution_with_helper(text, None);
 }
 
-fn assert_execution_with_helper(text: &str, helper: Option<&str>) {
-    let fixture = Fixture::new(text);
-    if let Some(helper) = helper {
-        fs::write(fixture.0.parent().unwrap().join("helper.ash"), helper).unwrap();
-    }
-    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
-        .expect("interaction fixture should load");
-    let mut checked = Vec::new();
-    for module in graph.modules() {
-        let dependencies = module
-            .dependencies()
-            .iter()
-            .map(|edge| {
-                let dependency = checked
-                    .iter()
-                    .find(|checked: &&CheckedModule| checked.module() == edge.target())
-                    .expect("dependency order must retain the exact target first");
-                DependencyExports::new(edge, dependency.exports())
-                    .expect("each checked summary must authenticate its actual dependency edge")
-            })
-            .collect::<Vec<_>>();
-        let resolved = resolve_module(module, &dependencies)
-            .expect("the interaction component should resolve");
-        checked.push(check_module(resolved).expect("the interaction component should check"));
-    }
-    let linked = link_modules(checked, graph.entry()).expect("fixture should link");
-    let linked = validate_interface_evidence(linked).expect("evidence should authenticate");
-    let mut elaborator =
-        EffectElaborator::for_module_program(&linked).expect("Core namespace should fit");
-    let typed = elaborator
-        .synthesize_effect_module_program(&linked)
-        .expect("interaction fixture should elaborate");
-    let program = elaborator.finish(typed.node).expect("Core should finish");
-    let sources = graph
-        .modules()
-        .iter()
-        .map(|module| module.source())
-        .collect::<Vec<_>>();
-    let relation = graph
-        .modules()
-        .iter()
-        .map(|module| (module.id(), module.source().id()))
-        .collect::<Vec<_>>();
-    let validated =
-        validate_effect_modules(program, &sources, &relation).expect("Core should validate");
-    let observed = evaluate_effect(&validated).expect("Core should execute");
-    assert!(matches!(observed.value, Value::SmallInteger(value) if value.to_string() == "42"));
-    for transformed in [
-        ash::core::transform::identity_effect_traversal(&validated)
-            .expect("identity traversal should rebuild"),
-        ash::core::transform::fold_effect_literal_primitives(&validated)
-            .expect("literal folding should rebuild"),
-    ] {
-        let validated = validate_effect_modules(transformed, &sources, &relation)
-            .expect("transformed Core should validate");
-        let observed = evaluate_effect(&validated).expect("transformed Core should execute");
-        assert!(matches!(observed.value, Value::SmallInteger(value) if value.to_string() == "42"));
-    }
-}
-
-#[test]
-fn nested_generic_helper_executes_after_core_transforms() {
-    let source = include_str!("fixtures/generic-cell/nested-helper-outer-read.ash").replace(
-        "resource cell<C> cursor",
-        "resource Scoped.Cell<C, Int> cursor",
-    );
-    assert_execution(&source);
-    let helper = include_str!("fixtures/generic-cell/nested-helper-import.ash").replace(
-        "resource cell<C> cursor",
-        "resource Scoped.Cell<C, Int> cursor",
-    );
-    assert_execution_with_helper(
-        include_str!("fixtures/generic-cell/nested-helper-import-entry.ash"),
-        Some(&helper),
-    );
-    assert_execution(include_str!(
-        "fixtures/generic-cell/nested-helper-inner-handler.ash"
-    ));
-    assert_execution_with_helper(
-        include_str!("fixtures/generic-cell/nested-helper-import-entry.ash"),
-        Some(include_str!(
-            "fixtures/generic-cell/nested-handler-import.ash"
-        )),
-    );
-}
-
-fn resolve_entry(graph: &ModuleGraph) -> Result<ResolvedModule, ResolveModuleError> {
-    let mut checked = Vec::new();
-    for module in graph.modules() {
-        let dependencies = module
-            .dependencies()
-            .iter()
-            .map(|edge| {
-                let dependency = checked
-                    .iter()
-                    .find(|checked: &&CheckedModule| checked.module() == edge.target())
-                    .expect("dependency order must retain the exact target first");
-                DependencyExports::new(edge, dependency.exports())
-                    .expect("each checked summary must authenticate its actual dependency edge")
-            })
-            .collect::<Vec<_>>();
-        let resolved = resolve_module(module, &dependencies);
-        if module.id() == graph.entry() {
-            return resolved;
-        }
-        checked.push(
-            check_module(resolved.expect("preceding dependencies should resolve"))
-                .expect("preceding dependencies should check"),
-        );
-    }
-    panic!("the graph must retain its actual entry");
-}
-
 fn assert_reason(text: &str, expected: &str) {
     let fixture = Fixture::new(text);
     let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
@@ -179,123 +64,6 @@ fn assert_reason(text: &str, expected: &str) {
         error => panic!("expected a categorized source rejection, found {error:?}"),
     };
     assert_eq!(reason, expected);
-}
-
-fn assert_effect_execution(text: &str, expected_arguments: &[Type]) {
-    let fixture = Fixture::new(text);
-    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
-        .expect("effect interaction should load");
-    let mut checked = Vec::new();
-    for module in graph.modules() {
-        let dependencies = module
-            .dependencies()
-            .iter()
-            .map(|edge| {
-                let dependency = checked
-                    .iter()
-                    .find(|checked: &&CheckedModule| checked.module() == edge.target())
-                    .expect("dependency order must retain the exact target first");
-                DependencyExports::new(edge, dependency.exports())
-                    .expect("each checked summary must authenticate its actual dependency edge")
-            })
-            .collect::<Vec<_>>();
-        let resolved = resolve_module(module, &dependencies)
-            .expect("the interaction component should resolve");
-        checked.push(check_module(resolved).expect("the interaction component should check"));
-    }
-    let entry = checked
-        .iter()
-        .find(|module| module.module() == graph.entry())
-        .unwrap();
-    let [effect] = entry.effects() else {
-        panic!("the entry declares exactly one user effect");
-    };
-    let [operation] = effect.operations.as_ref() else {
-        panic!("the user effect declares one operation");
-    };
-    let operation = operation.id;
-    let expected_instance =
-        EffectInstance::new(effect.id, expected_arguments.to_vec().into_boxed_slice());
-    let linked = link_modules(checked, graph.entry()).expect("effect fixture should link");
-    let linked = validate_interface_evidence(linked).expect("evidence should authenticate");
-    let mut elaborator =
-        EffectElaborator::for_module_program(&linked).expect("effect Core namespace should fit");
-    let typed = elaborator
-        .synthesize_effect_module_program(&linked)
-        .expect("effect interaction should elaborate");
-    let program = elaborator
-        .finish(typed.node)
-        .expect("effect Core should finish");
-    let sources = graph
-        .modules()
-        .iter()
-        .map(|module| module.source())
-        .collect::<Vec<_>>();
-    let relation = graph
-        .modules()
-        .iter()
-        .map(|module| (module.id(), module.source().id()))
-        .collect::<Vec<_>>();
-    let validated =
-        validate_effect_modules(program, &sources, &relation).expect("effect Core should validate");
-    let mut pending = vec![validated.root()];
-    let mut visited = HashSet::new();
-    let mut handlers = Vec::new();
-    while let Some(id) = pending.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        let node = validated.node(id).expect("validated child remains present");
-        if let EffectExprKind::Operation(EffectOperation::Handler(handler)) = &node.kind
-            && handler.effect() == &expected_instance
-        {
-            assert_eq!(handler.clauses().len(), 1);
-            assert_eq!(handler.clauses()[0].operation(), operation);
-            handlers.push(handler.id());
-        }
-        pending.extend((0..node.kind.child_count()).filter_map(|index| node.kind.child_at(index)));
-    }
-    let [handler] = handlers.as_slice() else {
-        panic!("the exact user instance has one handler");
-    };
-    let observed = evaluate_effect(&validated).expect("effect Core should execute");
-    assert!(matches!(observed.value, Value::SmallInteger(ref value) if value.to_string() == "42"));
-    assert_eq!(
-        observed
-            .effect_trace()
-            .iter()
-            .filter(
-                |event| matches!(event, EffectTraceEvent::Request(actual) if *actual == operation)
-            )
-            .count(),
-        1,
-    );
-    assert_eq!(
-        observed
-            .effect_trace()
-            .iter()
-            .filter(|event| matches!(event, EffectTraceEvent::Resume(actual) if actual == handler))
-            .count(),
-        1,
-    );
-    assert_eq!(observed.effect_trace().iter().filter(|event|
-        matches!(event, EffectTraceEvent::ClauseEntered(actual_handler, actual_operation)
-            if actual_handler == handler && *actual_operation == operation)).count(), 1);
-    for transformed in [
-        ash::core::transform::identity_effect_traversal(&validated)
-            .expect("effect identity traversal should rebuild"),
-        ash::core::transform::fold_effect_literal_primitives(&validated)
-            .expect("effect literal folding should rebuild"),
-    ] {
-        let validated = validate_effect_modules(transformed, &sources, &relation)
-            .expect("transformed effect Core should validate");
-        let transformed =
-            evaluate_effect(&validated).expect("transformed effect Core should execute");
-        assert!(
-            matches!(transformed.value, Value::SmallInteger(ref value) if value.to_string() == "42")
-        );
-        assert_eq!(transformed.effect_trace(), observed.effect_trace());
-    }
 }
 
 #[test]
@@ -843,78 +611,6 @@ main () = {
 }
 
 #[test]
-fn supplied_effectful_method_preserves_its_declared_effect_row() {
-    assert_effect_execution(
-        r#"effect Ask {
-    ask : Unit -> Int
-}
-interface Read<A> {
-    read : A -> Int ! {Ask}
-}
-main : Unit -> Int
-main () = {
-    newtype Token = Token(Unit)
-    with Read<Token> {
-        read ignored = perform Ask.ask ()
-    }
-    handle (read(Token(()))) with Ask {
-        ask ignored => resume 42
-    }
-}
-"#,
-        &[],
-    );
-}
-
-#[test]
-fn supplied_method_may_use_its_own_nested_handler_resume() {
-    assert_effect_execution(
-        r#"effect Ask {
-    ask : Unit -> Int
-}
-interface Read<A> {
-    read : A -> Int
-}
-main : Unit -> Int
-main () = {
-    newtype Token = Token(Unit)
-    with Read<Token> {
-        read ignored = handle (perform Ask.ask ()) with Ask {
-            ask ignored => resume 42
-        }
-    }
-    read(Token(()))
-}
-"#,
-        &[],
-    );
-}
-
-#[test]
-fn supplied_method_cannot_capture_an_enclosing_handler_resume() {
-    assert_reason(
-        r#"effect Ask {
-    ask : Unit -> Int
-}
-interface Read<A> {
-    read : A -> Int
-}
-main : Unit -> Int
-main () = handle (perform Ask.ask ()) with Ask {
-    ask ignored => {
-        newtype Token = Token(Unit)
-        with Read<Token> {
-            read ignored = resume 42
-        }
-        resume 42
-    }
-}
-"#,
-        "effect.resume-capture",
-    );
-}
-
-#[test]
 fn disjoint_evidence_scopes_may_supply_different_methods_for_one_nominal() {
     assert_execution(
         r#"interface Read<A> {
@@ -1066,104 +762,6 @@ main () = {
 }
 
 #[test]
-fn supplied_method_without_a_handler_keeps_resume_diagnostic_owner() {
-    let fixture = Fixture::new(
-        r#"interface Read<A> {
-    read : A -> Int
-}
-main : Unit -> Int
-main () = {
-    newtype Token = Token(Int)
-    with Read<Token> {
-        read ignored = resume 42
-    }
-    42
-}
-"#,
-    );
-    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
-        .expect("resume outside a handler should parse");
-    let error = resolve_entry(&graph).expect_err("resume outside a handler must fail resolution");
-    assert!(
-        matches!(error, ResolveModuleError::Resolution(ref error)
-            if error.reason == ResolveReason::ResumeOutsideClause),
-        "{error:?}",
-    );
-}
-
-#[test]
-fn evidence_diagnostics_label_the_new_and_related_declarations() {
-    let first = "with Read<Token, Int> {\nread ignored = 42\nsecond ignored = 42\n}\n";
-    let cases = [
-        (
-            "with Read<Int, Int> {\n}\n".to_owned(),
-            "evidence.missing-local-key",
-            "Read<Int, Int>",
-            None,
-        ),
-        (
-            format!("{first}with Read<Token, Int> {{\n}}\n"),
-            "evidence.duplicate",
-            "Read<Token, Int>",
-            Some("Read<Token, Int>"),
-        ),
-        (
-            format!("{first}with Read<Token, Bool> {{\n}}\n"),
-            "evidence.determination-conflict",
-            "Read<Token, Bool>",
-            Some("Read<Token, Int>"),
-        ),
-        (
-            "with Read<Token, Int> {\n}\n".to_owned(),
-            "evidence.missing-method",
-            "Read<Token, Int>",
-            Some("read :"),
-        ),
-        (
-            "with Read<Token, Int> {\nunknown ignored = 42\n}\n".to_owned(),
-            "evidence.extra-method",
-            "unknown",
-            Some("interface Read"),
-        ),
-        (
-            "with Read<Token, Int> {\nread ignored = 42\nsecond ignored = 42\nread again = 42\n}\n"
-                .to_owned(),
-            "evidence.duplicate-method",
-            "read again",
-            Some("read ignored"),
-        ),
-    ];
-    for (body, reason, primary, related) in cases {
-        let text = format!(
-            "interface Read<A, B> where A -> B {{\nread : A -> B\nsecond : A -> B\n}}\nmain : Unit -> Int\nmain () = {{\nnewtype Token = Token(Int)\n{body}42\n}}\n"
-        );
-        let fixture = Fixture::new(&text);
-        let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
-            .expect("diagnostic fixture should load");
-        let resolved = resolve_entry(&graph).expect("diagnostic fixture should resolve");
-        let TypeError::Interface(diagnostic) =
-            check_module(resolved).expect_err("diagnostic fixture should fail evidence admission")
-        else {
-            panic!("{reason} must retain interface diagnostic ownership");
-        };
-        assert_eq!(diagnostic.reason.to_string(), reason);
-        assert_eq!(
-            diagnostic.primary.span().range().start() as usize,
-            text.rfind(primary).expect("primary marker should exist"),
-            "{reason} primary label",
-        );
-        assert_eq!(diagnostic.related.len(), usize::from(related.is_some()));
-        if let Some(related) = related {
-            assert_eq!(
-                diagnostic.related[0].span().range().start() as usize,
-                text.find(related).expect("related marker should exist"),
-                "{reason} related label",
-            );
-        }
-    }
-}
-
-#[test]
 fn supplied_equation_groups_follow_interface_slots_not_source_order() {
     assert_execution(
         r#"interface Both<A> {
@@ -1308,199 +906,6 @@ main () = match check(Box(42)) {
 }
 
 #[test]
-fn exported_generic_factory_keeps_nested_lexical_nominals_through_public_routes() {
-    for entry in [
-        "import factory (make)\nmain : Unit -> Int\nmain () = make(42)()\n",
-        "import facade (build)\nmain : Unit -> Int\nmain () = build(42)()\n",
-        "import left as Left\nimport right as Right\nmain : Unit -> Int\nmain () = Left.build(20)() + Right.build(22)()\n",
-    ] {
-        let fixture = Fixture::new(entry);
-        let directory = fixture.0.parent().unwrap();
-        fs::write(
-            directory.join("factory.ash"),
-            r#"effect Hidden {
-    ask : Unit -> Int
-}
-pub make<A> : A -> (Unit -> A)
-make value = {
-    let unused : Unit -> Int !{Hidden} = fn(ignored) {
-        42
-    }
-    newtype Outer = Outer(A)
-    newtype Inner = Inner(Outer)
-    let saved = Inner(Outer(value))
-    fn(ignored) {
-        match saved {
-            Inner(Outer(result)) => result
-        }
-    }
-}
-"#,
-        )
-        .unwrap();
-        fs::write(
-            directory.join("facade.ash"),
-            "pub import factory (make as build)\n",
-        )
-        .unwrap();
-        fs::write(directory.join("left.ash"), "pub import facade (build)\n").unwrap();
-        fs::write(directory.join("right.ash"), "pub import facade (build)\n").unwrap();
-        let observation = ash::driver::run_path(ash::driver::RunConfiguration {
-            entry: fixture.0.clone(),
-            roots: ModuleRoots::empty(),
-        })
-        .expect("the factory's internal lexical types must stay in its capture graph");
-        assert_eq!(observation.value_display(), "42");
-    }
-}
-
-#[test]
-fn imported_implementation_factory_keeps_its_lexical_capture_types() {
-    let fixture = Fixture::new(
-        "import factory (Factory, create, impl Factory)\nmain : Unit -> Int\nmain () = create()()\n",
-    );
-    fs::write(
-        fixture.0.parent().unwrap().join("factory.ash"),
-        r#"effect Hidden {
-    ask : Unit -> Int
-}
-pub interface Factory<A> {
-    create : A -> (Unit -> Int)
-}
-pub impl Factory<Unit> {
-    create () = {
-        let unused : Unit -> Int !{Hidden} = fn(ignored) {
-            42
-        }
-        newtype Token = Token(Int)
-        let saved = Token(42)
-        fn(ignored) {
-            match saved {
-                Token(value) => value
-            }
-        }
-    }
-}
-"#,
-    )
-    .unwrap();
-    let observation = ash::driver::run_path(ash::driver::RunConfiguration {
-        entry: fixture.0.clone(),
-        roots: ModuleRoots::empty(),
-    })
-    .expect("implementation capture metadata must preserve internal lexical types");
-    assert_eq!(observation.value_display(), "42");
-}
-
-#[test]
-fn lexical_factory_wrapper_does_not_hide_a_resource_dependency() {
-    let fixture = Fixture::new("import factory (make)\nmain : Unit -> Int\nmain () = make()()\n");
-    fs::write(
-        fixture.0.parent().unwrap().join("factory.ash"),
-        r#"import @builtin.cell as Cell
-pub make : Unit -> (Unit -> Int)
-make () = resource cell<R> c = 42 {
-    newtype Saved = Saved(Unit -> Int)
-    let get : Unit -> Int = fn(ignored) {
-        handle (Cell.read c) with Cell.Ops<R> {
-            read value => resume 42
-            write value => resume ()
-        }
-    }
-    let saved = Saved(get)
-    let later : Unit -> Int = fn(ignored) {
-        match saved {
-            Saved(get) => get()
-        }
-    }
-    later
-}
-"#,
-    )
-    .unwrap();
-    let failure = ash::driver::run_path(ash::driver::RunConfiguration {
-        entry: fixture.0.clone(),
-        roots: ModuleRoots::empty(),
-    })
-    .expect_err("internal lexical types must not erase retained resource ownership");
-    assert_eq!(failure.reason_code(), "type.resource-escape");
-}
-
-#[test]
-fn exported_factory_transfers_a_closure_without_interface_evidence() {
-    let fixture = Fixture::new("import factory (make)\nmain : Unit -> Int\nmain () = make()()\n");
-    fs::write(
-        fixture
-            .0
-            .parent()
-            .expect("fixture directory")
-            .join("factory.ash"),
-        r#"interface Read<A> {
-    read : A -> Int
-}
-pub make : Unit -> (Unit -> Int)
-make () = {
-    newtype Token = Token(Int)
-    let saved = Token(41)
-    with Read<Token> {
-        read (Token(value)) = value + 1
-    }
-    fn(ignored) {
-        read(saved)
-    }
-}
-"#,
-    )
-    .expect("factory module should be writable");
-    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
-        .expect("factory and importer should load");
-    let factory_id = graph
-        .modules()
-        .iter()
-        .find(|module| module.source().display_path().ends_with("factory.ash"))
-        .expect("the defining factory remains loaded")
-        .id();
-    let mut checked = Vec::new();
-    for module in graph.modules() {
-        let dependencies = module
-            .dependencies()
-            .iter()
-            .map(|edge| {
-                let dependency = checked
-                    .iter()
-                    .find(|checked: &&CheckedModule| checked.module() == edge.target())
-                    .expect("the exact dependency target precedes its importer");
-                DependencyExports::new(edge, dependency.exports())
-                    .expect("the actual edge authenticates")
-            })
-            .collect::<Vec<_>>();
-        let resolved = resolve_module(module, &dependencies).expect("factory component resolves");
-        if module.id() == graph.entry() {
-            let library = checked
-                .iter()
-                .find(|module| module.module() == factory_id)
-                .expect("the actual factory remains checked");
-            let interface = library.interfaces()[0].id;
-            assert!(library.implementations().is_empty());
-            assert!(library.available_implementations().is_empty());
-            assert!(resolved.imported_facts().interface(interface).is_none());
-        }
-        checked.push(check_module(resolved).expect("factory component checks"));
-    }
-    let entry = checked
-        .iter()
-        .find(|module| module.module() == graph.entry())
-        .unwrap();
-    assert!(entry.available_implementations().is_empty());
-    let observation = ash::driver::run_path(ash::driver::RunConfiguration {
-        entry: fixture.0.clone(),
-        roots: ModuleRoots::empty(),
-    })
-    .expect("exported closure should retain ordinary selected method captures");
-    assert_eq!(observation.value_display(), "42");
-}
-
-#[test]
 fn polymorphic_supplied_method_can_use_preceding_lexical_evidence() {
     assert_execution(
         r#"interface Choose<I> {
@@ -1545,33 +950,6 @@ main () = {
 }
 "#,
         "type.definition-result",
-    );
-}
-
-#[test]
-fn polymorphic_method_effect_instances_coalesce_after_substitution() {
-    assert_effect_execution(
-        r#"effect Ping<A> {
-    ping : A -> Unit
-}
-interface Read<I> {
-    read<A> : (I, A) -> Int ! {Ping<A>, Ping<Int>}
-}
-main : Unit -> Int
-main () = {
-    newtype Token = Token(Unit)
-    with Read<Token> {
-        read (ignored, value) = {
-            let sent = perform Ping<Int>.ping 0
-            42
-        }
-    }
-    handle (read(Token(()), 0)) with Ping<Int> {
-        ping ignored => resume ()
-    }
-}
-"#,
-        &[Type::Int],
     );
 }
 
@@ -1627,29 +1005,89 @@ main () = {
     );
 }
 
-#[test]
-fn supplied_method_error_inside_handler_keeps_its_source_diagnostic() {
-    assert_reason(
-        r#"interface Read<A> {
-    read : A -> Int
-}
-effect Ping {
-    ping : Unit -> Unit
-}
-main : Unit -> Int
-main () = {
-    let done = handle (perform Ping.ping ()) with Ping {
-        ping ignored => {
-            newtype Token = Token(Unit)
-            with Read<Token> {
-                read ignored = true
-            }
-            resume ()
-        }
+fn assert_execution_with_helper(text: &str, helper: Option<&str>) {
+    let fixture = Fixture::new(text);
+    if let Some(helper) = helper {
+        fs::write(fixture.0.parent().unwrap().join("helper.ash"), helper).unwrap();
     }
-    42
+    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
+        .expect("interaction fixture should load");
+    let mut checked = Vec::new();
+    for module in graph.modules() {
+        let dependencies = module
+            .dependencies()
+            .iter()
+            .map(|edge| {
+                let dependency = checked
+                    .iter()
+                    .find(|checked: &&CheckedModule| checked.module() == edge.target())
+                    .expect("dependency order must retain the exact target first");
+                DependencyExports::new(edge, dependency.exports())
+                    .expect("each checked summary must authenticate its actual dependency edge")
+            })
+            .collect::<Vec<_>>();
+        let resolved = resolve_module(module, &dependencies)
+            .expect("the interaction component should resolve");
+        checked.push(check_module(resolved).expect("the interaction component should check"));
+    }
+    let linked = link_modules(checked, graph.entry()).expect("fixture should link");
+    let linked = validate_interface_evidence(linked).expect("evidence should authenticate");
+    let mut elaborator =
+        EffectElaborator::for_module_program(&linked).expect("Core namespace should fit");
+    let typed = elaborator
+        .synthesize_effect_module_program(&linked)
+        .expect("interaction fixture should elaborate");
+    let program = elaborator.finish(typed.node).expect("Core should finish");
+    let sources = graph
+        .modules()
+        .iter()
+        .map(|module| module.source())
+        .collect::<Vec<_>>();
+    let relation = graph
+        .modules()
+        .iter()
+        .map(|module| (module.id(), module.source().id()))
+        .collect::<Vec<_>>();
+    let validated =
+        validate_effect_modules(program, &sources, &relation).expect("Core should validate");
+    let observed = evaluate_effect(&validated).expect("Core should execute");
+    assert!(matches!(observed.value, Value::SmallInteger(value) if value.to_string() == "42"));
+    for transformed in [
+        ash::core::transform::identity_effect_traversal(&validated)
+            .expect("identity traversal should rebuild"),
+        ash::core::transform::fold_effect_literal_primitives(&validated)
+            .expect("literal folding should rebuild"),
+    ] {
+        let validated = validate_effect_modules(transformed, &sources, &relation)
+            .expect("transformed Core should validate");
+        let observed = evaluate_effect(&validated).expect("transformed Core should execute");
+        assert!(matches!(observed.value, Value::SmallInteger(value) if value.to_string() == "42"));
+    }
 }
-"#,
-        "type.definition-result",
-    );
+
+fn resolve_entry(graph: &ModuleGraph) -> Result<ResolvedModule, ResolveModuleError> {
+    let mut checked = Vec::new();
+    for module in graph.modules() {
+        let dependencies = module
+            .dependencies()
+            .iter()
+            .map(|edge| {
+                let dependency = checked
+                    .iter()
+                    .find(|checked: &&CheckedModule| checked.module() == edge.target())
+                    .expect("dependency order must retain the exact target first");
+                DependencyExports::new(edge, dependency.exports())
+                    .expect("each checked summary must authenticate its actual dependency edge")
+            })
+            .collect::<Vec<_>>();
+        let resolved = resolve_module(module, &dependencies);
+        if module.id() == graph.entry() {
+            return resolved;
+        }
+        checked.push(
+            check_module(resolved.expect("preceding dependencies should resolve"))
+                .expect("preceding dependencies should check"),
+        );
+    }
+    panic!("the graph must retain its actual entry");
 }

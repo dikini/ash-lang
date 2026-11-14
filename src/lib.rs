@@ -14,6 +14,7 @@ mod calibration;
 #[cfg(feature = "resource-calibration")]
 mod calibration_features;
 
+mod compiler_syntax;
 pub mod compiler_work;
 pub mod core;
 pub mod diagnostic;

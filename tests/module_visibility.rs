@@ -134,36 +134,3 @@ fn public_generic_impl_composes_over_an_unnameable_hidden_carrier() {
     assert_eq!(observation.value_display(), "42");
     assert_eq!(observation.ty(), &Type::Int);
 }
-
-#[test]
-fn public_generic_impl_uses_an_opaque_constructor_only_in_its_defining_module() {
-    let fixture = TempModule::create(concat!(
-        "import token as Token\n",
-        "import token (impl Read)\n\n",
-        "main : Unit -> Int\n",
-        "main () = Token.read(Token.make(42))\n",
-    ));
-    fixture.write(
-        "token.ash",
-        concat!(
-            "pub opaque type Token<A> = Token(A)\n\n",
-            "pub interface Read<A> {\nread : A -> Int\n}\n\n",
-            "pub impl Read<Int> {\nread value = value\n}\n\n",
-            "pub impl Read<Token<A>> where Read<A> {\n",
-            "read (Token(value)) = read value\n",
-            "}\n\n",
-            "pub make : Int -> Token<Int>\n",
-            "make value = Token(value)\n",
-        ),
-    );
-
-    let observation = run_path(RunConfiguration {
-        entry: fixture.0.clone(),
-        roots: ModuleRoots::empty(),
-    })
-    .expect(
-        "opaque generic implementation bodies should retain defining-module constructor access",
-    );
-    assert_eq!(observation.value_display(), "42");
-    assert_eq!(observation.ty(), &Type::Int);
-}

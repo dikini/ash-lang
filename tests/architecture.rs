@@ -148,7 +148,6 @@ enum DisposalOwner {
     CoreTreeAndResolvedTreeAndRegistryTree,
     CheckedTreeAndSummaryTreeAndTransientWork,
     TypeTreeAndResolvedTreeAndRegistryTree,
-    CoreTreeAndResolvedTreeAndRegistryTreeAndTransientWork,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -230,11 +229,8 @@ define_kind_site_profiles! {
     FieldBuildNativeFactsBorrow => (Field, Borrowed, Transient, CarrierRetention, PreservedCarrier, CoreAdmission, Type, TypeTreeAndResolvedTreeAndRegistryTree),
     FieldBuildProgramShared => (Field, Shared, Core, CarrierRetention, PreservedCarrier, CoreAdmission, Type, CoreTreeAndResolvedTreeAndRegistryTree),
     // Native Core stores complete actuals separately from shared original facts.
-    // Replay owns a fallible metadata copy; the independently authenticated
-    // registry brand only borrows its existing canonical owner.
     FieldNativeCoreFactsShared => (Field, Shared, Core, CarrierRetention, PreservedCarrier, CoreAdmission, CoreType, TypeTreeAndResolvedTreeAndRegistryTree),
     FieldNativeCoreMixed => (Field, Mixed, Core, CarrierRetention, PreservedCarrier, CoreAdmission, CoreType, CoreTreeAndResolvedTreeAndRegistryTree),
-    FieldNativeReplayMixed => (Field, Mixed, Transient, CarrierRetention, PreservedCarrier, CoreAdmission, CoreType, CoreTreeAndResolvedTreeAndRegistryTreeAndTransientWork),
     // Slim bindings share prepared symbol facts whose signature owns a Type tree.
     FieldNativeBindingsShared => (Field, Shared, Registry, CarrierRetention, PreservedCarrier, Evaluation, Evaluation, TypeTree),
     FieldNativeBindingBorrow => (Field, Borrowed, Transient, CarrierRetention, PreservedCarrier, Evaluation, Evaluation, TypeTreeAndResolvedTreeAndRegistryTree),
@@ -253,14 +249,9 @@ define_kind_site_profiles! {
     FieldOwnerKindRegistryBorrow => (Field, Borrowed, Transient, CarrierRetention, PreservedCarrier, ResolvedKind, ResolutionType, RegistryTree),
     FieldOwnerKindTraversalBorrow => (Field, Borrowed, Transient, CarrierRetention, PreservedCarrier, TypeOperation, Type, TypeTreeAndKindTree),
     FieldProviderRegistryBorrow => (Field, Borrowed, Transient, CarrierRetention, PreservedCarrier, CoreValidation, CoreType, RegistryTree),
-    // Conditional code retains a typed forest, canonical registry and opaque
-    // capture graphs. Body-free contracts own rows/kinds and defining import
-    // facts; they confer no ordinary Core or publication authority.
-    FieldConditionalCaptureMixed => (Field, Mixed, Core, CarrierRetention, PreservedCarrier, CoreValidation, CoreType, SummaryTree),
     // Source occurrences borrow checked imported summaries and own temporary
     // argument/row/adapter buffers. The full external proof additionally borrows
     // Core and resolved entry roots and retains shared capture/registry owners.
-    FieldProviderElaborationCoreOwned => (Field, Owned, Transient, CarrierRetention, PreservedCarrier, Elaboration, InferenceType, CoreTree),
     FieldProviderGlobalsMixed => (Field, Mixed, Transient, CarrierRetention, PreservedCarrier, Elaboration, InferenceType, CheckedTreeAndSummaryTreeAndTransientWork),
     // Foreign preparation fixes authored flat kinds before resolved binding;
     // the immutable preparation owns these Kind trees, even when shared by Arc.
@@ -275,7 +266,6 @@ define_kind_site_profiles! {
     FieldBuildRegistryMixed => (Field, Mixed, Registry, CarrierRetention, PreservedCarrier, CoreAdmission, Type, RegistryTree),
     FieldForeignTypesOwned => (Field, Owned, Resolved, CarrierRetention, PreservedCarrier, Resolution, ResolutionType, TypeTree),
     FieldForeignFactsShared => (Field, Shared, Summary, CarrierRetention, PreservedCarrier, Resolution, ResolutionType, TypeTreeAndResolvedTreeAndRegistryTree),
-    FieldResourceFactsShared => (Field, Shared, Summary, CarrierRetention, PreservedCarrier, Resolution, ResolutionType, ResolvedTree),
     // Source headers share original resolved facts and checked native owners.
     // Immutable template forests own Core beside those shared allocations;
     // copying claims borrow them while final scopes retain exact substitutions.
@@ -309,6 +299,7 @@ define_kind_site_profiles! {
     FieldBorrowedTransientInterfaceArgumentInterfaceParameterEvidenceSelectionEvidenceTypeTypeTree => (Field, Borrowed, Transient, InterfaceArgument, InterfaceParameter, EvidenceSelection, EvidenceType, TypeTree),
     FieldBorrowedTransientCarrierRetentionPreservedCarrierInterfaceValidationInterfaceTypeTypeTree => (Field, Borrowed, Transient, CarrierRetention, PreservedCarrier, InterfaceValidation, InterfaceType, TypeTree),
     FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree => (Field, Borrowed, Transient, CarrierRetention, PreservedCarrier, Resolution, ResolutionType, SummaryTree),
+    FieldBorrowedTransientCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree => (Field, Borrowed, Transient, CarrierRetention, PreservedCarrier, ModuleStaging, Projection, SurfaceTree),
     FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree => (Field, Borrowed, Transient, CarrierRetention, PreservedCarrier, Resolution, ResolutionType, SurfaceTree),
     FieldSyntaxOwnerContextBorrow => (Field, Borrowed, Transient, CarrierRetention, PreservedCarrier, Resolution, ResolutionType, CheckedTreeAndSummaryTreeAndTransientWork),
     FieldBorrowedTransientCarrierRetentionPreservedCarrierPatternCoveragePatternCoverageTypeTree => (Field, Borrowed, Transient, CarrierRetention, PreservedCarrier, PatternCoverage, PatternCoverage, TypeTree),
@@ -353,6 +344,7 @@ define_kind_site_profiles! {
     FieldSummaryValueTypeValueResolutionResolutionTypeSummaryTree => (Field, Owned, Summary, ValueType, Value, Resolution, ResolutionType, SummaryTree),
     FieldSurfaceCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree => (Field, Owned, Surface, CarrierRetention, PreservedCarrier, ModuleStaging, Projection, SurfaceTree),
     FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree => (Field, Owned, Surface, CarrierRetention, PreservedCarrier, Projection, Projection, SurfaceTree),
+    FieldMixedTransientCarrierRetentionPreservedCarrierProjectionProjectionTransientWork => (Field, Mixed, Transient, CarrierRetention, PreservedCarrier, Projection, Projection, TransientWork),
     FieldSurfaceDeclaredKindDeclaredProjectionProjectionSurfaceTree => (Field, Owned, Surface, DeclaredKind, Declared, Projection, Projection, SurfaceTree),
     FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree => (Field, Owned, Surface, ProjectionOnly, DeferredProjection, Projection, Projection, SurfaceTree),
     FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork => (Field, Owned, Transient, CarrierRetention, PreservedCarrier, CoreAdmission, CoreType, TransientWork),
@@ -451,10 +443,139 @@ const TASK_4_PHASE_CONSTRAINT: &str = "kind inference is intentionally absent on
 
 #[rustfmt::skip]
 const KIND_SITES: &[KindSite] = &[
+    // Qualified metadata adds a guarded image-decoder buffer for actual Core edges.
+    kind_site!("src/build/method_evidence_image.rs::MethodEdgeBuffer.0", FieldBuildCoreOwned),
+    // Source authority candidates borrow zonked inputs; independent framing below
+    // borrows the actual Core forest and its authenticated registry.
+    kind_site!("src/core/authority_inference.rs::BindingType.ty", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
+    kind_site!("src/core/qualified.rs::Branch.incoming", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
+    kind_site!("src/core/qualified.rs::Branch.outgoing", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
+    kind_site!("src/core/qualified.rs::Job.result", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
+    kind_site!("src/core/qualified.rs::Job.state", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
+    kind_site!("src/core/qualified.rs::Metadata.registry", FieldProviderRegistryBorrow),
+    kind_site!("src/core/qualified.rs::State.held", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
+    kind_site!("src/core/qualified.rs::State.mandatory", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
+    kind_site!("src/core/qualified.rs::Task.Bind.1", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
+    kind_site!("src/core/qualified.rs::Task.EndBranch.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
+    kind_site!("src/core/qualified.rs::Task.EndBranch.1", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
+    kind_site!("src/core/qualified.rs::Task.NextBranch.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
+    // Source-private projection debt owns unpublished actuals; query contexts borrow them.
+    kind_site!("src/elaborate.rs::CoreElaborator.support_projections", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate/support_projection.rs::SupportProjections.entries", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate/support_projection.rs::Debt.actual", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate/support_projection.rs::Context.solutions", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
+    kind_site!("src/elaborate/support_projection.rs::Context.rows", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
+    kind_site!("src/elaborate/support_projection.rs::Context.variables", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
+    kind_site!("src/elaborate/support_projection.rs::Context.registry", FieldRegistryCarrierRetentionPreservedCarrierElaborationInferenceTypeRegistryTree, Borrowed),
+    // Deferred restrictions own unpublished Type proof debt until zonking and replay.
+    kind_site!("src/elaborate.rs::CoreElaborator.deferred_value_restrictions", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::DeferredValueRestriction.actual", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::DeferredValueRestriction.expected", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    // Scope kind work borrows resolved facts; its qualification query view owns
+    // a mixed registry projection and retains the existing kind-stage ledger.
+    kind_site!("src/kind.rs::BodyWork.LexicalScope.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree),
+    kind_site!("src/kind.rs::KindEnvironments.qualification_registry", FieldOwnerKindRegistryBorrow, Mixed),
+    // Source preparation owns guarded definitions; resolution worklists borrow
+    // surface syntax or resolved occurrences until their contracts are complete.
+    kind_site!("src/resolve.rs::$impl_Resolver::$fn_resolve_owner_argument_mode::Task.Qualified.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
+    kind_site!("src/resolve.rs::PreparedDeclarationSetup.foreign_callables", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Mixed),
+    kind_site!("src/resolve/foreign.rs::$fn_order_definitions::Pending.0", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Mixed),
+    kind_site!("src/resolve/qualified.rs::$impl_Resolver::$fn_complete_source_contracts::Work.Application.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Borrowed),
+    kind_site!("src/resolve/qualified.rs::$impl_Resolver::$fn_complete_source_contracts::Work.Argument.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Borrowed),
+    kind_site!("src/resolve/qualified.rs::$impl_Resolver::$fn_complete_source_contracts::Work.Block.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Borrowed),
+    kind_site!("src/resolve/qualified.rs::$impl_Resolver::$fn_complete_source_contracts::Work.Expression.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Borrowed),
+    kind_site!("src/resolve/qualified.rs::$impl_Resolver::$fn_complete_source_contracts::Work.GlobalFinish.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Borrowed),
+    kind_site!("src/resolve/qualified.rs::$impl_Resolver::$fn_complete_source_contracts::Work.Group.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Borrowed),
+    kind_site!("src/resolve/qualified.rs::$impl_Resolver::$fn_complete_source_contracts::Work.InlineFinish.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Borrowed),
+    kind_site!("src/resolve/qualified.rs::$impl_Resolver::$fn_complete_source_contracts::Work.Type.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Borrowed),
+    // Foreign callable headers retain exact resolved formals/operation identity.
+    kind_site!("src/resolved.rs::ResolvedDefinitionKind.ForeignCallable.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
+    kind_site!("src/resolved.rs::ResolvedForeignCallable.type_parameters", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
+    // Qualification/Names queries borrow complete Type, row and formal inputs.
+    kind_site!("src/resolved/qualification.rs::$impl_ResolvedRegistry::$fn_form_type_with_provenance_with_budget::Task.Function.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    kind_site!("src/resolved/qualification.rs::$impl_ResolvedRegistry::$fn_form_type_with_provenance_with_budget::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    kind_site!("src/resolved/qualification.rs::$impl_ResolvedRegistry::$fn_lexical_nominal_free_scope_names_with_budget::Task.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    kind_site!("src/resolved/qualification.rs::$impl_ResolvedRegistry::$fn_lexical_nominal_free_scope_names_with_budget::Task.Type.1", FieldOwnerKindTraversalBorrow),
+    kind_site!("src/resolved/qualification.rs::$impl_ResolvedRegistry::$fn_retained_support_for_inference_with_budget::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    kind_site!("src/resolved/qualification.rs::$impl_ResolvedRegistry::$fn_value_usage_of_type_with_budget::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    // Surface qualifiers, foreign formals and fresh Scope bodies remain syntax.
+    kind_site!("src/surface.rs::SurfaceExprKind.Scope.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/surface.rs::SurfaceScopeExpr.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/surface.rs::SurfaceTypeDeclaration.foreign_representation", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceTypeKind.Qualified.ty", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface/foreign.rs::SurfaceForeignSymbol.type_parameters", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/core/usage.rs::GenericMetadata.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    kind_site!("src/core/usage.rs::GenericMetadata.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    kind_site!("src/core/usage.rs::GenericMetadata.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    // Current physical carriers: original image owners, ordinary escape results,
+    // bounded generator frames, and authenticated caller syntax loans.
+    kind_site!("src/build/image.rs::AdmittedImageEffectProgram.program", FieldBuildProgramShared, Mixed),
+    kind_site!("src/build/mod.rs::AdmittedImageEffectProgram.$alias", FieldBuildProgramShared, Mixed),
+    kind_site!("src/driver.rs::GeneratorDiagnosticCapsule.entry", FieldNativeProgramBorrow),
+    kind_site!("src/elaborate.rs::CheckedEscapeResult.effects", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::CheckedEscapeResult.ty", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::CoreElaborator.escape_results", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/eval/machine.rs::AdvanceFrame.ApplyArgument.function", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
+    kind_site!("src/eval/machine.rs::AdvanceFrame.ApplyFunction.caller_environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
+    kind_site!("src/eval/machine.rs::AdvanceFrame.Match.arms", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState),
+    kind_site!("src/eval/machine.rs::AdvanceFrame.Match.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
+    kind_site!("src/eval/machine.rs::Frame.GeneratorAdvance.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Mixed),
+    kind_site!("src/eval/syntax.rs::$impl_SyntaxHost::$fn_repeated_capture_result::Frame.rest", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
+    kind_site!("src/eval/syntax.rs::$impl_SyntaxHost::$fn_repeated_capture_result::Frame.values", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Borrowed),
+    kind_site!("src/eval/syntax.rs::SyntaxHost.staged_owners", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Borrowed),
+    kind_site!("src/module.rs::LoadedModule.caller_quote_owner", FieldSurfaceCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree, Shared),
+    kind_site!("src/module.rs::StagedModuleLoan.caller_quote_owner", FieldBorrowedTransientCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree),
+    kind_site!("src/module.rs::StagedModuleLoan.quote_projection", FieldBorrowedTransientCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree),
+    kind_site!("src/parser/project.rs::CapturedTemplateGenerator.$alias", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/resolve.rs::DeclarationEffectOwner.Admitted.loaded", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
+    kind_site!("src/resolve.rs::EffectSource.$alias", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
+    kind_site!("src/resolve.rs::Resolver.current_caller", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceTemplateGenerator.seed_contents", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::CallerQuoteOwner.selected", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::GeneratorAdapterDefinition.$alias", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/syntax.rs::GeneratorPlan.captures", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/syntax.rs::PreparedQuoteSite.caller_quote_owner", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
+    kind_site!("src/syntax.rs::QuoteExpansionLoan.owners", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
+    kind_site!("src/syntax.rs::SyntaxContextOwner.CurrentCaller.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::SyntaxContexts.owners", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::SyntaxExpansion.owners", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::SyntaxOwner.caller_quote_owner", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
     // Staged syntax retains surface fragments, checked owners and compile-time
     // evaluation state through the same ordinary projection and Core paths.
     // ValidatedCheckedRegistries.modules is now a borrowed generic &[M]; its
     // checked owners are inventoried at their concrete retention sites below.
+    // Quote sites carry the existing structured syntax and its authenticated owners.
+    kind_site!("src/core/validate.rs::ValidatedMacroEntry.quote_sites", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
+    kind_site!("src/driver.rs::TransformerContexts.Quote.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Borrowed),
+    kind_site!("src/driver.rs::TransformerContexts.Shared.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
+    kind_site!("src/elaborate.rs::CheckedQuoteSite.template", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree, Shared),
+    kind_site!("src/elaborate.rs::CheckedTypedFragment.quote_sites", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree, Shared),
+    kind_site!("src/elaborate.rs::CoreElaborator.checked_quote_sites", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Shared),
+    kind_site!("src/elaborate.rs::CoreElaborator.quote_sites", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Shared),
+    kind_site!("src/elaborate.rs::QuoteSynthesisSite.template", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Shared),
+    kind_site!("src/eval/syntax.rs::$impl_SyntaxHost::$fn_fill_quote_contents::Group.nodes", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Borrowed),
+    kind_site!("src/eval/syntax.rs::$impl_SyntaxHost::$fn_fill_quote_contents::Group.output", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Mixed),
+    kind_site!("src/eval/syntax.rs::SyntaxHost.quote_sites", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
+    kind_site!("src/module.rs::LoadedModule.quote_sites", FieldSurfaceCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree, Shared),
+    kind_site!("src/parser/mod.rs::QuoteProjection.$alias", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/parser/project.rs::$fn_project_expression_with_escape_reads::CaptureQuotes.sites", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/parser/project.rs::$fn_project_quote_contents::Group.children", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/parser/project.rs::ExpressionTask.FinishQuote.contents", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/parser/project.rs::ProjectionTokens.quote_sites", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
+    kind_site!("src/parser/project.rs::QuoteProjection.sites", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/resolve.rs::ResolvedModuleCandidate.quote_sites", FieldTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolve.rs::Resolver.quote_sites", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve.rs::Resolver.replacement_quote_sites", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve.rs::Resolver.surface_quote_sites", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Borrowed),
+    kind_site!("src/resolved.rs::ResolvedModule.quote_sites", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/surface.rs::CapturedQuoteSites.Owned.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/surface.rs::SurfaceExpressionCapture.quote_sites", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::ExpandedExpression.expression", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/syntax.rs::ExpandedExpression.quote_sites", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::PreparedQuoteSite.nodes", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
+    kind_site!("src/syntax.rs::QuoteTemplate.contents", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/syntax.rs::ResolvedQuoteSite.template", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/syntax.rs::SurfaceQuoteSite.template", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
     kind_site!("src/core/validate.rs::ValidatedMacroEntry.program", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
     kind_site!("src/driver.rs::CompilationInput.cfg.graph", FieldSurfaceCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree, Borrowed),
     kind_site!("src/driver.rs::CompilationInput.Staged.0", FieldSurfaceCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree, Borrowed),
@@ -463,15 +584,37 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/eval/syntax.rs::SyntaxHost.contexts", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/syntax.rs::SyntaxHost.captures", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Mixed),
     kind_site!("src/eval/syntax.rs::SyntaxHost.expressions", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Mixed),
+    kind_site!("src/eval/syntax.rs::SyntaxHost.declarations", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
+    kind_site!("src/eval/syntax.rs::SyntaxHost.types", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Mixed),
+    kind_site!("src/eval/syntax.rs::SyntaxHost.patterns", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/module.rs::StagedSyntax.body", FieldSurfaceCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree, Mixed),
     kind_site!("src/module.rs::ModuleBody.Parsed.0", FieldSurfaceCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree, Mixed),
     kind_site!("src/module.rs::HeaderGraph.pending", FieldSurfaceCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree, Mixed),
     kind_site!("src/module.rs::HeaderGraph.loaded", FieldSurfaceCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree, Mixed),
     kind_site!("src/module.rs::HeaderGraph.completed", FieldSurfaceCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree, Mixed),
+    kind_site!("src/parser/mod.rs::ParsedMacroTree.original_nodes", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/parser/mod.rs::Parser.syntax", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
     kind_site!("src/parser/mod.rs::Parser.syntax_selections", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
+    kind_site!("src/parser/mod.rs::Parser.declaration_output_nodes", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
+    kind_site!("src/parser/project.rs::DeclarationFrame.contexts", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/parser/project.rs::DeclarationFrame.deferred", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/parser/project.rs::DeclarationFrame.tree", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/parser/project.rs::PendingDeclarationOutput.contexts", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/parser/project.rs::PendingDeclarationOutput.output", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/parser/project.rs::DeclarationTree.Output.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/parser/project.rs::$fn_capture_source_declaration_contents_selected::GroupFrame.children", FieldMixedTransientCarrierRetentionPreservedCarrierProjectionProjectionTransientWork),
+    kind_site!("src/parser/project.rs::$fn_project_structured_items::Frame.Items.captures", FieldMixedTransientCarrierRetentionPreservedCarrierProjectionProjectionTransientWork),
+    kind_site!("src/parser/project.rs::$fn_project_structured_items::Frame.Repeat.columns", FieldMixedTransientCarrierRetentionPreservedCarrierProjectionProjectionTransientWork),
+    kind_site!("src/parser/project.rs::ModuleProjection.definitions", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/parser/project.rs::ModuleProjection.foreign_libraries", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/parser/project.rs::ModuleProjection.implementations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/parser/project.rs::ModuleProjection.interfaces", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/parser/project.rs::ModuleProjection.syntax_declarations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/parser/project.rs::ModuleProjection.type_declarations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     kind_site!("src/parser/project.rs::ProjectionTokens.originals", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
     kind_site!("src/parser/project.rs::ProjectionToken.original", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
+    kind_site!("src/parser/project.rs::ProjectedDeclarationInvocation.selection", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/parser/project.rs::ProjectedDeclarationInvocation.captures", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/parser/project.rs::ExpressionTask.FinishSyntaxInvocation.contents", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/resolve.rs::SyntaxInputs.owners", FieldSyntaxOwnerContextBorrow),
     kind_site!("src/resolve.rs::SyntaxInputs.terms", FieldSyntaxOwnerContextBorrow),
@@ -484,18 +627,55 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/resolved.rs::ImportedFacts.syntax_facts", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Mixed),
     kind_site!("src/surface.rs::SurfaceModule.syntax_declarations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
     kind_site!("src/surface.rs::SurfaceSyntaxDeclaration.template_contents", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/surface.rs::SurfaceSyntaxDeclaration.generators", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/surface.rs::SurfaceTemplateGenerator.seed", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExprKind.SyntaxInvocation.captures", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceSyntaxCapture.Expression.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/surface.rs::SurfaceSyntaxCapture.Type.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/surface.rs::SurfaceSyntaxCapture.Pattern.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/surface.rs::SurfaceSyntaxCapture.Declaration.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/surface.rs::SurfaceSyntaxCapture.Repeated.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/surface.rs::SurfaceRepeatedCapture.values", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExpressionCapture.expression", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExpressionCapture.contents", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/surface.rs::SurfaceTypeCapture.ty", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceTypeCapture.contents", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/surface.rs::SurfacePatternCapture.contents", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::$fn_charge_type_value_inner::Pending.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree),
+    kind_site!("src/syntax.rs::$fn_charge_type_value_inner::Pending.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree),
+    kind_site!("src/syntax.rs::$fn_copy_fragment_output_inner::GroupFrame.nodes", FieldMixedTransientCarrierRetentionPreservedCarrierProjectionProjectionTransientWork, Borrowed),
+    kind_site!("src/syntax.rs::$fn_copy_fragment_output_inner::GroupFrame.output", FieldMixedTransientCarrierRetentionPreservedCarrierProjectionProjectionTransientWork),
+    kind_site!("src/syntax.rs::OwnedSyntax.Block.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree),
+    kind_site!("src/syntax.rs::OwnedSyntax.Contents.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree),
+    kind_site!("src/syntax.rs::OwnedSyntax.Equation.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree),
+    kind_site!("src/syntax.rs::OwnedSyntax.Expression.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree),
+    kind_site!("src/syntax.rs::OwnedSyntax.Kind.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree),
+    kind_site!("src/syntax.rs::OwnedSyntax.Local.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceDeclarationCapture.contents", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
     kind_site!("src/syntax.rs::MacroOutputNode.Expression.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/syntax.rs::MacroOutputNode.ForwardedExpression.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/syntax.rs::MacroOutputNode.ForwardedType.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/syntax.rs::MacroOutputNode.ForwardedPattern.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::MacroOutputNode.ForwardedDeclaration.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::MacroOutputNode.TemplateRepeat.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::TemplateRepeat.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/syntax.rs::TemplateRepeat.generators", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::GeneratorAction.Enter.generators", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::GeneratorAction.Advance.generators", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::GeneratorPlan.shapes", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::GeneratorPlan.actions", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::ActiveGenerator.generators", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::GeneratorPlanner.plan", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/syntax.rs::GeneratorPlanner.active", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::DeclarationAdapter.Generators.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
     kind_site!("src/syntax.rs::MacroOutputNode.Group.1", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/syntax.rs::TransformerOutput.Expanded.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/syntax.rs::SelectedSyntax.declaration", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
     kind_site!("src/syntax.rs::SyntaxContexts.caller", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
     kind_site!("src/syntax.rs::SyntaxContexts.owner_imports", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Shared),
+    kind_site!("src/syntax.rs::DeclarationTransformer.$alias", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/syntax.rs::SyntaxTransformer.$alias", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/module.rs::StagedDeclarationTransformer.$alias", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/syntax.rs::SyntaxExpansion.selected", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
     kind_site!("src/syntax.rs::SyntaxExpansion.owner_imports", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
     kind_site!("src/syntax.rs::SyntaxExpansion.transformer", FieldSyntaxOwnerContextBorrow),
@@ -506,15 +686,14 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/core/transform.rs::$fn_rebuild_pattern_in_context::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/transform.rs::$fn_rebuild_pattern_in_context::Task.FinishTuple.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/transform.rs::$fn_rebuild_pattern_in_context::Task.FinishConstructor.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/elaborate.rs::$fn_check_newtype_representation_cycles::$block_175_1::Value.Argument.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
-    kind_site!("src/elaborate.rs::$fn_check_newtype_representation_cycles::$block_175_1::Value.Type.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
+    kind_site!("src/elaborate.rs::$fn_check_newtype_representation_cycles::$block_177_1::Value.Argument.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
+    kind_site!("src/elaborate.rs::$fn_check_newtype_representation_cycles::$block_177_1::Value.Type.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
     kind_site!("src/build/image.rs::ArgumentBuffer.0", FieldBuildTypeOwned),
     kind_site!("src/build/image.rs::DecodedRow.value", FieldBuildTypeOwned),
     kind_site!("src/build/image.rs::Decoder.decoded_rows", FieldBuildTypeOwned),
     kind_site!("src/build/image_row_order.rs::$impl_Encoder::$fn_row_order_key::Task.Visit.0", FieldBuildTypeAndKindBorrow),
     kind_site!("src/build/image_row_order.rs::Input.Kind.0", FieldBuildKindBorrow),
     kind_site!("src/build/image_row_order.rs::Input.Structural.0", FieldBuildTypeBorrow),
-    kind_site!("src/core/capture/control.rs::PrepaidControlCodeScan.graph", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/foreign/source_bindings.rs::NativeBinding.symbol", FieldNativeBindingsShared),
     kind_site!("src/resolved.rs::AuthorizedImplementationFact.publication", FieldCompletedFactShared),
     kind_site!("src/resolved.rs::ExportedGlobal.publication", FieldCompletedFactShared),
@@ -524,98 +703,9 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/resolved.rs::ExportedConstructor.original", FieldRegistryCarrierRetentionPreservedCarrierResolutionResolutionTypeRegistryTree, Shared),
     kind_site!("src/resolved.rs::ImportedConstructorFact.original", FieldRegistryCarrierRetentionPreservedCarrierResolutionResolutionTypeRegistryTree, Shared),
     kind_site!("src/resolved/constructor_original.rs::ConstructorOriginal.0", FieldRegistryCarrierRetentionPreservedCarrierResolutionResolutionTypeRegistryTree, Shared),
-    // Generic acquisition/row replay and runtime roots retain existing owner categories.
-    // Network carriers retain the original phase-specific owners and budgets.
-    // N3 checker witnesses retain borrowed linked Core and validated interface carriers.
-    kind_site!("src/eval/region.rs::PreparedBuffer.tuple_tail", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     // Actual arena, stored function and tuple views remain borrowed.
-    kind_site!("src/core/dialect.rs::CoreProgram.network_admissions", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/dialect.rs::NetworkAdmission.entries", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/dialect.rs::NetworkEntryAdmission.native_effects", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::$impl_CoreBuilder::$fn_replay_effect_rows_in_indices::Equation.Network.0", FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork),
-    kind_site!("src/core/effect.rs::$impl_CoreBuilder::$fn_replay_effect_rows_in_indices::Equation.RegionBuffer.0", FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork),
-    kind_site!("src/core/effect.rs::EffectOperation.Network.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::EffectOperation.RegionBuffer.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::NetworkScopeNode.handle", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/region.rs::RegionBufferNode.operation", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/region.rs::RegionBufferOperation.Network.effect", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/validate.rs::Validator.linked", FieldNetworkLinkedBorrow),
-    kind_site!("src/core/validate.rs::Validator.network_admissions", FieldTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeTransientWork),
-    kind_site!("src/core/validate/network.rs::NetworkBodyFacts.entries", FieldTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeTransientWork),
-    kind_site!("src/core/validate/network.rs::WorkerEntryFact.native_effects", FieldTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeTransientWork),
-    kind_site!("src/elaborate.rs::ElaborationTask.FinishNetwork.0", FieldMixedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTreeAndTransientWork),
-    kind_site!("src/elaborate.rs::ElaborationTask.NetworkBody.network", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::NetworkProgress.capacity", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::NetworkProgress.handle", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::NetworkProgress.input_a", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::NetworkProgress.input_b", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::NetworkProgress.network", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/eval/machine.rs::CarrierInput.bindings", FieldNativeBindingsShared),
-    kind_site!("src/eval/machine.rs::CarrierInput.program", FieldNativeProgramBorrow, Shared),
-    kind_site!("src/eval/machine.rs::Frame.NetworkCapacity.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.NetworkInputA.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.NetworkInputB.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.NetworkInputB.first", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.NetworkReceiveKind.bytes", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.NetworkReceiveTuple.bytes", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.NetworkReceiveTuple.kind", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.NetworkReply.fields", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.WorkerApply.argument", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.WorkerInput.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.WorkerTuple.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.WorkerTuple.input", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/evidence_validation.rs::LinkedLocalScope.Network.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierEvidenceValidationEvidenceTypeResolvedTree),
-    kind_site!("src/kind.rs::BodyWork.NetworkBody.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree),
-    kind_site!("src/resolve.rs::ResolveTask.FinishNetwork.identity", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::ResolveTask.FinishNetwork.initializer", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Mixed),
-    kind_site!("src/resolve.rs::ResolveTask.NetworkInitializer.source", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
-    kind_site!("src/resolved.rs::ResolvedExprKind.Network.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedNetworkExpr.body", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedNetworkExpr.identity", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedNetworkExpr.initializer", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/core/effect.rs::$impl_CoreBuilder::$fn_replay_effect_rows_in_indices::Equation.Resource.0", FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork),
-    kind_site!("src/eval/machine.rs::Frame.ResourceBoundary.payload", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Mixed),
-    kind_site!("src/eval/machine.rs::ResourcePayload.Generic.instance", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState),
-    kind_site!("src/eval/machine.rs::ResourcePayload.Generic.value", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/resolve.rs::ResolveTask.FinishResource.payload", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::ResolveTask.GenericResourceInitializer.source", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
-    kind_site!("src/resolve.rs::ResolvedCellPayloadOwner.0", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
 
-    // Retained control keeps the existing Core, Source and runtime owners:
-    // store slots own captured frames whose environments remain shared.
-    kind_site!("src/core/effect.rs::$impl_CoreBuilder::$fn_replay_effect_rows_in_indices::Equation.Store.0", FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork),
-    kind_site!("src/core/effect.rs::$impl_CoreBuilder::$fn_replay_effect_rows_in_indices::Equation.Store.1", FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork),
-    kind_site!("src/core/effect.rs::ContinueAdapter.answer", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::ContinueNode.adapter", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::EffectOperation.Continue.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::EffectOperation.Store.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::StoreScopeNode.handle", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/elaborate.rs::ActiveResume.retained", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::ElaborationTask.FinishStore.0", FieldMixedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTreeAndTransientWork),
-    kind_site!("src/elaborate.rs::ElaborationTask.StoreBody.store", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::StoreProgress.handle", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::StoreProgress.initializer", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::StoreProgress.store", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/eval/machine.rs::Frame.ContinueKey.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.ContinueStore.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RetainedRootStore.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::ResourcePayload.Store.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Mixed),
-    kind_site!("src/eval/machine.rs::RetainedSlot.continuation", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Mixed),
-    kind_site!("src/eval/machine.rs::RetainedStore.slots", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Mixed),
-    kind_site!("src/evidence_validation.rs::LinkedLocalScope.Store.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierEvidenceValidationEvidenceTypeResolvedTree),
-    kind_site!("src/kind.rs::BodyWork.StoreBody.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree),
-    kind_site!("src/resolve.rs::ResolveTask.FinishStore.descriptor", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::ResolveTask.FinishStore.identity", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::ResolveTask.FinishStore.initializer", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Mixed),
-    kind_site!("src/resolve.rs::ResolveTask.StoreInitializer.source", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
-    kind_site!("src/resolve.rs::ResolvedStoreDescriptorOwner.0", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolved.rs::ResolvedExprKind.Store.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedHandleExpr.store", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedStoreExpr.body", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedStoreExpr.descriptor", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedStoreExpr.identity", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedStoreExpr.initializer", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceHandleExpr.store", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
 
     // Image and source carriers retain their current physical owners.
     // Borrowed views, shared facts and owned buffers keep separate profiles.
@@ -672,7 +762,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/core/effect.rs::EffectOperation.NativeInterpret.0", FieldNativeCoreMixed),
     kind_site!("src/core/mod.rs::NativeInterpretNode.$alias", FieldNativeCoreMixed),
     kind_site!("src/core/mod.rs::NativeInterpretation.$alias", FieldNativeCoreMixed),
-    kind_site!("src/core/effect.rs::$impl_CoreBuilder::$fn_replay_effect_rows_in_indices::Equation.NativeInterpret.1", FieldNativeReplayMixed),
     kind_site!("src/core/validate.rs::AuthenticatedNativeRegistry.registry", FieldProviderRegistryBorrow),
     kind_site!("src/core/capture/control.rs::Control.NativeInterpret.effects", FieldSummaryCarrierRetentionPreservedCarrierElaborationInferenceTypeSummaryTree, Shared),
     kind_site!("src/eval/machine.rs::Frame.NativeInterpretBoundary.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
@@ -712,7 +801,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/resolve.rs::PreparedDeclarationSetup.pending_implementations", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
     kind_site!("src/resolve.rs::PreparedDeclarationSetup.registry", FieldRegistryCarrierRetentionPreservedCarrierResolutionResolutionTypeRegistryTree, Mixed),
     kind_site!("src/resolve/foreign.rs::EffectSource.Foreign.symbol", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
-    kind_site!("src/resolve/foreign.rs::EffectSource.Ordinary.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
     kind_site!("src/resolve/foreign.rs::OperationSource.annotation", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
     kind_site!("src/resolved.rs::ExportSummary.native_symbols", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Shared),
     kind_site!("src/resolved.rs::ImportedFacts.native_symbols", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Shared),
@@ -740,34 +828,7 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/calibration_features.rs::Visit.Row.0", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree, Borrowed),
     kind_site!("src/calibration_features.rs::Visit.Effect.0", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree, Borrowed),
     kind_site!("src/calibration_features.rs::Visit.Application.0", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree, Borrowed),
-    kind_site!("src/calibration_features.rs::Visit.Handler.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Borrowed),
     // Scalar layout and family carriers retain original authority and exact owner metadata.
-    kind_site!("src/resolve.rs::$impl_Resolver::$fn_resolve_resource_family::Parts.interpreted", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::$impl_Resolver::$fn_resolve_resource_family::Parts.provided", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::$impl_Resolver::$fn_resolve_resource_family::Parts.provider", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::$impl_Resolver::$fn_resolve_resource_family::Parts.requirements", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::$impl_Resolver::$fn_resolve_resource_handlers::Clauses.0", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Mixed),
-    kind_site!("src/resolved.rs::ResolvedResourceDefinition.family_template", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedResourceFamilyTemplate.handlers", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedResourceFamilyTemplate.interpreted", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceFamilyTemplate.parameter", FieldResolvedDeclaredKindDeclaredResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceFamilyTemplate.provided", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceFamilyTemplate.provider", FieldResolvedInterfaceArgumentInterfaceParameterResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceFamilyTemplate.requirements", FieldResolvedInterfaceArgumentInterfaceParameterResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceFamilyTypeFact.interpreted", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceFamilyTypeFact.parameter", FieldResolvedDeclaredKindDeclaredResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceFamilyTypeFact.provided", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceFamilyTypeFact.provider", FieldResolvedInterfaceArgumentInterfaceParameterResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceFamilyTypeFact.provider_application", FieldResolvedInterfaceArgumentInterfaceParameterResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceFamilyTypeFact.requirements", FieldResolvedInterfaceArgumentInterfaceParameterResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceTypeFact.family_template", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/surface.rs::SurfaceResourceDefinition.family", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceResourceFamily.handlers", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceResourceFamily.interpreted", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceResourceFamily.parameter", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceResourceFamily.provided", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceResourceFamily.provider", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceResourceFamily.requirements", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     // Fused borrowed zonking retains source nodes and guards owned results.
     kind_site!("src/elaborate.rs::$fn_zonk_compound_root_with_status_and_inference_and_rows::Task.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/elaborate.rs::$fn_zonk_compound_root_with_status_and_inference_and_rows::Task.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
@@ -786,15 +847,6 @@ const KIND_SITES: &[KindSite] = &[
     // Complete owner arguments preserve ordered Type/row payloads at each boundary.
     // Borrowed traversal tasks retain source authority; reconstruction buffers own
     // guarded fragments and use iterative disposal when admission fails.
-    kind_site!("src/core/capture.rs::KindedArguments.0", FieldTransientCarrierRetentionPreservedCarrierTypeOperationTypeTransientWork),
-    kind_site!("src/core/capture.rs::Metadata.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/core/capture/control.rs::Analysis.owner_rows", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/core/capture/control.rs::RowEquation.Residual.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/core/capture/control.rs::ControlCodeInventory.graph", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/core/capture/control.rs::ControlCodeInventory.owner_rows", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/core/capture/control.rs::TypeUniverseBuilder.ordered", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/core/capture/control.rs::PreparedTypeUniverse.ordered", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/core/capture/control.rs::UnitOccurrence.original", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/core/dialect.rs::IterativeArgumentBuffer.0", FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork),
     kind_site!("src/core/dialect.rs::OperationTypeMetadata.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/dialect.rs::OperationTypeMetadata.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
@@ -820,10 +872,10 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::$fn_collect_unsolved_inference::Task.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/elaborate.rs::$fn_collect_unsolved_inference::Task.Sequence.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/elaborate.rs::$fn_collect_unsolved_inference::Task.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/elaborate.rs::$fn_inference_occurs_in_owner_graph::Task.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/elaborate.rs::$fn_inference_occurs_in_owner_graph::Task.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/elaborate.rs::$fn_inference_occurs_in_owner_graph::Task.Sequence.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/elaborate.rs::$fn_inference_occurs_in_owner_graph::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
+    kind_site!("src/elaborate.rs::$fn_inference_occurs_in_owner_graph_with_projections::Task.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
+    kind_site!("src/elaborate.rs::$fn_inference_occurs_in_owner_graph_with_projections::Task.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
+    kind_site!("src/elaborate.rs::$fn_inference_occurs_in_owner_graph_with_projections::Task.Sequence.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
+    kind_site!("src/elaborate.rs::$fn_inference_occurs_in_owner_graph_with_projections::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/elaborate.rs::$fn_type_contains_unsolved_row_inference::Task.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/elaborate.rs::$fn_type_contains_unsolved_row_inference::Task.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/elaborate.rs::$fn_type_contains_unsolved_row_inference::Task.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
@@ -886,8 +938,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/interface.rs::ConstraintComparisonRoot.Arguments.1", FieldBorrowedTransientCarrierRetentionPreservedCarrierInterfaceValidationInterfaceTypeTypeTree),
     kind_site!("src/interface.rs::ConstraintComparisonRoot.Types.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierInterfaceValidationInterfaceTypeTypeTree),
     kind_site!("src/interface.rs::ConstraintComparisonRoot.Types.1", FieldBorrowedTransientCarrierRetentionPreservedCarrierInterfaceValidationInterfaceTypeTypeTree),
-    kind_site!("src/kind.rs::$impl_KindEnvironments::$fn_synthesize_core_with_ledger::Continuation.OwnerArgument.expected", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationKindKindTree),
-    kind_site!("src/kind.rs::$impl_KindEnvironments::$fn_synthesize_core_with_ledger::Continuation.OwnerArgument.remaining", FieldOwnerKindTraversalBorrow),
     kind_site!("src/kind.rs::KindEnvironments.owner_registry", FieldOwnerKindRegistryBorrow),
     kind_site!("src/pattern.rs::$fn_charge_types::Task.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierPatternCoveragePatternCoverageTypeTree),
     kind_site!("src/resolve.rs::$impl_Resolver::$fn_resolve_owner_argument_mode::Task.Application.1", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
@@ -897,8 +947,8 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/resolve.rs::$impl_Resolver::$fn_resolve_owner_argument_mode::Task.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
     kind_site!("src/resolve.rs::$impl_Resolver::$fn_resolve_owner_argument_mode::Task.Sequence.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
     kind_site!("src/resolve.rs::$impl_Resolver::$fn_resolve_owner_argument_mode::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
-    kind_site!("src/resolve.rs::$impl_Resolver::$fn_retain_type_nominals_with::Task.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
-    kind_site!("src/resolve.rs::$impl_Resolver::$fn_retain_type_nominals_with::Task.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
+    kind_site!("src/resolve.rs::$impl_Resolver::$fn_retain_type_nominals_inner::Task.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
+    kind_site!("src/resolve.rs::$impl_Resolver::$fn_retain_type_nominals_inner::Task.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
     kind_site!("src/resolve.rs::ResolvedOwnerOccurrenceBuffer.0", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
     kind_site!("src/resolved.rs::$fn_same_summary_type_after_substitutions::OwnedSubstitutions.rows", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
     kind_site!("src/resolved.rs::$fn_same_summary_type_after_substitutions::OwnedSubstitutions.types", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
@@ -929,7 +979,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/resolved.rs::OwnerDefinition.parameters", FieldRegistryCarrierRetentionPreservedCarrierResolutionResolutionTypeRegistryTree, Shared),
     kind_site!("src/resolved.rs::ResolvedOwnerArgument.ty", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedRegistry.owner_definitions", FieldRegistryCarrierRetentionPreservedCarrierResolutionResolutionTypeRegistryTree, Shared),
-    kind_site!("src/resolved.rs::ResourceTypeFact.provider_application", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::SummaryRoot.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
     kind_site!("src/resolved.rs::SummaryRoot.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
     kind_site!("src/resolved.rs::SummaryRoot.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
@@ -980,7 +1029,7 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/types.rs::KindedArgument.TypeArg.0", FieldCanonicalApplicationStructureStructuralSubtreeTypeOperationTypeTypeTree),
     kind_site!("src/types.rs::SubstitutionRoot.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
     kind_site!("src/types.rs::SubstitutionRoot.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
-    kind_site!("src/types.rs::Type.ResourceApply.1", FieldCanonicalApplicationStructureStructuralSubtreeTypeOperationTypeTypeTree),
+    kind_site!("src/types.rs::SupportSubstitution.$alias", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
     kind_site!("src/types.rs::TypeHashTask.Argument.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
     kind_site!("src/types.rs::TypeHashTask.Arguments.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
     kind_site!("src/types.rs::TypeStructureNode.Tail.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
@@ -1005,25 +1054,9 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::ModuleBodyChecking.facts", FieldProviderGlobalsMixed),
     kind_site!("src/elaborate.rs::ModuleBodyChecking.globals", FieldProviderGlobalsMixed, Owned),
     kind_site!("src/evidence.rs::PreflightedEvidencePublication.publication", FieldMixedTransientCarrierRetentionPreservedCarrierEvidenceSelectionEvidenceTypeEvidenceTreeAndTransientWork),
-    kind_site!("src/kind.rs::KindEnvironments.imported_resource_owners", FieldOwnerKindRegistryBorrow),
-    kind_site!("src/parser/project.rs::ExpressionTask.FinishProviderResource.arguments", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceProviderResourceExpr.arguments", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
     kind_site!("src/types.rs::TemplateRowReplacements.inference_rows", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
-    // Source-closed experiment carriers, including imported catalog proofs,
-    // staged Core forests, resolved resource metadata, and retained runtime
-    // instantiation Arcs. Retention follows the source, not the field's name.
-    kind_site!("src/core/capture.rs::BuiltCaptureGraph.graph", FieldConditionalCaptureMixed),
-    // Instance preparation retains independently observed request rows and a
-    // temporary typed control/value graph. Nothing enters executable authority.
     kind_site!("src/core/dialect.rs::MethodEvidenceDomain.source_parameters", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/validate.rs::MonotypeVariableKinds.CatalogOwner.0", FieldProviderKindBorrow),
-    kind_site!("src/resolved.rs::ImportedFacts.resource_facts", FieldResourceFactsShared),
-    kind_site!("src/core/validate.rs::BorrowedClauseContract.effect", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
-    kind_site!("src/core/validate.rs::BorrowedClauseContract.clause", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
-    kind_site!("src/core/validate.rs::BorrowedClauseContract.answer", FieldMixedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTreeAndTransientWork),
-    kind_site!("src/core/validate.rs::BorrowedClauseContract.output", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
-    kind_site!("src/core/validate.rs::ClauseOutput.Ordinary.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
-    kind_site!("src/elaborate.rs::CheckedEffectClause.pattern", FieldProviderElaborationCoreOwned),
     kind_site!("src/eval/machine.rs::Environment.instantiation", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::EnvironmentEntry.instantiation", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Frame.Request.instantiation", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
@@ -1032,46 +1065,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/evidence.rs::PendingOccurrence.method_arguments", FieldBorrowedTransientCarrierRetentionPreservedCarrierEvidenceSelectionEvidenceTypeTypeTree),
     kind_site!("src/evidence.rs::PendingOccurrence.selection", FieldBorrowedEvidenceCarrierRetentionPreservedCarrierEvidenceSelectionEvidenceTypeEvidenceTree),
     kind_site!("src/evidence_validation.rs::MethodEvidenceInputs.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierEvidenceValidationEvidenceTypeResolvedTree),
-    kind_site!("src/resolve.rs::ResolvedDeclarations.resources", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedModule.resources", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedModuleParts.resources", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ImportedFacts.resource_types", FieldResourceFactsShared),
-    kind_site!("src/resolved.rs::ExportSummary.resource_types", FieldResourceFactsShared),
-    kind_site!("src/resolved.rs::ResolvedResourceDefinition.parameters", FieldResolvedDeclaredKindDeclaredResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceDefinition.input", FieldResolvedValueTypeValueResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceDefinition.state", FieldResolvedValueTypeValueResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceDefinition.result", FieldResolvedValueTypeValueResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceDefinition.answer", FieldResolvedDeclaredKindDeclaredResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceDefinition.provider", FieldResolvedInterfaceArgumentInterfaceParameterResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceDefinition.provided", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceDefinition.interpreted", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceDefinition.acquire", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedResourceDefinition.finish", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedResourceDefinition.handlers", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResourceTypeFact.parameters", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceTypeFact.input", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceTypeFact.state", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceTypeFact.result", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceTypeFact.answer", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceTypeFact.provider", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceTypeFact.provided", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResourceTypeFact.interpreted", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/surface.rs::SurfaceModule.resources", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    // Product resource grammar retains unresolved facts for checked source admission.
-    kind_site!("src/surface.rs::SurfaceExprKind.ProviderResource.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceResourceDefinition.parameters", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceResourceDefinition.input", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceResourceDefinition.state", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceResourceDefinition.result", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceResourceDefinition.answer", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceResourceDefinition.provider", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceResourceDefinition.provided", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceResourceDefinition.interpreted", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceResourceDefinition.acquire", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceResourceDefinition.finish", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceResourceDefinition.handlers", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceProviderResourceExpr.initializer", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceProviderResourceExpr.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
 
     // Collector-local graph borrows use the caller's type ledger in both
     // summary construction and import retention; they own no summary tree.
@@ -1086,22 +1079,9 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/core/capture.rs::ImportedCallables.callables", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
     kind_site!("src/core/capture.rs::ImportedCallables.graphs", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
     kind_site!("src/core/capture.rs::Request.effect", FieldTransientCarrierRetentionPreservedCarrierTypeOperationTypeTransientWork, Shared),
-    kind_site!("src/core/capture.rs::Request.opaque_row", FieldTransientCarrierRetentionPreservedCarrierTypeOperationTypeTransientWork, Shared),
-    kind_site!("src/core/capture.rs::CleanupRequirement.expected", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/core/capture.rs::CleanupRequirement.retained", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/core/capture.rs::CleanupRequirement.row", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    // Requested-root metadata preparation borrows one exact typed Core forest.
-    kind_site!("src/core/capture.rs::FunctionMetadataPreparation.nodes", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeCoreTree),
-    kind_site!("src/core/capture.rs::Metadata.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/core/capture.rs::Metadata.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/core/capture.rs::MethodAdapter.head_arguments", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/core/capture/control.rs::Control.Request.0", FieldSummaryCarrierRetentionPreservedCarrierElaborationInferenceTypeSummaryTree, Shared),
-    kind_site!("src/core/capture/control.rs::Control.Handler.effect", FieldSummaryCarrierRetentionPreservedCarrierElaborationInferenceTypeSummaryTree, Shared),
-    kind_site!("src/core/capture/control.rs::Control.Resource.effect", FieldSummaryCarrierRetentionPreservedCarrierElaborationInferenceTypeSummaryTree, Shared),
-    kind_site!("src/core/capture/control.rs::Analysis.graph", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/core/capture/control.rs::Analysis.types", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/core/capture/control.rs::Analysis.labels", FieldTransientCarrierRetentionPreservedCarrierTypeOperationTypeTransientWork, Shared),
-    kind_site!("src/core/capture/control.rs::Analysis.cleanup_rows", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/core/capture/control.rs::Control.Call.prefix", FieldSummaryCarrierRetentionPreservedCarrierElaborationInferenceTypeSummaryTree, Shared),
     kind_site!("src/core/capture.rs::TypeArguments.0", FieldTransientCarrierRetentionPreservedCarrierTypeOperationTypeTransientWork),
     kind_site!("src/resolved.rs::CheckedGlobalScheme.capture", FieldSummaryCarrierRetentionPreservedCarrierElaborationInferenceTypeSummaryTree, Shared),
     kind_site!("src/resolved.rs::ExportedGlobal.capture", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Shared),
@@ -1112,7 +1092,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::EquationTask.FinishEquationClause.patterns", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::EquationTask.FinishEquationClause.progress", FieldMixedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTreeAndTransientWork),
     kind_site!("src/elaborate.rs::EquationTask.FinishLexicalMethod.progress", FieldMixedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTreeAndTransientWork),
-    kind_site!("src/elaborate.rs::EquationTask.FinishLexicalMethod.resumes", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::EquationsProgress.coverage_matrix", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::EquationsProgress.domain_types", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::EquationsProgress.domains", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
@@ -1177,8 +1156,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/kind.rs::BodyWork.LexicalNewtype.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree),
     kind_site!("src/kind.rs::BodyWork.RecursiveMember.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree),
     kind_site!("src/kind.rs::InterfaceKindFact.parameters", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeKindTree),
-    kind_site!("src/kind.rs::ResourceKindFact.parameters", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeKindTree),
-    kind_site!("src/kind.rs::KindEnvironments.row_resource_owners", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeKindTree),
     kind_site!("src/kind.rs::KindEnvironments.delta", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationKindKindTree),
     kind_site!("src/kind.rs::KindEnvironments.effects", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeKindTree),
     kind_site!("src/kind.rs::KindEnvironments.iota", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeKindTree),
@@ -1196,7 +1173,9 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/kind.rs::CompleteInterfaceApplication.parameters", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeKindTree),
     kind_site!("src/resolve.rs::ResolveModuleError.Kind.0", FieldTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeKindTree),
     kind_site!("src/resolve.rs::ResolveModuleError.Representation.0", FieldTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree),
-    kind_site!("src/resolve.rs::ResolvedModuleAdmission.parts", FieldTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree, Mixed),
+    kind_site!("src/resolve.rs::ResolvedModuleAdmission.Complete.0", FieldTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree, Mixed),
+    kind_site!("src/resolve.rs::ResolvedModuleAdmission.Rejected.candidate", FieldTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree, Mixed),
+    kind_site!("src/resolve.rs::ResolvedModuleCandidate.parts", FieldTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree, Mixed),
     kind_site!("src/core/binding.rs::BindingNode.binder", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/data.rs::$impl_CorePattern::$fn_discard_iteratively::Task.Sequence.0", FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork),
     kind_site!("src/core/data.rs::$impl_CorePattern::$fn_discard_iteratively::Task.Visit.0", FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork),
@@ -1280,42 +1259,11 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/core/dialect.rs::UnvalidatedProgram.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
     kind_site!("src/core/dialect.rs::ValidatedCoreProgram.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
     kind_site!("src/core/dialect.rs::ValidatedProgram.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
-    kind_site!("src/core/effect.rs::EffectClause.arm", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/effect.rs::EffectCoreBuilder.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
     kind_site!("src/core/effect.rs::EffectExpr.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/effect.rs::EffectExprKind.Operation.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Mixed),
     kind_site!("src/core/effect.rs::EffectExprKind.Pure.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::EffectOperation.Handler.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/effect.rs::EffectOperation.Request.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::EffectOperation.Resource.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::ResourceScopeNode.handle", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/elaborate.rs::ElaborationTask.FinishPerform.0", FieldMixedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTreeAndTransientWork),
-    kind_site!("src/elaborate.rs::ElaborationTask.FinishResource.0", FieldMixedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTreeAndTransientWork),
-    kind_site!("src/elaborate.rs::ElaborationTask.ResourceBody.resource", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::PerformProgress.request", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::PerformProgress.result", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::ResourceProgress.handle", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::ResourceProgress.initializer", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::ResourceProgress.resource", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/evidence_validation.rs::LinkedLocalScope.Resource.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierEvidenceValidationEvidenceTypeResolvedTree),
-    kind_site!("src/kind.rs::BodyWork.ResourceBody.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree),
-    kind_site!("src/kind.rs::BodyWork.ResourceExit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree),
-    kind_site!("src/resolve.rs::ResolveTask.FinishResource.identity", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::ResolveTask.FinishResource.initializer", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Mixed),
-    kind_site!("src/resolve.rs::ResolveTask.ResourceInitializer.source", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
-    kind_site!("src/resolved.rs::ResolvedExprKind.Resource.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedExprKind.Cleanup.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedCleanupExpr.body", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedCleanupExpr.action", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedResourceExpr.body", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedResourceExpr.identity", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResourceExpr.initializer", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/core/effect.rs::$impl_CoreBuilder::$fn_replay_effect_rows_in_indices::Equation.Handler.0", FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork),
-    kind_site!("src/core/effect.rs::$impl_CoreBuilder::$fn_replay_effect_rows_in_indices::Equation.Request.1", FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork),
-    kind_site!("src/core/effect.rs::HandlerNode.clauses", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::HandlerNode.effect", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::HandlerNode.hook_root", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::HandlerNode.hook_registration", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/effect.rs::RequestNode.effect", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/effect.rs::UnvalidatedEffectProgram.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
     kind_site!("src/core/effect.rs::ValidatedEffectProgram.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
@@ -1324,12 +1272,10 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/core/mod.rs::CoreMatchArm.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/mod.rs::CorePattern.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/mod.rs::CorePatternKind.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/mod.rs::EffectClause.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/mod.rs::EffectCoreBuilder.$alias", FieldMixedCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTreeAndRegistryTree),
     kind_site!("src/core/mod.rs::EffectExpr.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/mod.rs::EffectExprKind.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Mixed),
     kind_site!("src/core/mod.rs::EffectOperation.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Mixed),
-    kind_site!("src/core/mod.rs::HandlerNode.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/mod.rs::MatchNode.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/mod.rs::PureComputation.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/mod.rs::PureExprKind.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
@@ -1401,18 +1347,10 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::$fn_pure_core_type_from_precharged::Task.Forall.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::$fn_pure_core_type_from_precharged::Task.Sequence.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/elaborate.rs::$fn_pure_core_type_from_precharged::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
-    kind_site!("src/elaborate.rs::$fn_resume_usage_with_budget::Task.BeginMatch.0", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::$fn_resume_usage_with_budget::Task.CheckFunction.0", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::$fn_resume_usage_with_budget::Task.CheckHandlerClauses.0", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::$fn_resume_usage_with_budget::Task.CheckRecursive.0", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::$fn_resume_usage_with_budget::Task.FinishMatchArm.arms", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::$fn_resume_usage_with_budget::Task.Visit.0", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
     kind_site!("src/elaborate.rs::$fn_validate_and_charge_public_monotype::Task.Sequence.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/elaborate.rs::$fn_validate_and_charge_public_monotype::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTypeTree),
     kind_site!("src/elaborate.rs::ActiveEvidenceBinder.ty", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::ActiveEvidenceBinder.application", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::ActiveResume.input", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::ActiveResume.result", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CheckedBodyBuffers.definitions", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Mixed),
     kind_site!("src/elaborate.rs::CheckedBodyBuffers.implementations", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Mixed),
     kind_site!("src/elaborate.rs::CheckedImplementationFactBuffer.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Mixed),
@@ -1424,14 +1362,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::CheckedSchemeBuffer.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Mixed),
     kind_site!("src/elaborate.rs::CoreElaborator.row_inference_solutions", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CoreElaborator.row_inference_obligations", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::CoreElaborator.cleanup_rows", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate/cleanup_rows.rs::CleanupRows.equalities", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate/cleanup_rows.rs::CleanupRows.equations", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate/cleanup_rows.rs::CleanupRows.recomputations", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate/cleanup_rows.rs::Equation.Remove.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate/cleanup_rows.rs::Equation.Remove.1", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate/cleanup_rows.rs::Equation.Union.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate/cleanup_rows.rs::Equation.Union.1", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::RowInferenceSolutionMap.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CoreRecursiveMemberBuffer.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CorePatternBuffer.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
@@ -1458,13 +1388,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::ElaborationTask.BeginBinding.binding", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
     kind_site!("src/elaborate.rs::ElaborationTask.BeginBinding.expected", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::ElaborationTask.BeginBinding.finish_expected", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::ElaborationTask.BeginRegistrationBinding.binding", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::ElaborationTask.BeginCleanupBinding.binding", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::CleanupActionProgress.expected", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::CleanupActionProgress.inferred", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::ElaborationTask.FinishCleanupAction.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::ElaborationTask.FinishCleanup.cleanup", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::ElaborationTask.BeginRegistrationBinding.handler", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
     kind_site!("src/elaborate.rs::ElaborationTask.BeginRecursiveGroup.0", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
     kind_site!("src/elaborate.rs::ElaborationTask.Check.expected", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::ElaborationTask.Check.expression", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
@@ -1479,7 +1402,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::ElaborationTask.FinishApplication.function", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::ElaborationTask.FinishApplication.latent_effects", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::ElaborationTask.FinishBinding.binding", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::ElaborationTask.FinishHookBody.handler", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
     kind_site!("src/elaborate.rs::ElaborationTask.FinishBinding.expected", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::ElaborationTask.FinishBlock.declarations", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
     kind_site!("src/elaborate.rs::ElaborationTask.FinishCheck.expected", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
@@ -1496,7 +1418,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::CoreElaborator.base_context", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CoreElaborator.current_implementation_method", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CoreElaborator.builder", FieldMixedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeCoreTreeAndRegistryTree),
-    kind_site!("src/elaborate.rs::CoreElaborator.active_resumes", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CoreElaborator.expected_effect_rows", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CoreElaborator.expected_scheme_rows", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::EquationsProgress.ambient_rows", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
@@ -1592,6 +1513,8 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::TypedNode.effects", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::TypedNodeOwner.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::TypedNodeBuffer.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/eval/environment_capture.rs::Projection.definition", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
+    kind_site!("src/eval/environment_capture.rs::Projection.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/instantiation.rs::Bindings.rows", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState),
     kind_site!("src/eval/instantiation.rs::Bindings.types", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState),
     kind_site!("src/eval/instantiation.rs::Instantiation.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
@@ -1601,23 +1524,17 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/eval/machine.rs::EnvironmentEntry.kind", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::EnvironmentEntry.parent", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::EnvironmentEntryKind.Binding.value", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::CapturedContinuation.frames", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Mixed),
     kind_site!("src/eval/machine.rs::Evaluation.heap", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Evaluation.value", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Frame.ApplyArgument.function", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Frame.ApplyFunction.caller_environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Frame.Bind.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.CleanupBoundary.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.CleanupCompletion.saved", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.ClauseBoundary.continuation", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Mixed),
-    kind_site!("src/eval/machine.rs::Frame.HandlerBoundary.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Frame.InitializeRecursive.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.ResourceInitializer.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Frame.Match.arms", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState),
     kind_site!("src/eval/machine.rs::Frame.Match.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
+    kind_site!("src/eval/machine.rs::Frame.PolymorphicForwarding.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Frame.PrimitiveLeft.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Frame.PrimitiveRight.left", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegistrationBoundary.callback", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Frame.Tuple.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Frame.Tuple.values", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Machine.control", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
@@ -1632,7 +1549,7 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/eval/mod.rs::Evaluation.$alias", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/mod.rs::ExecutableNode.$alias", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Borrowed),
     kind_site!("src/eval/mod.rs::ExecutableProgram.$alias", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/mod.rs::ObservedHeap.$alias", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
+    kind_site!("src/eval/mod.rs::ObservedHeapOwner.$alias", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/mod.rs::ObservedValue.$alias", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/mod.rs::Value.$alias", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/value.rs::$impl_ObservedValue::$fn_render::Task.Value.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationTransientWork, Shared),
@@ -1646,6 +1563,7 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/eval/value.rs::HeapCell.Tuple.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/value.rs::ObservedHeap.cells", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/value.rs::ObservedHeap.registry", FieldRegistryCarrierRetentionPreservedCarrierEvaluationEvaluationRegistryTree, Shared),
+    kind_site!("src/eval/value.rs::ObservedHeapOwner.$alias", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/value.rs::ObservedValue.heap", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/value.rs::Value.Data.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/value.rs::Value.Function.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
@@ -1740,10 +1658,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/module.rs::ModuleGraph.modules", FieldSurfaceCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree, Mixed),
     kind_site!("src/module.rs::StagedModule.surface", FieldSurfaceCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree, Mixed),
     kind_site!("src/parser/project.rs::ExpressionTask.FinishBlock.declarations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/parser/project.rs::ExpressionTask.FinishHandle.effect", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/parser/project.rs::ExpressionTask.FinishHook.effect", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/parser/project.rs::ExpressionTask.FinishRegistration.effect", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/parser/project.rs::ExpressionTask.FinishPerform.arguments", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
     kind_site!("src/parser/project.rs::PendingBinding.annotation", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
     kind_site!("src/parser/project.rs::PendingLocalDeclaration.Binding.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     kind_site!("src/parser/project.rs::PendingLocalDeclaration.Newtype.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
@@ -1760,11 +1674,11 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/pattern.rs::OwnedTypeBuffer.0", FieldTransientCarrierRetentionPreservedCarrierPatternCoveragePatternCoverageTransientWork),
     kind_site!("src/pattern.rs::State.2", FieldTransientCarrierRetentionPreservedCarrierPatternCoveragePatternCoverageTransientWork),
     kind_site!("src/pattern.rs::TypeReplacementMap.0", FieldTransientCarrierRetentionPreservedCarrierPatternCoveragePatternCoverageTransientWork),
-    kind_site!("src/resolve.rs::$fn_collect_free_type_names::Task.Slice.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
-    kind_site!("src/resolve.rs::$fn_collect_free_type_names::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
+    kind_site!("src/resolve.rs::$impl_Resolver::$fn_collect_free_type_names::Task.Slice.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
+    kind_site!("src/resolve.rs::$impl_Resolver::$fn_collect_free_type_names::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
     kind_site!("src/resolve.rs::$fn_surface_kind_to_kind::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
-    kind_site!("src/resolve.rs::$impl_Resolver::$fn_retain_type_nominals_with::Task.Sequence.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
-    kind_site!("src/resolve.rs::$impl_Resolver::$fn_retain_type_nominals_with::Task.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
+    kind_site!("src/resolve.rs::$impl_Resolver::$fn_retain_type_nominals_inner::Task.Sequence.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
+    kind_site!("src/resolve.rs::$impl_Resolver::$fn_retain_type_nominals_inner::Task.Type.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree),
     kind_site!("src/resolve.rs::DependencyExports.summary", FieldSummaryCarrierRetentionPreservedCarrierResolutionResolutionTypeSummaryTree, Borrowed),
     kind_site!("src/resolve.rs::ImportedConstructorFactBuffer.0", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Mixed),
     kind_site!("src/resolve.rs::ImportedTypeVariableBuffer.0", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
@@ -1918,28 +1832,14 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/resolved.rs::ResolvedExprKind.Block.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedExprKind.Equal.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedExprKind.Function.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedExprKind.Handle.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedExprKind.Match.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedExprKind.Multiply.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedExprKind.Occurrence.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
-    kind_site!("src/resolved.rs::ResolvedExprKind.Perform.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedExprKind.Resume.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedExprKind.Tuple.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedExternalInterface.annotation", FieldResolvedValueTypeValueResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedExternalInterface.requirements", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedExternalInterface.type_parameters", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedFunctionExpr.body", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedHandleExpr.body", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedHandleExpr.clauses", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedHandleExpr.effect", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedHandleExpr.hook_root", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedHandleExpr.hook_registration", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::HookRootContract.target", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::HookRegistrationContract.target", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolve.rs::ResolveTask.FinishHook.effect", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::ResolveTask.FinishPerform.effect", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::ResolveTask.FinishRegistration.effect", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolved.rs::ResolvedHandlerClause.body", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedImplementation.head", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedImplementation.head_parameters", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedImplementation.method_groups", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
@@ -1991,8 +1891,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/resolved.rs::ResolvedNominalParameterVecBuffer.0", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
     kind_site!("src/resolved.rs::ResolvedGlobalParameterVecBuffer.0", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
     kind_site!("src/resolved.rs::ResolvedOccurrence.evidence", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
-    kind_site!("src/resolved.rs::ResolvedPerformExpr.effect", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedPerformExpr.operand", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedRecursiveGroup.members", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedRecursiveMember.annotation", FieldResolvedValueTypeValueResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedRecursiveMember.initializer", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
@@ -2006,7 +1904,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/resolved.rs::ResolvedRegistry.type_variables", FieldRegistryCarrierRetentionPreservedCarrierResolutionResolutionTypeRegistryTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedRequirement.application", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedNominalType.representation", FieldResolvedValueTypeValueResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedResumeExpr.value", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedType.ty", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedTypeVariableBuffer.0", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
     kind_site!("src/resolved.rs::ResolvedTypeVariable.kind", FieldResolvedDeclaredKindDeclaredResolutionResolutionTypeResolvedTree),
@@ -2031,35 +1928,21 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/surface.rs::SurfaceBinding.initializer", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceBlock.declarations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceBlock.result", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceCleanupExpr.action", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceCleanupExpr.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceConstructorDeclaration.fields", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceDefinition.kind", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceDefinitionKind.Equational.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceDefinitionKind.InlineOperational.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceEffectDeclaration.operations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceEffectDeclaration.parameters", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceEffectInstance.arguments", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceEffectOperation.annotation", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceEffectRow.effects", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceEquation.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExpr.kind", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExprKind.Add.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExprKind.Apply.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExprKind.Block.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceExprKind.Cleanup.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExprKind.Equal.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExprKind.Function.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceExprKind.Handle.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceExprKind.Hook.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceExprKind.Registration.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExprKind.Match.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExprKind.Multiply.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceExprKind.Perform.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceExprKind.Resume.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceExprKind.Resource.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceResourceExpr.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceResourceExpr.initializer", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExprKind.Tuple.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceExternalInterface.annotation", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceExternalInterface.requirements", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
@@ -2068,15 +1951,6 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/surface.rs::SurfaceImplementation.head", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceImplementation.prerequisites", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceImplementation.type_parameters", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceHandleExpr.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceHandleExpr.clauses", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceHandleExpr.effect", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceHookExpr.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceHookExpr.effect", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceRegistrationExpr.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceRegistrationExpr.effect", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfaceRegistrationExpr.transformer", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceHandlerClause.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceInlineOperationalHeader.parameters", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceInlineOperationalHeader.requirements", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceInlineOperationalHeader.result_effects", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
@@ -2097,12 +1971,9 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/surface.rs::SurfaceMatchExpr.arms", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceMatchExpr.scrutinee", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceModule.definitions", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceModule.effects", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceModule.implementations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceModule.interfaces", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceModule.type_declarations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfacePerformExpr.arguments", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
-    kind_site!("src/surface.rs::SurfacePerformExpr.operand", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceRecursiveGroup.members", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     kind_site!("src/surface.rs::SurfaceRecursiveMember.annotation", FieldSurfaceProjectionOnlyDeferredProjectionProjectionProjectionSurfaceTree),
     kind_site!("src/surface.rs::SurfaceRecursiveMember.initializer", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
@@ -2122,6 +1993,7 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/types.rs::Type.Application.1", FieldCanonicalApplicationStructureStructuralSubtreeTypeOperationTypeTypeTree),
     kind_site!("src/types.rs::Type.Forall.0", FieldCanonicalSchemeSchemeValueTypeOperationTypeTypeTree),
     kind_site!("src/types.rs::Type.Forall.1", FieldCanonicalApplicationStructureStructuralSubtreeTypeOperationTypeTypeTree),
+    kind_site!("src/types.rs::Type.Qualified.0", FieldCanonicalApplicationStructureStructuralSubtreeTypeOperationTypeTypeTree),
     kind_site!("src/types.rs::Type.Function.0", FieldCanonicalApplicationStructureStructuralSubtreeTypeOperationTypeTypeTree),
     kind_site!("src/types.rs::Type.Function.1", FieldCanonicalApplicationStructureStructuralSubtreeTypeOperationTypeTypeTree),
     kind_site!("src/types.rs::Type.EffectfulFunction.0", FieldCanonicalApplicationStructureStructuralSubtreeTypeOperationTypeTypeTree),
@@ -2219,74 +2091,9 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/core/validate.rs::$local.validation.work", TransientTransientCarrierRetentionPreservedCarrierCoreValidationCoreTypeTransientWork),
     kind_site!("src/core/transform.rs::$local.transform.work", TransientTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork),
     kind_site!("src/eval/machine.rs::$local.observation", TransientTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState),
-    // Region carriers retain the existing ownership boundaries: automatic Core
-    // binder metadata, borrowed Source work, owned lowering rows, and shared
-    // runtime code/instantiation. Captured continuation segments remain Mixed.
-    kind_site!("src/core/capture/control.rs::Control.Call.prefix", FieldSummaryCarrierRetentionPreservedCarrierElaborationInferenceTypeSummaryTree, Shared),
-    kind_site!("src/core/effect.rs::$impl_CoreBuilder::$fn_replay_effect_rows_in_indices::Equation.Region.0", FieldTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeTransientWork),
-    kind_site!("src/core/effect.rs::EffectOperation.Region.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/effect.rs::EffectOperation.RegionClosure.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/region.rs::RegionClosureCode.Function.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/region.rs::RegionClosureNode.code", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/core/region.rs::RegionScopeNode.access", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/driver.rs::ModularEffectCoreResult.$alias", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
-    kind_site!("src/elaborate.rs::ElaborationTask.FinishRegion.0", FieldMixedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTreeAndTransientWork),
-    kind_site!("src/elaborate.rs::ElaborationTask.FinishSelection.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::ElaborationTask.RegionBody.source", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate.rs::ElaborationTask.SelectionBody.source", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
     kind_site!("src/elaborate.rs::EquationsProgress.outer_arrow_effects", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate/region.rs::RegionProgress.access", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate/region.rs::RegionProgress.provider", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate/region.rs::RegionProgress.provider_rows", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate/region.rs::RegionProgress.source", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
-    kind_site!("src/elaborate/region.rs::SelectionProgress.operand", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate/region.rs::SelectionProgress.selected", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/eval/machine.rs::Frame.RegionAllocated.segment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Mixed),
-    kind_site!("src/eval/machine.rs::Frame.RegionBoundary.allocate", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionBoundary.preceding", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionBoundary.release", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionBuffer.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionCompletion.allocate", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionCompletion.preceding", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionCompletion.saved", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionContext.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionForwarding.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionPreceding.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionProvider.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionProvider.preceding", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionRequest.context", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionTuple.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::Frame.RegionTuple.fields", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
     kind_site!("src/eval/machine.rs::Instantiation.$alias", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/machine.rs::ResourcePayload.Cell.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/region.rs::BufferProgress.environment", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/region.rs::BufferProgress.left", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/region.rs::BufferProgress.prepared", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/region.rs::PreparedBuffer.payload", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/value.rs::ClosureCode.instantiation", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/value.rs::ClosureCode.program", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/value.rs::RegionFunction.instantiation", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/value.rs::Value.ClosureCode.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/eval/value.rs::Value.RegionFunction.0", FieldTransientCarrierRetentionPreservedCarrierEvaluationEvaluationEvaluatorState, Shared),
-    kind_site!("src/evidence_validation.rs::LinkedLocalScope.Region.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierEvidenceValidationEvidenceTypeResolvedTree),
-    kind_site!("src/kind.rs::BodyWork.RegionBody.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolvedKindResolutionTypeResolvedTree),
-    kind_site!("src/resolve.rs::ResolveTask.FinishRegion.identity", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::ResolveTask.FinishRegion.provider", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Mixed),
-    kind_site!("src/resolve.rs::ResolveTask.RegionProvider.identity", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
-    kind_site!("src/resolve.rs::ResolveTask.RegionProvider.source", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
-    kind_site!("src/resolved.rs::ResolvedExprKind.Region.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedExprKind.RegionSelection.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedRegionExpr.body", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedRegionExpr.identity", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
-    kind_site!("src/resolved.rs::ResolvedRegionExpr.provider", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedRegionSelectionExpr.body", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedRegionSelectionExpr.region", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceExprKind.Region.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceExprKind.RegionSelection.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceRegionExpr.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceRegionExpr.provider", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceRegionSelectionExpr.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
-    kind_site!("src/surface.rs::SurfaceRegionSelectionExpr.region", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
     // Completed module fragments and their structural evidence transfer.
     kind_site!("src/core/dialect.rs::CheckedFragmentNode.kind", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/dialect.rs::CheckedFragmentNode.ty", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
@@ -2640,13 +2447,14 @@ fn canonical_nominal_kind_views_follow_ultimate_referents() {
 fn kind_inventory_is_closed() {
     fn exhaust_kind_variants(kind: &Kind) {
         match kind {
-            Kind::Type | Kind::EffectRow | Kind::Arrow(_, _) => {}
+            Kind::Type | Kind::Scope | Kind::EffectRow | Kind::Arrow(_, _) => {}
         }
     }
 
     fn exhaust_type_variants(ty: &Type) {
         match ty {
-            Type::Bytes
+            Type::Qualified(_, _, _)
+            | Type::Bytes
             | Type::String
             | Type::Int
             | Type::Bool
@@ -2656,7 +2464,6 @@ fn kind_inventory_is_closed() {
             | Type::Variable(_)
             | Type::Inference(_)
             | Type::Application(_, _)
-            | Type::ResourceApply(_, _)
             | Type::Forall(_, _)
             | Type::Function(_, _)
             | Type::EffectfulFunction(_, _) => {}
@@ -3211,12 +3018,6 @@ const METHOD_PARAMETER_CARRIERS: &[MethodParameterCarrier] = &[
         "pub(crate) struct MethodEvidenceDomain"
     ),
     method_parameter_carrier!(
-        "linked.resource_owner_identity",
-        "src/core/dialect.rs",
-        CORE_DIALECT_SOURCE,
-        "pub(crate) enum MethodEvidenceResourceOwner"
-    ),
-    method_parameter_carrier!(
         "linked.owner_identity",
         "src/core/dialect.rs",
         CORE_DIALECT_SOURCE,
@@ -3561,42 +3362,6 @@ fn method_evidence_and_scope_carriers_are_bidirectionally_manifested() {
     assert_eq!(scope_manifested, scope_declared);
 }
 
-#[test]
-fn canonical_type_carrier_inventory_has_a_source_closed_fixed_point() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut sources = Vec::new();
-    collect_production_rust_sources(&root, &mut sources);
-    for source_path in sources {
-        let path = source_path
-            .strip_prefix(env!("CARGO_MANIFEST_DIR"))
-            .expect("production source belongs to the crate")
-            .to_string_lossy()
-            .replace('\\', "/");
-        let source =
-            fs::read_to_string(source_path).expect("production Rust source should be readable");
-        let identifiers = rust_code_identifiers(&source);
-        assert!(
-            !identifiers.contains(&"AppliedNominal"),
-            "{path} retains the predecessor saturated nominal representation"
-        );
-        for forbidden in ["SaturatedNominal", "NominalApplication", "AppliedType"] {
-            assert!(
-                !identifiers.contains(&forbidden),
-                "{path} introduces a second canonical application form {forbidden}"
-            );
-        }
-    }
-    assert!(
-        rust_code_identifiers(include_str!("../src/types.rs")).contains(&"Application"),
-        "Type must retain the one canonical unary Application variant"
-    );
-    assert!(
-        rust_code_identifiers(include_str!("../src/core/type_ops.rs"))
-            .contains(&"TypeApplicationNode"),
-        "Core erased scheme application remains a distinct simultaneous n-ary node"
-    );
-}
-
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ProductionField {
     source: String,
@@ -3691,6 +3456,7 @@ fn carrier_scanner_derives_owned_borrowed_shared_and_mixed_retention() {
     fields.extend(parse_top_level_fields(
         "src/shapes.rs",
         "use std::sync::Arc as SharedPtr; \
+         use triomphe::Arc as EnvironmentArc; \
          use std::slice::Iter as SliceIter; \
          use std::borrow::Cow as CopyOnWrite; \
          struct QualifiedCow<'a>(std::borrow::Cow<'a, crate::types::Type>); \
@@ -3717,6 +3483,11 @@ fn carrier_scanner_derives_owned_borrowed_shared_and_mixed_retention() {
          type SharedAlias = std::sync::Arc<crate::types::Type>; \
          struct AliasedShared(SharedAlias); \
          struct ImportAliasedShared(SharedPtr<crate::types::Type>); \
+         struct FallibleShared(triomphe::Arc<crate::types::Type>); \
+         struct FallibleAliasedShared(EnvironmentArc<crate::types::Type>); \
+         struct BorrowedFallibleShared<'a>(&'a EnvironmentArc<crate::types::Type>); \
+         struct FallibleSharedMixed(triomphe::Arc<FieldMixed<'static>>); \
+         mod shadow { struct EnvironmentArc<T>(T); struct LocalEnvironmentArc(EnvironmentArc<crate::types::Type>); } \
          struct ImportAliasedBorrowed<'a>(SliceIter<'a, crate::types::Type>); \
          struct Arc<T>(T); \
          struct LocalArc(Arc<crate::types::Type>); \
@@ -3751,6 +3522,11 @@ fn carrier_scanner_derives_owned_borrowed_shared_and_mixed_retention() {
         ("SharedAlias", RetentionMode::Shared),
         ("AliasedShared", RetentionMode::Shared),
         ("ImportAliasedShared", RetentionMode::Shared),
+        ("FallibleShared", RetentionMode::Shared),
+        ("FallibleAliasedShared", RetentionMode::Shared),
+        ("BorrowedFallibleShared", RetentionMode::Borrowed),
+        ("FallibleSharedMixed", RetentionMode::Mixed),
+        ("shadow::LocalEnvironmentArc", RetentionMode::Owned),
         ("ImportAliasedBorrowed", RetentionMode::Borrowed),
         ("LocalArc", RetentionMode::Owned),
         ("LocalIter", RetentionMode::Owned),
@@ -4355,51 +4131,6 @@ fn carrier_scanner_alias_seed_retention_uses_canonical_targets() {
     }
 }
 
-#[test]
-fn carrier_scanner_alias_seed_retention_preserves_nonowners_and_glob_refusal() {
-    let sources = [
-        ("src/lib.rs", "mod types; mod plain; mod controls;"),
-        ("src/types.rs", "struct Type;"),
-        ("src/plain.rs", "struct Type;"),
-        (
-            "src/controls.rs",
-            r#"use crate::plain::Type as PlainPayload;
-            use external::Unmodeled as ExternalPayload;
-            struct Plain(PlainPayload);
-            struct External(ExternalPayload);
-            struct Unknown(Unmodeled);
-            struct Generic<T>(T);
-            mod shadow {
-                struct Type;
-                struct Local(Type);
-            }"#,
-        ),
-    ];
-    let modes = transitive_type_retention(&fields_from_sources(&sources));
-    for carrier in ["Plain", "External", "Unknown", "Generic", "shadow::Local"] {
-        assert!(
-            !modes.contains_key(&CarrierId {
-                source: "src/controls.rs".to_owned(),
-                name: carrier.to_owned(),
-            }),
-            "nonowner incorrectly retained Type through {carrier}"
-        );
-    }
-    let glob = [
-        ("src/lib.rs", "mod types; mod selected;"),
-        ("src/types.rs", "struct Type;"),
-        (
-            "src/selected.rs",
-            "use crate::types::*; struct Selected(Type);",
-        ),
-    ];
-    assert!(
-        std::panic::catch_unwind(|| transitive_type_retention(&fields_from_sources(&glob)))
-            .is_err(),
-        "unresolved glob selection must retain its existing refusal"
-    );
-}
-
 #[derive(Clone, Debug)]
 struct SourceModuleEdge {
     source: String,
@@ -4704,23 +4435,10 @@ fn imported_catalog_authentication_has_an_exact_compile_time_inventory() {
         "src/core/dialect.rs",
         "src/core/validate.rs",
         "src/core/transform.rs",
-        "src/core/provider.rs",
-        "src/core/provider/handler.rs",
         "src/eval/machine.rs",
     ] {
         assert!(!is_allowed_private_core_method_evidence_identifier(
             path, helper
-        ));
-    }
-    for identifier in [
-        "same_imported_method_evidence_catalog_unchecked",
-        "provider_method_dispatch",
-        "ProviderInterfaceRuntime",
-        "interface_dispatch",
-    ] {
-        assert!(!is_allowed_private_core_method_evidence_identifier(
-            "src/core/provider/external.rs",
-            identifier
         ));
     }
 }
@@ -7045,7 +6763,11 @@ fn type_reference_retentions(
         let resolved = resolve_wrapper_import(&resolved, wrapper_imports);
         if matches!(
             resolved.as_str(),
-            "std::sync::Arc" | "alloc::sync::Arc" | "std::rc::Rc" | "alloc::rc::Rc"
+            "std::sync::Arc"
+                | "alloc::sync::Arc"
+                | "std::rc::Rc"
+                | "alloc::rc::Rc"
+                | "triomphe::Arc"
         ) {
             RetentionSet(RetentionSet::SHARED)
         } else if matches!(resolved.as_str(), "std::borrow::Cow" | "alloc::borrow::Cow") {
@@ -7434,112 +7156,6 @@ fn is_rust_identifier(token: &str) -> bool {
 }
 
 #[test]
-fn current_source_exposes_only_one_source_pipeline() {
-    assert!(
-        !DRIVER_SOURCE.contains("run_source("),
-        "the current driver must not retain the historical file-result pipeline"
-    );
-    let projection_exports = PARSER_EXPORTS
-        .lines()
-        .find(|line| line.trim_start().starts_with("pub use project::{"))
-        .expect("the parser should publish its modular projection boundary");
-    assert!(
-        !projection_exports
-            .trim_start_matches("pub use project::{")
-            .trim_end_matches("};")
-            .split(',')
-            .any(|export| export.trim() == "project"),
-        "the current parser must not export the historical program projection"
-    );
-    assert!(
-        !PARSER_EXPORTS.contains("Program,")
-            && !PARSER_PROJECTION.contains("SurfaceProgram")
-            && !PARSER_PROJECTION.contains("pub fn project(")
-            && !PARSER_PROJECTION.contains("fn project_program("),
-        "the current parser must not retain a historical file-result root"
-    );
-    assert!(
-        PARSER_EXPORTS.contains("pub fn parse(lexed: Lexed) -> ConcreteTree")
-            && PARSER_EXPORTS.contains("parse_parts(")
-            && PARSER_EXPORTS
-                .contains("parse_module_header(tokens, lexical_diagnostics, syntax_budget)")
-            && PARSER_EXPORTS.contains("finish_module_from_checkpoint(checkpoint, syntax_budget)")
-            && PARSER_EXPORTS.contains("grammar::module_header(&mut parser);")
-            && PARSER_EXPORTS.contains("grammar::module_body(&mut parser);"),
-        "the public parser must enter the staged declarations-only module grammar"
-    );
-    assert!(
-        PARSER_GRAMMAR.contains("&CURRENT_ASH_DIALECT"),
-        "the selected grammar must be current Ash"
-    );
-    assert!(
-        !PARSER_GRAMMAR.contains("MINI_ASH_DIALECT"),
-        "the current parser must not retain a Mini-Ash grammar selector"
-    );
-}
-
-#[test]
-fn resolved_modules_have_one_ordered_representation_and_kind_gate_before_construction() {
-    const CONSTRUCTION: [&str; 5] = ["ResolvedModule", ":", ":", "new", "("];
-    const GATES: [[&str; 2]; 3] = [
-        ["prepare_module_representation_kinds", "("],
-        ["check_newtype_representation_cycles", "("],
-        ["check_remaining_module_kinds", "("],
-    ];
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut paths = Vec::new();
-    collect_production_rust_sources(&root, &mut paths);
-    paths.sort();
-    let mut constructors = Vec::new();
-    let mut resolve_tokens = None;
-    for path in paths {
-        let relative = path
-            .strip_prefix(env!("CARGO_MANIFEST_DIR"))
-            .expect("production source belongs to the crate")
-            .to_string_lossy()
-            .replace('\\', "/");
-        let source = fs::read_to_string(&path).expect("production source should be readable");
-        let tokens = production_rust_code_tokens(&source);
-        for (index, window) in tokens.windows(CONSTRUCTION.len()).enumerate() {
-            if window == CONSTRUCTION {
-                constructors.push((relative.clone(), index));
-            }
-        }
-        if relative == "src/resolve.rs" {
-            resolve_tokens = Some(tokens.into_iter().map(str::to_owned).collect::<Vec<_>>());
-        }
-    }
-    assert_eq!(
-        constructors.len(),
-        1,
-        "production ResolvedModule construction must remain a single fail-closed gate: {constructors:?}",
-    );
-    assert_eq!(constructors[0].0, "src/resolve.rs");
-    let tokens = resolve_tokens.expect("resolution production source should be scanned");
-    let gates = GATES.map(|gate| {
-        let calls = tokens
-            .windows(gate.len())
-            .enumerate()
-            .filter_map(|(index, window)| (window == gate).then_some(index))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            calls.len(),
-            1,
-            "resolution must invoke each admission stage exactly once: {gate:?}: {calls:?}"
-        );
-        calls[0]
-    });
-    let construction = tokens
-        .windows(CONSTRUCTION.len())
-        .position(|window| window == CONSTRUCTION)
-        .expect("resolution must publish the checked module once");
-    assert!(
-        gates[0] < gates[1] && gates[1] < gates[2] && gates[2] < construction,
-        "representation kinds, cycles and remaining kinds must complete in order before construction",
-    );
-}
-
-#[test]
 fn abstract_nominal_kind_publication_transfers_the_reserved_allocation() {
     const FUNCTION: [&str; 3] = ["fn", "with_abstract_nominal_facts", "("];
     const WHOLE_MAP_TRANSFER: [&str; 20] = [
@@ -7651,7 +7267,7 @@ fn core_and_evaluator_keep_interface_evidence_outside_their_closed_inventories()
     let dialect = production_rust_code_tokens(dialect_source);
     let parameter_anchors_handoff = [
         "fn",
-        "from_linked",
+        "prepare_from_linked",
         "(",
         "linked",
         ":",
@@ -7664,14 +7280,68 @@ fn core_and_evaluator_keep_interface_evidence_outside_their_closed_inventories()
         ":",
         "ValidatedInterfaceProgram",
     ];
-    assert_eq!(
-        dialect
+    let assert_anchor = |dialect: &[&str]| {
+        assert_eq!(
+            dialect
+                .windows(parameter_anchors_handoff.len())
+                .filter(|window| *window == parameter_anchors_handoff)
+                .count(),
+            1,
+            "generated parameter anchors must borrow the checked linked program"
+        );
+        let anchor = dialect
             .windows(parameter_anchors_handoff.len())
-            .filter(|window| *window == parameter_anchors_handoff)
-            .count(),
-        1,
-        "generated parameter anchors must borrow the checked linked program"
-    );
+            .position(|window| window == parameter_anchors_handoff)
+            .expect("the borrowed linked-anchor preparation must exist");
+        let parameters_close = matching_token(dialect, anchor + 2, "(", ")");
+        assert!(
+            dialect[anchor + 3..parameters_close]
+                .windows(5)
+                .any(|window| window == ["work", ":", "&", "mut", "TypeWorkBudget"]),
+            "linked-anchor preparation must borrow its continuing work budget",
+        );
+        assert!(
+            dialect[parameters_close + 1..].starts_with(&[
+                ">",
+                "Result",
+                "<",
+                "Self",
+                ",",
+                "OwnerAnchorPreparationError",
+                ">",
+            ]),
+            "linked-anchor preparation must remain fallible before anchor publication",
+        );
+    };
+    assert_anchor(&dialect);
+    let assert_rejected = |label: &str, trial: Vec<&str>| {
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                assert_anchor(&trial);
+            }))
+            .is_err(),
+            "the actual linked-anchor guard must reject {label}",
+        );
+    };
+    let anchor = dialect
+        .windows(parameter_anchors_handoff.len())
+        .position(|window| window == parameter_anchors_handoff)
+        .expect("the actual linked-anchor signature exists");
+    let mut owned = dialect.clone();
+    owned.remove(anchor + 5);
+    assert_rejected("owned linked evidence", owned);
+    let parameters_close = matching_token(&dialect, anchor + 2, "(", ")");
+    let work = dialect[anchor + 3..parameters_close]
+        .windows(5)
+        .position(|window| window == ["work", ":", "&", "mut", "TypeWorkBudget"])
+        .map(|offset| anchor + 3 + offset)
+        .expect("the actual mutable work loan exists");
+    let mut immutable_work = dialect.clone();
+    immutable_work.remove(work + 3);
+    assert_rejected("missing mutable work loan", immutable_work);
+    let mut infallible = dialect.clone();
+    infallible.splice(parameters_close + 1..parameters_close + 8, [">", "Self"]);
+    assert_rejected("infallible anchor publication", infallible);
     for name in ["evidence_validation", "ValidatedInterfaceProgram"] {
         assert_eq!(
             dialect.iter().filter(|token| **token == name).count(),
@@ -8159,157 +7829,6 @@ fn relational_vector_owners_charge_before_allocation() {
 }
 
 #[test]
-fn implementation_prerequisite_containment_uses_the_canonical_owner_index() {
-    const FUNCTION: [&str; 3] = [
-        "fn",
-        "authenticate_implementation_prerequisite_binders",
-        "(",
-    ];
-    const NESTED_HEAD_SCAN: [&str; 10] = [
-        "fact",
-        ".",
-        "head_parameters",
-        ".",
-        "iter",
-        "(",
-        ")",
-        ".",
-        "any",
-        "(",
-    ];
-    const CANONICAL_LOOKUP: [&str; 7] = [
-        "environments",
-        ".",
-        "summary_declared",
-        "(",
-        "*",
-        "identity",
-        ")",
-    ];
-    const EXACT_OWNER: &[&str] = &[
-        "Some",
-        "(",
-        "(",
-        "_",
-        ",",
-        "_",
-        ",",
-        "Some",
-        "(",
-        "SummaryBinderOwner",
-        ":",
-        ":",
-        "Implementation",
-        "(",
-        "owner",
-        ")",
-        ")",
-        ")",
-        ")",
-        "if",
-        "owner",
-        "=",
-        "=",
-        "fact",
-        ".",
-        "id",
-    ];
-    const HEAD_OWNER_SETUP: &[&str] = &[
-        "register_summary_parameters",
-        "(",
-        "&",
-        "fact",
-        ".",
-        "head_parameters",
-        ",",
-        "SummaryBinderOwner",
-        ":",
-        ":",
-        "Implementation",
-        "(",
-        "fact",
-        ".",
-        "id",
-        ")",
-        ",",
-        "&",
-        "mut",
-        "environments",
-    ];
-
-    let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/resolved.rs"))
-        .expect("resolved source should be readable");
-    let tokens = production_rust_code_tokens(&source);
-    let function = tokens
-        .windows(FUNCTION.len())
-        .position(|window| window == FUNCTION)
-        .expect("implementation prerequisite binder authentication should exist");
-    let body_open = tokens[function..]
-        .iter()
-        .position(|token| *token == "{")
-        .map(|offset| function + offset)
-        .expect("implementation prerequisite binder authentication should have a body");
-    let body_close = matching_token(&tokens, body_open, "{", "}");
-    let body = &tokens[body_open + 1..body_close];
-
-    assert!(
-        !body
-            .windows(NESTED_HEAD_SCAN.len())
-            .any(|window| window == NESTED_HEAD_SCAN),
-        "charged prerequisite variables must not trigger an uncharged scan of every implementation head parameter",
-    );
-    assert!(
-        body.windows(CANONICAL_LOOKUP.len())
-            .any(|window| window == CANONICAL_LOOKUP),
-        "prerequisite containment must use the canonical binder-owner index in the kind environment",
-    );
-    assert!(
-        body.windows(EXACT_OWNER.len())
-            .any(|window| window == EXACT_OWNER),
-        "prerequisite membership must require the exact implementation owner, not only a declared binder",
-    );
-    assert!(
-        tokens
-            .windows(HEAD_OWNER_SETUP.len())
-            .any(|window| window == HEAD_OWNER_SETUP),
-        "head setup must retain its exact original implementation owner in the canonical kind environment",
-    );
-}
-
-#[test]
-fn private_core_allowlist_excludes_scalar_interface_carriers() {
-    for identifier in [
-        "CheckedImplementationFact",
-        "CheckedRequirement",
-        "ImplementationAuthorization",
-        "ImportedImplementationFact",
-    ] {
-        for (path, _) in CORE_SOURCES {
-            assert!(!is_allowed_private_core_method_evidence_identifier(
-                path, identifier
-            ));
-        }
-    }
-    for identifier in [
-        "expected_anchor_interface",
-        "expected_interface",
-        "interface_argument",
-        "interface_parameter",
-    ] {
-        for path in [
-            "src/core/dialect.rs",
-            "src/core/transform.rs",
-            "src/core/validate.rs",
-        ] {
-            assert!(
-                !is_allowed_private_core_method_evidence_identifier(path, identifier),
-                "the private Core allowlist must not retain dead scalar carrier {path}::{identifier}",
-            );
-        }
-    }
-}
-
-#[test]
 fn private_core_layout_and_family_authentication_is_path_confined() {
     let allowed: &[(&str, &[&str])] = &[
         (
@@ -8320,7 +7839,6 @@ fn private_core_layout_and_family_authentication_is_path_confined() {
             "with_registry_method_evidence_and_arena_work",
             &["src/core/dialect.rs"],
         ),
-        ("canonical_evidence_creation_row", &["src/core/validate.rs"]),
         (
             "LexicalEvidenceId",
             &[
@@ -8390,8 +7908,7 @@ fn is_allowed_private_core_method_evidence_identifier(path: &str, identifier: &s
                 // parameter-order anchors; no runtime evidence is selected.
                 "evidence_validation"
                     | "ValidatedInterfaceProgram"
-                // Canonical Layout/family authentication; no runtime selection.
-                    | "MethodEvidenceResourceOwner"
+                // Canonical owner authentication; no runtime selection.
                     | "EvidenceSlot"
                     | "MethodEvidenceAdapter"
                     | "MethodEvidenceLexicalOwner"
@@ -8426,6 +7943,7 @@ fn is_allowed_private_core_method_evidence_identifier(path: &str, identifier: &s
                     | "install_completed_method_evidence"
                     | "module_method_evidence_anchors"
                     | "retain_completed_method_evidence"
+                    | "project_completed_method_evidence"
                     | "method_evidence_adapter_application_matches"
                     | "method_evidence_adapter_interface_matches"
                     | "method_evidence_anchor_matches_expectation"
@@ -8466,7 +7984,6 @@ fn is_allowed_private_core_method_evidence_identifier(path: &str, identifier: &s
                     | "MethodEvidenceMethod"
                     | "MethodEvidenceOccurrence"
                     | "MethodEvidenceOwner"
-                    | "MethodEvidenceResourceOwner"
                     | "RequirementId"
                     | "implementation"
                     | "implementation_owners"
@@ -8477,17 +7994,14 @@ fn is_allowed_private_core_method_evidence_identifier(path: &str, identifier: &s
             // the unpublished Core occurrence graph. None selects evaluator dispatch.
             "src/core/validate.rs" => matches!(
                 identifier,
-                // The validator borrows authenticated linked groups only to
-                // reconstruct the original Network declaration spine.
+                // The validator borrows authenticated linked groups.
                 "evidence_validation"
                     | "ValidatedInterfaceProgram"
                     | "implementation_facts"
-                // Canonical Layout/family authentication; no runtime selection.
+                // Canonical owner authentication; no runtime selection.
                     | "LexicalEvidenceId"
-                    | "canonical_evidence_creation_row"
 
                 // Canonical owner-signature authentication, not selection or runtime dispatch.
-                    | "MethodEvidenceResourceOwner"
                     | "Interface"
 
                     | "evidence"
@@ -8997,688 +8511,6 @@ fn owner_bindings(tokens: &[&str], scopes: &[Vec<usize>], owner: &str) -> Vec<Ow
     bindings
 }
 
-fn assert_no_destructive_backing_field_bypass(
-    path: &str,
-    tokens: &[&str],
-    owner: &str,
-    fields: &BTreeSet<String>,
-    unsafe_terminals: &BTreeSet<String>,
-    custom_drop_owners: &BTreeSet<String>,
-) {
-    fn enclosing_struct_literal<'a>(tokens: &'a [&str], at: usize) -> Option<&'a str> {
-        let mut depth = 0usize;
-        for cursor in (0..at).rev() {
-            match tokens[cursor] {
-                "}" => depth += 1,
-                "{" if depth > 0 => depth -= 1,
-                "{" => {
-                    return cursor.checked_sub(1).and_then(|owner| {
-                        is_rust_identifier(tokens[owner]).then_some(tokens[owner])
-                    });
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-
-    fn enclosing_impl_owner<'a>(tokens: &'a [&str], at: usize) -> Option<&'a str> {
-        let mut cursor = 0usize;
-        while cursor < at {
-            if tokens[cursor] != "impl" {
-                cursor += 1;
-                continue;
-            }
-            let (open, delimiter) = declaration_delimiter(tokens, cursor + 1)?;
-            if delimiter != "{" {
-                cursor = open + 1;
-                continue;
-            }
-            let close = matching_token(tokens, open, "{", "}");
-            if open < at && at < close {
-                let header = &tokens[cursor + 1..open];
-                let mut tail = header
-                    .iter()
-                    .rposition(|token| *token == "for")
-                    .map_or(header, |for_index| &header[for_index + 1..]);
-                if tail.first() == Some(&"<") {
-                    let close = matching_token(tail, 0, "<", ">");
-                    tail = &tail[close + 1..];
-                }
-                return tail
-                    .iter()
-                    .copied()
-                    .find(|token| is_rust_identifier(token) && !matches!(*token, "where"));
-            }
-            cursor = close + 1;
-        }
-        None
-    }
-
-    fn enclosing_single_argument_owner<'a>(
-        tokens: &'a [&str],
-        at: usize,
-        owners: &BTreeSet<String>,
-        path: &str,
-        source_owner: &str,
-    ) -> Option<&'a str> {
-        let mut depth = 0usize;
-        for cursor in (0..at).rev() {
-            match tokens[cursor] {
-                ")" => depth += 1,
-                "(" if depth > 0 => depth -= 1,
-                "(" => {
-                    let Some(mut owner) = cursor.checked_sub(1).map(|owner| tokens[owner]) else {
-                        continue;
-                    };
-                    if owner == "new"
-                        && cursor >= 4
-                        && tokens[cursor - 2] == ":"
-                        && tokens[cursor - 3] == ":"
-                    {
-                        owner = tokens[cursor - 4];
-                    }
-                    // This existing infallible factory transfers the whole
-                    // heap and root-completion owner into Arc<ObservedHeap>.
-                    if path == "src/eval/machine.rs"
-                        && source_owner == "Machine"
-                        && owners.contains("ObservedHeap")
-                        && cursor >= 4
-                        && tokens[cursor - 4..cursor]
-                            == ["ObservedHeap", ":", ":", "with_root_completion"]
-                    {
-                        let close = matching_token(tokens, cursor, "(", ")");
-                        let expected = production_rust_code_tokens(
-                            "ObservedHeap::with_root_completion(
-                                 Arc::clone(self.program.registry()),
-                                 std::mem::take(&mut self.heap),
-                                 self.root_completion.take(),
-                             )",
-                        );
-                        let in_run_loop = tokens.windows(3).enumerate().any(|(at, window)| {
-                            if window != ["fn", "run_loop", "("] {
-                                return false;
-                            }
-                            let parameters = matching_token(tokens, at + 2, "(", ")");
-                            let Some((open, "{")) = declaration_delimiter(tokens, parameters + 1)
-                            else {
-                                return false;
-                            };
-                            open < cursor && cursor < matching_token(tokens, open, "{", "}")
-                        });
-                        if in_run_loop && tokens[cursor - 4..=close] == expected {
-                            return Some("ObservedHeap");
-                        }
-                    }
-                    if owners.contains(owner) {
-                        let close = matching_token(tokens, cursor, "(", ")");
-                        if split_top_level(&tokens[cursor + 1..close], ",").len() == 1 {
-                            return Some(owner);
-                        }
-                    }
-                }
-                ";" | "{" | "}" if depth == 0 => return None,
-                _ => {}
-            }
-        }
-        None
-    }
-
-    fn proven_container_discard(tokens: &[&str], helper: &str) -> bool {
-        let expected = match helper {
-            "discard_resolved_effects_iteratively" => {
-                "for effect in effects.into_vec() { discard_resolved_effect_iteratively(effect); }"
-            }
-            "discard_resolved_nominals_iteratively" => {
-                "for nominal in nominals.into_vec() {
-                    if let Some(representation) = nominal.representation {
-                        discard_type_iteratively(representation);
-                    }
-                    discard_origin_iteratively(nominal.origin);
-                }"
-            }
-            "discard_resolved_constructors_iteratively" => {
-                "for constructor in constructors.into_vec() {
-                    if let Some(payload) = constructor.payload {
-                        discard_type_iteratively(payload);
-                    }
-                    discard_origin_iteratively(constructor.origin);
-                }"
-            }
-            "discard_non_materialized_nominal_kind_facts" => {
-                "for fact in facts.into_values() { discard_non_materialized_nominal_kind_fact(fact); }"
-            }
-            _ => return false,
-        };
-        let expected = production_rust_code_tokens(expected);
-        let mut found = false;
-        for function in tokens
-            .windows(3)
-            .enumerate()
-            .filter_map(|(at, window)| (window == ["fn", helper, "("]).then_some(at))
-        {
-            let parameters_close = matching_token(tokens, function + 2, "(", ")");
-            let Some((open, "{")) = declaration_delimiter(tokens, parameters_close + 1) else {
-                return false;
-            };
-            let close = matching_token(tokens, open, "{", "}");
-            if tokens[open + 1..close] != expected {
-                return false;
-            }
-            found = true;
-        }
-        found
-    }
-
-    fn immediately_discarded_member(path: &str, owner: &str, tokens: &[&str], at: usize) -> bool {
-        let Some(open) = at.checked_sub(3) else {
-            return false;
-        };
-        if tokens.get(open..at) != Some(&["(", "&", "mut"][..]) || open == 0 {
-            return false;
-        }
-        let operation = tokens[open - 1];
-        if !matches!(operation, "take" | "replace") {
-            return false;
-        }
-        let mut call_start = open - 1;
-        while call_start >= 3
-            && tokens[call_start - 1] == ":"
-            && tokens[call_start - 2] == ":"
-            && is_rust_identifier(tokens[call_start - 3])
-        {
-            call_start -= 3;
-        }
-        let qualifier = &tokens[call_start..open - 1];
-        if !qualifier.is_empty()
-            && qualifier != ["mem", ":", ":"]
-            && qualifier != ["std", ":", ":", "mem", ":", ":"]
-        {
-            return false;
-        }
-        let Some(wrapper_open) = call_start.checked_sub(1) else {
-            return false;
-        };
-        let Some(helper_at) = wrapper_open.checked_sub(1) else {
-            return false;
-        };
-        let helper = tokens[helper_at];
-        if tokens[wrapper_open] != "(" || !helper.starts_with("discard_") {
-            return false;
-        }
-        let close = matching_token(tokens, open, "(", ")");
-        let wrapper_close = matching_token(tokens, wrapper_open, "(", ")");
-        if wrapper_close != close + 1 && !(wrapper_close == close + 2 && tokens[close + 1] == ",") {
-            return false;
-        }
-        // The displaced value must be the whole sole argument. A preceding
-        // unrelated discard or a later projection grants no transfer proof.
-        let mut arguments = split_top_level(&tokens[open + 1..close], ",");
-        if arguments.last().is_some_and(|argument| argument.is_empty()) {
-            arguments.pop();
-        }
-        // Only the Core family contract may consume this opaque carrier.
-        // Exact qualification and the whole returned carrier matter here.
-        if path == "src/core/dialect.rs"
-            && owner == "CoreBuilder"
-            && helper == "discard_effects"
-            && helper_at >= 3
-            && tokens[helper_at - 3..helper_at] == ["F", ":", ":"]
-            && (helper_at == 3 || tokens[helper_at - 4] != ":")
-            && operation == "replace"
-            && arguments.len() == 2
-        {
-            let stored = arguments[1];
-            return stored.starts_with(&["F", ":", ":", "store_effects", "("])
-                && matching_token(stored, 4, "(", ")") == stored.len() - 1;
-        }
-        if proven_container_discard(tokens, helper) {
-            return arguments.len() == if operation == "replace" { 2 } else { 1 };
-        }
-        matches!(
-            helper,
-            "discard_type_iteratively" | "discard_origin_iteratively"
-        ) && (operation == "take"
-            || (arguments.len() == 2 && arguments[1] == ["Type", ":", ":", "Unit"]))
-    }
-
-    fn has_assignment_before_statement_end(tokens: &[&str]) -> bool {
-        let mut depths = [0usize; 4];
-        for (index, token) in tokens.iter().enumerate() {
-            if depths.iter().all(|depth| *depth == 0) && matches!(*token, ";" | "," | "{" | "}") {
-                return false;
-            }
-            if depths.iter().all(|depth| *depth == 0)
-                && matches!(*token, "&" | "|")
-                && tokens.get(index + 1) == Some(token)
-            {
-                return false;
-            }
-            if *token == "="
-                && depths.iter().all(|depth| *depth == 0)
-                && !matches!(
-                    tokens.get(index.wrapping_sub(1)),
-                    Some(&("=" | "!" | "<" | ">"))
-                )
-                && tokens.get(index + 1) != Some(&"=")
-                && tokens.get(index + 1) != Some(&">")
-            {
-                return true;
-            }
-            update_delimiter_depths(token, &mut depths);
-        }
-        false
-    }
-
-    fn terminal_mutated_field<'a>(root: &'a str, tail: &[&'a str]) -> &'a str {
-        let mut terminal = root;
-        let mut cursor = 0usize;
-        let mut depths = [0usize; 4];
-        while cursor + 1 < tail.len() {
-            if depths.iter().all(|depth| *depth == 0)
-                && matches!(tail[cursor], "=" | ";" | "," | ")" | "]" | "}")
-            {
-                break;
-            }
-            if depths.iter().all(|depth| *depth == 0)
-                && tail[cursor] == "."
-                && is_rust_identifier(tail[cursor + 1])
-                && tail.get(cursor + 2) != Some(&"(")
-            {
-                terminal = tail[cursor + 1];
-            }
-            update_delimiter_depths(tail[cursor], &mut depths);
-            cursor += 1;
-        }
-        terminal
-    }
-
-    fn mutable_alias_is_assigned(tokens: &[&str], at: usize) -> bool {
-        let prefix = &tokens[at.saturating_sub(16)..at];
-        let Some(alias) = prefix.windows(6).rev().find_map(|window| {
-            (window[0] == "if"
-                && window[1] == "let"
-                && window[2] == "Some"
-                && window[3] == "("
-                && is_rust_identifier(window[4])
-                && window[5] == ")")
-                .then_some(window[4])
-        }) else {
-            return false;
-        };
-        let Some(body_open) = tokens[at..]
-            .iter()
-            .position(|token| *token == "{")
-            .map(|offset| at + offset)
-        else {
-            return false;
-        };
-        let body_close = matching_token(tokens, body_open, "{", "}");
-        tokens[body_open + 1..body_close]
-            .windows(3)
-            .any(|window| window == ["*", alias, "="])
-    }
-
-    fn is_infallible_consuming_transfer(tokens: &[&str], owner: &str, at: usize) -> bool {
-        for (impl_open, impl_close, is_drop) in impl_body_ranges(tokens, owner) {
-            if is_drop || !(impl_open < at && at < impl_close) {
-                continue;
-            }
-            let mut cursor = impl_open + 1;
-            while cursor < impl_close {
-                if tokens[cursor] != "fn" {
-                    cursor += 1;
-                    continue;
-                }
-                let Some(parameter_open) = tokens[cursor + 1..impl_close]
-                    .iter()
-                    .position(|token| *token == "(")
-                    .map(|offset| cursor + 1 + offset)
-                else {
-                    break;
-                };
-                let parameter_close = matching_token(tokens, parameter_open, "(", ")");
-                let Some((body_open, delimiter)) =
-                    declaration_delimiter(tokens, parameter_close + 1)
-                else {
-                    break;
-                };
-                if delimiter != "{" {
-                    cursor = body_open + 1;
-                    continue;
-                }
-                let body_close = matching_token(tokens, body_open, "{", "}");
-                if !(body_open < at && at < body_close) {
-                    cursor = body_close + 1;
-                    continue;
-                }
-                let consumes_self =
-                    split_top_level(&tokens[parameter_open + 1..parameter_close], ",")
-                        .into_iter()
-                        .any(|parameter| parameter.contains(&"self") && !parameter.contains(&"&"));
-                let result = &tokens[parameter_close + 1..body_open];
-                let body = &tokens[body_open + 1..body_close];
-                if !consumes_self
-                    || result
-                        .iter()
-                        .any(|token| matches!(*token, "Result" | "Option"))
-                    || body
-                        .iter()
-                        .any(|token| matches!(*token, "?" | "return" | "Err"))
-                {
-                    return false;
-                }
-
-                let next_semicolon = tokens[at..body_close]
-                    .iter()
-                    .position(|token| *token == ";")
-                    .map(|offset| at + offset);
-                if next_semicolon.is_none() {
-                    return true;
-                }
-                let statement_start = tokens[body_open + 1..at]
-                    .iter()
-                    .rposition(|token| matches!(*token, ";" | "{" | "}"))
-                    .map_or(body_open + 1, |offset| body_open + 2 + offset);
-                let statement = &tokens[statement_start..next_semicolon.expect("checked above")];
-                let Some(local) = statement
-                    .windows(2)
-                    .find(|window| window[0] == "let" && is_rust_identifier(window[1]))
-                    .map(|window| window[1])
-                else {
-                    return false;
-                };
-                let last_statement = tokens[body_open + 1..body_close]
-                    .iter()
-                    .rposition(|token| *token == ";")
-                    .map_or(body_open + 1, |offset| body_open + 2 + offset);
-                return tokens[last_statement..body_close].contains(&local);
-            }
-        }
-        false
-    }
-
-    fn displaced_result_is_discarded(tokens: &[&str], at: usize, method: &str) -> bool {
-        if !matches!(method, "insert" | "remove" | "swap_remove" | "replace") {
-            return false;
-        }
-        let prefix = &tokens[at.saturating_sub(16)..at];
-        let inline_displaced = prefix.windows(6).rev().find_map(|window| {
-            (window[0] == "if"
-                && window[1] == "let"
-                && window[2] == "Some"
-                && window[3] == "("
-                && is_rust_identifier(window[4])
-                && window[5] == ")")
-                .then_some(window[4])
-        });
-        let Some(method_at) = tokens[at..]
-            .windows(3)
-            .position(|window| window[0] == "." && window[1] == method && window[2] == "(")
-            .map(|offset| at + offset + 1)
-        else {
-            return false;
-        };
-        let call_close = matching_token(tokens, method_at + 1, "(", ")");
-        let let_else_displaced = prefix.windows(6).rev().find_map(|window| {
-            (window[0] == "let"
-                && window[1] == "Some"
-                && window[2] == "("
-                && is_rust_identifier(window[3])
-                && window[4] == ")"
-                && window[5] == "=")
-                .then_some(window[3])
-        });
-        if let Some(displaced) = let_else_displaced
-            && tokens.get(call_close + 1) == Some(&"else")
-            && tokens.get(call_close + 2) == Some(&"{")
-        {
-            let else_close = matching_token(tokens, call_close + 2, "{", "}");
-            let diverges = tokens[call_close + 3..else_close]
-                .iter()
-                .any(|token| matches!(*token, "return" | "break" | "continue" | "panic"));
-            if diverges
-                && tokens[else_close + 1..].windows(5).take(2).any(|window| {
-                    window[0] == ";"
-                        && window[1].starts_with("discard_")
-                        && window[2] == "("
-                        && window[3] == displaced
-                        && window[4] == ")"
-                })
-            {
-                return true;
-            }
-        }
-        let captured_local = prefix.windows(3).rev().find_map(|window| {
-            (window[0] == "let" && is_rust_identifier(window[1]) && window[2] == "=")
-                .then_some(window[1])
-        });
-        let deferred_displaced = captured_local.and_then(|captured| {
-            tokens[call_close + 1..]
-                .windows(9)
-                .take(16)
-                .find_map(|window| {
-                    (window[0] == ";"
-                        && window[1] == "if"
-                        && window[2] == "let"
-                        && window[3] == "Some"
-                        && window[4] == "("
-                        && is_rust_identifier(window[5])
-                        && window[6] == ")"
-                        && window[7] == "="
-                        && window[8] == captured)
-                        .then_some(window[5])
-                })
-        });
-        let Some(displaced) = inline_displaced.or(deferred_displaced) else {
-            return false;
-        };
-        let Some(body_open) = tokens[call_close + 1..]
-            .iter()
-            .position(|token| *token == "{")
-            .map(|offset| call_close + 1 + offset)
-        else {
-            return false;
-        };
-        let body_close = matching_token(tokens, body_open, "{", "}");
-        let body = &tokens[body_open + 1..body_close];
-        body.windows(4).any(|window| {
-            window[0].starts_with("discard_")
-                && window[1] == "("
-                && window[2] == displaced
-                && window[3] == ")"
-        }) || body.windows(5).any(|window| {
-            window[0] == displaced
-                && window[1] == "."
-                && window[2] == "discard_iteratively"
-                && window[3] == "("
-                && window[4] == ")"
-        }) || body.windows(6).any(|window| {
-            window[0].starts_with("discard_")
-                && window[1] == "("
-                && window[2] == displaced
-                && window[3] == "."
-                && is_rust_identifier(window[4])
-                && window[5] == ")"
-        }) || body.windows(7).any(|window| {
-            window[0] == "for"
-                && is_rust_identifier(window[1])
-                && window[2] == "in"
-                && window[3] == displaced
-                && window[4] == "."
-                && window[5] == "into_vec"
-                && window[6] == "("
-                && body.windows(4).any(|discard| {
-                    discard[0].starts_with("discard_")
-                        && discard[1] == "("
-                        && discard[2] == window[1]
-                })
-        })
-    }
-
-    let scopes = token_scope_paths(tokens);
-    let bindings = owner_bindings(tokens, &scopes, owner);
-    let teardown_ranges = drop_teardown_ranges(tokens, owner);
-    for index in 0..tokens.len().saturating_sub(2) {
-        if tokens[index + 1] != "."
-            || !fields.contains(tokens[index + 2])
-            || teardown_ranges
-                .iter()
-                .any(|(open, close)| *open < index && index < *close)
-            || !binding_owns_at(&bindings, &scopes, tokens[index], index)
-        {
-            continue;
-        }
-        let tail = &tokens[index + 3..];
-        if !unsafe_terminals.contains(terminal_mutated_field(tokens[index + 2], tail)) {
-            continue;
-        }
-        if mutable_alias_is_assigned(tokens, index) {
-            panic!(
-                "{path} must not assign through a mutable alias into {owner} backing storage via {}.{}",
-                tokens[index],
-                tokens[index + 2],
-            );
-        }
-        // The evaluator only refills a consumed control slot. Recognize the
-        // complete existing handoff, including its release-mode precondition
-        // before frame mutation; no other Machine field or method is exempt.
-        let empty_control_handoff = path == "src/eval/machine.rs"
-            && owner == "Machine"
-            && tokens[index..index + 3] == ["self", ".", "control"]
-            && tokens.windows(3).enumerate().any(|(at, window)| {
-                if window != ["fn", "apply", "("] {
-                    return false;
-                }
-                let parameters_close = matching_token(tokens, at + 2, "(", ")");
-                let Some((open, "{")) = declaration_delimiter(tokens, parameters_close + 1) else {
-                    return false;
-                };
-                let close = matching_token(tokens, open, "{", "}");
-                let expected = production_rust_code_tokens(
-                    "assert!(self.control.is_none());
-                     if let Some(frame) = transition.frame {
-                         self.frames.push(frame);
-                         self.max_frame_depth = self.max_frame_depth.max(self.frames.len());
-                     }
-                     self.control = Some(transition.control);",
-                );
-                open < index && index < close && tokens[open + 1..close] == expected
-            });
-        if has_assignment_before_statement_end(tail) && !empty_control_handoff {
-            panic!(
-                "{path} must not assign through raw or nested {owner} backing storage via {}.{} near {:?}",
-                tokens[index],
-                tokens[index + 2],
-                &tail[..tail.len().min(24)],
-            );
-        }
-        // Capturing a continuation moves every selected frame into the
-        // existing iterative owner, with no fallible step after the drain.
-        let captured_frame_transfer = path == "src/eval/machine.rs"
-            && owner == "Machine"
-            && custom_drop_owners.contains("CapturedContinuation")
-            && tokens[index..index + 3] == ["self", ".", "frames"]
-            && index >= 4
-            && tokens.windows(3).enumerate().any(|(at, window)| {
-                if window != ["fn", "capture_from", "("] {
-                    return false;
-                }
-                let parameters = matching_token(tokens, at + 2, "(", ")");
-                let Some((open, "{")) = declaration_delimiter(tokens, parameters + 1) else {
-                    return false;
-                };
-                let close = matching_token(tokens, open, "{", "}");
-                let expected = production_rust_code_tokens(
-                    "frames.extend(self.frames.drain(selected..));
-                     self.captured_cells = retained;
-                     Ok(CapturedContinuation { frames })",
-                );
-                open < index && index < close && tokens[index - 4..close] == expected
-            });
-        if tail.first() == Some(&".")
-            && let Some(method) = tail.get(1).copied()
-            && matches!(
-                method,
-                "clear"
-                    | "truncate"
-                    | "remove"
-                    | "swap_remove"
-                    | "insert"
-                    | "drain"
-                    | "retain"
-                    | "resize"
-                    | "resize_with"
-            )
-            && !displaced_result_is_discarded(tokens, index, method)
-            && !captured_frame_transfer
-        {
-            panic!(
-                "{path} must not invoke destructive mutation through raw {owner} backing storage via {}.{}.{}",
-                tokens[index],
-                tokens[index + 2],
-                tail[1],
-            );
-        }
-        // This fallible transfer retains every complete quantified pair in
-        // TypeContext. On failure the incoming Box and remaining map iterator
-        // own only Kind roots, whose existing Drop is iterative.
-        let quantified_owner_transfer = path == "src/elaborate.rs"
-            && owner == "PreparedGlobals"
-            && custom_drop_owners.contains("TypeContext")
-            && tokens[index..index + 3] == ["prepared", ".", "quantifiers"]
-            && tokens.windows(3).enumerate().any(|(at, window)| {
-                if window != ["fn", "finish_prepared_definitions", "("] {
-                    return false;
-                }
-                let parameters = matching_token(tokens, at + 2, "(", ")");
-                let Some((open, "{")) = declaration_delimiter(tokens, parameters + 1) else {
-                    return false;
-                };
-                let close = matching_token(tokens, open, "{", "}");
-                let expected = production_rust_code_tokens(
-                    "if !prepared.binders.is_empty() || prepared.globals.len() != prepared.quantifiers.len() {
-                         return Err(invalid_state());
-                     }
-                     for (binder, quantified) in std::mem::take(&mut prepared.quantifiers) {
-                         prepared.context.set_quantified(binder, quantified)?;
-                     }
-                     self.monomorphic_recursive.clear();
-                     let globals = std::mem::take(&mut prepared.globals);
-                     let context = std::mem::take(&mut prepared.context);
-                     Ok((globals, context))",
-                );
-                open < index && index < close && tokens[open + 1..close] == expected
-            });
-        let prefix = &tokens[index.saturating_sub(12)..index];
-        let immediately_discarded = immediately_discarded_member(path, owner, tokens, index);
-        if prefix.ends_with(&["(", "&", "mut"])
-            && prefix
-                .iter()
-                .any(|token| matches!(*token, "take" | "replace" | "swap"))
-            && !immediately_discarded
-            && !quantified_owner_transfer
-            && !enclosing_struct_literal(tokens, index).is_some_and(|destination| {
-                let destination = if destination == "Self" {
-                    enclosing_impl_owner(tokens, index).unwrap_or(destination)
-                } else {
-                    destination
-                };
-                custom_drop_owners.contains(destination)
-            })
-            && enclosing_single_argument_owner(tokens, index, custom_drop_owners, path, owner)
-                .is_none()
-            && !is_infallible_consuming_transfer(tokens, owner, index)
-        {
-            panic!(
-                "{path} must not move or replace raw {owner} backing storage through {}.{} near {prefix:?}",
-                tokens[index],
-                tokens[index + 2],
-            );
-        }
-    }
-}
-
 fn assert_automatic_iterative_owner_apis_are_narrow(sources: &[(&str, &str)], owners: &[&str]) {
     let mut fields = Vec::new();
     if !sources.iter().any(|(path, _)| *path == "src/types.rs") {
@@ -9817,312 +8649,6 @@ fn automatic_iterative_owners_expose_only_narrow_mutation_apis() {
         "OwnedTypeBuffer",
     ];
     assert_automatic_iterative_owner_apis_are_narrow(&sources, &owners);
-}
-
-#[test]
-fn narrow_owner_guard_rejects_lexical_raw_member_bypasses() {
-    let fixtures = [
-        (
-            "multiline named-field clear",
-            "src/evidence.rs",
-            "struct ReplacementMap { values: Vec<Type> } \
-             impl Drop for ReplacementMap { fn drop(&mut self) {} } \
-             fn bypass(map: &mut ReplacementMap) { map \
-                 .values \
-                 .clear(); }",
-            &["ReplacementMap"][..],
-        ),
-        (
-            "tuple-field indexing and mem::take",
-            "src/pattern.rs",
-            "struct TypeReplacementMap(Vec<Type>); \
-             impl Drop for TypeReplacementMap { fn drop(&mut self) {} } \
-             fn bypass(map: &mut TypeReplacementMap) { \
-                 map.0[0] = Type::Unit; \
-                 let _ = std::mem::take(&mut map.0); \
-             }",
-            &["TypeReplacementMap"][..],
-        ),
-        (
-            "alias-bound named-field clear",
-            "src/evidence.rs",
-            "struct ReplacementMap { values: Vec<Type> } \
-             impl Drop for ReplacementMap { fn drop(&mut self) {} } \
-             fn bypass(map: &mut ReplacementMap) { \
-                 let alias = map; \
-                 alias.values.clear(); \
-             }",
-            &["ReplacementMap"][..],
-        ),
-        (
-            "mutable element reference escape",
-            "src/pattern.rs",
-            "struct TypeReplacementMap(Vec<Type>); \
-             impl Drop for TypeReplacementMap { fn drop(&mut self) {} } \
-             fn bypass(map: &mut TypeReplacementMap) { \
-                 *map.0.get_mut(0).unwrap() = Type::Unit; \
-             }",
-            &["TypeReplacementMap"][..],
-        ),
-        (
-            "mutable element alias assignment",
-            "src/resolved.rs",
-            "struct ImportedFacts { globals: HashMap<u32, Type> } \
-             impl Drop for ImportedFacts { fn drop(&mut self) {} } \
-             fn bypass(facts: &mut ImportedFacts) { \
-                 if let Some(existing) = facts.globals.get_mut(&0) { \
-                     *existing = Type::Unit; \
-                 } \
-             }",
-            &["ImportedFacts"][..],
-        ),
-        (
-            "unlisted custom-Drop recursive owner",
-            "src/custom.rs",
-            "struct ForgottenBuffer(Vec<Type>); \
-             impl Drop for ForgottenBuffer { fn drop(&mut self) {} } \
-             impl DerefMut for ForgottenBuffer { \
-                 fn deref_mut(&mut self) -> &mut Vec<Type> { &mut self.0 } \
-             }",
-            &[][..],
-        ),
-        (
-            "unrelated preceding discard cannot authorize replacement",
-            "src/guard.rs",
-            "struct Guard { value: Type } \
-             impl Drop for Guard { fn drop(&mut self) {} } \
-             use std::mem::replace; \
-             fn discard_previous(value: Type) {} \
-             fn bypass(owner: &mut Guard, previous: Type) { \
-                 discard_previous(previous); \
-                 replace(&mut owner.value, Type::Unit); }",
-            &["Guard"][..],
-        ),
-        (
-            "bare boxed replacement is not an owning transfer",
-            "src/guard.rs",
-            "struct Guard { values: Box<[Type]> } \
-             impl Drop for Guard { fn drop(&mut self) {} } \
-             fn bypass(owner: &mut Guard, values: Box<[Type]>) { \
-                 std::mem::replace(&mut owner.values, values); }",
-            &["Guard"][..],
-        ),
-        (
-            "a named container discard must consume every displaced value",
-            "src/guard.rs",
-            "struct Guard { effects: Box<[Type]> } \
-             impl Drop for Guard { fn drop(&mut self) {} } \
-             fn discard_resolved_effects_iteratively(effects: Box<[Type]>) { \
-                 effects.into_vec().into_iter().next(); } \
-             fn bypass(owner: &mut Guard, effects: Box<[Type]>) { \
-                 discard_resolved_effects_iteratively( \
-                     std::mem::replace(&mut owner.effects, effects)); }",
-            &["Guard"][..],
-        ),
-        (
-            "control handoff without empty-slot assertion",
-            "src/eval/machine.rs",
-            "struct Machine { control: Option<Type> } \
-             impl Drop for Machine { fn drop(&mut self) {} } \
-             impl Machine { fn apply(&mut self, transition: Transition) { \
-                 self.control = Some(transition.control); } }",
-            &["Machine"][..],
-        ),
-        (
-            "intervening control mutation invalidates empty-slot proof",
-            "src/eval/machine.rs",
-            "struct Machine { control: Option<Type> } \
-             impl Drop for Machine { fn drop(&mut self) {} } \
-             impl Machine { fn apply(&mut self, transition: Transition) { \
-                 assert!(self.control.is_none()); \
-                 self.control = Some(Type::Unit); \
-                 self.control = Some(transition.control); } }",
-            &["Machine"][..],
-        ),
-        (
-            "another field cannot use the control-slot precondition",
-            "src/eval/machine.rs",
-            "struct Machine { control: Option<Type>, other: Type } \
-             impl Drop for Machine { fn drop(&mut self) {} } \
-             impl Machine { fn apply(&mut self, transition: Transition) { \
-                 assert!(self.control.is_none()); \
-                 self.other = transition.control; } }",
-            &["Machine"][..],
-        ),
-        (
-            "unqualified opaque-family consumer is not authenticated",
-            "src/core/dialect.rs",
-            "struct CoreBuilder { effects: Type } \
-             impl Drop for CoreBuilder { fn drop(&mut self) {} } \
-             fn bypass(owner: &mut CoreBuilder, row: Type) { \
-                 discard_effects(std::mem::replace(&mut owner.effects, F::store_effects(row))); }",
-            &["CoreBuilder"][..],
-        ),
-        (
-            "another family cannot consume the Core carrier",
-            "src/core/dialect.rs",
-            "struct CoreBuilder { effects: Type } \
-             impl Drop for CoreBuilder { fn drop(&mut self) {} } \
-             fn bypass(owner: &mut CoreBuilder, row: Type) { \
-                 Other::discard_effects(std::mem::replace(&mut owner.effects, F::store_effects(row))); }",
-            &["CoreBuilder"][..],
-        ),
-        (
-            "projected replacement is not whole-carrier disposal",
-            "src/core/dialect.rs",
-            "struct CoreBuilder { effects: Type } \
-             impl Drop for CoreBuilder { fn drop(&mut self) {} } \
-             fn bypass(owner: &mut CoreBuilder, row: Type) { \
-                 F::discard_effects(std::mem::replace(&mut owner.effects, F::store_effects(row)).field); }",
-            &["CoreBuilder"][..],
-        ),
-        (
-            "a nested family path is not the exact Core family",
-            "src/core/dialect.rs",
-            "struct CoreBuilder { effects: Type } \
-             impl Drop for CoreBuilder { fn drop(&mut self) {} } \
-             fn bypass(owner: &mut CoreBuilder, row: Type) { \
-                 Other::F::discard_effects(std::mem::replace(&mut owner.effects, F::store_effects(row))); }",
-            &["CoreBuilder"][..],
-        ),
-        (
-            "another owner cannot use the observation transfer",
-            "src/eval/machine.rs",
-            "struct OtherMachine { heap: Vec<Type> } \
-             impl Drop for OtherMachine { fn drop(&mut self) {} } \
-             struct ObservedHeap { cells: Vec<Type> } \
-             impl Drop for ObservedHeap { fn drop(&mut self) {} } \
-             impl OtherMachine { fn run_loop(&mut self) { \
-                 ObservedHeap::with_root_completion(Arc::clone(self.program.registry()), std::mem::take(&mut self.heap), self.root_completion.take(),); } }",
-            &["OtherMachine", "ObservedHeap"][..],
-        ),
-        (
-            "a different heap argument is not the observation transfer",
-            "src/eval/machine.rs",
-            "struct Machine { heap: Vec<Type> } \
-             impl Drop for Machine { fn drop(&mut self) {} } \
-             struct ObservedHeap { cells: Vec<Type> } \
-             impl Drop for ObservedHeap { fn drop(&mut self) {} } \
-             impl Machine { fn run_loop(&mut self) { \
-                 ObservedHeap::with_root_completion(Arc::clone(self.program.registry()), self.root_completion.take(), std::mem::take(&mut self.heap),); } }",
-            &["Machine", "ObservedHeap"][..],
-        ),
-        (
-            "a projected heap is not the whole observation transfer",
-            "src/eval/machine.rs",
-            "struct Machine { heap: Vec<Type> } \
-             impl Drop for Machine { fn drop(&mut self) {} } \
-             struct ObservedHeap { cells: Vec<Type> } \
-             impl Drop for ObservedHeap { fn drop(&mut self) {} } \
-             impl Machine { fn run_loop(&mut self) { \
-                 ObservedHeap::with_root_completion(Arc::clone(self.program.registry()), std::mem::take(&mut self.heap).into_iter().skip(1).collect(), self.root_completion.take(),); } }",
-            &["Machine", "ObservedHeap"][..],
-        ),
-        (
-            "partial frame drain is not a whole continuation transfer",
-            "src/eval/machine.rs",
-            "struct Machine { frames: Vec<Type> } \
-             impl Drop for Machine { fn drop(&mut self) {} } \
-             struct CapturedContinuation { frames: Vec<Type> } \
-             impl Drop for CapturedContinuation { fn drop(&mut self) {} } \
-             impl Machine { fn capture_from(&mut self, selected: usize) { \
-                 let mut frames = Vec::new(); \
-                 frames.extend(self.frames.drain(selected..).take(1)); self.captured_cells = retained; Ok(CapturedContinuation { frames }); } }",
-            &["Machine", "CapturedContinuation"][..],
-        ),
-        (
-            "another consumer cannot own the captured frames",
-            "src/eval/machine.rs",
-            "struct Machine { frames: Vec<Type> } \
-             impl Drop for Machine { fn drop(&mut self) {} } \
-             struct CapturedContinuation { frames: Vec<Type> } \
-             impl Drop for CapturedContinuation { fn drop(&mut self) {} } \
-             impl Machine { fn capture_from(&mut self, selected: usize) { \
-                 let mut frames = Vec::new(); \
-                 discard_frames(self.frames.drain(selected..)); self.captured_cells = retained; Ok(CapturedContinuation { frames }); } }",
-            &["Machine", "CapturedContinuation"][..],
-        ),
-        (
-            "post-drain error is not an infallible ownership handoff",
-            "src/eval/machine.rs",
-            "struct Machine { frames: Vec<Type> } \
-             impl Drop for Machine { fn drop(&mut self) {} } \
-             struct CapturedContinuation { frames: Vec<Type> } \
-             impl Drop for CapturedContinuation { fn drop(&mut self) {} } \
-             impl Machine { fn capture_from(&mut self, selected: usize) { \
-                 let mut frames = Vec::new(); \
-                 frames.extend(self.frames.drain(selected..)); may_fail()?; self.captured_cells = retained; Ok(CapturedContinuation { frames }); } }",
-            &["Machine", "CapturedContinuation"][..],
-        ),
-        (
-            "quantifier transfer must use the owning context recipient",
-            "src/elaborate.rs",
-            "struct PreparedGlobals { quantifiers: HashMap<u32, Box<[Kind]>> } \
-             impl Drop for PreparedGlobals { fn drop(&mut self) {} } \
-             struct TypeContext { kinds: Vec<Kind> } \
-             impl Drop for TypeContext { fn drop(&mut self) {} } \
-             impl Elaborator { fn finish_prepared_definitions(&mut self, mut prepared: PreparedGlobals) { \
-                 if !prepared.binders.is_empty() || prepared.globals.len() != prepared.quantifiers.len() { \
-                     return Err(invalid_state()); } \
-                 for (binder, quantified) in std::mem::take(&mut prepared.quantifiers) { \
-                     prepared.context.ignore_quantified(binder, quantified)?; } \
-                 self.monomorphic_recursive.clear(); \
-                 let globals = std::mem::take(&mut prepared.globals); \
-                 let context = std::mem::take(&mut prepared.context); \
-                 Ok((globals, context)) } }",
-            &["PreparedGlobals", "TypeContext"][..],
-        ),
-        (
-            "quantifier transfer must retain the entire map",
-            "src/elaborate.rs",
-            "struct PreparedGlobals { quantifiers: HashMap<u32, Box<[Kind]>> } \
-             impl Drop for PreparedGlobals { fn drop(&mut self) {} } \
-             struct TypeContext { kinds: Vec<Kind> } \
-             impl Drop for TypeContext { fn drop(&mut self) {} } \
-             impl Elaborator { fn finish_prepared_definitions(&mut self, mut prepared: PreparedGlobals) { \
-                 if !prepared.binders.is_empty() || prepared.globals.len() != prepared.quantifiers.len() { \
-                     return Err(invalid_state()); } \
-                 for (binder, quantified) in std::mem::take(&mut prepared.quantifiers).into_iter().take(1) { \
-                     prepared.context.set_quantified(binder, quantified)?; } \
-                 self.monomorphic_recursive.clear(); \
-                 let globals = std::mem::take(&mut prepared.globals); \
-                 let context = std::mem::take(&mut prepared.context); \
-                 Ok((globals, context)) } }",
-            &["PreparedGlobals", "TypeContext"][..],
-        ),
-        (
-            "quantifier transfer must retain the complete quantified value",
-            "src/elaborate.rs",
-            "struct PreparedGlobals { quantifiers: HashMap<u32, Box<[Kind]>> } \
-             impl Drop for PreparedGlobals { fn drop(&mut self) {} } \
-             struct TypeContext { kinds: Vec<Kind> } \
-             impl Drop for TypeContext { fn drop(&mut self) {} } \
-             impl Elaborator { fn finish_prepared_definitions(&mut self, mut prepared: PreparedGlobals) { \
-                 if !prepared.binders.is_empty() || prepared.globals.len() != prepared.quantifiers.len() { \
-                     return Err(invalid_state()); } \
-                 for (binder, quantified) in std::mem::take(&mut prepared.quantifiers) { \
-                     prepared.context.set_quantified(binder, quantified.field)?; } \
-                 self.monomorphic_recursive.clear(); \
-                 let globals = std::mem::take(&mut prepared.globals); \
-                 let context = std::mem::take(&mut prepared.context); \
-                 Ok((globals, context)) } }",
-            &["PreparedGlobals", "TypeContext"][..],
-        ),
-    ];
-    let mut missed = Vec::new();
-    for (label, path, source, owners) in fixtures {
-        if std::panic::catch_unwind(|| {
-            assert_automatic_iterative_owner_apis_are_narrow(&[(path, source)], owners);
-        })
-        .is_ok()
-        {
-            missed.push(label);
-        }
-    }
-    assert!(
-        missed.is_empty(),
-        "the narrow-owner guard missed adversarial bypasses: {missed:?}",
-    );
 }
 
 #[test]
@@ -11371,4 +9897,696 @@ fn one_mock_pure_feature_changes_only_the_recorded_closed_sites() {
         ShadowTransformPlan::ReplaceWithMockUnit
     );
     assert_eq!(consume_shadow(&mock), "mock");
+}
+
+fn assert_no_destructive_backing_field_bypass(
+    path: &str,
+    tokens: &[&str],
+    owner: &str,
+    fields: &BTreeSet<String>,
+    unsafe_terminals: &BTreeSet<String>,
+    custom_drop_owners: &BTreeSet<String>,
+) {
+    fn enclosing_struct_literal<'a>(tokens: &'a [&str], at: usize) -> Option<&'a str> {
+        let mut depth = 0usize;
+        for cursor in (0..at).rev() {
+            match tokens[cursor] {
+                "}" => depth += 1,
+                "{" if depth > 0 => depth -= 1,
+                "{" => {
+                    return cursor.checked_sub(1).and_then(|owner| {
+                        is_rust_identifier(tokens[owner]).then_some(tokens[owner])
+                    });
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn enclosing_impl_owner<'a>(tokens: &'a [&str], at: usize) -> Option<&'a str> {
+        let mut cursor = 0usize;
+        while cursor < at {
+            if tokens[cursor] != "impl" {
+                cursor += 1;
+                continue;
+            }
+            let (open, delimiter) = declaration_delimiter(tokens, cursor + 1)?;
+            if delimiter != "{" {
+                cursor = open + 1;
+                continue;
+            }
+            let close = matching_token(tokens, open, "{", "}");
+            if open < at && at < close {
+                let header = &tokens[cursor + 1..open];
+                let mut tail = header
+                    .iter()
+                    .rposition(|token| *token == "for")
+                    .map_or(header, |for_index| &header[for_index + 1..]);
+                if tail.first() == Some(&"<") {
+                    let close = matching_token(tail, 0, "<", ">");
+                    tail = &tail[close + 1..];
+                }
+                return tail
+                    .iter()
+                    .copied()
+                    .find(|token| is_rust_identifier(token) && !matches!(*token, "where"));
+            }
+            cursor = close + 1;
+        }
+        None
+    }
+
+    fn enclosing_single_argument_owner<'a>(
+        tokens: &'a [&str],
+        at: usize,
+        owners: &BTreeSet<String>,
+    ) -> Option<&'a str> {
+        let mut depth = 0usize;
+        for cursor in (0..at).rev() {
+            match tokens[cursor] {
+                ")" => depth += 1,
+                "(" if depth > 0 => depth -= 1,
+                "(" => {
+                    let Some(mut owner) = cursor.checked_sub(1).map(|owner| tokens[owner]) else {
+                        continue;
+                    };
+                    if owner == "new"
+                        && cursor >= 4
+                        && tokens[cursor - 2] == ":"
+                        && tokens[cursor - 3] == ":"
+                    {
+                        owner = tokens[cursor - 4];
+                    }
+                    if owners.contains(owner) {
+                        let close = matching_token(tokens, cursor, "(", ")");
+                        if split_top_level(&tokens[cursor + 1..close], ",").len() == 1 {
+                            return Some(owner);
+                        }
+                    }
+                }
+                ";" | "{" | "}" if depth == 0 => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn proven_container_discard(tokens: &[&str], helper: &str) -> bool {
+        let expected = match helper {
+            "discard_resolved_effects_iteratively" => {
+                "for effect in effects.into_vec() { discard_resolved_effect_iteratively(effect); }"
+            }
+            "discard_resolved_nominals_iteratively" => {
+                "for nominal in nominals.into_vec() {
+                    if let Some(representation) = nominal.representation {
+                        discard_type_iteratively(representation);
+                    }
+                    discard_origin_iteratively(nominal.origin);
+                }"
+            }
+            "discard_resolved_constructors_iteratively" => {
+                "for constructor in constructors.into_vec() {
+                    if let Some(payload) = constructor.payload {
+                        discard_type_iteratively(payload);
+                    }
+                    discard_origin_iteratively(constructor.origin);
+                }"
+            }
+            "discard_non_materialized_nominal_kind_facts" => {
+                "for fact in facts.into_values() { discard_non_materialized_nominal_kind_fact(fact); }"
+            }
+            _ => return false,
+        };
+        let expected = production_rust_code_tokens(expected);
+        let mut found = false;
+        for function in tokens
+            .windows(3)
+            .enumerate()
+            .filter_map(|(at, window)| (window == ["fn", helper, "("]).then_some(at))
+        {
+            let parameters_close = matching_token(tokens, function + 2, "(", ")");
+            let Some((open, "{")) = declaration_delimiter(tokens, parameters_close + 1) else {
+                return false;
+            };
+            let close = matching_token(tokens, open, "{", "}");
+            if tokens[open + 1..close] != expected {
+                return false;
+            }
+            found = true;
+        }
+        found
+    }
+
+    fn immediately_discarded_member(path: &str, owner: &str, tokens: &[&str], at: usize) -> bool {
+        let Some(open) = at.checked_sub(3) else {
+            return false;
+        };
+        if tokens.get(open..at) != Some(&["(", "&", "mut"][..]) || open == 0 {
+            return false;
+        }
+        let operation = tokens[open - 1];
+        if !matches!(operation, "take" | "replace") {
+            return false;
+        }
+        let mut call_start = open - 1;
+        while call_start >= 3
+            && tokens[call_start - 1] == ":"
+            && tokens[call_start - 2] == ":"
+            && is_rust_identifier(tokens[call_start - 3])
+        {
+            call_start -= 3;
+        }
+        let qualifier = &tokens[call_start..open - 1];
+        if !qualifier.is_empty()
+            && qualifier != ["mem", ":", ":"]
+            && qualifier != ["std", ":", ":", "mem", ":", ":"]
+        {
+            return false;
+        }
+        let Some(wrapper_open) = call_start.checked_sub(1) else {
+            return false;
+        };
+        let Some(helper_at) = wrapper_open.checked_sub(1) else {
+            return false;
+        };
+        let helper = tokens[helper_at];
+        if tokens[wrapper_open] != "(" || !helper.starts_with("discard_") {
+            return false;
+        }
+        let close = matching_token(tokens, open, "(", ")");
+        let wrapper_close = matching_token(tokens, wrapper_open, "(", ")");
+        if wrapper_close != close + 1 && !(wrapper_close == close + 2 && tokens[close + 1] == ",") {
+            return false;
+        }
+        // The displaced value must be the whole sole argument. A preceding
+        // unrelated discard or a later projection grants no transfer proof.
+        let mut arguments = split_top_level(&tokens[open + 1..close], ",");
+        if arguments.last().is_some_and(|argument| argument.is_empty()) {
+            arguments.pop();
+        }
+        // Only the Core family contract may consume this opaque carrier.
+        // Exact qualification and the whole returned carrier matter here.
+        if path == "src/core/dialect.rs"
+            && owner == "CoreBuilder"
+            && helper == "discard_effects"
+            && helper_at >= 3
+            && tokens[helper_at - 3..helper_at] == ["F", ":", ":"]
+            && (helper_at == 3 || tokens[helper_at - 4] != ":")
+            && operation == "replace"
+            && arguments.len() == 2
+        {
+            let stored = arguments[1];
+            return stored.starts_with(&["F", ":", ":", "store_effects", "("])
+                && matching_token(stored, 4, "(", ")") == stored.len() - 1;
+        }
+        if proven_container_discard(tokens, helper) {
+            return arguments.len() == if operation == "replace" { 2 } else { 1 };
+        }
+        matches!(
+            helper,
+            "discard_type_iteratively" | "discard_origin_iteratively"
+        ) && (operation == "take"
+            || (arguments.len() == 2 && arguments[1] == ["Type", ":", ":", "Unit"]))
+    }
+
+    fn has_assignment_before_statement_end(tokens: &[&str]) -> bool {
+        let mut depths = [0usize; 4];
+        for (index, token) in tokens.iter().enumerate() {
+            if depths.iter().all(|depth| *depth == 0) && matches!(*token, ";" | "," | "{" | "}") {
+                return false;
+            }
+            if depths.iter().all(|depth| *depth == 0)
+                && matches!(*token, "&" | "|")
+                && tokens.get(index + 1) == Some(token)
+            {
+                return false;
+            }
+            if *token == "="
+                && depths.iter().all(|depth| *depth == 0)
+                && !matches!(
+                    tokens.get(index.wrapping_sub(1)),
+                    Some(&("=" | "!" | "<" | ">"))
+                )
+                && tokens.get(index + 1) != Some(&"=")
+                && tokens.get(index + 1) != Some(&">")
+            {
+                return true;
+            }
+            update_delimiter_depths(token, &mut depths);
+        }
+        false
+    }
+
+    fn terminal_mutated_field<'a>(root: &'a str, tail: &[&'a str]) -> &'a str {
+        let mut terminal = root;
+        let mut cursor = 0usize;
+        let mut depths = [0usize; 4];
+        while cursor + 1 < tail.len() {
+            if depths.iter().all(|depth| *depth == 0)
+                && matches!(tail[cursor], "=" | ";" | "," | ")" | "]" | "}")
+            {
+                break;
+            }
+            if depths.iter().all(|depth| *depth == 0)
+                && tail[cursor] == "."
+                && is_rust_identifier(tail[cursor + 1])
+                && tail.get(cursor + 2) != Some(&"(")
+            {
+                terminal = tail[cursor + 1];
+            }
+            update_delimiter_depths(tail[cursor], &mut depths);
+            cursor += 1;
+        }
+        terminal
+    }
+
+    fn mutable_alias_is_assigned(tokens: &[&str], at: usize) -> bool {
+        let prefix = &tokens[at.saturating_sub(16)..at];
+        let Some(alias) = prefix.windows(6).rev().find_map(|window| {
+            (window[0] == "if"
+                && window[1] == "let"
+                && window[2] == "Some"
+                && window[3] == "("
+                && is_rust_identifier(window[4])
+                && window[5] == ")")
+                .then_some(window[4])
+        }) else {
+            return false;
+        };
+        let Some(body_open) = tokens[at..]
+            .iter()
+            .position(|token| *token == "{")
+            .map(|offset| at + offset)
+        else {
+            return false;
+        };
+        let body_close = matching_token(tokens, body_open, "{", "}");
+        tokens[body_open + 1..body_close]
+            .windows(3)
+            .any(|window| window == ["*", alias, "="])
+    }
+
+    fn is_infallible_consuming_transfer(tokens: &[&str], owner: &str, at: usize) -> bool {
+        for (impl_open, impl_close, is_drop) in impl_body_ranges(tokens, owner) {
+            if is_drop || !(impl_open < at && at < impl_close) {
+                continue;
+            }
+            let mut cursor = impl_open + 1;
+            while cursor < impl_close {
+                if tokens[cursor] != "fn" {
+                    cursor += 1;
+                    continue;
+                }
+                let Some(parameter_open) = tokens[cursor + 1..impl_close]
+                    .iter()
+                    .position(|token| *token == "(")
+                    .map(|offset| cursor + 1 + offset)
+                else {
+                    break;
+                };
+                let parameter_close = matching_token(tokens, parameter_open, "(", ")");
+                let Some((body_open, delimiter)) =
+                    declaration_delimiter(tokens, parameter_close + 1)
+                else {
+                    break;
+                };
+                if delimiter != "{" {
+                    cursor = body_open + 1;
+                    continue;
+                }
+                let body_close = matching_token(tokens, body_open, "{", "}");
+                if !(body_open < at && at < body_close) {
+                    cursor = body_close + 1;
+                    continue;
+                }
+                let consumes_self =
+                    split_top_level(&tokens[parameter_open + 1..parameter_close], ",")
+                        .into_iter()
+                        .any(|parameter| parameter.contains(&"self") && !parameter.contains(&"&"));
+                let result = &tokens[parameter_close + 1..body_open];
+                let body = &tokens[body_open + 1..body_close];
+                if !consumes_self
+                    || result
+                        .iter()
+                        .any(|token| matches!(*token, "Result" | "Option"))
+                    || body
+                        .iter()
+                        .any(|token| matches!(*token, "?" | "return" | "Err"))
+                {
+                    return false;
+                }
+
+                let next_semicolon = tokens[at..body_close]
+                    .iter()
+                    .position(|token| *token == ";")
+                    .map(|offset| at + offset);
+                if next_semicolon.is_none() {
+                    return true;
+                }
+                let statement_start = tokens[body_open + 1..at]
+                    .iter()
+                    .rposition(|token| matches!(*token, ";" | "{" | "}"))
+                    .map_or(body_open + 1, |offset| body_open + 2 + offset);
+                let statement = &tokens[statement_start..next_semicolon.expect("checked above")];
+                let Some(local) = statement
+                    .windows(2)
+                    .find(|window| window[0] == "let" && is_rust_identifier(window[1]))
+                    .map(|window| window[1])
+                else {
+                    return false;
+                };
+                let last_statement = tokens[body_open + 1..body_close]
+                    .iter()
+                    .rposition(|token| *token == ";")
+                    .map_or(body_open + 1, |offset| body_open + 2 + offset);
+                return tokens[last_statement..body_close].contains(&local);
+            }
+        }
+        false
+    }
+
+    fn displaced_result_is_discarded(tokens: &[&str], at: usize, method: &str) -> bool {
+        if !matches!(method, "insert" | "remove" | "swap_remove" | "replace") {
+            return false;
+        }
+        let prefix = &tokens[at.saturating_sub(16)..at];
+        let inline_displaced = prefix.windows(6).rev().find_map(|window| {
+            (window[0] == "if"
+                && window[1] == "let"
+                && window[2] == "Some"
+                && window[3] == "("
+                && is_rust_identifier(window[4])
+                && window[5] == ")")
+                .then_some(window[4])
+        });
+        let Some(method_at) = tokens[at..]
+            .windows(3)
+            .position(|window| window[0] == "." && window[1] == method && window[2] == "(")
+            .map(|offset| at + offset + 1)
+        else {
+            return false;
+        };
+        let call_close = matching_token(tokens, method_at + 1, "(", ")");
+        let let_else_displaced = prefix.windows(6).rev().find_map(|window| {
+            (window[0] == "let"
+                && window[1] == "Some"
+                && window[2] == "("
+                && is_rust_identifier(window[3])
+                && window[4] == ")"
+                && window[5] == "=")
+                .then_some(window[3])
+        });
+        if let Some(displaced) = let_else_displaced
+            && tokens.get(call_close + 1) == Some(&"else")
+            && tokens.get(call_close + 2) == Some(&"{")
+        {
+            let else_close = matching_token(tokens, call_close + 2, "{", "}");
+            let diverges = tokens[call_close + 3..else_close]
+                .iter()
+                .any(|token| matches!(*token, "return" | "break" | "continue" | "panic"));
+            if diverges
+                && tokens[else_close + 1..].windows(5).take(2).any(|window| {
+                    window[0] == ";"
+                        && window[1].starts_with("discard_")
+                        && window[2] == "("
+                        && window[3] == displaced
+                        && window[4] == ")"
+                })
+            {
+                return true;
+            }
+        }
+        let captured_local = prefix.windows(3).rev().find_map(|window| {
+            (window[0] == "let" && is_rust_identifier(window[1]) && window[2] == "=")
+                .then_some(window[1])
+        });
+        let deferred_displaced = captured_local.and_then(|captured| {
+            tokens[call_close + 1..]
+                .windows(9)
+                .take(16)
+                .find_map(|window| {
+                    (window[0] == ";"
+                        && window[1] == "if"
+                        && window[2] == "let"
+                        && window[3] == "Some"
+                        && window[4] == "("
+                        && is_rust_identifier(window[5])
+                        && window[6] == ")"
+                        && window[7] == "="
+                        && window[8] == captured)
+                        .then_some(window[5])
+                })
+        });
+        let Some(displaced) = inline_displaced.or(deferred_displaced) else {
+            return false;
+        };
+        let Some(body_open) = tokens[call_close + 1..]
+            .iter()
+            .position(|token| *token == "{")
+            .map(|offset| call_close + 1 + offset)
+        else {
+            return false;
+        };
+        let body_close = matching_token(tokens, body_open, "{", "}");
+        let body = &tokens[body_open + 1..body_close];
+        body.windows(4).any(|window| {
+            window[0].starts_with("discard_")
+                && window[1] == "("
+                && window[2] == displaced
+                && window[3] == ")"
+        }) || body.windows(5).any(|window| {
+            window[0] == displaced
+                && window[1] == "."
+                && window[2] == "discard_iteratively"
+                && window[3] == "("
+                && window[4] == ")"
+        }) || body.windows(6).any(|window| {
+            window[0].starts_with("discard_")
+                && window[1] == "("
+                && window[2] == displaced
+                && window[3] == "."
+                && is_rust_identifier(window[4])
+                && window[5] == ")"
+        }) || body.windows(7).any(|window| {
+            window[0] == "for"
+                && is_rust_identifier(window[1])
+                && window[2] == "in"
+                && window[3] == displaced
+                && window[4] == "."
+                && window[5] == "into_vec"
+                && window[6] == "("
+                && body.windows(4).any(|discard| {
+                    discard[0].starts_with("discard_")
+                        && discard[1] == "("
+                        && discard[2] == window[1]
+                })
+        })
+    }
+
+    let scopes = token_scope_paths(tokens);
+    let bindings = owner_bindings(tokens, &scopes, owner);
+    let teardown_ranges = drop_teardown_ranges(tokens, owner);
+    for index in 0..tokens.len().saturating_sub(2) {
+        if tokens[index + 1] != "."
+            || !fields.contains(tokens[index + 2])
+            || teardown_ranges
+                .iter()
+                .any(|(open, close)| *open < index && index < *close)
+            || !binding_owns_at(&bindings, &scopes, tokens[index], index)
+        {
+            continue;
+        }
+        let tail = &tokens[index + 3..];
+        if !unsafe_terminals.contains(terminal_mutated_field(tokens[index + 2], tail)) {
+            continue;
+        }
+        if mutable_alias_is_assigned(tokens, index) {
+            panic!(
+                "{path} must not assign through a mutable alias into {owner} backing storage via {}.{}",
+                tokens[index],
+                tokens[index + 2],
+            );
+        }
+        // The evaluator only refills a consumed control slot. Recognize the
+        // complete existing handoff, including its release-mode precondition
+        // before frame mutation; no other Machine field or method is exempt.
+        let empty_control_handoff = path == "src/eval/machine.rs"
+            && owner == "Machine"
+            && tokens[index..index + 3] == ["self", ".", "control"]
+            && tokens.windows(3).enumerate().any(|(at, window)| {
+                if window != ["fn", "apply", "("] {
+                    return false;
+                }
+                let parameters_close = matching_token(tokens, at + 2, "(", ")");
+                let Some((open, "{")) = declaration_delimiter(tokens, parameters_close + 1) else {
+                    return false;
+                };
+                let close = matching_token(tokens, open, "{", "}");
+                let expected = production_rust_code_tokens(
+                    "assert!(self.control.is_none());
+                     if let Some(frame) = transition.frame {
+                         self.frames.push(frame);
+                         self.max_frame_depth = self.max_frame_depth.max(self.frames.len());
+                     }
+                     self.control = Some(transition.control);",
+                );
+                open < index && index < close && tokens[open + 1..close] == expected
+            });
+        if has_assignment_before_statement_end(tail) && !empty_control_handoff {
+            panic!(
+                "{path} must not assign through raw or nested {owner} backing storage via {}.{} near {:?}",
+                tokens[index],
+                tokens[index + 2],
+                &tail[..tail.len().min(24)],
+            );
+        }
+        // Capturing a continuation moves every selected frame into the
+        // existing iterative owner, with no fallible step after the drain.
+        let captured_frame_transfer = path == "src/eval/machine.rs"
+            && owner == "Machine"
+            && custom_drop_owners.contains("CapturedContinuation")
+            && tokens[index..index + 3] == ["self", ".", "frames"]
+            && index >= 4
+            && tokens.windows(3).enumerate().any(|(at, window)| {
+                if window != ["fn", "capture_from", "("] {
+                    return false;
+                }
+                let parameters = matching_token(tokens, at + 2, "(", ")");
+                let Some((open, "{")) = declaration_delimiter(tokens, parameters + 1) else {
+                    return false;
+                };
+                let close = matching_token(tokens, open, "{", "}");
+                let expected = production_rust_code_tokens(
+                    "frames.extend(self.frames.drain(selected..));
+                     self.captured_cells = retained;
+                     Ok(CapturedContinuation { frames })",
+                );
+                open < index && index < close && tokens[index - 4..close] == expected
+            });
+        if tail.first() == Some(&".")
+            && let Some(method) = tail.get(1).copied()
+            && matches!(
+                method,
+                "clear"
+                    | "truncate"
+                    | "remove"
+                    | "swap_remove"
+                    | "insert"
+                    | "drain"
+                    | "retain"
+                    | "resize"
+                    | "resize_with"
+            )
+            && !displaced_result_is_discarded(tokens, index, method)
+            && !captured_frame_transfer
+        {
+            panic!(
+                "{path} must not invoke destructive mutation through raw {owner} backing storage via {}.{}.{}",
+                tokens[index],
+                tokens[index + 2],
+                tail[1],
+            );
+        }
+        // This fallible transfer retains every complete quantified pair in
+        // TypeContext. On failure the incoming Box and remaining map iterator
+        // own only Kind roots, whose existing Drop is iterative.
+        let quantified_owner_transfer = path == "src/elaborate.rs"
+            && owner == "PreparedGlobals"
+            && custom_drop_owners.contains("TypeContext")
+            && tokens[index..index + 3] == ["prepared", ".", "quantifiers"]
+            && tokens.windows(3).enumerate().any(|(at, window)| {
+                if window != ["fn", "finish_prepared_definitions", "("] {
+                    return false;
+                }
+                let parameters = matching_token(tokens, at + 2, "(", ")");
+                let Some((open, "{")) = declaration_delimiter(tokens, parameters + 1) else {
+                    return false;
+                };
+                let close = matching_token(tokens, open, "{", "}");
+                let expected = production_rust_code_tokens(
+                    "if !prepared.binders.is_empty() || prepared.globals.len() != prepared.quantifiers.len() {
+                         return Err(invalid_state());
+                     }
+                     for (binder, quantified) in std::mem::take(&mut prepared.quantifiers) {
+                         prepared.context.set_quantified(binder, quantified)?;
+                     }
+                     self.monomorphic_recursive.clear();
+                     let globals = std::mem::take(&mut prepared.globals);
+                     let context = std::mem::take(&mut prepared.context);
+                     Ok((globals, context))",
+                );
+                open < index && index < close && tokens[open + 1..close] == expected
+            });
+        let prefix = &tokens[index.saturating_sub(12)..index];
+        let immediately_discarded = immediately_discarded_member(path, owner, tokens, index);
+        if prefix.ends_with(&["(", "&", "mut"])
+            && prefix
+                .iter()
+                .any(|token| matches!(*token, "take" | "replace" | "swap"))
+            && !immediately_discarded
+            && !quantified_owner_transfer
+            && !enclosing_struct_literal(tokens, index).is_some_and(|destination| {
+                let destination = if destination == "Self" {
+                    enclosing_impl_owner(tokens, index).unwrap_or(destination)
+                } else {
+                    destination
+                };
+                custom_drop_owners.contains(destination)
+            })
+            && enclosing_single_argument_owner(tokens, index, custom_drop_owners).is_none()
+            && !is_infallible_consuming_transfer(tokens, owner, index)
+        {
+            panic!(
+                "{path} must not move or replace raw {owner} backing storage through {}.{} near {prefix:?}",
+                tokens[index],
+                tokens[index + 2],
+            );
+        }
+    }
+}
+
+#[test]
+fn current_source_exposes_only_one_source_pipeline() {
+    assert!(
+        !DRIVER_SOURCE.contains("run_source("),
+        "the current driver must not retain the historical file-result pipeline"
+    );
+    let projection_exports = PARSER_EXPORTS
+        .lines()
+        .find(|line| line.trim_start().starts_with("pub use project::{"))
+        .expect("the parser should publish its modular projection boundary");
+    assert!(
+        !projection_exports
+            .trim_start_matches("pub use project::{")
+            .trim_end_matches("};")
+            .split(',')
+            .any(|export| export.trim() == "project"),
+        "the current parser must not export the historical program projection"
+    );
+    assert!(
+        !PARSER_EXPORTS.contains("Program,")
+            && !PARSER_PROJECTION.contains("SurfaceProgram")
+            && !PARSER_PROJECTION.contains("pub fn project(")
+            && !PARSER_PROJECTION.contains("fn project_program("),
+        "the current parser must not retain a historical file-result root"
+    );
+    assert!(
+        PARSER_EXPORTS.contains("pub fn parse(lexed: Lexed) -> ConcreteTree")
+            && PARSER_EXPORTS.contains("parse_parts(")
+            && PARSER_EXPORTS
+                .contains("parse_module_header(tokens, lexical_diagnostics, syntax_budget)")
+            && PARSER_EXPORTS.contains("finish_module_from_checkpoint(checkpoint, syntax_budget)")
+            && PARSER_EXPORTS.contains("grammar::module_header(&mut parser);")
+            && PARSER_EXPORTS.contains("grammar::module_body(&mut parser);"),
+        "the public parser must enter the staged declarations-only module grammar"
+    );
+    assert!(
+        PARSER_GRAMMAR.contains("&CURRENT_ASH_DIALECT"),
+        "the selected grammar must be current Ash"
+    );
+    assert!(
+        !PARSER_GRAMMAR.contains("MINI_ASH_DIALECT"),
+        "the current parser must not retain a Mini-Ash grammar selector"
+    );
 }

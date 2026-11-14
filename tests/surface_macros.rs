@@ -33,19 +33,6 @@ fn imported_templates_and_ash_transformer_run_through_the_driver() {
 }
 
 #[test]
-fn acceptance_graph_preserves_context_and_effect_count_for_both_authoring_forms() {
-    for path in [
-        "entry_acceptance_computed.ash",
-        "entry_acceptance_template.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        let observation = execute(&compiled).expect(path);
-        assert_eq!(observation.value_display(), "42", "{path}");
-        assert_eq!(observation.type_display(), "Int", "{path}");
-    }
-}
-
-#[test]
 fn imported_if_preserves_boundaries_nesting_and_line_endings() {
     use ash::presentation::{compile_file_diagnostics, write_json};
 
@@ -159,84 +146,6 @@ fn qualified_names_follow_the_captured_or_defining_alias_context() {
 }
 
 #[test]
-fn qualified_effects_follow_their_alias_context() {
-    for path in [
-        "qualified-effect/manual.ash",
-        "qualified-effect/owner.ash",
-        "qualified-effect/wrapped.ash",
-        "qualified-effect/caller_capture.ash",
-        "qualified-effect/owner_capture.ash",
-        "qualified-effect/handler_caller.ash",
-        "qualified-effect/handler_owner.ash",
-        "qualified-effect/row_caller.ash",
-        "qualified-effect/row_owner.ash",
-        "qualified-effect/facade.ash",
-        "qualified-effect/both_captured.ash",
-        "qualified-effect/parameterized.ash",
-        "qualified-effect/missing_operation.ash",
-        "qualified-effect/missing_alias.ash",
-        "qualified-effect/missing_operand.ash",
-        "qualified-effect/missing_argument.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-    for (path, reason) in [
-        (
-            "qualified-effect/invoked_missing_operation.ash",
-            "resolve.unknown-name",
-        ),
-        ("qualified-effect/private.ash", "effect.unknown"),
-        ("qualified-effect/wrong_kind.ash", "effect.kind"),
-        (
-            "qualified-effect/lowercase_effect.ash",
-            "parse.expected-operand",
-        ),
-    ] {
-        let failure = compile_path(fixture(path)).expect_err(path);
-        assert_eq!(failure.reason_code(), reason, "{path}: {failure:?}");
-    }
-}
-
-#[test]
-fn targeted_and_generic_owner_effects_keep_their_checked_identity() {
-    for path in [
-        "qualified-effect/targeted_manual.ash",
-        "qualified-effect/targeted_entry.ash",
-        "qualified-effect/targeted_generic.ash",
-        "qualified-effect/targeted_facade.ash",
-        "qualified-effect/owner_generic_manual.ash",
-        "qualified-effect/owner_generic_entry.ash",
-        "qualified-effect/owner_generic_private.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-    for (path, reason) in [
-        ("qualified-effect/targeted_caller.ash", "effect.unknown"),
-        (
-            "qualified-effect/targeted_private.ash",
-            "resolve.unavailable-export",
-        ),
-        (
-            "qualified-effect/owner_generic_caller.ash",
-            "effect.unknown",
-        ),
-        (
-            "qualified-effect/wrong_arity.ash",
-            "effect.handler-coverage",
-        ),
-        (
-            "qualified-effect/wrong_arity_manual.ash",
-            "effect.handler-coverage",
-        ),
-    ] {
-        let failure = compile_path(fixture(path)).expect_err(path);
-        assert_eq!(failure.reason_code(), reason, "{path}: {failure:?}");
-    }
-}
-
-#[test]
 fn captured_qualified_interfaces_use_the_alias_context() {
     for path in [
         "qualified-interface/manual.ash",
@@ -263,51 +172,6 @@ fn captured_qualified_interfaces_use_the_alias_context() {
         let failure = compile_path(fixture(path)).expect_err(path);
         assert_eq!(failure.reason_code(), reason, "{path}: {failure:?}");
     }
-}
-
-#[test]
-fn captured_effect_inside_an_owner_row_argument_uses_the_caller_effect() {
-    for path in [
-        "row-argument/manual.ash",
-        "row-argument/entry.ash",
-        "row-argument/owner_entry.ash",
-        "row-argument/missing_member.ash",
-        "row-argument/missing_member_first.ash",
-        "row-argument/missing_argument.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-    let path = "row-argument/wrong_kind.ash";
-    let failure = compile_path(fixture(path)).expect_err(path);
-    assert_eq!(failure.reason_code(), "effect.kind", "{path}: {failure:?}");
-}
-
-#[test]
-fn captured_row_tails_use_the_callers_contextual_parameter() {
-    for path in [
-        "row-tail/manual.ash",
-        "row-tail/entry.ash",
-        "row-tail/manual_row.ash",
-        "row-tail/entry_row.ash",
-        "row-tail/entry_forwarded.ash",
-        "row-tail/missing_literal.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-    for path in [
-        "row-tail/missing_actual.ash",
-        "row-tail/entry_introduced_miss.ash",
-    ] {
-        let failure = compile_path(fixture(path)).expect_err(path);
-        assert_eq!(failure.reason_code(), "resolve.unknown-type", "{path}");
-    }
-    let manual = compile_path(fixture("row-tail/wrong_kind_manual.ash"))
-        .expect_err("a Type parameter cannot be an effect-row tail");
-    let generated = compile_path(fixture("row-tail/wrong_kind.ash"))
-        .expect_err("the generated tail must keep the same kind check");
-    assert_eq!(generated.reason_code(), manual.reason_code());
 }
 
 #[test]
@@ -1607,14 +1471,6 @@ fn generated_diagnostic_preserves_combined_causes_without_repeating_its_frame() 
 }
 
 #[test]
-fn template_cleanup_uses_the_ordinary_expression_pipeline() {
-    for path in ["template-cleanup/entry.ash", "template-cleanup/unused.ash"] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-}
-
-#[test]
 fn nested_template_expansions_resolve_in_order() {
     let compiled = compile_path(fixture("expansion-depth/finite.ash"))
         .expect("finite nested expansions resolve");
@@ -1734,45 +1590,6 @@ fn template_method_uses_caller_evidence_without_importing_owner_implementation()
 }
 
 #[test]
-fn template_continuations_use_the_actual_handler_capability() {
-    for path in [
-        "template-resume/entry.ash",
-        "template-resume/procedural.ash",
-        "template-resume/discard.ash",
-        "template-resume/retain.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-
-    for (path, expected) in [
-        (
-            "template-resume/outside.ash",
-            "effect.resume-outside-clause",
-        ),
-        (
-            "template-resume/procedural_outside.ash",
-            "effect.resume-outside-clause",
-        ),
-        (
-            "template-resume/nested_function.ash",
-            "effect.resume-capture",
-        ),
-        (
-            "template-resume/discard_outside.ash",
-            "effect.resume-outside-clause",
-        ),
-        (
-            "template-resume/retain_outside.ash",
-            "effect.retain-outside-root",
-        ),
-    ] {
-        let failure = compile_path(fixture(path)).expect_err(path);
-        assert_eq!(failure.reason_code(), expected, "{path}: {failure:?}");
-    }
-}
-
-#[test]
 fn template_names_are_checked_when_expanded() {
     use ash::presentation::{compile_file_diagnostics, write_json};
 
@@ -1827,136 +1644,6 @@ fn nested_syntax_identifier_keeps_the_outer_template_context() {
 }
 
 #[test]
-fn template_resource_preserves_initializer_body_and_identity_scopes() {
-    for path in [
-        "template-resource/entry.ash",
-        "template-resource/handwritten.ash",
-        "template-resource/reversed.ash",
-        "template-resource/reversed_handwritten.ash",
-        "template-resource/initializer.ash",
-        "template-resource/body.ash",
-        "template-resource/typed.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-    for (path, expected) in [
-        ("template-resource/escape.ash", "type.resource-escape"),
-        (
-            "template-resource/missing_builtin.ash",
-            "resolve.resource-builtin-required",
-        ),
-    ] {
-        let failure = compile_path(fixture(path)).expect_err(path);
-        assert_eq!(failure.reason_code(), expected, "{path}: {failure:?}");
-    }
-}
-
-#[test]
-fn template_region_preserves_selection_and_access_scope() {
-    for path in [
-        "template-region/entry.ash",
-        "template-region/nested.ash",
-        "template-region/typed.ash",
-        "template-region/provider.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-    for (path, expected) in [
-        ("template-region/escape.ash", "type.resource-escape"),
-        ("template-region/provider_scope.ash", "resolve.unknown-name"),
-        ("template-region/outside.ash", "resolve.unknown-name"),
-    ] {
-        let failure = compile_path(fixture(path)).expect_err(path);
-        assert_eq!(failure.reason_code(), expected, "{path}: {failure:?}");
-    }
-}
-
-#[test]
-fn template_perform_uses_the_defining_effect_not_the_callers_shadow() {
-    for path in [
-        "template-perform/entry.ash",
-        "template-perform/private.ash",
-        "template-perform/private_signature.ash",
-        "template-perform/private_nested_signature.ash",
-        "template-perform/handler_capture.ash",
-        "template-perform/outer_resume.ash",
-        "template-perform/captured_resume.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-    for (path, expected) in [
-        (
-            "template-perform/wrong_handler.ash",
-            "effect.handler-missing-input",
-        ),
-        ("template-perform/caller_private.ash", "effect.unknown"),
-        ("template-perform/private_caller.ash", "effect.unknown"),
-        (
-            "template-perform/private_signature_type.ash",
-            "resolve.unknown-type",
-        ),
-        (
-            "template-perform/private_signature_constructor.ash",
-            "resolve.unknown-constructor",
-        ),
-        (
-            "template-perform/private_nested_signature_type.ash",
-            "resolve.unknown-type",
-        ),
-        (
-            "template-perform/private_nested_signature_constructor.ash",
-            "resolve.unknown-constructor",
-        ),
-        (
-            "template-perform/private_nested_signature_hidden.ash",
-            "resolve.unknown-constructor",
-        ),
-        (
-            "template-perform/private_nested.ash",
-            "effect.resume-capture",
-        ),
-        ("template-perform/incomplete.ash", "effect.handler-coverage"),
-        ("template-perform/duplicate.ash", "effect.handler-coverage"),
-        ("template-perform/unknown/entry.ash", "resolve.unknown-name"),
-    ] {
-        let failure = compile_path(fixture(path)).expect_err(path);
-        assert_eq!(failure.reason_code(), expected, "{path}: {failure:?}");
-    }
-}
-
-#[test]
-fn expanded_effects_and_resource_scopes_follow_ordinary_rules() {
-    for (path, expected) in [
-        ("template-effects/entry.ash", "42"),
-        ("template-effects/handwritten.ash", "42"),
-        ("template-effects/reversed.ash", "33"),
-        ("template-effects/twice.ash", "42"),
-        ("template-effects/resource_ok.ash", "42"),
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(
-            execute(&compiled).unwrap().value_display(),
-            expected,
-            "{path}"
-        );
-    }
-    for path in [
-        "template-effects/resource_escape.ash",
-        "template-effects/resource_escape_handwritten.ash",
-    ] {
-        let failure = compile_path(fixture(path)).expect_err(path);
-        assert_eq!(
-            failure.reason_code(),
-            "type.resource-escape",
-            "{path}: {failure:?}"
-        );
-    }
-}
-
-#[test]
 fn template_qualified_import_does_not_expose_dependency_privates_or_caller_aliases() {
     for path in [
         "qualified-owner/invalid_hidden.ash",
@@ -1999,24 +1686,6 @@ fn copied_expression_binders_keep_distinct_scopes() {
 fn copied_expression_local_newtypes_keep_distinct_scopes() {
     let compiled = compile_path(fixture("copied-declarations/newtype.ash"))
         .expect("each copy keeps its own local newtype and constructor");
-    assert_eq!(execute(&compiled).unwrap().value_display(), "42");
-}
-
-#[test]
-fn copied_expression_resources_keep_distinct_scopes() {
-    for path in [
-        "copied-declarations/resource.ash",
-        "copied-declarations/resource_foreign.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-}
-
-#[test]
-fn copied_expression_preserves_nested_syntax_and_caller_references() {
-    let compiled = compile_path(fixture("copied-declarations/combined.ash"))
-        .expect("copied declarations and nested syntax preserve the caller reference");
     assert_eq!(execute(&compiled).unwrap().value_display(), "42");
 }
 
@@ -2080,6 +1749,7 @@ fn invalid_template_output_reports_the_parser_cause() {
     let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
     assert_eq!(json["reason"], "parse.expected-form");
     let labels = json["labels"].as_array().unwrap();
+    assert_eq!(labels.len(), 3, "{json}");
     assert_eq!(labels[0]["relationship"], "expected_form");
     assert!(
         labels
@@ -2136,110 +1806,6 @@ fn template_captured_identifier_applies_a_caller_type_constructor() {
         "type.binding-initializer",
         "{path}: {failure:?}"
     );
-}
-
-#[test]
-fn template_captured_identifier_selects_a_caller_effect() {
-    for path in [
-        "template-perform/captured/entry.ash",
-        "template-perform/captured/generic.ash",
-        "template-perform/captured/missing_operand.ash",
-        "template-perform/captured/missing_argument.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-    for (path, expected) in [
-        (
-            "template-perform/captured/wrong_handler.ash",
-            "effect.handler-missing-input",
-        ),
-        (
-            "template-perform/captured/unknown_operation.ash",
-            "resolve.unknown-name",
-        ),
-        ("template-perform/unknown/entry.ash", "resolve.unknown-name"),
-    ] {
-        let failure = compile_path(fixture(path)).expect_err(path);
-        assert_eq!(failure.reason_code(), expected, "{path}: {failure:?}");
-    }
-}
-
-#[test]
-fn template_captured_identifier_selects_an_effect_operation() {
-    for path in [
-        "template-perform/captured/operation.ash",
-        "template-perform/captured/private.ash",
-        "template-perform/captured/operation_missing_operand.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-    let path = "template-perform/captured/operation_unknown.ash";
-    let failure = compile_path(fixture(path)).expect_err(path);
-    assert_eq!(
-        failure.reason_code(),
-        "resolve.unknown-name",
-        "{path}: {failure:?}"
-    );
-    let failure = compile_path(fixture("template-perform/captured/private_direct.ash"))
-        .expect_err("the syntax import does not expose its owner's private effect");
-    assert_eq!(failure.reason_code(), "effect.unknown");
-}
-
-#[test]
-fn template_captured_identifier_selects_a_handler_effect_or_operation() {
-    for path in [
-        "template-handler-capture/entry.ash",
-        "template-handler-capture/operation.ash",
-        "template-handler-capture/missing_body.ash",
-        "template-handler-capture/missing_handled.ash",
-        "template-handler-capture/missing_store.ash",
-        "template-handler-capture/missing_argument.ash",
-        "template-handler-capture/missing_operation.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-    let path = "template-handler-capture/operation_unknown.ash";
-    let failure = compile_path(fixture(path)).expect_err(path);
-    assert_eq!(
-        failure.reason_code(),
-        "resolve.unknown-name",
-        "{path}: {failure:?}"
-    );
-}
-
-#[test]
-fn template_captured_identifier_selects_an_effect_row_member() {
-    for path in [
-        "template-row-capture/entry.ash",
-        "template-row-capture/manual.ash",
-        "template-row-capture/local_evidence_unused.ash",
-        "template-row-capture/missing_argument.ash",
-        "template-row-capture/missing_literal.ash",
-    ] {
-        let compiled = compile_path(fixture(path)).expect(path);
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{path}");
-    }
-    for (path, reason) in [
-        (
-            "template-row-capture/invoked_missing_literal.ash",
-            "effect.unknown",
-        ),
-        ("template-row-capture/unknown_actual.ash", "effect.unknown"),
-        (
-            "template-row-capture/wrong_actual.ash",
-            "effect.row-union-ambiguous",
-        ),
-        (
-            "template-row-capture/manual_wrong.ash",
-            "effect.row-union-ambiguous",
-        ),
-    ] {
-        let failure = compile_path(fixture(path)).expect_err(path);
-        assert_eq!(failure.reason_code(), reason, "{path}: {failure:?}");
-    }
 }
 
 #[test]

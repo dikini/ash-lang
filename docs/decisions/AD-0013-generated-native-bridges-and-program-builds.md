@@ -18,8 +18,8 @@ build inputs and invocation.
 
 The target is `x86_64-unknown-linux-gnu`. Link static archives and ordinary shared
 dependencies through the native linker. Generate `extern "C"` pointer calls and
-actual void returns from the supported signatures. Do not introduce a generic
-ABI engine, native Ash backend, stable Core wire format, compiled Ash library
+actual void or flat pointer-pair returns from the supported signatures. Do not
+introduce a generic ABI engine, native Ash backend, stable Core wire format, compiled Ash library
 format or runtime library resolver.
 
 ### Compiler, library and program responsibilities
@@ -41,15 +41,25 @@ generated bridge registrations before evaluation. Startup does not repeat the
 source, Core or capture proof. No live pointer is an image constant. Ordinary
 source handlers retain nearest-handler precedence.
 
-Generated images support generic cells, lexical regions and retained control.
-They do not support Network scopes or operations. Pinned-worker programs execute
-through the source-native interpreter, including admitted host callbacks.
+Generated images support ordinary managed construction, generic cells and
+retained control. The build path admits checked Pure and Effect images within
+their supported representations; supported generic metadata and concrete
+method/adapter evidence are retained by the Effect image path. Network scopes
+and operations remain unsupported. Pinned-worker programs execute through the
+source-native interpreter, including admitted host callbacks.
 
 Bytes exposes one readonly pointer with managed backing retained through the
 synchronous call. Address preserves a data pointer without integer conversion;
 Unit results use actual void. Retention of a Bytes pointer beyond a call requires
 the module to retain the original backing, and managed backing must not be
 mutated or freed. No hidden length, terminator or inferred ownership is supplied.
+
+Flat Address-pair replies reserve their actual managed fields and heap slot
+before the native callback. Successful return fills the prepared fields and
+publishes without further fallible work; a preparation failure cannot invoke C.
+Exact defining symbols, bindings, ABI and explicit Scope checks remain required.
+This supplies ordinary result storage, not proof of native behavior or lifetime
+correctness. Failure after C does not retry or roll back external effects.
 
 ### One canonical contract and explicit phases
 
@@ -72,7 +82,7 @@ owners and for native preparation and startup. The accepted policy is:
 
 ```text
 preparation gas = 850 * (admitted source UTF8 bytes + validated main Core nodes)
-resolution gas  = max(327680, 80 * (canonical loaded source UTF8 bytes, including builtins))
+resolution gas  = max(655360, 80 * (canonical loaded source UTF8 bytes, including builtins))
 source gas      = 10000 * (canonical loaded source UTF8 bytes, including builtins)
 final gas       = 800 * (the same canonical source UTF8 closure)
 builder gas     = max(327680, 12 * (the same canonical source UTF8 closure)), per program arena
@@ -186,11 +196,19 @@ complete at the same measured costs, all 25 driver tests, four policy tests,
 57 builder tests and the exact/short/retry cleanup-row replay test.
 
 Program resolution receives a fresh independent graph-wide allowance
-`max(327680, 80*S)` after the existing paid canonical source census. Check the
+`max(655360, 80*S)` after the existing paid canonical source census. Check the
 multiplication before applying the floor. Standalone resolvers and explicit
 caller budgets keep their existing limits; Source/Final/Core reports do not
 absorb resolution work. The existing Structural diagnostic override and
 resolution calibration report use this owner's selected allowance.
+
+The 2026-11-14 legacy removal raises only this default floor from 327680 to
+655360. Moving the same nineteen compiler Syntax operations into typed metadata
+removed 3337 canonical Source bytes and their default work credit. Two retained
+macro graphs previously received 510880 and 589920 units; both fell to the old
+327680 floor despite retaining the import workload. The new floor is a bounded
+default-policy choice, not a derived minimum. Every actual charge, explicit
+caller limit, standalone limit and other phase coefficient remains unchanged.
 
 The unchanged depth-48, width-4 public-route test completed resolution at
 643,634 cells with S = 11,791 under a temporary finite 655,360-cell diagnostic.

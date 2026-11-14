@@ -84,25 +84,6 @@ fn check_graph(graph: &ModuleGraph) -> Result<Vec<CheckedModule>, TypeError> {
     Ok(checked)
 }
 
-fn checked_module<'a>(
-    graph: &ModuleGraph,
-    checked: &'a [CheckedModule],
-    file_name: &str,
-) -> &'a CheckedModule {
-    let id = graph
-        .modules()
-        .iter()
-        .find(|module| {
-            Path::new(module.source().display_path()).file_name() == Some(file_name.as_ref())
-        })
-        .map(|module| module.id())
-        .expect("loaded module should be present");
-    checked
-        .iter()
-        .find(|module| module.module() == id)
-        .expect("checked module should retain its identity")
-}
-
 fn contains_inference(root: &Type) -> bool {
     enum Task<'a> {
         Type(&'a Type),
@@ -130,6 +111,17 @@ fn contains_inference(root: &Type) -> bool {
                 }
             }
             Task::Type(Type::Inference(_)) => return true,
+            Task::Type(Type::Qualified(shape, _, support)) => {
+                if support.atoms().iter().any(|atom| {
+                    matches!(
+                        atom,
+                        ash::types::SupportAtom::Scope(ash::types::ScopeAtom::Inference(_))
+                    )
+                }) {
+                    return true;
+                }
+                pending.push(Task::Type(shape));
+            }
             Task::Type(Type::Tuple(elements)) => pending.extend(elements.iter().map(Task::Type)),
             Task::Type(
                 Type::Application(function, argument) | Type::Function(function, argument),
@@ -137,10 +129,24 @@ fn contains_inference(root: &Type) -> bool {
                 pending.push(Task::Type(argument));
                 pending.push(Task::Type(function));
             }
-            Task::Type(Type::ResourceApply(_, arguments)) => {
-                pending.extend(arguments.iter().map(Task::Argument))
-            }
+
             Task::Type(Type::EffectfulFunction(domain, codomain)) => {
+                if codomain
+                    .authority()
+                    .steps()
+                    .iter()
+                    .any(|step| matches!(step.scope(), ash::types::ScopeAtom::Inference(_)))
+                    || codomain
+                        .authority()
+                        .apartness()
+                        .iter()
+                        .any(|(left, right)| {
+                            matches!(left, ash::types::ScopeAtom::Inference(_))
+                                || matches!(right, ash::types::ScopeAtom::Inference(_))
+                        })
+                {
+                    return true;
+                }
                 pending.push(Task::Row(codomain.effects()));
                 pending.push(Task::Type(codomain.value()));
                 pending.push(Task::Type(domain));
@@ -187,6 +193,131 @@ fn imported_polymorphic_scheme_instantiates_at_unrelated_types_without_re_genera
     assert!(exported.scheme.requirements.is_empty());
     assert!(!contains_inference(exported.scheme.value_type()));
     assert_eq!(dependency.exports().module(), dependency.module());
+}
+
+#[test]
+fn linker_rejects_a_surplus_module_that_depends_on_the_selected_entry() {
+    let tree = TempTree::create();
+    let graph = load(
+        &tree,
+        "import dependency as Dependency\n\npub value : Unit -> Int\nvalue () = Dependency.main(())\n",
+        &[("dependency.ash", "pub main : Unit -> Int\nmain () = 42\n")],
+    );
+    let checked = check_graph(&graph).expect("the complete graph should check");
+    let selected_entry = checked_module(&graph, &checked, "dependency.ash").module();
+
+    let error = link_modules(checked, selected_entry)
+        .expect_err("linking should retain only the selected entry's dependency closure");
+
+    assert_eq!(error, TypeError::Internal(ElaborationFailure::InvalidState));
+}
+
+#[test]
+fn linked_modules_form_dependency_ordered_core_groups_and_evaluate() {
+    let tree = TempTree::create();
+    let graph = load(
+        &tree,
+        concat!(
+            "import middle as Middle\n",
+            "pub main : Unit -> Int\n",
+            "main () = Middle.pass(())\n",
+        ),
+        &[
+            (
+                "middle.ash",
+                concat!(
+                    "import base as Base\n",
+                    "pub pass : Unit -> Int\n",
+                    "pass () = Base.answer(())\n",
+                ),
+            ),
+            ("base.ash", "pub answer : Unit -> Int\nanswer () = 42\n"),
+        ],
+    );
+    let checked = check_graph(&graph).expect("the module chain should check");
+    let linked = link_modules(checked, graph.entry()).expect("the graph should link");
+    let linked = validate_interface_evidence(linked).expect("linked evidence should validate");
+    let mut elaborator =
+        EffectElaborator::for_module_program(&linked).expect("the graph namespace should reserve");
+    let typed = elaborator
+        .synthesize_effect_module_program(&linked)
+        .expect("final lowering should preserve checked schemes");
+    assert_eq!(typed.ty, Type::Int);
+    let unchecked = elaborator
+        .finish(typed.node)
+        .expect("the one final builder should finish");
+    let sources = graph
+        .modules()
+        .iter()
+        .map(|module| module.source())
+        .collect::<Vec<_>>();
+    let module_sources = graph
+        .modules()
+        .iter()
+        .map(|module| (module.id(), module.source().id()))
+        .collect::<Vec<_>>();
+    let validated = validate_effect_modules(unchecked, &sources, &module_sources)
+        .expect("all canonical module sources should validate");
+
+    let expected_groups = ["base.ash", "middle.ash", "entry.ash"].map(|name| {
+        graph
+            .modules()
+            .iter()
+            .find(|module| Path::new(module.source().display_path()) == tree.0.join(name))
+            .expect("the named user module should be admitted")
+            .id()
+    });
+    let mut user_groups = Vec::new();
+    let mut node = validated.root();
+    loop {
+        let expression = validated
+            .node(node)
+            .expect("continuation node should exist");
+        node = match &expression.kind {
+            EffectExprKind::Operation(EffectOperation::NativeInterpret(native)) => native.body(),
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Bind(binding))) => {
+                binding.body()
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
+                group,
+            ))) => {
+                let owners = group
+                    .members()
+                    .iter()
+                    .filter_map(|member| member.binder().id().module())
+                    .collect::<std::collections::HashSet<_>>();
+                assert_eq!(
+                    owners.len(),
+                    1,
+                    "one recursive group should retain one defining module"
+                );
+                let owner = *owners.iter().next().unwrap();
+                if expected_groups.contains(&owner) {
+                    assert_eq!(
+                        group.members().len(),
+                        1,
+                        "each user group retains its original definition"
+                    );
+                    user_groups.push(owner);
+                }
+                group.body()
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(_))) => break,
+            other => panic!("unexpected linked continuation {other:?}"),
+        };
+    }
+    assert_eq!(user_groups, expected_groups);
+
+    let evaluation = evaluate_effect(&validated).expect("linked Core should evaluate");
+    assert_eq!(evaluation.value.to_string(), "42");
+
+    let transformed = identity_effect_traversal(&validated)
+        .expect("a validated linked graph should preserve every identity");
+    let revalidated = validate_effect_modules(transformed, &sources, &module_sources)
+        .expect("transformed module identities should validate independently");
+    let reevaluation =
+        evaluate_effect(&revalidated).expect("transformed linked Core should evaluate");
+    assert_eq!(reevaluation.value.to_string(), "42");
 }
 
 #[test]
@@ -276,129 +407,21 @@ fn linker_rejects_an_unrelated_checked_module_from_another_graph() {
     assert_eq!(error, TypeError::Internal(ElaborationFailure::InvalidState));
 }
 
-#[test]
-fn linker_rejects_a_surplus_module_that_depends_on_the_selected_entry() {
-    let tree = TempTree::create();
-    let graph = load(
-        &tree,
-        "import dependency as Dependency\n\npub value : Unit -> Int\nvalue () = Dependency.main(())\n",
-        &[("dependency.ash", "pub main : Unit -> Int\nmain () = 42\n")],
-    );
-    let checked = check_graph(&graph).expect("the complete graph should check");
-    let selected_entry = checked_module(&graph, &checked, "dependency.ash").module();
-
-    let error = link_modules(checked, selected_entry)
-        .expect_err("linking should retain only the selected entry's dependency closure");
-
-    assert_eq!(error, TypeError::Internal(ElaborationFailure::InvalidState));
-}
-
-#[test]
-fn linked_modules_form_dependency_ordered_core_groups_and_evaluate() {
-    let tree = TempTree::create();
-    let graph = load(
-        &tree,
-        concat!(
-            "import middle as Middle\n",
-            "pub main : Unit -> Int\n",
-            "main () = Middle.pass(())\n",
-        ),
-        &[
-            (
-                "middle.ash",
-                concat!(
-                    "import base as Base\n",
-                    "pub pass : Unit -> Int\n",
-                    "pass () = Base.answer(())\n",
-                ),
-            ),
-            ("base.ash", "pub answer : Unit -> Int\nanswer () = 42\n"),
-        ],
-    );
-    let checked = check_graph(&graph).expect("the module chain should check");
-    let linked = link_modules(checked, graph.entry()).expect("the graph should link");
-    let linked = validate_interface_evidence(linked).expect("linked evidence should validate");
-    let mut elaborator =
-        EffectElaborator::for_module_program(&linked).expect("the graph namespace should reserve");
-    let typed = elaborator
-        .synthesize_effect_module_program(&linked)
-        .expect("final lowering should preserve checked schemes");
-    assert_eq!(typed.ty, Type::Int);
-    let unchecked = elaborator
-        .finish(typed.node)
-        .expect("the one final builder should finish");
-    let sources = graph
+fn checked_module<'a>(
+    graph: &ModuleGraph,
+    checked: &'a [CheckedModule],
+    file_name: &str,
+) -> &'a CheckedModule {
+    let id = graph
         .modules()
         .iter()
-        .map(|module| module.source())
-        .collect::<Vec<_>>();
-    let module_sources = graph
-        .modules()
+        .find(|module| {
+            Path::new(module.source().display_path()).file_name() == Some(file_name.as_ref())
+        })
+        .map(|module| module.id())
+        .expect("loaded module should be present");
+    checked
         .iter()
-        .map(|module| (module.id(), module.source().id()))
-        .collect::<Vec<_>>();
-    let validated = validate_effect_modules(unchecked, &sources, &module_sources)
-        .expect("all canonical module sources should validate");
-
-    let expected_groups = ["base.ash", "middle.ash", "entry.ash"].map(|name| {
-        graph
-            .modules()
-            .iter()
-            .find(|module| Path::new(module.source().display_path()) == tree.0.join(name))
-            .expect("the named user module should be admitted")
-            .id()
-    });
-    let mut user_groups = Vec::new();
-    let mut node = validated.root();
-    loop {
-        let expression = validated
-            .node(node)
-            .expect("continuation node should exist");
-        node = match &expression.kind {
-            EffectExprKind::Operation(EffectOperation::Region(region)) => region.body(),
-            EffectExprKind::Operation(EffectOperation::Handler(handler)) => handler.body(),
-            EffectExprKind::Operation(EffectOperation::NativeInterpret(native)) => native.body(),
-            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Bind(binding))) => {
-                binding.body()
-            }
-            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
-                group,
-            ))) => {
-                let owners = group
-                    .members()
-                    .iter()
-                    .filter_map(|member| member.binder().id().module())
-                    .collect::<std::collections::HashSet<_>>();
-                assert_eq!(
-                    owners.len(),
-                    1,
-                    "one recursive group should retain one defining module"
-                );
-                let owner = *owners.iter().next().unwrap();
-                if expected_groups.contains(&owner) {
-                    assert_eq!(
-                        group.members().len(),
-                        1,
-                        "each user group retains its original definition"
-                    );
-                    user_groups.push(owner);
-                }
-                group.body()
-            }
-            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(_))) => break,
-            other => panic!("unexpected linked continuation {other:?}"),
-        };
-    }
-    assert_eq!(user_groups, expected_groups);
-
-    let evaluation = evaluate_effect(&validated).expect("linked Core should evaluate");
-    assert_eq!(evaluation.value.to_string(), "42");
-
-    let transformed = identity_effect_traversal(&validated)
-        .expect("a validated linked graph should preserve every identity");
-    let revalidated = validate_effect_modules(transformed, &sources, &module_sources)
-        .expect("transformed module identities should validate independently");
-    let reevaluation =
-        evaluate_effect(&revalidated).expect("transformed linked Core should evaluate");
-    assert_eq!(reevaluation.value.to_string(), "42");
+        .find(|module| module.module() == id)
+        .expect("checked module should retain its identity")
 }

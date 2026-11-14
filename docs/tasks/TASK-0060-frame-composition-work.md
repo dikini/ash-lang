@@ -2,7 +2,7 @@
 
 - ID: `TASK-0060`
 - Status: active
-- Related: [issue #196](https://github.com/dikini/ash-lang/issues/196), [AD-0006](../decisions/AD-0006-front-end-semantic-boundaries.md), [AD-0007](../decisions/AD-0007-typed-core-dialects.md), [generic-cell specification](../../spec/static-semantics.md#generic-cell-foundation), [elaboration](../../spec/elaboration.md)
+- Related: [issue #196](https://github.com/dikini/ash-lang/issues/196), [AD-0006](../decisions/AD-0006-front-end-semantic-boundaries.md), [AD-0007](../decisions/AD-0007-typed-core-dialects.md), [generic-cell specification](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#generic-cell-foundation), [elaboration](../../spec/elaboration.md)
 
 > This task organizes work. It does not define Ash semantics.
 
@@ -40,8 +40,11 @@ One frame and the original single-frame control pass; variants with two through
 five calls refuse during source checking. Their inputs differ, so these
 observations do not establish an asymptotic growth rate.
 
-The [exact entry](../../tests/fixtures/frame-composition/main.ash) and its four
-imported source modules are retained in the same fixture. The connected
+The [historical entry](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/tests/fixtures/frame-composition/main.ash) and its four
+imported source modules supplied the original fixture. That fixture and its
+dedicated test retire with the legacy cell and handler machinery under
+[TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md); the
+ordinary payload-replay implementation remains. The connected
 public-driver regression in `compiler_work_reporting` fails with
 `internal.resource.type-work` on this base under the unchanged limits. The red
 run took 17.27 seconds including 2.03 seconds compilation.

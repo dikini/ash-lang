@@ -106,6 +106,8 @@ fn main_body(module: &ResolvedModule) -> &ResolvedExpr {
             ResolvedDefinitionKind::InlineOperational(global) => {
                 global.header.name.spelling == "main"
             }
+            ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => false,
         })
         .expect("fixture should declare main");
     let ResolvedDefinitionKind::Equational(main) = &definition.kind else {

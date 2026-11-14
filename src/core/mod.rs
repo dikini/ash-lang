@@ -9,12 +9,18 @@ pub mod function;
 pub mod literal;
 pub mod packed;
 pub mod primitive;
-pub mod region;
 
 pub mod recursion;
 
+pub(crate) mod authority;
+pub(crate) mod authority_inference;
+#[cfg(test)]
+pub(crate) mod native_entry_fixture;
+pub(crate) mod qualification;
+pub(crate) mod qualified;
 pub mod transform;
 pub mod type_ops;
+pub(crate) mod usage;
 pub mod validate;
 pub mod variable;
 
@@ -25,10 +31,9 @@ pub use dialect::{
     UnvalidatedProgram, ValidatedProgram,
 };
 pub use effect::{
-    AshEffectDialect, DiscardNode, EffectClause, EffectCoreBuilder, EffectExpr, EffectExprKind,
-    EffectOperation, EffectOperationFamily, HandlerId, HandlerNode, NativeInterpretNode,
-    NativeInterpretation, RequestNode, ResumeNode, ResumeUse, UnvalidatedEffectProgram,
-    ValidatedEffectProgram, validate_effect, validate_effect_modules,
+    AshEffectDialect, EffectCoreBuilder, EffectExpr, EffectExprKind, EffectOperation,
+    EffectOperationFamily, NativeInterpretNode, NativeInterpretation, RequestNode,
+    UnvalidatedEffectProgram, ValidatedEffectProgram, validate_effect, validate_effect_modules,
 };
 pub use primitive::Primitive;
 pub use recursion::{RecursiveBindingMember, RecursiveBindingNode};
@@ -45,3 +50,9 @@ pub(crate) use validate::check_ordinary_effect_modules_with_budget_for_test;
 
 #[cfg(test)]
 mod native_interpret_tests;
+
+#[cfg(test)]
+mod continuation_control_tests;
+
+#[cfg(test)]
+mod generic_capture_tests;

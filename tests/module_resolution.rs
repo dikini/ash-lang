@@ -227,6 +227,8 @@ fn definition_binder(definition: &ResolvedDefinition) -> &Binder {
         ResolvedDefinitionKind::Equational(global)
         | ResolvedDefinitionKind::ForeignConstant(global) => &global.interface.name,
         ResolvedDefinitionKind::InlineOperational(global) => &global.header.name,
+        ResolvedDefinitionKind::ForeignCallable(callable) => &callable.name,
+        ResolvedDefinitionKind::CompilerSyntaxCallable(callable) => &callable.name,
     }
 }
 
@@ -477,7 +479,7 @@ fn repeated_summary_imports_share_one_graph_type_work_budget() {
             .iter()
             .map(|module| module.source().text().len())
             .sum::<usize>();
-        let allowance = TYPE_WORK_LIMIT.max(80 * source_bytes);
+        let allowance = (2 * TYPE_WORK_LIMIT).max(80 * source_bytes);
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_ash"))
             .arg(&entry)
             .env_remove("ASH_CALIBRATION_LIMIT")

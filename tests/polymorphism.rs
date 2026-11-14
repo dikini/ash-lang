@@ -9,9 +9,7 @@ mod support;
 
 use ash::{
     core::{
-        EffectExprKind, EffectOperation, EffectOperationFamily, PureComputation, PureExprKind,
-        ValidatedEffectProgram,
-        dialect::CoreOperationFamily,
+        EffectExprKind, EffectOperation, PureComputation, PureExprKind, ValidatedEffectProgram,
         transform::{fold_effect_literal_primitives, identity_effect_traversal},
         validate_effect_modules,
     },
@@ -28,328 +26,6 @@ use ash::{
 use support::run_module;
 
 static CORE_TEMP_IDS: AtomicU64 = AtomicU64::new(0);
-
-#[test]
-fn rank_one_schemes_retain_row_kind_binders_in_latent_computations() {
-    let binder = TypeVariableId::new(77);
-    let scheme = Type::Forall(
-        Box::new([(binder, Kind::EffectRow)]),
-        Box::new(Type::function_computation(
-            Type::Unit,
-            ComputationType::new(
-                Type::Int,
-                EffectRow::open(EffectRowVariable::rigid(binder), Box::new([])),
-            ),
-        )),
-    );
-
-    assert_eq!(scheme, scheme.clone());
-    assert!(scheme.to_string().contains("EffectRow"));
-    assert!(scheme.to_string().contains("<row-variable:generated:77>"));
-}
-
-fn run(text: &str) -> ash::driver::Observation {
-    run_module("polymorphism.ash", text).expect("fixture should run")
-}
-
-#[test]
-fn observation_parts_have_a_public_iterative_type_disposal_path() {
-    let observation = run("main : Unit -> Int\nmain () = 42\n");
-    let parts = observation.into_parts();
-
-    assert_eq!(parts.value_display(), "42");
-    assert_eq!(parts.type_display(), "Int");
-    let (value, ty) = parts.into_pair();
-    assert_eq!(value.to_string(), "42");
-    assert_eq!(ty.to_string(), "Int");
-    ash::types::discard_type_iteratively(ty);
-}
-
-fn reason(text: &str) -> String {
-    let failure: PipelineFailure =
-        run_module("polymorphism-rejection.ash", text).expect_err("fixture should be rejected");
-    failure.reason_code()
-}
-
-struct EffectCore {
-    program: ValidatedEffectProgram,
-    sources: Vec<SourceFile>,
-    module_sources: Vec<(ModuleId, SourceId)>,
-    binders: Vec<(String, ash::resolved::BinderId)>,
-    implementation_methods: Vec<ash::resolved::BinderId>,
-}
-
-fn elaborated_effect(text: &str) -> EffectCore {
-    let directory = loop {
-        let id = CORE_TEMP_IDS.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("ash-polymorphic-core-{}-{id}", std::process::id()));
-        match fs::create_dir(&path) {
-            Ok(()) => break path,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => panic!("Core fixture directory should be creatable: {error}"),
-        }
-    };
-    let entry_path: PathBuf = directory.join("polymorphic-core.ash");
-    fs::write(&entry_path, text).expect("Core fixture should be writable");
-    let graph = load_module_graph(&entry_path, &ModuleRoots::empty())
-        .expect("Core fixture graph should load");
-    let mut checked: Vec<CheckedModule> = Vec::new();
-    for module in graph.modules() {
-        let dependencies = module
-            .dependencies()
-            .iter()
-            .map(|edge| {
-                let target = checked
-                    .iter()
-                    .find(|candidate| candidate.module() == edge.target())
-                    .expect("dependency order should retain the target first");
-                DependencyExports::new(edge, target.exports())
-                    .expect("exact dependency exports should authenticate")
-            })
-            .collect::<Vec<_>>();
-        let resolved =
-            resolve_module(module, &dependencies).expect("source component should resolve");
-        checked.push(check_module(resolved).expect("source component should check"));
-    }
-    let entry = checked
-        .iter()
-        .find(|module| module.module() == graph.entry())
-        .unwrap();
-    let binders = entry
-        .schemes()
-        .iter()
-        .map(|scheme| (scheme.spelling.to_string(), scheme.binder))
-        .collect();
-    let implementation_methods = entry
-        .implementation_facts()
-        .iter()
-        .flat_map(|implementation| implementation.methods.iter().map(|method| method.binder))
-        .collect();
-    let linked =
-        link_modules(checked, graph.entry()).expect("complete source component should link");
-    let linked = validate_interface_evidence(linked).expect("linked evidence should validate");
-    let mut elaborator =
-        EffectElaborator::for_module_program(&linked).expect("Core namespace should fit");
-    let typed = elaborator
-        .synthesize_effect_module_program(&linked)
-        .expect("source should elaborate");
-    let unchecked = elaborator.finish(typed.node).expect("Core should finish");
-    let sources = graph
-        .modules()
-        .iter()
-        .map(|module| module.source().clone())
-        .collect::<Vec<_>>();
-    let module_sources = graph
-        .modules()
-        .iter()
-        .map(|module| (module.id(), module.source().id()))
-        .collect::<Vec<_>>();
-    let source_refs = sources.iter().collect::<Vec<_>>();
-    let program = validate_effect_modules(unchecked, &source_refs, &module_sources)
-        .expect("complete source Core should independently validate");
-    let _ = fs::remove_dir_all(directory);
-    EffectCore {
-        program,
-        sources,
-        module_sources,
-        binders,
-        implementation_methods,
-    }
-}
-
-fn runtime_class(program: &ValidatedEffectProgram, event: &TraceEvent) -> &'static str {
-    let TraceEvent::Enter(id) = event;
-    match &program
-        .node(*id)
-        .expect("an entered Core node should exist")
-        .kind
-    {
-        EffectExprKind::Pure(kind) => match kind {
-            PureExprKind::Value(ash::core::PureValue::String(_)) => "string",
-            PureExprKind::Value(ash::core::PureValue::Intrinsic(_)) => "intrinsic",
-            PureExprKind::Value(ash::core::PureValue::Integer(_)) => "integer",
-            PureExprKind::Value(ash::core::PureValue::Boolean(_)) => "boolean",
-            PureExprKind::Value(ash::core::PureValue::Unit(_)) => "unit",
-            PureExprKind::Value(ash::core::PureValue::Function(_)) => "function",
-            PureExprKind::Value(ash::core::PureValue::Constructor(_)) => "constructor",
-            PureExprKind::Variable(_) => "variable-lookup",
-            PureExprKind::Computation(PureComputation::Bind(_)) => "bind",
-            PureExprKind::Computation(PureComputation::RecursiveBind(_)) => "recursive-bind",
-            PureExprKind::Computation(PureComputation::Apply(_)) => "apply",
-            PureExprKind::Computation(PureComputation::Primitive(_)) => "primitive",
-            PureExprKind::Computation(PureComputation::Tuple(_)) => "tuple",
-            PureExprKind::Computation(PureComputation::Match(_)) => "match",
-            PureExprKind::Computation(PureComputation::NewtypeConversion(_)) => {
-                "newtype-conversion-erasure"
-            }
-            PureExprKind::Computation(PureComputation::LocalNominalScope(_)) => {
-                "local-nominal-scope-erasure"
-            }
-            PureExprKind::Computation(PureComputation::TypeAbstraction(_)) => {
-                "type-abstraction-erasure"
-            }
-            PureExprKind::Computation(PureComputation::TypeApplication(_)) => {
-                "type-application-erasure"
-            }
-        },
-        EffectExprKind::Operation(EffectOperation::NativeInterpret(_)) => "native-interpret",
-        EffectExprKind::Operation(EffectOperation::Cleanup(_)) => "cleanup",
-        EffectExprKind::Operation(EffectOperation::Registration(_)) => "registration",
-        EffectExprKind::Operation(EffectOperation::Resource(_)) => "resource",
-        EffectExprKind::Operation(EffectOperation::Store(_)) => "store",
-        EffectExprKind::Operation(EffectOperation::Network(_)) => "network",
-        EffectExprKind::Operation(EffectOperation::Continue(_)) => "continue",
-        EffectExprKind::Operation(EffectOperation::RetainedRoot(_)) => "retained-root",
-        EffectExprKind::Operation(EffectOperation::Retain(_)) => "retain",
-        EffectExprKind::Operation(EffectOperation::Region(_)) => "region",
-        EffectExprKind::Operation(EffectOperation::RegionAllocate(_)) => "region-allocate",
-        EffectExprKind::Operation(EffectOperation::RegionValueRequest(_)) => "region-value-request",
-        EffectExprKind::Operation(EffectOperation::RegionBuffer(_)) => "region-buffer",
-        EffectExprKind::Operation(EffectOperation::RegionTuple(_)) => "region-tuple",
-        EffectExprKind::Operation(EffectOperation::RegionClosure(_)) => "region-closure",
-        EffectExprKind::Operation(EffectOperation::Request(_)) => "request",
-        EffectExprKind::Operation(EffectOperation::Handler(_)) => "handler",
-        EffectExprKind::Operation(EffectOperation::Resume(_)) => "resume",
-        EffectExprKind::Operation(EffectOperation::Discard(_)) => "discard",
-    }
-}
-
-fn runtime_value_class(value: &Value) -> &'static str {
-    match value {
-        Value::CompilerSyntaxHandle(_) => "compiler-syntax-handle",
-        Value::ResourceHandle(_) => "resource-handle",
-        Value::NetworkRegistration(_) => "network-registration",
-        Value::RetainedKey(_) => "retained-key",
-        Value::RegionRequest(_) => "region-request",
-        Value::RegionStorage(_) => "region-storage",
-        Value::RegionBackingFunction(_) => "region-backing-function",
-        Value::RegionView(_) => "region-view",
-        Value::RegionHostFunction { .. } => "region-host-function",
-        Value::ConstructorTag(_) => "constructor-tag",
-        Value::Bytes(_) => "bytes",
-        Value::Address(_) => "address",
-        Value::String(_) => "string",
-        Value::Intrinsic(_) => "intrinsic",
-        Value::Integer(_) | Value::SmallInteger(_) | Value::RegionInteger { .. } => "integer",
-        Value::Boolean(_) => "boolean",
-        Value::Unit => "unit",
-        Value::Function(_) | Value::RegionFunction(_) => "function",
-        Value::ClosureCode(_) => "private-closure-code",
-        Value::Polymorphic { .. } => "function",
-        Value::ConstructorFunction(_) => "constructor-function",
-        Value::Location(_) => "location",
-        Value::Data(_) => "data",
-    }
-}
-
-const fn runtime_failure_class(failure: RuntimeFailure) -> &'static str {
-    match failure {
-        RuntimeFailure::Report(report) => report.primary.reason_code(),
-        RuntimeFailure::MissingNode => "runtime.missing-node",
-        RuntimeFailure::UnexpectedPrimitiveValue => "runtime.unexpected-primitive-value",
-        RuntimeFailure::UnexpectedFunctionValue => "runtime.unexpected-function-value",
-        RuntimeFailure::MissingBinding => "runtime.missing-binding",
-        RuntimeFailure::UnexpectedRecursiveBinding => "runtime.unexpected-recursive-binding",
-        RuntimeFailure::EnvironmentCapacity => "runtime.environment-capacity",
-        RuntimeFailure::InvalidControlState => "runtime.invalid-control-state",
-        RuntimeFailure::ForeignBinding => "runtime.foreign-binding",
-        RuntimeFailure::HeapCapacity => "runtime.heap-capacity",
-        RuntimeFailure::CapturedControlCapacity => "runtime.captured-control-capacity",
-        RuntimeFailure::ResourceCapacity => "runtime.resource-capacity",
-        RuntimeFailure::InvalidLocation => "runtime.invalid-location",
-        RuntimeFailure::UninitializedLocation => "runtime.uninitialized-location",
-        RuntimeFailure::AliasLoop => "runtime.alias-loop",
-        RuntimeFailure::ImpossibleMatch => "runtime.impossible-match",
-    }
-}
-
-fn assert_type_operations_enter_only_their_retained_child(
-    program: &ValidatedEffectProgram,
-    trace: &[TraceEvent],
-    forwarded_adapter: Option<(ash::core::NodeId, ash::core::NodeId, ash::core::NodeId)>,
-) {
-    for pair in trace.windows(2) {
-        let [TraceEvent::Enter(current), TraceEvent::Enter(next)] = pair else {
-            unreachable!("the evaluator trace has one public event form")
-        };
-        let expected = match &program
-            .node(*current)
-            .expect("an entered type operation should exist")
-            .kind
-        {
-            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
-                operation,
-            ))) => {
-                if let Some((adapter, type_application, implementation_variable)) =
-                    forwarded_adapter
-                    && *current == adapter
-                {
-                    assert_eq!(operation.body(), type_application);
-                    let EffectExprKind::Pure(PureExprKind::Computation(
-                        PureComputation::TypeApplication(application),
-                    )) = &program.node(type_application).unwrap().kind
-                    else {
-                        panic!(
-                            "the known adapter should forward its exact concrete type application"
-                        );
-                    };
-                    assert_eq!(application.function(), implementation_variable);
-                    assert_eq!(
-                        operation
-                            .parameters()
-                            .iter()
-                            .map(|(_, kind)| kind.clone())
-                            .collect::<Vec<_>>(),
-                        vec![Kind::Type, Kind::Type]
-                    );
-                    assert_eq!(
-                        application.arguments(),
-                        &operation
-                            .parameters()
-                            .iter()
-                            .map(|(id, _)| Type::Variable(*id))
-                            .collect::<Vec<_>>()
-                    );
-                    assert!(application.row_arguments().is_empty());
-                    Some(implementation_variable)
-                } else {
-                    Some(operation.body())
-                }
-            }
-            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
-                operation,
-            ))) => Some(operation.function()),
-            EffectExprKind::Pure(PureExprKind::Computation(
-                PureComputation::NewtypeConversion(operation),
-            )) => Some(operation.child()),
-            _ => None,
-        };
-        if let Some(expected) = expected {
-            assert_eq!(*next, expected);
-        }
-    }
-}
-
-fn owned_core_nodes(
-    program: &ValidatedEffectProgram,
-    root: ash::core::NodeId,
-) -> Vec<ash::core::NodeId> {
-    let mut visited = HashSet::new();
-    let mut pending = vec![root];
-    let mut nodes = Vec::new();
-    while let Some(id) = pending.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        let node = program
-            .node(id)
-            .expect("every reachable Core node should belong to the program");
-        pending.extend((0..node.kind.child_count()).filter_map(|index| node.kind.child_at(index)));
-        nodes.push(id);
-    }
-    nodes
-}
 
 #[test]
 fn source_instantiation_is_explicit_in_validated_core() {
@@ -422,94 +98,6 @@ fn source_instantiation_is_explicit_in_validated_core() {
     assert_eq!(id_instantiations, 1);
     assert!(abstractions >= 1);
     assert!(applications >= 1);
-}
-
-#[test]
-fn explicit_type_operations_survive_both_core_transforms_and_erasure() {
-    let fixture = elaborated_effect(
-        "id : A -> A\nid value = value\n\nmain : Unit -> Int\nmain () = id(40 + 2)\n",
-    );
-    let before = &fixture.program;
-    for transformed in [
-        identity_effect_traversal(before).expect("identity traversal"),
-        fold_effect_literal_primitives(before).expect("literal folding"),
-    ] {
-        let transformed = validate_effect_modules(
-            transformed,
-            &fixture.sources.iter().collect::<Vec<_>>(),
-            &fixture.module_sources,
-        )
-        .expect("transformed Core validates");
-        assert_eq!(
-            evaluate_effect(&transformed)
-                .expect("transformed Core evaluates")
-                .value
-                .to_string(),
-            "42"
-        );
-    }
-}
-
-#[test]
-fn core_transforms_preserve_the_canonical_result_application_tree() {
-    let fixture = elaborated_effect(concat!(
-        "type Wrapped<A> =\nWrapped(A)\n\n",
-        "main : Unit -> Wrapped<Int>\n",
-        "main () = Wrapped(40 + 2)\n",
-    ));
-    let before = &fixture.program;
-    let before_type = before
-        .node(before.root())
-        .expect("the validated root should exist")
-        .ty
-        .clone();
-    assert!(matches!(before_type, ash::types::Type::Application(_, _)));
-
-    for transformed in [
-        identity_effect_traversal(before).expect("identity traversal"),
-        fold_effect_literal_primitives(before).expect("literal folding"),
-    ] {
-        let transformed = validate_effect_modules(
-            transformed,
-            &fixture.sources.iter().collect::<Vec<_>>(),
-            &fixture.module_sources,
-        )
-        .expect("transformed Core validates");
-        assert!(ash::types::same_type(
-            &transformed
-                .node(transformed.root())
-                .expect("the transformed root should exist")
-                .ty,
-            &before_type,
-        ));
-        assert_eq!(
-            evaluate_effect(&transformed)
-                .expect("transformed Core evaluates")
-                .value
-                .to_string(),
-            "Wrapped(42)",
-        );
-    }
-}
-
-#[test]
-fn implicitly_quantified_global_instantiates_at_unrelated_types() {
-    let observation = run(
-        "id : A -> A\nid value = value\n\nmain : Unit -> (Int, Bool)\nmain () = (id(42), id(true))\n",
-    );
-
-    assert_eq!(observation.value_display(), "(42, true)");
-    assert_eq!(observation.type_display(), "(Int, Bool)");
-}
-
-#[test]
-fn polymorphic_global_instantiates_freshly_inside_another_global() {
-    let observation = run(
-        "id : A -> A\nid value = value\n\nrelay : B -> B\nrelay value = id value\n\nmain : Unit -> Bool\nmain () = relay(true)\n",
-    );
-
-    assert_eq!(observation.value_display(), "true");
-    assert_eq!(observation.type_display(), "Bool");
 }
 
 #[test]
@@ -629,6 +217,130 @@ fn higher_kinded_type_operations_add_only_existing_erasure_entries() {
     let monomorphic = monomorphic_fixture.program;
     let higher_kinded_fixture = elaborated_effect(&higher_kinded_source);
     let higher_kinded = higher_kinded_fixture.program;
+    let keep_binder = higher_kinded_fixture
+        .binders
+        .iter()
+        .find(|(name, _)| name == "keep")
+        .unwrap()
+        .1;
+    let reachable = owned_core_nodes(&higher_kinded, higher_kinded.root());
+    let keep_initializers = reachable
+        .iter()
+        .filter_map(|id| {
+            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
+                group,
+            ))) = &higher_kinded.node(*id)?.kind
+            else {
+                return None;
+            };
+            group
+                .members()
+                .iter()
+                .find(|member| member.binder().id() == keep_binder)
+                .map(|member| member.initializer())
+        })
+        .collect::<Vec<_>>();
+    let [keep_initializer] = keep_initializers.as_slice() else {
+        panic!("keep should retain one actual recursive initializer");
+    };
+    let keep_initializer_node = higher_kinded.node(*keep_initializer).unwrap();
+    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+        keep_abstraction,
+    ))) = &keep_initializer_node.kind
+    else {
+        panic!("higher-kinded keep retains its type abstraction");
+    };
+    let [(f, f_kind), (a, Kind::Type)] = keep_abstraction.parameters() else {
+        panic!("keep retains the ordered F and A formals");
+    };
+    assert_eq!(
+        f_kind,
+        &Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type))
+    );
+    let Type::Forall(parameters, keep_type) = &keep_initializer_node.ty else {
+        panic!("keep retains its full quantified type");
+    };
+    assert_eq!(parameters.as_ref(), keep_abstraction.parameters());
+    let element_type =
+        Type::Application(Box::new(Type::Variable(*f)), Box::new(Type::Variable(*a)));
+    let keep_function_node = keep_abstraction.body();
+    let keep_function_expression = higher_kinded.node(keep_function_node).unwrap();
+    assert_eq!(&keep_function_expression.ty, keep_type.as_ref());
+    assert_eq!(
+        keep_function_expression.ty,
+        Type::function(element_type.clone(), element_type.clone())
+    );
+    let EffectExprKind::Pure(PureExprKind::Value(ash::core::PureValue::Function(keep_function))) =
+        &keep_function_expression.kind
+    else {
+        panic!("keep's actual abstraction body is a common function");
+    };
+    assert_eq!(keep_function.parameter().ty(), &element_type);
+    let keep_body = higher_kinded.node(keep_function.body()).unwrap();
+    assert_eq!(keep_body.ty, element_type);
+    let EffectExprKind::Pure(PureExprKind::Variable(keep_body_variable)) = &keep_body.kind else {
+        panic!("keep's body returns its actual parameter");
+    };
+    assert_eq!(keep_body_variable.binder(), keep_function.parameter().id());
+    assert!(keep_function_expression.effects().is_empty());
+    assert!(keep_body.effects().is_empty());
+    let keep_applications = reachable
+        .iter()
+        .filter_map(|id| {
+            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+                application,
+            ))) = &higher_kinded.node(*id)?.kind
+            else {
+                return None;
+            };
+            matches!(&higher_kinded.node(application.function())?.kind,
+                EffectExprKind::Pure(PureExprKind::Variable(variable)) if variable.binder() == keep_binder)
+                .then_some((*id, application))
+        })
+        .collect::<Vec<_>>();
+    let [(keep_application_node, keep_application)] = keep_applications.as_slice() else {
+        panic!("keep should have one actual type application");
+    };
+    let pair_ids = higher_kinded
+        .registry()
+        .nominals()
+        .iter()
+        .filter(|nominal| {
+            nominal.spelling == "Pair" && nominal.id.module() == keep_binder.module().unwrap()
+        })
+        .map(|nominal| nominal.id)
+        .collect::<Vec<_>>();
+    let [pair] = pair_ids.as_slice() else {
+        panic!("the fixture retains its unique defining Pair identity");
+    };
+    assert_eq!(
+        keep_application.arguments(),
+        &[
+            Type::Application(Box::new(Type::Nominal(*pair)), Box::new(Type::Int)),
+            Type::Bool,
+        ]
+    );
+    assert!(keep_application.row_arguments().is_empty());
+    let keep_variable = keep_application.function();
+    assert_eq!(
+        higher_kinded.node(keep_variable).unwrap().ty,
+        keep_initializer_node.ty
+    );
+    let source_applications = reachable
+        .iter()
+        .filter_map(|id| {
+            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(
+                application,
+            ))) = &higher_kinded.node(*id)?.kind
+            else {
+                return None;
+            };
+            (application.function() == *keep_application_node).then_some((*id, application))
+        })
+        .collect::<Vec<_>>();
+    let [(source_application_node, source_application)] = source_applications.as_slice() else {
+        panic!("keep's instantiation feeds one strict source application");
+    };
     let monomorphic_evaluation =
         evaluate_effect(&monomorphic).expect("the monomorphic comparison Core should evaluate");
     let higher_kinded_evaluation =
@@ -659,6 +371,58 @@ fn higher_kinded_type_operations_add_only_existing_erasure_entries() {
         .iter()
         .map(|event| runtime_class(&higher_kinded, event))
         .collect::<Vec<_>>();
+    let entered = higher_kinded_evaluation
+        .trace
+        .iter()
+        .map(|event| {
+            let TraceEvent::Enter(node) = event;
+            *node
+        })
+        .collect::<Vec<_>>();
+    let source_application_index = entered
+        .iter()
+        .position(|node| *node == *source_application_node)
+        .unwrap();
+    assert_eq!(
+        entered.get(source_application_index..source_application_index + 5),
+        Some(
+            [
+                *source_application_node,
+                *keep_application_node,
+                keep_variable,
+                keep_function_node,
+                source_application.argument(),
+            ]
+            .as_slice()
+        )
+    );
+    for node in [*keep_application_node, keep_function_node] {
+        assert_eq!(
+            entered.iter().filter(|entered| **entered == node).count(),
+            1
+        );
+    }
+    assert!(!entered.contains(keep_initializer));
+    let argument_index = entered
+        .iter()
+        .position(|node| *node == source_application.argument())
+        .unwrap();
+    let body_index = entered
+        .iter()
+        .position(|node| *node == keep_function.body())
+        .unwrap();
+    assert!(argument_index < body_index);
+    // Exclude only the identified once-materialized keep Function. Every other
+    // function and every other non-erasure class stays in the paired comparison.
+    let higher_kinded_without_keep_materialization = higher_kinded_evaluation
+        .trace
+        .iter()
+        .filter(|event| {
+            let TraceEvent::Enter(node) = event;
+            *node != keep_function_node
+        })
+        .map(|event| runtime_class(&higher_kinded, event))
+        .collect::<Vec<_>>();
     let retained_runtime = |classes: &[&'static str]| {
         classes
             .iter()
@@ -667,9 +431,9 @@ fn higher_kinded_type_operations_add_only_existing_erasure_entries() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        retained_runtime(&higher_kinded_classes),
+        retained_runtime(&higher_kinded_without_keep_materialization),
         retained_runtime(&monomorphic_classes),
-        "higher kinds add no value form, lookup, frame, or non-erasure transition",
+        "only the exact keep Function materialization differs outside type erasure",
     );
     assert_eq!(
         higher_kinded_classes
@@ -684,7 +448,7 @@ fn higher_kinded_type_operations_add_only_existing_erasure_entries() {
     assert_eq!(
         higher_kinded_evaluation.trace.len(),
         monomorphic_evaluation.trace.len() + 2,
-        "generic record creation enters its abstraction once and its call enters one type application",
+        "keep's call enters one type application and materializes its retained Function once",
     );
     assert_eq!(
         core_abstraction_count(&higher_kinded),
@@ -699,9 +463,8 @@ fn higher_kinded_type_operations_add_only_existing_erasure_entries() {
         monomorphic_classes
             .iter()
             .filter(|class| **class == "type-abstraction-erasure")
-            .count()
-            + 1,
-        "the generic callable record is created once at abstraction evaluation",
+            .count(),
+        "recursive lookup retains the type abstraction without entering its initializer",
     );
     assert_eq!(
         higher_kinded_classes
@@ -832,20 +595,17 @@ fn polymorphic_method_evidence_uses_only_the_existing_runtime_inventory() {
     let [map_initializer] = initializers.as_slice() else {
         panic!("map_pair should retain one owned initializer");
     };
-    let evidence_binders = owned_core_nodes(program, *map_initializer)
+    let evidence_functions = owned_core_nodes(program, *map_initializer)
         .into_iter()
-        .flat_map(|id| {
+        .filter_map(|id| {
             let node = program.node(id).unwrap();
-            let mut binders = Vec::new();
-            EffectOperationFamily::visit_operation_binders(&node.kind, &mut |parameter| {
-                if matches!(parameter.ty(), Type::Forall(parameters, _) if parameters.len() == 2) {
-                    binders.push(parameter.id());
-                }
-            });
-            binders
+            let EffectExprKind::Pure(PureExprKind::Value(ash::core::PureValue::Function(function))) =
+                &node.kind else { return None; };
+            matches!(function.parameter().ty(), Type::Forall(parameters, _) if parameters.len() == 2)
+                .then_some((id, function.parameter().id()))
         })
         .collect::<Vec<_>>();
-    let [evidence_binder] = evidence_binders.as_slice() else {
+    let [(evidence_function_node, evidence_binder)] = evidence_functions.as_slice() else {
         panic!("the constrained global should own one ordinary polymorphic evidence binder");
     };
     let mut instantiations = Vec::new();
@@ -934,25 +694,105 @@ fn polymorphic_method_evidence_uses_only_the_existing_runtime_inventory() {
             node.ty == *main_type
                 && matches!(
                     node.kind,
-                    EffectExprKind::Operation(EffectOperation::RegionClosure(_))
+                    EffectExprKind::Pure(PureExprKind::Value(ash::core::PureValue::Function(_)))
                 )
         })
         .collect::<Vec<_>>();
     let [main_closure] = main_closures.as_slice() else {
-        panic!("main should own one fulltyped stored closure");
+        panic!("main should own one fulltyped common function");
+    };
+    assert_eq!(*main_initializer, *main_closure);
+    let main_node = program.node(*main_closure).unwrap();
+    let EffectExprKind::Pure(PureExprKind::Value(ash::core::PureValue::Function(main_function))) =
+        &main_node.kind
+    else {
+        unreachable!();
+    };
+    let main_contract = main_type.function_view().unwrap();
+    assert_eq!(main_function.parameter().ty(), main_contract.domain());
+    let main_body = program.node(main_function.body()).unwrap();
+    assert_eq!(&main_body.ty, main_contract.value());
+    assert!(main_node.effects().is_empty());
+    assert!(main_body.effects().is_empty());
+    assert!(main_contract.effects().is_none());
+    assert!(main_contract.authority().is_none());
+    // These actual code paths witness capture inputs, not a private certificate.
+    let main_body_nodes = owned_core_nodes(program, main_function.body());
+    let evidence_applications = main_body_nodes
+        .iter()
+        .filter_map(|id| {
+            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(
+                application,
+            ))) = &program.node(*id)?.kind
+            else {
+                return None;
+            };
+            (application.argument() == *adapter).then_some((*id, application))
+        })
+        .collect::<Vec<_>>();
+    let [(main_evidence_node, main_evidence_application)] = evidence_applications.as_slice() else {
+        panic!("main must apply the exact adapter as its evidence argument once");
+    };
+    let source_applications = main_body_nodes
+        .iter()
+        .filter_map(|id| {
+            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(
+                application,
+            ))) = &program.node(*id)?.kind
+            else {
+                return None;
+            };
+            (application.function() == *main_evidence_node).then_some(application)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(source_applications.len(), 1);
+    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+        map_application,
+    ))) = &program
+        .node(main_evidence_application.function())
+        .unwrap()
+        .kind
+    else {
+        panic!("main instantiates map_pair before supplying the adapter");
     };
     assert!(
-        (0..program.node(*main_closure).unwrap().kind.child_count()).any(|index| program
-            .node(*main_closure)
-            .unwrap()
-            .kind
-            .child_at(index)
-            == Some(implementation_variable))
+        matches!(&program.node(map_application.function()).unwrap().kind,
+        EffectExprKind::Pure(PureExprKind::Variable(variable)) if variable.binder() == map_pair)
     );
-    let Type::Forall(_, evidence_type) = &program.node(*map_initializer).unwrap().ty else {
+    assert!(map_application.row_arguments().is_empty());
+    assert_eq!(adapter_abstraction.body(), adapter_type_application);
+    assert_eq!(adapter_application.function(), implementation_variable);
+    assert!(main_body_nodes.contains(&implementation_variable));
+    let map_node = program.node(*map_initializer).unwrap();
+    let Type::Forall(parameters, evidence_type) = &map_node.ty else {
         panic!("map_pair should retain its outer scheme");
     };
-    let source_type = evidence_type.function_view().unwrap().value();
+    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+        map_abstraction,
+    ))) = &map_node.kind
+    else {
+        panic!("map_pair retains its actual type abstraction");
+    };
+    assert_eq!(map_abstraction.parameters(), parameters.as_ref());
+    assert_eq!(map_abstraction.body(), *evidence_function_node);
+    let evidence_node = program.node(*evidence_function_node).unwrap();
+    assert_eq!(&evidence_node.ty, evidence_type.as_ref());
+    let EffectExprKind::Pure(PureExprKind::Value(ash::core::PureValue::Function(
+        evidence_function,
+    ))) = &evidence_node.kind
+    else {
+        unreachable!();
+    };
+    let evidence_contract = evidence_type.function_view().unwrap();
+    assert_eq!(evidence_function.parameter().id(), *evidence_binder);
+    assert_eq!(
+        evidence_function.parameter().ty(),
+        evidence_contract.domain()
+    );
+    assert!(evidence_node.effects().is_empty());
+    assert!(evidence_contract.effects().is_none());
+    assert!(evidence_contract.authority().is_none());
+    let source_type = evidence_contract.value();
     let source_closures = owned_core_nodes(program, *map_initializer)
         .into_iter()
         .filter(|id| {
@@ -960,27 +800,64 @@ fn polymorphic_method_evidence_uses_only_the_existing_runtime_inventory() {
             node.ty == *source_type
                 && matches!(
                     node.kind,
-                    EffectExprKind::Operation(EffectOperation::RegionClosure(_))
+                    EffectExprKind::Pure(PureExprKind::Value(ash::core::PureValue::Function(_)))
                 )
         })
         .collect::<Vec<_>>();
     let [source_closure] = source_closures.as_slice() else {
         panic!("map_pair should own one fulltyped inner source closure");
     };
-    assert!(
-        (0..program.node(*source_closure).unwrap().kind.child_count()).any(|index| program
-            .node(*source_closure)
-            .unwrap()
-            .kind
-            .child_at(index)
-            == Some(int_to_bool.3))
-    );
+    assert_eq!(evidence_function.body(), *source_closure);
+    let source_node = program.node(*source_closure).unwrap();
+    let EffectExprKind::Pure(PureExprKind::Value(ash::core::PureValue::Function(source_function))) =
+        &source_node.kind
+    else {
+        unreachable!();
+    };
+    let source_contract = source_type.function_view().unwrap();
+    assert_ne!(source_function.parameter().id(), *evidence_binder);
+    assert_eq!(source_function.parameter().ty(), source_contract.domain());
+    let source_body = program.node(source_function.body()).unwrap();
+    assert_eq!(&source_body.ty, source_contract.value());
+    assert!(source_node.effects().is_empty());
+    assert!(source_body.effects().is_empty());
+    assert!(source_contract.effects().is_none());
+    assert!(source_contract.authority().is_none());
+    let source_body_nodes = owned_core_nodes(program, source_function.body());
+    for (_, source_application_node, type_application_node, variable_node) in
+        [int_to_bool, bool_to_int]
+    {
+        for node in [
+            source_application_node,
+            type_application_node,
+            variable_node,
+        ] {
+            assert!(source_body_nodes.contains(node));
+        }
+        let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(application))) =
+            &program.node(*source_application_node).unwrap().kind
+        else {
+            unreachable!();
+        };
+        assert_eq!(application.function(), *type_application_node);
+        let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+            application,
+        ))) = &program.node(*type_application_node).unwrap().kind
+        else {
+            unreachable!();
+        };
+        assert_eq!(application.function(), *variable_node);
+        let variable = program.node(*variable_node).unwrap();
+        assert_eq!(&variable.ty, evidence_function.parameter().ty());
+        assert!(matches!(&variable.kind,
+            EffectExprKind::Pure(PureExprKind::Variable(variable)) if variable.binder() == *evidence_binder));
+    }
 
     let evaluation = evaluate_effect(program).expect("polymorphic method evidence should erase");
     assert_eq!(evaluation.value.to_string(), "(Box(true), Box(42))");
     assert_eq!(runtime_value_class(&evaluation.value), "data");
-    // This Source program includes root handling, stored closures and strict captures.
-    // The complete Effect depth is 24; 25% reserve rounded to 32 is a whole-run sanity bound.
+    // Ordinary callable materialization and strict application retain this
+    // whole-run frame bound.
     assert!(
         evaluation.max_frame_depth <= 32,
         "whole Effect evaluation should remain bounded: {}",
@@ -1010,9 +887,9 @@ fn polymorphic_method_evidence_uses_only_the_existing_runtime_inventory() {
             evidence_nodes.contains(node)
         })
         .collect::<Vec<_>>();
-    // Keep all nine identities, including the metadata-only concrete type application.
-    // Main captures its method before entry; the inner source function captures evidence
-    // before its strict calls. The adapter forwards an immutable view without Enter(its body).
+    // Keep all nine identities. Adapter construction looks up its implementation;
+    // each strict method instantiation enters the adapter type application and
+    // implementation variable. Recursive capture projection does not enter code.
     assert_eq!(
         entered_evidence
             .iter()
@@ -1022,16 +899,18 @@ fn polymorphic_method_evidence_uses_only_the_existing_runtime_inventory() {
             })
             .collect::<Vec<_>>(),
         [
-            implementation_variable,
             *adapter,
             implementation_variable,
-            int_to_bool.3,
             int_to_bool.1,
             int_to_bool.2,
             int_to_bool.3,
+            adapter_type_application,
+            implementation_variable,
             bool_to_int.1,
             bool_to_int.2,
-            bool_to_int.3
+            bool_to_int.3,
+            adapter_type_application,
+            implementation_variable,
         ]
     );
     assert_eq!(
@@ -1040,14 +919,16 @@ fn polymorphic_method_evidence_uses_only_the_existing_runtime_inventory() {
             .map(|event| runtime_class(program, event))
             .collect::<Vec<_>>(),
         [
-            "variable-lookup",
             "type-abstraction-erasure",
-            "variable-lookup",
             "variable-lookup",
             "apply",
             "type-application-erasure",
             "variable-lookup",
+            "type-application-erasure",
+            "variable-lookup",
             "apply",
+            "type-application-erasure",
+            "variable-lookup",
             "type-application-erasure",
             "variable-lookup",
         ],
@@ -1081,25 +962,6 @@ fn polymorphic_method_evidence_uses_only_the_existing_runtime_inventory() {
             .iter()
             .all(|failure| runtime_failure_class(*failure) == failure.reason_code())
     );
-}
-
-#[test]
-fn dependent_only_global_binder_lowers_complete_abstract_evidence() {
-    let observation = run(concat!(
-        "interface Iterator<I, Item> where I -> Item {\n",
-        "measure : I -> Int\n",
-        "}\n\n",
-        "size<I, Item> : I -> Int where Iterator<I, Item>\n",
-        "size value = measure value\n\n",
-        "impl Iterator<Int, Bool> {\n",
-        "measure value = value\n",
-        "}\n\n",
-        "main : Unit -> Int\n",
-        "main () = size(42)\n",
-    ));
-
-    assert_eq!(observation.value_display(), "42");
-    assert_eq!(observation.type_display(), "Int");
 }
 
 #[test]
@@ -1140,6 +1002,9 @@ fn eligible_local_relay_generalizes_higher_kinded_parameters() {
                     );
                     work.push((Payload::Type(body), below_function));
                 }
+                Payload::Type(ash::types::Type::Qualified(shape, _, _)) => {
+                    work.push((Payload::Type(shape), below_function));
+                }
                 Payload::Type(ash::types::Type::Function(domain, codomain)) => {
                     work.push((Payload::Type(codomain), true));
                     work.push((Payload::Type(domain), true));
@@ -1149,11 +1014,6 @@ fn eligible_local_relay_generalizes_higher_kinded_parameters() {
                     work.push((Payload::Type(domain), true));
                     work.push((Payload::Row(codomain.effects()), below_function));
                 }
-                Payload::Type(ash::types::Type::ResourceApply(_, arguments)) => work.extend(
-                    arguments
-                        .iter()
-                        .map(|argument| (Payload::Argument(argument), below_function)),
-                ),
                 Payload::Type(ash::types::Type::Application(function, argument)) => {
                     work.push((Payload::Type(argument), below_function));
                     work.push((Payload::Type(function), below_function));
@@ -1295,6 +1155,330 @@ fn eligible_local_relay_generalizes_higher_kinded_parameters() {
     );
 }
 
+fn runtime_class(program: &ValidatedEffectProgram, event: &TraceEvent) -> &'static str {
+    let TraceEvent::Enter(id) = event;
+    match &program
+        .node(*id)
+        .expect("an entered Core node should exist")
+        .kind
+    {
+        EffectExprKind::Pure(kind) => match kind {
+            PureExprKind::Value(ash::core::PureValue::String(_)) => "string",
+            PureExprKind::Value(ash::core::PureValue::Intrinsic(_)) => "intrinsic",
+            PureExprKind::Value(ash::core::PureValue::Integer(_)) => "integer",
+            PureExprKind::Value(ash::core::PureValue::Boolean(_)) => "boolean",
+            PureExprKind::Value(ash::core::PureValue::Unit(_)) => "unit",
+            PureExprKind::Value(ash::core::PureValue::Function(_)) => "function",
+            PureExprKind::Value(ash::core::PureValue::Constructor(_)) => "constructor",
+            PureExprKind::Variable(_) => "variable-lookup",
+            PureExprKind::Computation(PureComputation::Bind(_)) => "bind",
+            PureExprKind::Computation(PureComputation::RecursiveBind(_)) => "recursive-bind",
+            PureExprKind::Computation(PureComputation::Apply(_)) => "apply",
+            PureExprKind::Computation(PureComputation::Primitive(_)) => "primitive",
+            PureExprKind::Computation(PureComputation::Tuple(_)) => "tuple",
+            PureExprKind::Computation(PureComputation::Match(_)) => "match",
+            PureExprKind::Computation(PureComputation::NewtypeConversion(_)) => {
+                "newtype-conversion-erasure"
+            }
+            PureExprKind::Computation(PureComputation::LocalNominalScope(_)) => {
+                "local-nominal-scope-erasure"
+            }
+            PureExprKind::Computation(PureComputation::TypeAbstraction(_)) => {
+                "type-abstraction-erasure"
+            }
+            PureExprKind::Computation(PureComputation::TypeApplication(_)) => {
+                "type-application-erasure"
+            }
+        },
+        EffectExprKind::Operation(EffectOperation::NativeInterpret(_)) => "native-interpret",
+        EffectExprKind::Operation(EffectOperation::Request(_)) => "request",
+    }
+}
+
+fn runtime_value_class(value: &Value) -> &'static str {
+    match value {
+        Value::CompilerSyntaxHandle(_) => "compiler-syntax-handle",
+        Value::ConstructorTag(_) => "constructor-tag",
+        Value::Bytes(_) => "bytes",
+        Value::Address(_) => "address",
+        Value::String(_) => "string",
+        Value::Intrinsic(_) => "intrinsic",
+        Value::Integer(_) | Value::SmallInteger(_) | Value::PackedInteger { .. } => "integer",
+        Value::Boolean(_) => "boolean",
+        Value::Unit => "unit",
+        Value::Function(_) => "function",
+        Value::Polymorphic { .. } => "function",
+        Value::ConstructorFunction(_) => "constructor-function",
+        Value::Location(_) => "location",
+        Value::Data(_) => "data",
+    }
+}
+
+#[test]
+fn rank_one_schemes_retain_row_kind_binders_in_latent_computations() {
+    let binder = TypeVariableId::new(77);
+    let scheme = Type::Forall(
+        Box::new([(binder, Kind::EffectRow)]),
+        Box::new(Type::function_computation(
+            Type::Unit,
+            ComputationType::new(
+                Type::Int,
+                EffectRow::open(EffectRowVariable::rigid(binder), Box::new([])),
+            ),
+        )),
+    );
+
+    assert_eq!(scheme, scheme.clone());
+    assert!(scheme.to_string().contains("EffectRow"));
+    assert!(scheme.to_string().contains("<row-variable:generated:77>"));
+}
+
+fn run(text: &str) -> ash::driver::Observation {
+    run_module("polymorphism.ash", text).expect("fixture should run")
+}
+
+#[test]
+fn observation_parts_have_a_public_iterative_type_disposal_path() {
+    let observation = run("main : Unit -> Int\nmain () = 42\n");
+    let parts = observation.into_parts();
+
+    assert_eq!(parts.value_display(), "42");
+    assert_eq!(parts.type_display(), "Int");
+    let (value, ty) = parts.into_pair();
+    assert_eq!(value.to_string(), "42");
+    assert_eq!(ty.to_string(), "Int");
+    ash::types::discard_type_iteratively(ty);
+}
+
+fn reason(text: &str) -> String {
+    let failure: PipelineFailure =
+        run_module("polymorphism-rejection.ash", text).expect_err("fixture should be rejected");
+    failure.reason_code()
+}
+
+struct EffectCore {
+    program: ValidatedEffectProgram,
+    sources: Vec<SourceFile>,
+    module_sources: Vec<(ModuleId, SourceId)>,
+    binders: Vec<(String, ash::resolved::BinderId)>,
+    implementation_methods: Vec<ash::resolved::BinderId>,
+}
+
+const fn runtime_failure_class(failure: RuntimeFailure) -> &'static str {
+    match failure {
+        RuntimeFailure::Report(report) => report.primary.reason_code(),
+        RuntimeFailure::MissingNode => "runtime.missing-node",
+        RuntimeFailure::UnexpectedPrimitiveValue => "runtime.unexpected-primitive-value",
+        RuntimeFailure::UnexpectedFunctionValue => "runtime.unexpected-function-value",
+        RuntimeFailure::MissingBinding => "runtime.missing-binding",
+        RuntimeFailure::UnexpectedRecursiveBinding => "runtime.unexpected-recursive-binding",
+        RuntimeFailure::EnvironmentCapacity => "runtime.environment-capacity",
+        RuntimeFailure::InvalidControlState => "runtime.invalid-control-state",
+        RuntimeFailure::ForeignBinding => "runtime.foreign-binding",
+        RuntimeFailure::HeapCapacity => "runtime.heap-capacity",
+        RuntimeFailure::CapturedControlCapacity => "runtime.captured-control-capacity",
+        RuntimeFailure::ResourceCapacity => "runtime.resource-capacity",
+        RuntimeFailure::InvalidLocation => "runtime.invalid-location",
+        RuntimeFailure::UninitializedLocation => "runtime.uninitialized-location",
+        RuntimeFailure::AliasLoop => "runtime.alias-loop",
+        RuntimeFailure::ImpossibleMatch => "runtime.impossible-match",
+    }
+}
+
+fn assert_type_operations_enter_only_their_retained_child(
+    program: &ValidatedEffectProgram,
+    trace: &[TraceEvent],
+    forwarded_adapter: Option<(ash::core::NodeId, ash::core::NodeId, ash::core::NodeId)>,
+) {
+    for pair in trace.windows(2) {
+        let [TraceEvent::Enter(current), TraceEvent::Enter(next)] = pair else {
+            unreachable!("the evaluator trace has one public event form")
+        };
+        let expected = match &program
+            .node(*current)
+            .expect("an entered type operation should exist")
+            .kind
+        {
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+                operation,
+            ))) => {
+                if let Some((adapter, type_application, implementation_variable)) =
+                    forwarded_adapter
+                    && *current == adapter
+                {
+                    assert_eq!(operation.body(), type_application);
+                    let EffectExprKind::Pure(PureExprKind::Computation(
+                        PureComputation::TypeApplication(application),
+                    )) = &program.node(type_application).unwrap().kind
+                    else {
+                        panic!(
+                            "the known adapter should forward its exact concrete type application"
+                        );
+                    };
+                    assert_eq!(application.function(), implementation_variable);
+                    assert_eq!(
+                        operation
+                            .parameters()
+                            .iter()
+                            .map(|(_, kind)| kind.clone())
+                            .collect::<Vec<_>>(),
+                        vec![Kind::Type, Kind::Type]
+                    );
+                    assert_eq!(
+                        application.arguments(),
+                        &operation
+                            .parameters()
+                            .iter()
+                            .map(|(id, _)| Type::Variable(*id))
+                            .collect::<Vec<_>>()
+                    );
+                    assert!(application.row_arguments().is_empty());
+                    Some(implementation_variable)
+                } else {
+                    Some(operation.body())
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+                operation,
+            ))) => Some(operation.function()),
+            EffectExprKind::Pure(PureExprKind::Computation(
+                PureComputation::NewtypeConversion(operation),
+            )) => Some(operation.child()),
+            _ => None,
+        };
+        if let Some(expected) = expected {
+            assert_eq!(*next, expected);
+        }
+    }
+}
+
+fn owned_core_nodes(
+    program: &ValidatedEffectProgram,
+    root: ash::core::NodeId,
+) -> Vec<ash::core::NodeId> {
+    let mut visited = HashSet::new();
+    let mut pending = vec![root];
+    let mut nodes = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let node = program
+            .node(id)
+            .expect("every reachable Core node should belong to the program");
+        pending.extend((0..node.kind.child_count()).filter_map(|index| node.kind.child_at(index)));
+        nodes.push(id);
+    }
+    nodes
+}
+
+#[test]
+fn explicit_type_operations_survive_both_core_transforms_and_erasure() {
+    let fixture = elaborated_effect(
+        "id : A -> A\nid value = value\n\nmain : Unit -> Int\nmain () = id(40 + 2)\n",
+    );
+    let before = &fixture.program;
+    for transformed in [
+        identity_effect_traversal(before).expect("identity traversal"),
+        fold_effect_literal_primitives(before).expect("literal folding"),
+    ] {
+        let transformed = validate_effect_modules(
+            transformed,
+            &fixture.sources.iter().collect::<Vec<_>>(),
+            &fixture.module_sources,
+        )
+        .expect("transformed Core validates");
+        assert_eq!(
+            evaluate_effect(&transformed)
+                .expect("transformed Core evaluates")
+                .value
+                .to_string(),
+            "42"
+        );
+    }
+}
+
+#[test]
+fn core_transforms_preserve_the_canonical_result_application_tree() {
+    let fixture = elaborated_effect(concat!(
+        "type Wrapped<A> =\nWrapped(A)\n\n",
+        "main : Unit -> Wrapped<Int>\n",
+        "main () = Wrapped(40 + 2)\n",
+    ));
+    let before = &fixture.program;
+    let before_type = before
+        .node(before.root())
+        .expect("the validated root should exist")
+        .ty
+        .clone();
+    assert!(matches!(before_type, ash::types::Type::Application(_, _)));
+
+    for transformed in [
+        identity_effect_traversal(before).expect("identity traversal"),
+        fold_effect_literal_primitives(before).expect("literal folding"),
+    ] {
+        let transformed = validate_effect_modules(
+            transformed,
+            &fixture.sources.iter().collect::<Vec<_>>(),
+            &fixture.module_sources,
+        )
+        .expect("transformed Core validates");
+        assert!(ash::types::same_type(
+            &transformed
+                .node(transformed.root())
+                .expect("the transformed root should exist")
+                .ty,
+            &before_type,
+        ));
+        assert_eq!(
+            evaluate_effect(&transformed)
+                .expect("transformed Core evaluates")
+                .value
+                .to_string(),
+            "Wrapped(42)",
+        );
+    }
+}
+
+#[test]
+fn implicitly_quantified_global_instantiates_at_unrelated_types() {
+    let observation = run(
+        "id : A -> A\nid value = value\n\nmain : Unit -> (Int, Bool)\nmain () = (id(42), id(true))\n",
+    );
+
+    assert_eq!(observation.value_display(), "(42, true)");
+    assert_eq!(observation.type_display(), "(Int, Bool)");
+}
+
+#[test]
+fn polymorphic_global_instantiates_freshly_inside_another_global() {
+    let observation = run(
+        "id : A -> A\nid value = value\n\nrelay : B -> B\nrelay value = id value\n\nmain : Unit -> Bool\nmain () = relay(true)\n",
+    );
+
+    assert_eq!(observation.value_display(), "true");
+    assert_eq!(observation.type_display(), "Bool");
+}
+
+#[test]
+fn dependent_only_global_binder_lowers_complete_abstract_evidence() {
+    let observation = run(concat!(
+        "interface Iterator<I, Item> where I -> Item {\n",
+        "measure : I -> Int\n",
+        "}\n\n",
+        "size<I, Item> : I -> Int where Iterator<I, Item>\n",
+        "size value = measure value\n\n",
+        "impl Iterator<Int, Bool> {\n",
+        "measure value = value\n",
+        "}\n\n",
+        "main : Unit -> Int\n",
+        "main () = size(42)\n",
+    ));
+
+    assert_eq!(observation.value_display(), "42");
+    assert_eq!(observation.type_display(), "Int");
+}
+
 #[test]
 fn parameterized_constructors_are_ordinary_polymorphic_values() {
     let observation = run(
@@ -1383,6 +1567,114 @@ fn nested_anonymous_functions_refine_inferred_codomains() {
 
     assert_eq!(observation.value_display(), "42");
     assert_eq!(observation.type_display(), "Int");
+
+    fn check_scheme(program: &ValidatedEffectProgram, source: SourceId) {
+        let mut found = 0;
+        let mut work = vec![program.root()];
+        let mut visited = HashSet::new();
+        while let Some(id) = work.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            let node = program.node(id).unwrap();
+            for index in 0..node.kind.child_count() {
+                work.push(node.kind.child_at(index).unwrap());
+            }
+            if node.origin.primary_span().source() != source {
+                continue;
+            }
+            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+                abstraction,
+            ))) = &node.kind
+            else {
+                continue;
+            };
+            let Type::Forall(parameters, body) = &node.ty else {
+                continue;
+            };
+            if parameters.len() != 2 {
+                continue;
+            }
+            let outer = body.function_view().expect("inferred K outer callable");
+            let Type::Qualified(shape, usage, support) = outer.value() else {
+                continue;
+            };
+            found += 1;
+            assert_eq!(parameters.as_ref(), abstraction.parameters());
+            assert!(parameters.iter().all(|(_, kind)| *kind == Kind::Type));
+            let Type::Variable(a) = outer.domain() else {
+                panic!("generalized left")
+            };
+            let inner = shape.function_view().expect("inferred K inner callable");
+            let Type::Variable(b) = inner.domain() else {
+                panic!("generalized right")
+            };
+            assert_ne!(a, b);
+            assert!(parameters.iter().any(|(id, _)| id == a));
+            assert!(parameters.iter().any(|(id, _)| id == b));
+            assert_eq!(*usage, ash::types::ValueUsage::Unrestricted);
+            assert_eq!(
+                support.atoms(),
+                &[ash::types::SupportAtom::TypeParameter(*a)]
+            );
+            assert_eq!(inner.value(), &Type::Variable(*a));
+            for view in [outer, inner] {
+                assert!(view.authority().is_none_or(|chi| chi.is_identity()));
+                assert!(view.effects().is_none_or(|row| {
+                    row.tail().is_none()
+                        && row
+                            .known()
+                            .iter()
+                            .all(|instance| instance.arguments().is_empty())
+                }));
+            }
+        }
+        assert_eq!(
+            found, 1,
+            "one K scheme retains its bound support/full carrier"
+        );
+    }
+    const SOURCE: &str = "main : Unit -> Int\nmain () = {\nlet first = fn(left) {\nfn(right) {\nleft\n}\n}\nfirst(42)(false)\n}\n";
+    let fixture = elaborated_effect(SOURCE);
+    let source = fixture
+        .sources
+        .iter()
+        .find(|source| source.text() == SOURCE)
+        .unwrap()
+        .id();
+    check_scheme(&fixture.program, source);
+    for core in [
+        identity_effect_traversal(&fixture.program).unwrap(),
+        fold_effect_literal_primitives(&fixture.program).unwrap(),
+    ] {
+        let transformed = validate_effect_modules(
+            core,
+            &fixture.sources.iter().collect::<Vec<_>>(),
+            &fixture.module_sources,
+        )
+        .unwrap();
+        check_scheme(&transformed, source);
+        assert_eq!(
+            evaluate_effect(&transformed).unwrap().value.to_string(),
+            "42"
+        );
+    }
+}
+
+#[test]
+fn inferred_nested_capture_keeps_fixed_permissions_and_full_names_carriers() {
+    let shared = "main : Unit -> (Int, Bool)\nmain () = {\nlet first = fn(left) {\nfn(right) {\nleft\n}\n}\n(first(42)(false), first(true)(42))\n}\n";
+    assert_eq!(run(shared).value_display(), "(42, true)");
+    let capture_free = "main : Unit -> Bool\nmain () = {\nlet second = fn(left) {\nfn(right) {\nright\n}\n}\nsecond(42)(false)\n}\n";
+    assert_eq!(run(capture_free).value_display(), "false");
+    for usage in ["linear", "affine"] {
+        let source = format!(
+            "main : Unit -> Int\nmain () = {{\nlet first = fn(left) {{\nfn(right) {{\nleft\n}}\n}}\nlet action : {usage} (Unit -> Int) = fn(()) {{\n42\n}}\nlet saved = first(action)(false)\nsaved(())\n}}\n"
+        );
+        assert_eq!(reason(&source), "type.value-usage");
+    }
+    let void_carrier = "main : Unit -> Int\nmain () = {\nlet forget = fn(left) {\nfn(()) {\nlet held = left\n()\n}\n}\nlet unused = forget(42)\n42\n}\n";
+    assert_eq!(reason(void_carrier), "type.value-usage");
 }
 
 #[test]
@@ -1646,4 +1938,83 @@ fn deep_parameter_substitution_completes_on_a_small_stack() {
             .join()
             .expect("substitution must not consume the host stack");
     });
+}
+
+fn elaborated_effect(text: &str) -> EffectCore {
+    let directory = loop {
+        let id = CORE_TEMP_IDS.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("ash-polymorphic-core-{}-{id}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => break path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("Core fixture directory should be creatable: {error}"),
+        }
+    };
+    let entry_path: PathBuf = directory.join("polymorphic-core.ash");
+    fs::write(&entry_path, text).expect("Core fixture should be writable");
+    let graph = load_module_graph(&entry_path, &ModuleRoots::empty())
+        .expect("Core fixture graph should load");
+    let mut checked: Vec<CheckedModule> = Vec::new();
+    for module in graph.modules() {
+        let dependencies = module
+            .dependencies()
+            .iter()
+            .map(|edge| {
+                let target = checked
+                    .iter()
+                    .find(|candidate| candidate.module() == edge.target())
+                    .expect("dependency order should retain the target first");
+                DependencyExports::new(edge, target.exports())
+                    .expect("exact dependency exports should authenticate")
+            })
+            .collect::<Vec<_>>();
+        let resolved =
+            resolve_module(module, &dependencies).expect("source component should resolve");
+        checked.push(check_module(resolved).expect("source component should check"));
+    }
+    let entry = checked
+        .iter()
+        .find(|module| module.module() == graph.entry())
+        .unwrap();
+    let binders = entry
+        .schemes()
+        .iter()
+        .map(|scheme| (scheme.spelling.to_string(), scheme.binder))
+        .collect();
+    let implementation_methods = entry
+        .implementation_facts()
+        .iter()
+        .flat_map(|implementation| implementation.methods.iter().map(|method| method.binder))
+        .collect();
+    let linked =
+        link_modules(checked, graph.entry()).expect("complete source component should link");
+    let linked = validate_interface_evidence(linked).expect("linked evidence should validate");
+    let mut elaborator =
+        EffectElaborator::for_module_program(&linked).expect("Core namespace should fit");
+    let typed = elaborator
+        .synthesize_effect_module_program(&linked)
+        .expect("source should elaborate");
+    let unchecked = elaborator.finish(typed.node).expect("Core should finish");
+    let sources = graph
+        .modules()
+        .iter()
+        .map(|module| module.source().clone())
+        .collect::<Vec<_>>();
+    let module_sources = graph
+        .modules()
+        .iter()
+        .map(|module| (module.id(), module.source().id()))
+        .collect::<Vec<_>>();
+    let source_refs = sources.iter().collect::<Vec<_>>();
+    let program = validate_effect_modules(unchecked, &source_refs, &module_sources)
+        .expect("complete source Core should independently validate");
+    let _ = fs::remove_dir_all(directory);
+    EffectCore {
+        program,
+        sources,
+        module_sources,
+        binders,
+        implementation_methods,
+    }
 }

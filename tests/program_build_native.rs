@@ -88,52 +88,6 @@ fn checked_tool(command: &mut Command) {
 
 // Reuse the first matrix program: no additional Ash compilation or successful
 // native host is needed to observe public preparation and linker refusals.
-fn verify_build_refusals(
-    compiled: &ash::driver::CompiledProgram,
-    directory: &Path,
-    non_library: &Path,
-    cache: &Path,
-) {
-    let output = directory.join("program");
-    let mut unsupported = BuildConfiguration::new(output.clone());
-    unsupported.target = "unsupported-profile".to_owned();
-    assert_eq!(
-        prepare_program(compiled, unsupported).unwrap_err().reason(),
-        "build.unsupported-target"
-    );
-    for invalid in [
-        NativeLinkInput::StaticArchive(non_library.to_path_buf()),
-        NativeLinkInput::SharedLibrary(non_library.to_path_buf()),
-    ] {
-        let mut configuration = BuildConfiguration::new(output.clone());
-        configuration.native_inputs = vec![invalid];
-        let failure = prepare_program(compiled, configuration).unwrap_err();
-        assert_eq!(failure.reason(), "build.native-input");
-        assert_eq!(failure.responsibility(), "input");
-    }
-    assert!(!directory.join(".ash-build").exists());
-    assert!(!output.exists());
-
-    // The valid checked program requires unique fixture_* symbols, but no
-    // linker input supplies them. Linking must refuse and retain its evidence;
-    // it cannot replace an existing executable destination or invoke native code.
-    let previous = b"preserved destination\n";
-    fs::write(&output, previous).unwrap();
-    let mut missing = BuildConfiguration::new(output.clone());
-    missing.cargo_target_directory = Some(cache.to_path_buf());
-    let prepared = prepare_program(compiled, missing).unwrap();
-    let failure = build_prepared(prepared).unwrap_err();
-    assert_eq!(failure.reason(), "build.native-tool");
-    let log = failure.build_log().expect("link refusal retains its log");
-    let diagnostic = fs::read_to_string(log).unwrap();
-    assert!(diagnostic.contains("fixture_make"), "{diagnostic}");
-    assert!(
-        diagnostic.contains("undefined symbol") || diagnostic.contains("undefined reference"),
-        "missing native symbol must be the linker failure: {diagnostic}"
-    );
-    assert!(log.parent().unwrap().join("src/main.rs").is_file());
-    assert_eq!(fs::read(&output).unwrap(), previous);
-}
 
 // The test uses the public build phase, with no private image/descriptor edits or
 // hand-installed callbacks. Sources disappear before host preparation/linkage.
@@ -294,7 +248,7 @@ fn generated_pointer_hosts_preserve_native_calls_and_bytes_with_both_linkages() 
 }
 
 #[test]
-fn ordinary_binding_checks_null_length_and_cleanup_with_both_linkages() {
+fn ordinary_binding_checks_null_length_and_release_with_both_linkages() {
     let fixture = Fixture::new();
     for (linkage, input) in ["static", "shared"]
         .into_iter()
@@ -311,10 +265,10 @@ fn ordinary_binding_checks_null_length_and_cleanup_with_both_linkages() {
         assert!(output.status.success(), "{linkage}: {output:?}");
         assert_eq!(
             output.stdout,
-            b"(true, true, true, (true, true, true, true, true, true, true))\n"
+            b"(true, true, (true, true, true, true, true, true, true))\n"
         );
         assert!(output.stderr.is_empty(), "{linkage}: {output:?}");
-        assert_eq!(calls, b"merfmrbebb", "{linkage}: native call count/order");
+        assert_eq!(calls, b"merfbebb", "{linkage}: native call count/order");
     }
 }
 
@@ -345,4 +299,51 @@ fn direct_sqlite_getters_return_nonnull_repeatable_addresses() {
     assert_eq!(output.stdout, b"(true, true, true, true)\n");
     assert!(output.stderr.is_empty(), "{output:?}");
     assert!(calls.is_empty(), "SQLite has no fixture instrumentation");
+}
+
+fn verify_build_refusals(
+    compiled: &ash::driver::CompiledProgram,
+    directory: &Path,
+    non_library: &Path,
+    cache: &Path,
+) {
+    let output = directory.join("program");
+    let mut unsupported = BuildConfiguration::new(output.clone());
+    unsupported.target = "unsupported-profile".to_owned();
+    assert_eq!(
+        prepare_program(compiled, unsupported).unwrap_err().reason(),
+        "build.unsupported-target"
+    );
+    for invalid in [
+        NativeLinkInput::StaticArchive(non_library.to_path_buf()),
+        NativeLinkInput::SharedLibrary(non_library.to_path_buf()),
+    ] {
+        let mut configuration = BuildConfiguration::new(output.clone());
+        configuration.native_inputs = vec![invalid];
+        let failure = prepare_program(compiled, configuration).unwrap_err();
+        assert_eq!(failure.reason(), "build.native-input");
+        assert_eq!(failure.responsibility(), "input");
+    }
+    assert!(!directory.join(".ash-build").exists());
+    assert!(!output.exists());
+
+    // The valid checked program requires unique fixture_* symbols, but no
+    // linker input supplies them. Linking must refuse and retain its evidence;
+    // it cannot replace an existing executable destination or invoke native code.
+    let previous = b"preserved destination\n";
+    fs::write(&output, previous).unwrap();
+    let mut missing = BuildConfiguration::new(output.clone());
+    missing.cargo_target_directory = Some(cache.to_path_buf());
+    let prepared = prepare_program(compiled, missing).unwrap();
+    let failure = build_prepared(prepared).unwrap_err();
+    assert_eq!(failure.reason(), "build.native-tool");
+    let log = failure.build_log().expect("link refusal retains its log");
+    let diagnostic = fs::read_to_string(log).unwrap();
+    assert!(diagnostic.contains("fixture_make"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("undefined symbol") || diagnostic.contains("undefined reference"),
+        "missing native symbol must be the linker failure: {diagnostic}"
+    );
+    assert!(log.parent().unwrap().join("src/main.rs").is_file());
+    assert_eq!(fs::read(&output).unwrap(), previous);
 }

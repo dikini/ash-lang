@@ -38,6 +38,68 @@ fn foreign_pointer_library_parses_and_projects_with_ordinary_declarations() {
 }
 
 #[test]
+fn malformed_signature_and_link_name_syntax_cannot_project() {
+    for text in [
+        POINTERS.replace("Echo :", "Echo"),
+        POINTERS.replace("Echo : F.Address -> F.Address", "Echo :"),
+        POINTERS.replace("name \"echo\"", "\"echo\""),
+        POINTERS.replace("name \"echo\"", "name"),
+    ] {
+        let source = SourceFile::new("bad-foreign.ash", text).unwrap();
+        let tree = parse(lex(&source).unwrap());
+        assert!(project_module(&source, &tree).is_err(), "{}", source.text());
+    }
+}
+
+#[test]
+fn zero_argument_void_call_and_adjacent_final_braces_parse() {
+    let text = "foreign library Empty {\n    profile \"x86_64-unknown-linux-gnu\"\n    symbol Stop : Unit -> Unit { name \"stop\"}}\n";
+    let source = SourceFile::new("zero-arguments.ash", text).unwrap();
+    let tree = parse(lex(&source).unwrap());
+    assert!(
+        tree.parse_diagnostics().is_empty(),
+        "{:?}",
+        tree.parse_diagnostics()
+    );
+    assert!(project_module(&source, &tree).is_ok());
+}
+
+#[test]
+fn foreign_words_remain_ordinary_identifiers_outside_declarations() {
+    let text = "foreign : Int -> Int\nforeign library = library\nprofile : Unit -> Int\nprofile () = foreign(42)\n";
+    let source = SourceFile::new("contextual.ash", text).unwrap();
+    let tree = parse(lex(&source).unwrap());
+    assert!(project_module(&source, &tree).is_ok());
+}
+
+#[test]
+fn foreign_declaration_does_not_admit_negative_ordinary_expressions() {
+    let source = SourceFile::new(
+        "ordinary-negative.ash",
+        "main : Unit -> Int\nmain () = -1\n",
+    )
+    .unwrap();
+    let tree = parse(lex(&source).unwrap());
+    assert!(project_module(&source, &tree).is_err());
+}
+
+#[test]
+fn checked_remains_an_ordinary_identifier_outside_library_prefixes() {
+    let source = SourceFile::new(
+        "checked-name.ash",
+        "checked : Int -> Int\nchecked value = value\nmain : Unit -> Int\nmain () = checked(42)\n",
+    )
+    .unwrap();
+    let tree = parse(lex(&source).unwrap());
+    assert!(
+        tree.parse_diagnostics().is_empty(),
+        "{:?}",
+        tree.parse_diagnostics()
+    );
+    assert!(project_module(&source, &tree).is_ok());
+}
+
+#[test]
 fn projected_library_retains_member_order_type_structure_and_source_spans() {
     let source = SourceFile::new("ordered.ash", POINTERS).unwrap();
     let tree = parse(lex(&source).unwrap());
@@ -100,83 +162,4 @@ fn projected_library_retains_member_order_type_structure_and_source_spans() {
         assert_eq!(span.source(), source.id());
         assert!(span.range().end() > span.range().start());
     }
-}
-
-#[test]
-fn malformed_signature_and_link_name_syntax_cannot_project() {
-    for text in [
-        POINTERS.replace("Echo :", "Echo"),
-        POINTERS.replace("Echo : F.Address -> F.Address", "Echo :"),
-        POINTERS.replace("name \"echo\"", "\"echo\""),
-        POINTERS.replace("name \"echo\"", "name"),
-    ] {
-        let source = SourceFile::new("bad-foreign.ash", text).unwrap();
-        let tree = parse(lex(&source).unwrap());
-        assert!(project_module(&source, &tree).is_err(), "{}", source.text());
-    }
-}
-
-#[test]
-fn zero_argument_void_call_and_adjacent_final_braces_parse() {
-    let text = "foreign library Empty {\n    profile \"x86_64-unknown-linux-gnu\"\n    symbol Stop : Unit -> Unit { name \"stop\"}}\n";
-    let source = SourceFile::new("zero-arguments.ash", text).unwrap();
-    let tree = parse(lex(&source).unwrap());
-    assert!(
-        tree.parse_diagnostics().is_empty(),
-        "{:?}",
-        tree.parse_diagnostics()
-    );
-    assert!(project_module(&source, &tree).is_ok());
-}
-
-#[test]
-fn foreign_libraries_retain_interleaved_ordinary_declaration_order() {
-    let text = "effect Before {\n    request : Unit -> Unit\n}\nforeign library First {\n    profile \"x86_64-unknown-linux-gnu\"\n    symbol Stop : Unit -> Unit { name \"stop\" }\n}\neffect After {\n    request : Unit -> Unit\n}\nmain : Unit -> Int\nmain () = 42\n";
-    let source = SourceFile::new("interleaved.ash", text).unwrap();
-    let tree = parse(lex(&source).unwrap());
-    let module = project_module(&source, &tree).unwrap();
-    assert_eq!(
-        module.declaration_order,
-        vec![
-            SurfaceDeclarationIndex::Effect(0),
-            SurfaceDeclarationIndex::ForeignLibrary(0),
-            SurfaceDeclarationIndex::Effect(1),
-            SurfaceDeclarationIndex::Global(0)
-        ]
-    );
-}
-
-#[test]
-fn foreign_words_remain_ordinary_identifiers_outside_declarations() {
-    let text = "foreign : Int -> Int\nforeign library = library\nprofile : Unit -> Int\nprofile () = foreign(42)\n";
-    let source = SourceFile::new("contextual.ash", text).unwrap();
-    let tree = parse(lex(&source).unwrap());
-    assert!(project_module(&source, &tree).is_ok());
-}
-
-#[test]
-fn foreign_declaration_does_not_admit_negative_ordinary_expressions() {
-    let source = SourceFile::new(
-        "ordinary-negative.ash",
-        "main : Unit -> Int\nmain () = -1\n",
-    )
-    .unwrap();
-    let tree = parse(lex(&source).unwrap());
-    assert!(project_module(&source, &tree).is_err());
-}
-
-#[test]
-fn checked_remains_an_ordinary_identifier_outside_library_prefixes() {
-    let source = SourceFile::new(
-        "checked-name.ash",
-        "checked : Int -> Int\nchecked value = value\nmain : Unit -> Int\nmain () = checked(42)\n",
-    )
-    .unwrap();
-    let tree = parse(lex(&source).unwrap());
-    assert!(
-        tree.parse_diagnostics().is_empty(),
-        "{:?}",
-        tree.parse_diagnostics()
-    );
-    assert!(project_module(&source, &tree).is_ok());
 }

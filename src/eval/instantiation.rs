@@ -6,9 +6,10 @@ use super::super::value::ActivationKey;
 use super::RuntimeFailure;
 use super::{ResourceFailureCause, RuntimePhase, RuntimeResource};
 use crate::types::{
-    ComputationType, EffectInstance, EffectRow, IterativeTypeOwner, Kind, Type, TypeVariableId,
-    TypeWorkBudget, clone_effect_row_with_budget_and_failure, clone_type_with_budget,
-    discard_type_iteratively, substitute_type_and_row_variables_with,
+    ComputationType, EffectInstance, EffectRow, InferenceVariableId, IterativeTypeOwner, Kind,
+    NominalTypeId, Type, TypeVariableId, TypeWorkBudget, clone_effect_row_with_budget_and_failure,
+    clone_type_with_budget, discard_type_iteratively, erase_validated_type_for_runtime_with,
+    substitute_type_and_row_variables_with,
 };
 
 #[derive(Clone, Default)]
@@ -18,6 +19,9 @@ pub(in crate::eval) struct Instantiation(Option<Arc<Bindings>>);
 struct Bindings {
     types: HashMap<TypeVariableId, Type>,
     rows: HashMap<TypeVariableId, EffectRow>,
+    // None is an authenticated lexical Scope which has not been opened in
+    // this snapshot; absence means an ordinary nominal type.
+    scopes: HashMap<NominalTypeId, Option<InferenceVariableId>>,
 }
 
 impl Bindings {
@@ -121,61 +125,67 @@ fn clone_row(
 }
 
 impl Instantiation {
-    // Validated Core contains no inference variables. Within this private
-    // runtime context only, that disjoint leaf namespace encodes activation
-    // atoms. Substitution and exact equality treat them opaquely; runtime
-    // metadata never goes through unification or back into checked Core.
-    pub(super) fn acquire(
+    pub(super) fn has_scope_inventory(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|bindings| !bindings.scopes.is_empty())
+    }
+
+    pub(super) fn with_scope_inventory(
         &self,
-        identity: TypeVariableId,
+        owners: &[NominalTypeId],
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, RuntimeFailure> {
+        let mut result = self.apply_in_phase(&Self::default(), &[], &[], &[], work, None)?;
+        let bindings = Arc::get_mut(
+            result
+                .0
+                .as_mut()
+                .ok_or(RuntimeFailure::InvalidControlState)?,
+        )
+        .ok_or(RuntimeFailure::InvalidControlState)?;
+        super::charge_effect_work(work, owners.len(), RuntimePhase::Evaluation)?;
+        bindings.scopes.try_reserve(owners.len()).map_err(|_| {
+            admission_failure(
+                None,
+                ResourceFailureCause::StorageReservationFailed,
+                Some(owners.len()),
+                None,
+            )
+        })?;
+        for owner in owners {
+            bindings.scopes.entry(*owner).or_insert(None);
+        }
+        Ok(result)
+    }
+
+    pub(super) fn open_scope(
+        &self,
+        owner: NominalTypeId,
         key: ActivationKey,
         work: &mut TypeWorkBudget,
-        phase: Option<RuntimePhase>,
     ) -> Result<Self, RuntimeFailure> {
-        self.apply_in_phase(
-            &Self::default(),
-            &[(identity, Kind::Type)],
-            &[Type::Inference(crate::types::InferenceVariableId::new(
-                key.0,
-            ))],
-            &[],
-            work,
-            Some(phase.unwrap_or(RuntimePhase::Acquisition)),
-        )
-    }
-
-    pub(super) fn owner(
-        &self,
-        identity: TypeVariableId,
-        work: &mut TypeWorkBudget,
-    ) -> Result<ActivationKey, RuntimeFailure> {
-        super::charge_effect_work(work, 1, RuntimePhase::Acquisition)?;
-        match self
+        super::charge_effect_work(work, 1, RuntimePhase::Evaluation)?;
+        if !self
             .0
             .as_ref()
-            .and_then(|bindings| bindings.types.get(&identity))
+            .is_some_and(|bindings| bindings.scopes.contains_key(&owner))
         {
-            Some(Type::Inference(atom)) => Ok(ActivationKey(atom.value())),
-            _ => Err(RuntimeFailure::InvalidControlState),
+            return Err(RuntimeFailure::InvalidControlState);
         }
-    }
-
-    pub(super) fn activation(effect: &EffectInstance) -> Option<ActivationKey> {
-        match effect.arguments() {
-            [crate::types::KindedArgument::TypeArg(Type::Inference(identity))] => {
-                Some(ActivationKey(identity.value()))
-            }
-            _ => None,
-        }
-    }
-
-    pub(super) fn activation_at(effect: &EffectInstance, position: usize) -> Option<ActivationKey> {
-        match effect.arguments().get(position) {
-            Some(crate::types::KindedArgument::TypeArg(Type::Inference(identity))) => {
-                Some(ActivationKey(identity.value()))
-            }
-            _ => None,
-        }
+        let mut result = self.apply_in_phase(&Self::default(), &[], &[], &[], work, None)?;
+        let bindings = Arc::get_mut(
+            result
+                .0
+                .as_mut()
+                .ok_or(RuntimeFailure::InvalidControlState)?,
+        )
+        .ok_or(RuntimeFailure::InvalidControlState)?;
+        *bindings
+            .scopes
+            .get_mut(&owner)
+            .ok_or(RuntimeFailure::InvalidControlState)? = Some(InferenceVariableId::new(key.0));
+        Ok(result)
     }
 
     pub(super) fn apply(
@@ -187,39 +197,6 @@ impl Instantiation {
         work: &mut TypeWorkBudget,
     ) -> Result<Self, RuntimeFailure> {
         self.apply_in_phase(caller, parameters, arguments, row_arguments, work, None)
-    }
-
-    /// Compose only newly bound view formals into prior view ranges.
-    pub(super) fn apply_view(
-        &self,
-        caller: &Self,
-        parameters: &[(TypeVariableId, Kind)],
-        arguments: &[Type],
-        row_arguments: &[EffectRow],
-        work: &mut TypeWorkBudget,
-    ) -> Result<Self, RuntimeFailure> {
-        let new = Self::default().apply(caller, parameters, arguments, row_arguments, work)?;
-        let mut result = self.apply(caller, parameters, arguments, row_arguments, work)?;
-        let bindings = Arc::get_mut(
-            result
-                .0
-                .as_mut()
-                .ok_or(RuntimeFailure::InvalidControlState)?,
-        )
-        .ok_or(RuntimeFailure::InvalidControlState)?;
-        if let (Some(previous), Some(new_bindings)) = (&self.0, &new.0) {
-            for (parameter, ty) in &previous.types {
-                if !new_bindings.types.contains_key(parameter) {
-                    bindings.insert_type(*parameter, new.ty(ty, work)?);
-                }
-            }
-            for (parameter, row) in &previous.rows {
-                if !new_bindings.rows.contains_key(parameter) {
-                    bindings.insert_row(*parameter, new.row(row, work)?);
-                }
-            }
-        }
-        Ok(result)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -246,9 +223,13 @@ impl Instantiation {
             .ok_or_else(|| {
                 admission_failure(phase, ResourceFailureCause::ConfiguredCapacity, None, None)
             })?;
-        let requested = type_count.checked_add(row_count).ok_or_else(|| {
-            admission_failure(phase, ResourceFailureCause::ConfiguredCapacity, None, None)
-        })?;
+        let scope_count = previous.map_or(0, |bindings| bindings.scopes.len());
+        let requested = type_count
+            .checked_add(row_count)
+            .and_then(|count| count.checked_add(scope_count))
+            .ok_or_else(|| {
+                admission_failure(phase, ResourceFailureCause::ConfiguredCapacity, None, None)
+            })?;
         work.charge(requested).map_err(|()| {
             admission_failure(
                 phase,
@@ -273,7 +254,18 @@ impl Instantiation {
                 None,
             )
         })?;
+        bindings.scopes.try_reserve(scope_count).map_err(|_| {
+            admission_failure(
+                phase,
+                ResourceFailureCause::StorageReservationFailed,
+                Some(scope_count),
+                None,
+            )
+        })?;
         if let Some(previous) = previous {
+            bindings
+                .scopes
+                .extend(previous.scopes.iter().map(|(owner, key)| (*owner, *key)));
             for (parameter, ty) in &previous.types {
                 bindings.insert_type(
                     *parameter,
@@ -339,8 +331,41 @@ impl Instantiation {
                 )
             });
         };
+        // Only programs admitted to the qualified lexical slice carry this
+        // inventory. Its Core gate excludes legacy dynamic control before
+        // erasing proof metadata that is not a runtime effect identity.
+        let erased = if bindings.scopes.is_empty() {
+            None
+        } else {
+            let mut charge = |cells| {
+                work.charge(cells).map_err(|()| {
+                    metadata_failure(
+                        phase,
+                        ResourceFailureCause::WorkBudgetExhausted,
+                        Some(cells),
+                        Some(work.remaining()),
+                    )
+                })
+            };
+            Some(IterativeTypeOwner::new(
+                erase_validated_type_for_runtime_with(
+                    ty,
+                    &bindings.scopes,
+                    &mut charge,
+                    &mut |_| {
+                        metadata_failure(
+                            phase,
+                            ResourceFailureCause::StorageReservationFailed,
+                            None,
+                            None,
+                        )
+                    },
+                    &mut || RuntimeFailure::InvalidControlState,
+                )?,
+            ))
+        };
         substitute_type_and_row_variables_with(
-            ty,
+            erased.as_deref().unwrap_or(ty),
             &bindings.types,
             &bindings.rows,
             |cells| {
@@ -628,169 +653,6 @@ mod tests {
     }
 
     #[test]
-    fn activation_atoms_survive_generic_and_row_substitution_without_rebinding_outer_context() {
-        use crate::{
-            module::ModuleId,
-            types::{EffectId, EffectRowVariable},
-        };
-        let empty = Instantiation::default();
-        let identity = TypeVariableId::generated(0);
-        let parameter = TypeVariableId::generated(1);
-        let row_parameter = TypeVariableId::generated(2);
-        let effect = EffectId::new(ModuleId::new(0), 0);
-        let instance = |id| EffectInstance::new(effect, Box::new([Type::Variable(id)]));
-        let mut work = TypeWorkBudget::unbounded();
-        let outer = empty
-            .acquire(identity, ActivationKey(7), &mut work, None)
-            .unwrap();
-        let inner = outer
-            .acquire(identity, ActivationKey(8), &mut work, None)
-            .unwrap();
-        for (caller, key) in [(&outer, ActivationKey(7)), (&inner, ActivationKey(8))] {
-            let applied = empty
-                .apply(
-                    caller,
-                    &[(parameter, Kind::Type), (row_parameter, Kind::EffectRow)],
-                    &[Type::Variable(identity)],
-                    &[EffectRow::singleton(instance(identity))],
-                    &mut work,
-                )
-                .unwrap();
-            assert_eq!(
-                Instantiation::activation(
-                    &applied
-                        .effect(&instance(parameter), &mut work, None)
-                        .unwrap()
-                ),
-                Some(key)
-            );
-            let row = EffectRow::open(EffectRowVariable::rigid(row_parameter), Box::new([]));
-            let row = applied.row(&row, &mut work).unwrap();
-            assert_eq!(row.known().len(), 1);
-            assert_eq!(Instantiation::activation(&row.known()[0]), Some(key));
-        }
-        assert_eq!(
-            Instantiation::activation(&outer.effect(&instance(identity), &mut work, None).unwrap()),
-            Some(ActivationKey(7))
-        );
-        assert!(empty.0.is_none());
-        assert_eq!(Instantiation::activation(&instance(identity)), None);
-    }
-
-    #[test]
-    fn forwarding_views_compose_only_new_formals_and_retry_without_mutation() {
-        let empty = Instantiation::default();
-        let a = TypeVariableId::generated(10);
-        let b = TypeVariableId::generated(11);
-        let lexical = TypeVariableId::generated(12);
-        let mut work = TypeWorkBudget::unbounded();
-        let original = empty
-            .apply(
-                &empty,
-                &[(a, Kind::Type), (lexical, Kind::Type)],
-                &[Type::Variable(b), Type::Bool],
-                &[],
-                &mut work,
-            )
-            .unwrap();
-        // The caller's unrelated lexical binding must not rewrite the old view.
-        let caller = empty
-            .apply(
-                &empty,
-                &[(lexical, Kind::Type)],
-                &[Type::Int],
-                &[],
-                &mut work,
-            )
-            .unwrap();
-        let parameters = [(b, Kind::Type)];
-        let mut measured = TypeWorkBudget::unbounded();
-        let view = original
-            .apply_view(&caller, &parameters, &[Type::Int], &[], &mut measured)
-            .unwrap();
-        let used = measured.used();
-        assert_eq!(view.ty(&Type::Variable(a), &mut work).unwrap(), Type::Int);
-        assert_eq!(
-            view.ty(&Type::Variable(lexical), &mut work).unwrap(),
-            Type::Bool
-        );
-        assert_eq!(
-            original.ty(&Type::Variable(a), &mut work).unwrap(),
-            Type::Variable(b)
-        );
-        assert!(
-            original
-                .apply_view(
-                    &caller,
-                    &parameters,
-                    &[Type::Int],
-                    &[],
-                    &mut TypeWorkBudget::with_limit(used - 1)
-                )
-                .is_err()
-        );
-        for _ in 0..2 {
-            let mut exact = TypeWorkBudget::with_limit(used);
-            let sibling = original
-                .apply_view(&caller, &parameters, &[Type::Int], &[], &mut exact)
-                .unwrap();
-            assert_eq!(exact.used(), used);
-            assert_eq!(
-                sibling.ty(&Type::Variable(a), &mut work).unwrap(),
-                Type::Int
-            );
-        }
-        assert_eq!(
-            original.ty(&Type::Variable(a), &mut work).unwrap(),
-            Type::Variable(b)
-        );
-    }
-
-    #[test]
-    fn forwarding_views_substitute_complete_rows_and_preserve_activations() {
-        use crate::{
-            module::ModuleId,
-            types::{EffectId, EffectRowVariable},
-        };
-        let empty = Instantiation::default();
-        let old = TypeVariableId::generated(20);
-        let new = TypeVariableId::generated(21);
-        let owner = TypeVariableId::generated(22);
-        let effect = EffectId::new(ModuleId::new(0), 0);
-        let mut work = TypeWorkBudget::unbounded();
-        let lexical = empty
-            .acquire(owner, ActivationKey(7), &mut work, None)
-            .unwrap();
-        let row = EffectRow::open(EffectRowVariable::rigid(new), Box::new([]));
-        let original = lexical
-            .apply(&empty, &[(old, Kind::EffectRow)], &[], &[row], &mut work)
-            .unwrap();
-        let instance = EffectInstance::new(effect, Box::new([Type::Variable(owner)]));
-        let actual = EffectRow::singleton(instance.clone());
-        let view = original
-            .apply_view(
-                &lexical,
-                &[(new, Kind::EffectRow)],
-                &[],
-                &[actual],
-                &mut work,
-            )
-            .unwrap();
-        let query = EffectRow::open(EffectRowVariable::rigid(old), Box::new([]));
-        let result = view.row(&query, &mut work).unwrap();
-        assert_eq!(result.known().len(), 1);
-        assert_eq!(
-            Instantiation::activation(&result.known()[0]),
-            Some(ActivationKey(7))
-        );
-        assert!(original.row(&query, &mut work).unwrap().tail().is_some());
-        assert_eq!(
-            Instantiation::activation(&view.effect(&instance, &mut work, None).unwrap()),
-            Some(ActivationKey(7))
-        );
-    }
-
-    #[test]
     fn instantiation_is_simultaneous_exact_atomic_and_retryable() {
         let empty = Instantiation::default();
         let parameter = TypeVariableId::generated(0);
@@ -1014,3 +876,7 @@ mod tests {
             .unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "scoped_instantiation_tests.rs"]
+mod scoped_instantiation_tests;

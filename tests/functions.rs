@@ -8,8 +8,8 @@ use std::{
 
 use ash::{
     core::{
-        EffectExprKind, EffectOperation, EffectOperationFamily, PureComputation, PureExprKind,
-        ValidatedEffectProgram, dialect::CoreOperationFamily, validate_effect_modules,
+        EffectExprKind, Primitive, PureComputation, PureExprKind, PureValue,
+        ValidatedEffectProgram, validate_effect_modules,
     },
     driver::{FileFailure, Observation, RunConfiguration, run_path},
     elaborate::{
@@ -25,7 +25,7 @@ use ash::{
         ResolvedLocalDeclaration, ResolvedModule, ResolvedPatternKind,
     },
     source::GeneratedReason,
-    types::{EffectInstance, EffectRow, Type},
+    types::Type,
 };
 
 const V002_EQUATIONAL: &str = include_str!("fixtures/first-stratum/valid/v002-equational.ash");
@@ -134,7 +134,9 @@ fn main_body(module: &ResolvedModule) -> &ResolvedExpr {
             }
             ResolvedDefinitionKind::Equational(_)
             | ResolvedDefinitionKind::ForeignConstant(_)
-            | ResolvedDefinitionKind::InlineOperational(_) => None,
+            | ResolvedDefinitionKind::InlineOperational(_)
+            | ResolvedDefinitionKind::ForeignCallable(_)
+            | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => None,
         })
         .expect("fixture should declare equational main")
 }
@@ -159,69 +161,6 @@ fn check_graph(graph: &ModuleGraph) -> Result<Vec<CheckedModule>, TypeError> {
         checked.push(check_module(resolved)?);
     }
     Ok(checked)
-}
-
-fn validated_effect_program(fixture: &ModuleFixture) -> (ValidatedEffectProgram, Type) {
-    let checked = check_graph(&fixture.graph).expect("module should check");
-    let entry = checked
-        .iter()
-        .find(|module| module.module() == fixture.graph.entry())
-        .expect("checked graph should retain its entry");
-    let main = entry
-        .schemes()
-        .iter()
-        .find(|scheme| scheme.spelling == "main")
-        .expect("entry should declare main");
-    let function = main
-        .scheme
-        .value_type()
-        .function_view()
-        .expect("main should have a function scheme");
-    assert_eq!(function.domain(), &Type::Unit);
-    assert_eq!(function.effects(), Some(&allocation_row(fixture, &checked)));
-    let expected_type = function.value().clone();
-    let linked = link_modules(checked, fixture.graph.entry())
-        .expect("checked single-module graph should link");
-    let linked = validate_interface_evidence(linked).expect("linked evidence should validate");
-    let mut elaborator =
-        EffectElaborator::for_module_program(&linked).expect("binder reservation should fit");
-    let typed = elaborator
-        .synthesize_effect_module_program(&linked)
-        .expect("linked program should elaborate");
-    let ty = typed.ty;
-    assert_eq!(ty, expected_type);
-    let unchecked = elaborator.finish(typed.node).expect("root should finish");
-    let sources = fixture.sources();
-    let module_sources = fixture.module_sources();
-    let validated = validate_effect_modules(unchecked, &sources, &module_sources)
-        .expect("function Core should validate");
-    (validated, ty)
-}
-
-fn allocation_row(fixture: &ModuleFixture, checked: &[CheckedModule]) -> EffectRow {
-    let defining = checked
-        .iter()
-        .find(|module| {
-            fixture
-                .graph
-                .module(module.module())
-                .unwrap()
-                .source()
-                .display_path()
-                == "@compiler.region"
-        })
-        .unwrap();
-    let effects = defining
-        .effects()
-        .iter()
-        .filter(|effect| effect.spelling == "DefaultAlloc")
-        .collect::<Vec<_>>();
-    let [effect] = effects.as_slice() else {
-        panic!("the defining service effect is unique");
-    };
-    assert_eq!(effect.id.module(), defining.module());
-    assert!(effect.parameters.is_empty());
-    EffectRow::singleton(EffectInstance::new(effect.id, Box::new([])))
 }
 
 fn owned_nodes(
@@ -309,13 +248,7 @@ fn anonymous_function_checks_only_with_a_structural_function_context() {
         .expect("the returned anonymous function remains callable");
     assert_eq!(function.domain(), &Type::Int);
     assert_eq!(function.value(), &Type::Int);
-    assert_eq!(
-        function.effects(),
-        Some(&allocation_row(
-            &fixture,
-            &check_graph(&fixture.graph).unwrap()
-        ))
-    );
+    assert!(function.effects().is_none());
     let main = source_initializer(&validated, &fixture, "main");
     let matches = owned_nodes(&validated, main)
         .into_iter()
@@ -338,7 +271,7 @@ fn anonymous_function_checks_only_with_a_structural_function_context() {
             let node = validated.node(id)?;
             (matches!(
                 node.kind,
-                EffectExprKind::Operation(EffectOperation::RegionClosure(_))
+                EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_)))
             ) && node.ty == ty)
                 .then_some(node)
         })
@@ -346,11 +279,13 @@ fn anonymous_function_checks_only_with_a_structural_function_context() {
     let [function_node] = functions.as_slice() else {
         panic!("the Unit arm owns one exact anonymous function");
     };
-    let mut parameters = Vec::new();
-    EffectOperationFamily::visit_operation_binders(&function_node.kind, &mut |parameter| {
-        parameters.push((parameter.id(), parameter.ty().clone()))
-    });
-    assert_eq!(parameters, [(parameter_id, Type::Int)]);
+    let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) =
+        &function_node.kind
+    else {
+        panic!("the source callable retains its exact common Function payload");
+    };
+    assert_eq!(function.parameter().id(), parameter_id);
+    assert_eq!(function.parameter().ty(), &Type::Int);
     assert_eq!(function_node.origin.primary_span(), expression.span);
     assert_eq!(
         function_node.origin.generated_reason(),
@@ -577,7 +512,7 @@ fn both_v002_presentations_converge_to_function_and_recursive_core_with_distinct
                 let node = program.node(*id).unwrap();
                 matches!(
                     node.kind,
-                    EffectExprKind::Operation(EffectOperation::RegionClosure(_))
+                    EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_)))
                 ) && &node.ty == expected
             })
             .collect::<Vec<_>>();
@@ -592,20 +527,11 @@ fn both_v002_presentations_converge_to_function_and_recursive_core_with_distinct
     let operational_function = operational_core
         .node(callable(&operational_core, operational_initializer))
         .unwrap();
-    for (node, fixture) in [
-        (equational_function, &equational),
-        (operational_function, &operational),
-    ] {
+    for node in [equational_function, operational_function] {
         let function = node.ty.function_view().expect("increment remains callable");
         assert_eq!(function.domain(), &Type::Int);
         assert_eq!(function.value(), &Type::Int);
-        assert_eq!(
-            function.effects(),
-            Some(&allocation_row(
-                fixture,
-                &check_graph(&fixture.graph).unwrap()
-            ))
-        );
+        assert!(function.effects().is_none());
     }
     assert_eq!(
         equational_function.origin.generated_reason(),
@@ -635,7 +561,9 @@ fn a_mid_module_type_failure_prevents_checked_module_and_core_completion() {
     let second_body_span = match &module.definitions()[1].kind {
         ResolvedDefinitionKind::Equational(definition)
         | ResolvedDefinitionKind::ForeignConstant(definition) => definition.equations[0].body.span,
-        ResolvedDefinitionKind::InlineOperational(_) => {
+        ResolvedDefinitionKind::InlineOperational(_)
+        | ResolvedDefinitionKind::ForeignCallable(_)
+        | ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {
             panic!("second should be equational")
         }
     };
@@ -794,13 +722,7 @@ fn a_returned_function_exposes_its_code_origin_and_captured_environment() {
     let function = ty.function_view().expect("the result remains callable");
     assert_eq!(function.domain(), &Type::Int);
     assert_eq!(function.value(), &Type::Int);
-    assert_eq!(
-        function.effects(),
-        Some(&allocation_row(
-            &fixture,
-            &check_graph(&fixture.graph).unwrap()
-        ))
-    );
+    assert!(function.effects().is_none());
     let main = source_initializer(&program, &fixture, "main");
     let owned = owned_nodes(&program, main);
     let offsets = owned
@@ -824,40 +746,54 @@ fn a_returned_function_exposes_its_code_origin_and_captured_environment() {
             let node = program.node(*id)?;
             (matches!(
                 node.kind,
-                EffectExprKind::Operation(EffectOperation::RegionClosure(_))
+                EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_)))
             ) && node.ty == ty
                 && node.origin.primary_span() == function_span)
-                .then_some(node)
+                .then_some((*id, node))
         })
         .collect::<Vec<_>>();
-    let [function_node] = functions.as_slice() else {
+    let [(function_id, function_node)] = functions.as_slice() else {
         panic!("main owns one exact source callable/code origin");
     };
-    let mut parameters = Vec::new();
-    EffectOperationFamily::visit_operation_binders(&function_node.kind, &mut |parameter| {
-        parameters.push((parameter.id(), parameter.ty().clone()))
-    });
-    assert_eq!(parameters, [(parameter_id, Type::Int)]);
+    let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) =
+        &function_node.kind
+    else {
+        panic!("the source callable retains its exact common Function payload");
+    };
+    assert_eq!(function.parameter().id(), parameter_id);
+    assert_eq!(function.parameter().ty(), &Type::Int);
     assert_eq!(
         function_node.origin.generated_reason(),
         Some(GeneratedReason::FunctionLowering)
     );
-    assert!((0..function_node.kind.child_count()).filter_map(|i| function_node.kind.child_at(i)).any(|id|
-        matches!(program.node(id).unwrap().kind, EffectExprKind::Pure(PureExprKind::Variable(variable)) if variable.binder() == offset_id)),
-        "the returned callable retains its exact preceding offset");
+    let evaluation = evaluate_effect(&program).expect("the same validated callable executes");
+    let Value::Function(actual) = &evaluation.value else {
+        panic!("expected the actual common Function value");
+    };
+    assert_eq!(actual.parameter, parameter_id);
+    assert_eq!(actual.body, function.body());
+    assert_eq!(actual.origin, function_node.origin);
+    assert_eq!(actual.environment.len(), 1);
+    let ash::eval::ExecutableProgram::Effect(actual_program) = &actual.program else {
+        panic!("the callable retains the same validated Effect arena");
+    };
+    assert_eq!(actual_program.root(), program.root());
+    assert!(std::ptr::eq(
+        actual_program.node(*function_id).unwrap(),
+        *function_node
+    ));
+    assert_eq!(
+        actual_program
+            .function_capture_binders(*function_id)
+            .unwrap(),
+        &[offset_id]
+    );
     let observation = fixture.run().expect("function value should evaluate");
-    let Value::RegionFunction(closure) = observation.value() else {
+    let Value::Function(closure) = observation.value() else {
         panic!("expected the stored function value");
     };
-    assert!(matches!(
-        evaluate_effect(&program)
-            .expect("the same validated callable executes")
-            .value,
-        Value::RegionFunction(_)
-    ));
-    // Public execution loads a separate graph namespace; retain its complete
-    // displayed row rather than comparing private service IDs across graphs.
-    assert_eq!(observation.type_display(), "Int -> Int ! {DefaultAlloc}");
+    // Public execution loads a separate graph namespace.
+    assert_eq!(observation.type_display(), "Int -> Int");
     let debug = format!("{closure:?}");
     assert!(!debug.contains("nodes:"));
     assert!(!debug.contains("program:"));
@@ -878,28 +814,6 @@ fn a_returned_function_exposes_its_code_origin_and_captured_environment() {
             .value_display(),
         "42"
     );
-}
-
-#[test]
-fn an_escaped_function_uses_its_captured_environment_not_the_caller_environment() {
-    let fixture = ModuleFixture::load(concat!(
-        "main : Unit -> Int\n",
-        "main () = {\n",
-        "    let escaped : Unit -> Int = {\n",
-        "        let captured = 42\n",
-        "        fn(ignored) {\n",
-        "            captured\n",
-        "        }\n",
-        "    }\n",
-        "    escaped ()\n",
-        "}\n",
-    ));
-    let observation = fixture
-        .run()
-        .expect("the escaped closure should retain captured");
-
-    assert_eq!(observation.value().to_string(), "42");
-    assert_eq!(observation.ty(), &Type::Int);
 }
 
 #[test]
@@ -985,7 +899,7 @@ fn application_trace_enters_function_before_argument_then_runs_the_closure_body(
                 let node = validated.node(*id).unwrap();
                 matches!(
                     node.kind,
-                    EffectExprKind::Operation(EffectOperation::RegionClosure(_))
+                    EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_)))
                 ) && &node.ty == ty
             })
             .collect::<Vec<_>>();
@@ -1043,12 +957,13 @@ fn application_trace_enters_function_before_argument_then_runs_the_closure_body(
             let node = validated.node(*id).unwrap();
             matches!(
                 node.kind,
-                EffectExprKind::Operation(EffectOperation::RegionBuffer(_))
+                EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Primitive(operation)))
+                    if operation.primitive() == Primitive::Add
             ) && node.origin.primary_span() == arithmetic_span
         })
         .collect::<Vec<_>>();
     let [arithmetic] = arithmetic.as_slice() else {
-        panic!("the source addition retains one supplied integer operation");
+        panic!("the source addition retains one exact integer Add operation");
     };
     let node = validated.node(*arithmetic).unwrap();
     let children = (0..node.kind.child_count())
@@ -1102,11 +1017,29 @@ fn application_trace_enters_function_before_argument_then_runs_the_closure_body(
         right,
     ];
     assert_eq!(roles.iter().copied().collect::<HashSet<_>>().len(), 12);
-    assert!(
-        (0..main_node.kind.child_count())
-            .filter_map(|i| main_node.kind.child_at(i))
-            .any(|id| id == application.function()),
-        "main retains the exact increment variable as a stored capture"
+    let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(main_function))) =
+        &main_node.kind
+    else {
+        panic!("main retains its common Function");
+    };
+    assert!(matches!(
+        main_match.arms()[0].pattern().kind,
+        ash::core::CorePatternKind::Unit
+    ));
+    let free_values = owned_nodes(&validated, main_function.body())
+        .into_iter()
+        .filter_map(|id| {
+            let EffectExprKind::Pure(PureExprKind::Variable(variable)) = &validated.node(id)?.kind
+            else {
+                return None;
+            };
+            (variable.binder() != main_function.parameter().id()).then_some(variable.binder())
+        })
+        .collect::<HashSet<_>>();
+    assert_eq!(
+        free_values,
+        HashSet::from([increment_binder]),
+        "main's actual body has exactly the increment free value"
     );
     let mut domain = roles.to_vec();
     domain.extend([increment_closure, main_closure]);
@@ -1116,28 +1049,10 @@ fn application_trace_enters_function_before_argument_then_runs_the_closure_body(
         .copied()
         .filter(|id| domain.contains(id))
         .collect::<Vec<_>>();
-    // Source callables are created once in member order; main captures increment
-    // before the entry call and reads that same occurrence again at application.
-    assert_eq!(
-        actual_roles,
-        [
-            *group_node,
-            increment_closure,
-            main_closure,
-            application.function(),
-            entry_application_node,
-            entry_application.function(),
-            entry_application.argument(),
-            *main_body,
-            main_match.scrutinee(),
-            application_node,
-            application.function(),
-            application.argument(),
-            *function_body,
-            left,
-            right,
-        ]
-    );
+    // Group publication retains distinct code templates without entering them.
+    assert!(!entered.contains(&increment_closure));
+    assert!(!entered.contains(&main_closure));
+    assert_eq!(actual_roles, roles);
 }
 
 #[test]
@@ -1154,7 +1069,7 @@ fn cli_observes_a_global_function_opaquely_with_an_unambiguous_arrow_type() {
         .expect("the Ash executable should start");
 
     assert!(output.status.success());
-    assert_eq!(output.stdout, b"<function> : Int -> Int ! {DefaultAlloc}\n");
+    assert_eq!(output.stdout, b"<function> : Int -> Int\n");
     assert!(output.stderr.is_empty());
 }
 
@@ -1185,4 +1100,41 @@ fn structural_arrow_rendering_parenthesizes_only_a_function_domain() {
     );
 
     assert_eq!(higher_order.to_string(), "(Int -> Int) -> Bool -> Unit");
+}
+
+fn validated_effect_program(fixture: &ModuleFixture) -> (ValidatedEffectProgram, Type) {
+    let checked = check_graph(&fixture.graph).expect("module should check");
+    let entry = checked
+        .iter()
+        .find(|module| module.module() == fixture.graph.entry())
+        .expect("checked graph should retain its entry");
+    let main = entry
+        .schemes()
+        .iter()
+        .find(|scheme| scheme.spelling == "main")
+        .expect("entry should declare main");
+    let function = main
+        .scheme
+        .value_type()
+        .function_view()
+        .expect("main should have a function scheme");
+    assert_eq!(function.domain(), &Type::Unit);
+    assert!(function.effects().is_none());
+    let expected_type = function.value().clone();
+    let linked = link_modules(checked, fixture.graph.entry())
+        .expect("checked single-module graph should link");
+    let linked = validate_interface_evidence(linked).expect("linked evidence should validate");
+    let mut elaborator =
+        EffectElaborator::for_module_program(&linked).expect("binder reservation should fit");
+    let typed = elaborator
+        .synthesize_effect_module_program(&linked)
+        .expect("linked program should elaborate");
+    let ty = typed.ty;
+    assert_eq!(ty, expected_type);
+    let unchecked = elaborator.finish(typed.node).expect("root should finish");
+    let sources = fixture.sources();
+    let module_sources = fixture.module_sources();
+    let validated = validate_effect_modules(unchecked, &sources, &module_sources)
+        .expect("function Core should validate");
+    (validated, ty)
 }

@@ -1,0 +1,201 @@
+#[test]
+fn integer_split_work_budget_refuses_before_result_publication() {
+    use crate::core::packed::Intrinsic;
+    use crate::integer::Integer;
+    let program = super::tests::effect_program(concat!(
+        "import @builtin.integer as I\n",
+        "main : Unit -> Bool\nmain () = match I.split_base256 257 {\n",
+        "I.Parts((q, r)) => q == 1\nI.Negative => false\n}\n",
+    ));
+    let intrinsics = program
+        .nodes()
+        .iter()
+        .filter_map(|node| match &node.kind {
+            EffectExprKind::Pure(PureExprKind::Value(PureValue::Intrinsic(intrinsic)))
+                if matches!(intrinsic.operation(), Intrinsic::IntegerSplit256 { .. }) =>
+            {
+                Some(*intrinsic)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [intrinsic] = intrinsics.as_slice() else {
+        panic!("one independently admitted Integer split intrinsic");
+    };
+    let integer = Integer::parse_decimal(
+        "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+    )
+    .unwrap();
+    // The actual intrinsic consumer reads 33 input bytes, inspects the
+    // split in 67 units, prepares 32 quotient bytes+cell, then pays the pair.
+    let stages = [
+        (33, RuntimePhase::Access),
+        (67, RuntimePhase::Evaluation),
+        (33, RuntimePhase::Evaluation),
+        (4, RuntimePhase::Evaluation),
+    ];
+    let required = 137;
+    for prefix in [0, 17] {
+        for allowance in 0..required {
+            let mut machine = Machine::new_effect(&program);
+            machine.control.take().expect("initial evaluation control");
+            machine.heap.push(HeapCell::Tuple(Box::new([
+                Value::SmallInteger(91),
+                Value::Boolean(true),
+            ])));
+            machine.instantiation_work = TypeWorkBudget::with_limit(prefix + allowance);
+            machine.instantiation_work.charge(prefix).unwrap();
+            let failure = machine
+                .return_from(
+                    Frame::ApplyArgument {
+                        function: Value::Intrinsic(*intrinsic),
+                    },
+                    Value::Integer(integer.clone()),
+                )
+                .unwrap_err();
+            let RuntimeFailure::Report(report) = failure else {
+                panic!("structured work refusal at the actual intrinsic consumer");
+            };
+            let mut used = 0;
+            let (requested, phase) = stages
+                .into_iter()
+                .find(|(cost, _)| {
+                    if used + cost > allowance {
+                        true
+                    } else {
+                        used += cost;
+                        false
+                    }
+                })
+                .unwrap();
+            let resource = report.primary.resource().unwrap();
+            assert_eq!(resource.cause, ResourceFailureCause::WorkBudgetExhausted);
+            assert_eq!(resource.phase, phase);
+            assert_eq!(resource.resource, RuntimeResource::WorkUnits);
+            assert_eq!(resource.requested, Some(requested));
+            assert_eq!(resource.available, Some(allowance - used));
+            assert_eq!(machine.instantiation_work.used(), prefix + used);
+            assert!(
+                machine.control.is_none(),
+                "a refused call returns no result"
+            );
+            assert!(matches!(machine.heap.as_slice(), [HeapCell::Tuple(fields)]
+                    if matches!(fields.as_ref(), [Value::SmallInteger(91), Value::Boolean(true)])));
+        }
+        for _ in 0..2 {
+            let mut machine = Machine::new_effect(&program);
+            machine.control.take().expect("initial evaluation control");
+            machine.heap.push(HeapCell::Tuple(Box::new([
+                Value::SmallInteger(91),
+                Value::Boolean(true),
+            ])));
+            machine.instantiation_work = TypeWorkBudget::with_limit(prefix + required);
+            machine.instantiation_work.charge(prefix).unwrap();
+            machine
+                .return_from(
+                    Frame::ApplyArgument {
+                        function: Value::Intrinsic(*intrinsic),
+                    },
+                    Value::Integer(integer.clone()),
+                )
+                .unwrap();
+            assert_eq!(machine.instantiation_work.used(), prefix + required);
+            assert!(matches!(&machine.heap[0], HeapCell::Tuple(fields)
+                    if matches!(fields.as_ref(), [Value::SmallInteger(91), Value::Boolean(true)])));
+            let Some(Control::Return(Value::Location(result))) = machine.control.take() else {
+                panic!("the complete ordinary result is returned");
+            };
+            let Intrinsic::IntegerSplit256 { parts, .. } = intrinsic.operation() else {
+                unreachable!()
+            };
+            let (constructor, payload) = machine.heap[result].constructor_fields().unwrap();
+            assert_eq!(constructor, parts);
+            let Some(Value::Location(tuple)) = payload else {
+                panic!("Parts payload")
+            };
+            let [quotient, Value::SmallInteger(0)] = machine.heap[*tuple].tuple_fields().unwrap()
+            else {
+                panic!("the ordered quotient and remainder pair");
+            };
+            assert_eq!(
+                read_integer(quotient, &machine.heap, &mut TypeWorkBudget::unbounded()).unwrap(),
+                Integer::parse_decimal(
+                    "452312848583266388373324160190187140051835877600158453279131187530910662656"
+                )
+                .unwrap()
+            );
+            assert_eq!(machine.heap.len(), 4);
+        }
+    }
+}
+
+#[test]
+fn integer_split_managed_storage_failure_is_terminal() {
+    use crate::core::packed::Intrinsic;
+    use crate::integer::Integer;
+    let program = super::tests::effect_program(concat!(
+        "import @builtin.integer as I\n",
+        "main : Unit -> Bool\nmain () = match I.split_base256 257 {\n",
+        "I.Parts((q, r)) => q == 1\nI.Negative => false\n}\n",
+    ));
+    let intrinsics = program
+        .nodes()
+        .iter()
+        .filter_map(|node| match &node.kind {
+            EffectExprKind::Pure(PureExprKind::Value(PureValue::Intrinsic(intrinsic)))
+                if matches!(intrinsic.operation(), Intrinsic::IntegerSplit256 { .. }) =>
+            {
+                Some(*intrinsic)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [intrinsic] = intrinsics.as_slice() else {
+        panic!("one independently admitted Integer split intrinsic");
+    };
+    let integer = Integer::parse_decimal(
+        "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+    )
+    .unwrap();
+    for (ordinal, (expected_resource, requested)) in [
+        (RuntimeResource::PackedBytes, 32),
+        (RuntimeResource::ResultHeapCells, 2),
+        (RuntimeResource::ResultHeapCells, 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut machine = Machine::new_effect(&program);
+        machine.control.take().expect("initial evaluation control");
+        machine.heap.push(HeapCell::Tuple(Box::new([
+            Value::SmallInteger(91),
+            Value::Boolean(true),
+        ])));
+        machine_test_hooks::reset();
+        machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(ordinal));
+        let failure = machine
+            .return_from(
+                Frame::ApplyArgument {
+                    function: Value::Intrinsic(*intrinsic),
+                },
+                Value::Integer(integer.clone()),
+            )
+            .unwrap_err();
+        machine_test_hooks::reset();
+        let RuntimeFailure::Report(report) = failure else {
+            panic!("terminal storage failure report");
+        };
+        let resource = report.primary.resource().unwrap();
+        assert_eq!(resource.cause, ResourceFailureCause::AllocatorRefused);
+        assert_eq!(resource.phase, RuntimePhase::Evaluation);
+        assert_eq!(resource.resource, expected_resource);
+        assert_eq!(resource.requested, Some(requested));
+        assert!(machine.control.is_none(), "no normal result was returned");
+        assert!(matches!(machine.heap.as_slice(), [HeapCell::Tuple(fields)]
+                if matches!(fields.as_ref(), [Value::SmallInteger(91), Value::Boolean(true)])));
+    }
+}
+
+use super::machine_test_hooks;
+use super::*;
+use crate::types::TypeWorkBudget;

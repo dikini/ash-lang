@@ -17,89 +17,6 @@ fn compound(effect: crate::types::EffectId) -> Type {
         ),
     ]))
 }
-fn fixture() -> (
-    SourceFile,
-    crate::core::UnvalidatedEffectProgram,
-    NodeId,
-    crate::types::EffectId,
-    crate::types::EffectId,
-) {
-    let file = SourceFile::new("borrowed-signature.ash", "effect Ask").unwrap();
-    let span = file
-        .span(crate::source::ByteRange::new(0, 10).unwrap())
-        .unwrap();
-    let origin = Origin::Source(span);
-    let module = ModuleId::from(file.id());
-    let effect = crate::types::EffectId::new(module, 0);
-    let marker = crate::types::EffectId::new(module, 1);
-    let t = crate::types::TypeVariableId::resolved(module, 0);
-    let r = crate::types::TypeVariableId::resolved(module, 1);
-    let parameters = vec![
-        ResolvedTypeVariable {
-            id: t,
-            spelling: "T".into(),
-            kind: Kind::Type,
-            origin: origin.clone(),
-        },
-        ResolvedTypeVariable {
-            id: r,
-            spelling: "R".into(),
-            kind: Kind::EffectRow,
-            origin: origin.clone(),
-        },
-    ];
-    let operation = ResolvedEffectOperation {
-        id: OperationId::new(effect, 0),
-        spelling: "ask".into(),
-        annotation: ResolvedType {
-            ty: Type::Function(
-                Box::new(Type::Variable(t)),
-                Box::new(Type::EffectfulFunction(
-                    Box::new(Type::Variable(t)),
-                    Box::new(crate::types::ComputationType::new(
-                        Type::Variable(t),
-                        EffectRow::open(crate::types::EffectRowVariable::Rigid(r), Box::new([])),
-                    )),
-                )),
-            ),
-            provenance: ResolvedTypeProvenance::new(
-                vec![ResolvedTypeProvenanceNode::Fact(span)],
-                0,
-            ),
-            origin: origin.clone(),
-            span,
-        },
-        origin: origin.clone(),
-        span,
-    };
-    let registry = crate::resolved::ResolvedRegistry::default()
-        .with_effects(vec![
-            ResolvedEffectDeclaration {
-                native_contract: None,
-                id: effect,
-                public: false,
-                spelling: "Ask".into(),
-                parameters: parameters.clone().into_boxed_slice(),
-                operations: Box::new([operation]),
-                origin: origin.clone(),
-                span,
-            },
-            ResolvedEffectDeclaration {
-                native_contract: None,
-                id: marker,
-                public: false,
-                spelling: "Marker".into(),
-                parameters: Box::new([]),
-                operations: Box::new([]),
-                origin: origin.clone(),
-                span,
-            },
-        ])
-        .with_additional_type_variables(parameters);
-    let mut builder = crate::core::EffectCoreBuilder::with_effect_registry(Arc::new(registry));
-    let root = builder.unit(Type::Unit, origin).unwrap();
-    (file, builder.finish(root).unwrap(), root, effect, marker)
-}
 fn instance(effect: crate::types::EffectId, marker: crate::types::EffectId) -> EffectInstance {
     EffectInstance::new_kinded(
         effect,
@@ -229,4 +146,87 @@ fn borrowed_effect_signature_keeps_exact_prefix_short_spent_and_fresh_work() {
             assert_eq!(exact.type_work.get(), prefix + cost);
         }
     }
+}
+fn fixture() -> (
+    SourceFile,
+    crate::core::UnvalidatedEffectProgram,
+    NodeId,
+    crate::types::EffectId,
+    crate::types::EffectId,
+) {
+    let file = SourceFile::new("borrowed-signature.ash", "effect Ask").unwrap();
+    let span = file
+        .span(crate::source::ByteRange::new(0, 10).unwrap())
+        .unwrap();
+    let origin = Origin::Source(span);
+    let module = ModuleId::from(file.id());
+    let effect = crate::types::EffectId::new(module, 0);
+    let marker = crate::types::EffectId::new(module, 1);
+    let t = crate::types::TypeVariableId::resolved(module, 0);
+    let r = crate::types::TypeVariableId::resolved(module, 1);
+    let parameters = vec![
+        ResolvedTypeVariable {
+            id: t,
+            spelling: "T".into(),
+            kind: Kind::Type,
+            origin: origin.clone(),
+        },
+        ResolvedTypeVariable {
+            id: r,
+            spelling: "R".into(),
+            kind: Kind::EffectRow,
+            origin: origin.clone(),
+        },
+    ];
+    let operation = ResolvedEffectOperation {
+        id: OperationId::new(effect, 0),
+        spelling: "ask".into(),
+        annotation: ResolvedType {
+            ty: Type::Function(
+                Box::new(Type::Variable(t)),
+                Box::new(Type::EffectfulFunction(
+                    Box::new(Type::Variable(t)),
+                    Box::new(crate::types::ComputationType::new(
+                        Type::Variable(t),
+                        EffectRow::open(crate::types::EffectRowVariable::Rigid(r), Box::new([])),
+                    )),
+                )),
+            ),
+            provenance: ResolvedTypeProvenance::new(
+                vec![ResolvedTypeProvenanceNode::Fact(span)],
+                0,
+            ),
+            origin: origin.clone(),
+            span,
+        },
+        origin: origin.clone(),
+        span,
+    };
+    let registry = crate::resolved::ResolvedRegistry::default()
+        .with_effects(vec![
+            ResolvedEffectDeclaration {
+                native_contract: None,
+                id: effect,
+                public: false,
+                spelling: "Ask".into(),
+                parameters: parameters.clone().into_boxed_slice(),
+                operations: Box::new([operation]),
+                origin: origin.clone(),
+                span,
+            },
+            ResolvedEffectDeclaration {
+                native_contract: None,
+                id: marker,
+                public: false,
+                spelling: "Marker".into(),
+                parameters: Box::new([]),
+                operations: Box::new([]),
+                origin: origin.clone(),
+                span,
+            },
+        ])
+        .with_additional_type_variables(parameters);
+    let mut builder = crate::core::EffectCoreBuilder::with_effect_registry(Arc::new(registry));
+    let root = builder.unit(Type::Unit, origin).unwrap();
+    (file, builder.finish(root).unwrap(), root, effect, marker)
 }

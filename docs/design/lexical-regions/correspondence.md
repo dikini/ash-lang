@@ -3,11 +3,15 @@
 This report maps the bounded [model](README.md) to the historically matched
 [CP-0025 contract at R1/R2 retention](https://github.com/dikini/ash-lang/blob/aee02227b69fb6cbbd00c23904ffe2a0c7df6924/docs/proposals/CP-0025-lexical-region-construction.md).
 It supplies R1/R2 evidence rather than language authority or product
-implementation evidence. Current language rules belong in the
-[specification](../../../spec/README.md), including
-[construction dependencies](../../../spec/static-semantics.md#lexical-regions-and-construction-dependencies),
-[Core lowering](../../../spec/elaboration.md) and
-[region execution](../../../spec/dynamic-semantics.md#region-construction-and-close-steps).
+implementation evidence. The completed M2 product subsequently implemented a
+wider lexical base. Source region/allocation-provider selection and implicit
+allocation rows are now retired for ordinary construction; this model is historical
+evidence, not a proof of the managed replacement. Current language rules belong
+in the [specification](../../../spec/README.md). The historical
+[construction dependencies](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#lexical-regions-and-construction-dependencies),
+[Core lowering](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/elaboration.md) and
+[region execution](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/dynamic-semantics.md#region-construction-and-close-steps)
+identify the later lexical product contract, separately from the R1/R2 match.
 The [gate and transfer record](evidence.md) identifies the exact reviewed inputs.
 
 The aggregate `Coherent` predicate includes `Safe`, `ServiceContextsSafe` and
@@ -46,7 +50,7 @@ usable-reference liveness.
 The finite region extension leaves ordinary source effects and lexical evaluation abstract. operandHistory is an opaque already-performed-effects marker; region transitions do not roll it back or replay it. Internal work/control exhaustion is not an ordinary source allocator refusal and carries no new cleanup guarantee. Source/Core access, cleanup/interpreter compatibility and foreign module guarantees are stated assumptions, never `Coherent successor` premises. No runtime implementation or proof of a native allocator is claimed.
 
 The model has no numeric range domain or source `Int` classification. Under
-[integer residency admission](../../../spec/static-semantics.md#lexical-regions-and-construction-dependencies),
+[integer residency admission](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#lexical-regions-and-construction-dependencies),
 an independent immediate needs no owned record; persistent digits instantiate
 existing request/supply/initialize/publication and dependency guards. Generic
 source/Core Scalar-to-Free lowering must not classify unknown Int as independent.

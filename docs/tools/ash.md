@@ -14,7 +14,8 @@ a program from standard input.
 
 The program-build path generates a Rust host containing private checked Core,
 the existing evaluator and typed native bridges on Linux x86-64 GNU. Foreign
-calls support Address/Bytes pointer arguments, Address results and Unit as C void:
+calls support Address/Bytes pointer arguments, Address or flat Address-pair
+results and Unit as C void:
 
 ```text
 ash build --output ./program [--target TARGET] [--cargo-target-dir PATH] \
@@ -135,18 +136,29 @@ import @builtin.foreign as F
 
 pub foreign library Fixture {
     profile "x86_64-unknown-linux-gnu"
-    symbol Make : Unit -> F.Address { name "fixture_make" }
-    symbol Echo : F.Address -> F.Address { name "fixture_echo" }
-    symbol EchoBytes : Bytes -> F.Address { name "fixture_echo_bytes" }
-    symbol Release : F.Address -> Unit { name "fixture_release" }
+    symbol Make : Unit -> F.Address {
+        name "fixture_make"
+        callable make
+    }
+    symbol Echo : F.Address -> F.Address {
+        name "fixture_echo"
+        callable echo
+    }
+    symbol EchoBytes : Bytes -> F.Address {
+        name "fixture_echo_bytes"
+        callable echo_bytes
+    }
+    symbol Release : F.Address -> Unit {
+        name "fixture_release"
+        callable release
+    }
 }
 ```
 
-A client imports the module and calls `perform Fixture.Make.call ()`. Each symbol
-is an ordinary effect with a `call` operation; source handlers may implement it
-under the normal handler and continuation rules. The generated host interprets
-remaining required symbol effects. Imports are passive and compilation alone
-supplies no native binding.
+A client importing this module as `Raw` calls `Raw.make ()`. The ordinary
+callable retains its exact native requirement and signature. Generated hosts
+interpret required native symbols synchronously. Imports are passive and
+compilation alone supplies no executable binding.
 
 `@builtin.foreign` exports opaque nominal `Address` and pure `null`, `is_null`
 and `equal`. Pointer equality proves neither allocation identity nor validity.
@@ -155,9 +167,12 @@ automatic release. It carries no ownership or resource escape authority.
 
 Whole Unit means zero C arguments. Whole Address or Bytes means one pointer;
 a flat tuple of Address/Bytes supplies pointers in source order. Address results
-preserve pointers including null; Unit results use actual C void. Bytes is
-argument-only. Numeric inputs/results, String inputs, Unit tuple slots, nested
-tuples, out-pointers, callbacks, variadics and structs by value are unsupported.
+preserve pointers including null; Unit results use actual C void. A flat
+`(Address, Address)` result uses the supported two-pointer ABI. Its actual
+managed fields and heap slot are prepared before C; after a successful call,
+publication is infallible. Exact symbol bindings, ABI and explicit Scope checks
+still apply. Bytes is argument-only. Numeric inputs/results, String inputs,
+Unit tuple slots, nested tuples, out-pointers, callbacks, variadics and structs by value are unsupported.
 
 Bytes supplies a readonly pointer whose backing is held through the synchronous
 call. No length, terminator or encoding is implicit. Empty Bytes promises no
@@ -168,26 +183,26 @@ There is no Address-to-Bytes/String or arbitrary memory-access API.
 
 The signature and link name assume the C ABI and behavior; the compiler does
 not verify them. Binding authors express null/length checks, ordinary errors
-and scoped cleanup in Ash. A returned Address alone is no allocation witness.
+and explicit release calls in Ash. A returned Address alone is no allocation witness.
 Internal work/storage failures remain terminal. Failure after a completed native
-call neither retries it nor undoes external effects. Existing cell, handler,
-cleanup, capture, compiler validation and work/depth rules remain in force.
+call neither retries it nor undoes external effects. Ordinary capture, lexical
+authority, compiler validation and work/depth rules remain in force.
 
 ### Execution support
 
-The interpreter supports cells, lexical regions, retained control, scheduling
-and pinned-worker networks. Native calls require admitted host callbacks or a
-generated linked host. Generated executable images support cells, regions,
-retained control, scheduling and the pointer/void FFI. They do not support
-Network scopes or operations; `ash build` rejects those programs.
+The interpreter and generated hosts support ordinary managed values, explicit
+typed continuation protocols and the supported pointer/void/pair native calls.
+Native calls require admitted callbacks or a generated linked host. The build
+path retains checked generic metadata and concrete method/adapter evidence.
+Legacy cell, Store, worker, handler and cleanup facilities are not admitted.
 
 ### Generated-host linkage checks
 
 `tests/program_build_native.rs` exercises the same pointer/Bytes/void fixture
 with static and shared native inputs, source-independent embedded Core startup,
 repeated execution and loader/linker refusals. It observes real allocation,
-null return, pointer identity, readonly Bytes and ordinary Ash cleanup, including
-body error and checked discard. These checks establish observed behavior rather
+null return, pointer identity, readonly Bytes and explicit Ash release calls.
+These checks establish observed behavior rather
 than native validity or lifetime guarantees.
 
 The required SQLite canary links the runtime library directly and calls
@@ -222,6 +237,13 @@ causal labels. Runtime records retain resource details, the first teardown
 failure and cleanup status. Output remains on standard error; selecting a format
 does not change success output or exit status.
 
+Contextual unknown-type and unknown-constructor diagnostics retain the actual
+name and lookup scope. When available, their labels also identify the syntax
+invocation and definition. For a presentable missing-profile or unsupported-member
+foreign-library failure, the JSON `contract_cause` fact records the existing
+cause; a duplicate profile follows the unsupported-member path. These facts
+describe the original failure and do not change admission.
+
 Diagnostic options must precede the entry path and may each occur only once.
 An explicit locale overrides the first nonempty `LC_ALL`, `LC_MESSAGES` or
 `LANG`. English and Bulgarian are supported. POSIX locale spelling and parent
@@ -248,18 +270,17 @@ distinct. The executable canonicalizes configured roots and loaded sources,
 rejects targets outside their owning roots, and loads each canonical source
 once.
 
-`import @builtin.cell as Cell` loads the compiler-owned cell API without a
-`--root` option or filesystem lookup. `builtin` cannot be configured as a root:
-`--root builtin=path` reports `invocation.reserved-root` before inspecting
-configured paths. `@builtin.cell`, `@builtin.generic_cell`, `@builtin.bytes`,
-`@builtin.string`, `@builtin.integer`, `@builtin.foreign`, `@builtin.regions`,
-`@builtin.retained_control`, `@builtin.network` and `@builtin.compiler.syntax`
-are the public fixed modules
-beneath this root; another path
-reports `module.unknown-builtin`. Ordinary aliases, targeted imports and
-facade re-exports preserve the API's identity. Legacy lowercase `resource cell`
-acquisition requires a direct builtin import. Named generic family acquisition
-follows its defining identity through aliases and facades.
+`builtin` cannot be configured as a root: `--root builtin=path` reports
+`invocation.reserved-root`. Its fixed public modules are Bytes, String, integer,
+foreign and compiler Syntax; other paths report `module.unknown-builtin`.
+Aliases, targeted imports and re-exports preserve defining identity.
+
+Source `region` and allocation-selection `using` are no longer admitted.
+`@builtin.regions`, including targeted and facade import routes, reports
+`module.unknown-builtin`. Ordinary construction uses managed backing and adds
+no `DefaultAlloc` row or source-selectable lifetime. Declaration-macro
+`=> using transformer` remains an ordinary macro form.
+Actual field/capture support and explicit foreign Scope obligations remain.
 
 ## Imported expression syntax
 
@@ -293,6 +314,8 @@ the enclosing parentheses make the invocation an argument to `apply`.
 Malformed captures and missing matcher literals report syntax failures rather
 than falling back to ordinary application. An unused template is checked for
 syntax, while its free names resolve in the defining context when expanded.
+An unbound template splice reports `parse.unknown-template-capture` with the
+capture spelling and source location in human and JSON diagnostics.
 
 Computed transformers use the canonical `@builtin.compiler.syntax` interface.
 Its data, operations, input ownership, and execution boundary are specified in
@@ -302,6 +325,100 @@ syntax invocation, definition, and causal labels; `--message-format json`
 exposes these relationships for tools. Authored rejection text remains the
 transformer's message. Expansion happens during compilation and the generated
 executable does not run syntax services.
+
+## Imported declaration syntax
+
+A declaration form can capture caller syntax and emit ordinary module
+declarations. For example, save this as `forms.ash`:
+
+```ash
+pub syntax declaration: (ones) $( $name:ident ),+ => {
+    $(
+        pub $name : Unit -> Int
+        $name () = 1
+    )+
+}
+```
+
+Then run this entry module:
+
+```ash
+import forms (syntax ones)
+ones first, second
+main : Unit -> Int
+main () = 40 + first(()) + second(())
+```
+
+It returns `42 : Int`. A matcher can also capture an expression, type, pattern,
+or one complete braced declaration. Repetitions may be nested. The compiler
+reports an ambiguous matcher, missing template driver, unequal driver lengths,
+empty one-or-more matcher, or trailing separator at the relevant source; JSON
+diagnostics retain the invocation and definition relationships where applicable.
+An introduced signature can use a nominal visible to its defining module
+without importing the nominal into the caller.
+An imported declaration syntax template or one of its repetitions can bind
+state-threaded generators with a `with` clause. A step receives its state and
+returns the next state and an expression fragment; repeated reads in one
+iteration reuse the fragment. The step needs no compiler input parameter;
+helpers receive their values as ordinary arguments. The
+[declaration syntax specification](../../spec/syntax-expansion.md#imported-declaration-syntax)
+describes generator scope, checking, and the caller-quotation boundary.
+
+A procedural declaration transformer can inspect nested repeated captures and
+use `declaration_syntax` and `parse_declaration` to traverse or parse a complete
+declaration. Parsing syntax does not expand macros, resolve names, or type-check
+it. A transformer can handle `ParseRejected` or return its `ParseFailure` as a
+`SyntaxDiagnostic`; the latter preserves the parser reason and relevant source
+labels. An invalid or exhausted invocation does not publish partial output.
+
+## Imported derives
+
+The compiler also accepts imported derives on top-level types and newtypes.
+For example, the fixed [derive fixture](../design/macros/fixtures/derives/README.md)
+imports `marker` and `tagged` and applies both to the original subject:
+
+```ash
+type Color = Red
+    | Blue
+    deriving (marker, tagged)
+```
+
+A derive definition uses `pub syntax derive: (name)` and can bind the subject
+name with an optional `$target:ident`. A checked transformer receives the
+complete Declaration at capture 0 and that optional Identifier at capture 1.
+Derives run in list order; their declarations are checked by the ordinary
+compiler. The [derive specification](../../spec/syntax-expansion.md#derive-syntax)
+describes capture behavior and ordering.
+An introduced implementation method head uses its authenticated syntax
+context; the [name rules](../../spec/syntax-expansion.md#names-and-hygiene)
+describe how an unbound head selects an interface member.
+Generator clauses and matcher-capture reads in escaped derive code remain
+under development.
+
+## Quotation in declaration expansion
+
+During checked declaration expansion, an ordinary helper can construct an
+expression fragment with `syntax { ... }`. A `$name` inside the quote inserts
+the fragment stored in that ordinary variable. An imported declaration
+syntax template can run a single inline expression or a multiline block in
+`${ ... }`. The inline form does not change ordinary block syntax. Escaped
+code can read in-scope captures and generator values and pass them to ordinary
+helpers. Its result can be an expression, identifier with origin,
+type, pattern, or declaration fragment, and is admitted in its actual output
+position. The code is checked as ordinary Ash; integers and other primitive
+values are not implicitly converted to syntax.
+
+A reached quotation needs the compile-time syntax host. Running it in an
+ordinary program without that host fails. A procedural expression transformer
+can return the token and group view of a quoted capture for reparsing. The
+supported protected quote round trip preserves its syntax boundary. A
+caller-owned quoted seed can retain ordinary caller references when its output
+is resolved in the completed caller. A checked imported transformer can call an
+ordinary helper that constructs a quote, including a helper retained in a parsed
+and emitted declaration. Some nested syntax invocation and quotation paths
+remain under development. See
+[quotation and template escapes](../../spec/syntax-expansion.md#quotation-and-template-escapes)
+for the current boundary.
 
 ## Complete module-tree example
 
@@ -401,175 +518,6 @@ main () = double (increment 20)
 
 Its exact standard output is `42 : Int` followed by a newline.
 
-The executable test
-`handled_effect_prints_the_resumed_value_and_pure_entry_type` runs one handled
-request through the same command-line path:
-
-```ash
-effect Ask {
-ask : Int -> Int
-}
-
-main : Unit -> Int
-main () = handle (perform Ask.ask 1) with Ask {
-ask value => resume (value + 41)
-}
-```
-
-Its exact standard output is also `42 : Int` followed by a newline. Effect rows
-are checked computation requirements, not an additional success-output field;
-the executable prints the resulting value and its ordinary value type.
-
-The executable test `resource_cell_documentation_example_has_exact_cli_output`
-checks this complete resource program:
-
-```ash
-import @builtin.cell as Cell
-
-main : Unit -> Int
-main () = resource cell<R> c = 41 {
-    let _ = Cell.write (c, 42)
-    Cell.read c
-}
-```
-
-Run it with `ash entry.ash`, without a builtin root option. It prints
-`42 : Int` followed by a newline and releases the cell before observation.
-Handles and captured cell access cannot escape the scope; the returned integer
-is an ordinary copy.
-
-The separate `@builtin.generic_cell` API stores an ordinary fixed-type value.
-The executable test `generic_cell_documentation_example_has_exact_cli_output`
-checks this program:
-
-```ash
-import @builtin.generic_cell as Cell
-
-main : Unit -> Bool
-main () = resource Cell.Cell<R,Bool> c = false {
-    let _ = Cell.write (c, true)
-    Cell.read c
-}
-```
-
-It prints `true : Bool` followed by a newline. Reads preserve ordinary value
-sharing and earlier snapshots; replacing the slot does not change an earlier
-read. Handles and values depending on the scope still cannot escape it.
-Interpreted execution and generated executables use the same independent
-source/Core dependency proof established by compilation.
-
-The executable test `synchronous_hooks_documentation_example_has_exact_cli_output`
-checks this complete hook program:
-
-```ash
-effect Adjust {
-    publish : Int -> Int
-}
-
-increment : Int -> Int
-increment value = value + 1
-
-double : Int -> Int
-double value = value * 2
-
-main : Unit -> Int
-main () = hook Adjust {
-    register Adjust increment {
-        register Adjust double {
-            perform Adjust.publish 3
-        }
-    }
-}
-```
-
-It prints `8 : Int` followed by a newline, with empty standard error. The outer
-registration increments first; the inner registration doubles that result.
-Reversing them produces `7`. Each transformer is evaluated once before its
-scope begins, and normal scope return removes its registration. Subscriber
-effects require handlers around the registration, not merely around the
-publication site. Hooks add no automatic module registration or cleanup.
-
-`cleanup action { body }` retains one `Unit -> Unit` action. Normal return
-invokes it and preserves the body value. Checked `discard` invokes actions in
-its owned abandoned control before continuing the clause; it does not replay
-the body or remaining publication callbacks.
-
-The following complete example uses ordinary source declarations to retain
-cleanup failures separately from an application failure. Its collector resumes
-each report, then prepends that error to the returned list, preserving emission
-order. Save it as `cleanup.ash` and run `ash cleanup.ash`:
-
-```ash
-type Outcome<T, P> = Success(T)
-| Failed(P)
-type CloseResult<E> = Closed
-| CloseFailed(E)
-type Failures<E> = NoFailures
-| FailureItem(E, Failures<E>)
-type Report<A, E> = Report(A, Failures<E>)
-
-effect CleanupFailure<E> {
-    report : E -> Unit
-}
-effect Stop {
-    stop : Int -> Unit
-}
-
-reportClose<E> : CloseResult<E> -> Unit ! {CleanupFailure<E>}
-reportClose result = match result {
-    Closed => ()
-    CloseFailed(error) => perform CleanupFailure<E>.report error
-}
-
-outer : Unit -> Unit ! {CleanupFailure<Int>}
-outer ignored = reportClose (CloseFailed 11)
-inner : Unit -> Unit ! {CleanupFailure<Int>}
-inner ignored = reportClose (CloseFailed 22)
-
-main : Unit -> Int
-main () = {
-    let observed : Report<Outcome<Int, Int>, Int> = handle {
-        let outcome : Outcome<Int, Int> = handle (cleanup outer {
-            cleanup inner {
-                let ignored = perform Stop.stop 7
-                Success 42
-            }
-        }) with Stop {
-            stop primary => {
-                let done = discard
-                Failed primary
-            }
-        }
-        Report(outcome, NoFailures)
-    } with CleanupFailure<Int> {
-        report error => match (resume ()) {
-            Report(outcome, errors) => Report(outcome, FailureItem(error, errors))
-        }
-    }
-    match observed {
-        Report(
-            Failed(primary),
-            FailureItem(first, FailureItem(second, NoFailures))
-        ) => primary * 10000 + first * 100 + second
-        _ => 0
-    }
-}
-```
-
-It prints `72211 : Int` followed by a newline, with empty standard error:
-application failure `7`, inner cleanup failure `22`, then outer failure `11`.
-Removing the `Stop` request and its handler leaves normal `Success 42`, with
-the same ordered failures. These constructors and the reporting effect are not
-builtins. Ignoring an ordinary `CloseFailed` value does not report it, and no
-adapter or runtime step implicitly retries a failed release.
-
-The collector must survive the abandonment. Cleanup cannot use a captured
-source or generated hook handler that has been removed, nor silently substitute
-an outer handler for a nearer matching removed handler. It can use its own
-handlers, surviving outer handlers and still-live unshadowed builtin cells.
-Internal exhaustion and process termination do not promise source cleanup or
-successful native release.
-
 Global functions have module-wide recursive scope. The executable test
 `tool_recursive_example_has_exact_cli_observation` runs this mutually recursive
 module, in which the earlier equational definition refers forward to the later
@@ -631,6 +579,12 @@ unary type constructor such as bare `Option`; omitted kind annotations remain
 fixed at `Type`, and the current language does not infer function kinds from
 use. This is a phase-dependent language constraint rather than a permanent
 restriction on future declaration-local inference.
+
+Explicit type parameters emitted by a declaration template retain their syntax
+contexts when references in the declaration are resolved. The
+`declaration_type_capture` tests exercise the public driver with generated and
+handwritten globals, nominal types, interfaces, implementations and effects,
+and check that an unrelated caller type is not captured.
 
 The executable test `tool_higher_kinded_example_has_exact_cli_observation`
 runs a higher-kinded interface, implementation, constrained global, and
@@ -798,7 +752,7 @@ main () = identity
 Its exact standard output is:
 
 ```text
-<function> : Int -> Int ! {DefaultAlloc}
+<function> : Int -> Int
 ```
 
 The executable test `tool_cyclic_data_uses_structural_rendering` runs:
@@ -854,8 +808,8 @@ implementation is reported without exposing that declaration's metadata.
 
 Entry failures are ordered as `entry.missing-main`, `entry.main-polymorphic`,
 `entry.main-domain`, `entry.main-effects`, `entry.main-open-result`, and
-`entry.main-constrained`. The generated root discharges the default allocation
-requirement, and exact native interpretation discharges required admitted symbols.
+`entry.main-constrained`. Ordinary construction adds no allocation requirement;
+exact native interpretation discharges required admitted symbols.
 Any residual ordinary effect requirement or open entry row is a source rejection.
 Separately supplied native callback entries are checked against original symbols
 before Ash execution; generated hosts set up their compiler-established bridge
@@ -880,13 +834,6 @@ a callback's row. Human output explains the exclusion; JSON identifies the
 offending requirement as `excluded_effect_requirement` and, when available,
 the expected type as `expected_type`. Exclusion uses exact instances, including
 their type arguments.
-
-An otherwise well-formed hook target that lacks exactly one declared
-`publish : P -> P` operation reports `type.hook-api`. Callback mismatches use
-ordinary type errors identifying the registration's payload contract. Kind,
-type/row and structural continuation failures retain precedence. An unused
-registration still requires its callback's latent effects and the forwarded
-hook effect to be handled.
 
 Kind failures use `kind.not-applicable` when an applied type does not have a
 function kind, `kind.argument` when a type or interface argument has the wrong
@@ -936,24 +883,6 @@ Exhausting the graph-wide interface-and-constraint work budget reports
 `internal.resource.constraint-work` with status `2`. Invalid retained evidence
 reports an `evidence.validation.*` internal failure. Both are compiler
 failures, not runtime selection failures.
-
-The effect machine reports cumulative captured-control exhaustion as
-`runtime.captured-control-capacity`. Reaching an impossible request or resume
-state after validated Core is `runtime.invalid-control-state`. Both are
-runtime-internal status-`2` failures, not source outcomes.
-
-Resource-dependent escape reports `type.resource-escape` with status `1` and
-labels the escaping expression and known acquisition/capture causes. Discard
-that skips required outside completion or abandons a running cleanup or close
-operation reports `effect.discard-unsafe`. A cleanup action requiring a removed
-interpreter reports `effect.cleanup-context`, with discard, action and handler
-labels. Safely owned cells, registrations and armed actions can be closed.
-The effect machine's live-cell, registration or cleanup capacity failure is `runtime.resource-capacity`,
-an internal status-`2` failure. It publishes no partial acquisition. Cell
-acquisition has no source-level allocation-failure branch. A foreign allocation
-returning null is an ordinary Address result; any error constructor or cleanup
-policy belongs to the binding module. Raw Address supplies no use-after-release
-check or lifetime guarantee.
 
 Detectable runtime resource failures terminate with status `2`, without source
 continuation, source cleanup, retry or rollback. Their bounded diagnostic keeps

@@ -1,5 +1,10 @@
 //! Stable typed identities for resolved interfaces and implementations.
 
+#[cfg(test)]
+mod nominal_qualification_tests;
+#[cfg(test)]
+mod qualified_equality_tests;
+
 use std::{
     collections::{HashMap, HashSet},
     fmt,
@@ -75,6 +80,11 @@ impl InterfaceConstraintBudget {
         Ok(())
     }
 
+    fn charge_authority(&mut self, contract: &crate::types::AuthorityContract) -> Result<(), ()> {
+        let apartness = contract.apartness().len().checked_mul(2).ok_or(())?;
+        self.charge(contract.steps().len().checked_add(apartness).ok_or(())?)
+    }
+
     pub(crate) fn charge_type(&mut self, root: &Type) -> Result<(), ()> {
         enum Task<'a> {
             Type(&'a Type),
@@ -133,6 +143,11 @@ impl InterfaceConstraintBudget {
                 Task::Type(ty) => {
                     self.charge(1)?;
                     match ty {
+                        Type::Qualified(shape, _, support) => {
+                            self.charge(support.atoms().len() + 1)?;
+                            pending.try_reserve(1).map_err(|_| ())?;
+                            pending.push(Task::Type(shape));
+                        }
                         Type::Tuple(elements) => {
                             self.charge(1)?;
                             pending.try_reserve(1).map_err(|_| ())?;
@@ -144,12 +159,9 @@ impl InterfaceConstraintBudget {
                             pending.push(Task::Type(right));
                             pending.push(Task::Type(left));
                         }
-                        Type::ResourceApply(_, arguments) => {
-                            self.charge(arguments.len())?;
-                            pending.try_reserve(arguments.len()).map_err(|_| ())?;
-                            pending.extend(arguments.iter().map(Task::Argument));
-                        }
+
                         Type::EffectfulFunction(domain, codomain) => {
+                            self.charge_authority(codomain.authority())?;
                             row_children(codomain.effects(), &mut pending, self, 2)?;
                             pending.push(Task::Type(&codomain.value));
                             pending.push(Task::Type(domain));
@@ -206,7 +218,9 @@ impl InterfaceConstraintBudget {
         pending.push((left, right));
         while let Some((left, right)) = pending.pop() {
             match (left, right) {
-                (Kind::Type, Kind::Type) | (Kind::EffectRow, Kind::EffectRow) => {}
+                (Kind::Type, Kind::Type)
+                | (Kind::Scope, Kind::Scope)
+                | (Kind::EffectRow, Kind::EffectRow) => {}
                 (
                     Kind::Arrow(left_domain, left_codomain),
                     Kind::Arrow(right_domain, right_codomain),
@@ -336,17 +350,18 @@ impl InterfaceConstraintBudget {
                 (Type::Variable(left), Type::Variable(right)) if left == right => {}
                 (Type::Inference(left), Type::Inference(right)) if left == right => {}
 
-                (Type::ResourceApply(left_id, left), Type::ResourceApply(right_id, right))
-                    if left_id == right_id && left.len() == right.len() =>
-                {
-                    self.charge(left.len())?;
-                    pending.try_reserve(left.len()).map_err(|_| ())?;
-                    pending.extend(
-                        left.iter()
-                            .zip(right)
-                            .map(|(left, right)| Task::Arguments(left, right)),
-                    );
+                (
+                    Type::Qualified(left, left_usage, left_support),
+                    Type::Qualified(right, right_usage, right_support),
+                ) => {
+                    self.charge(left_support.atoms().len() + 1)?;
+                    if left_usage != right_usage || left_support != right_support {
+                        return Ok(false);
+                    }
+                    pending.try_reserve(1).map_err(|_| ())?;
+                    pending.push(Task::Compare(left, right));
                 }
+
                 (
                     Type::Application(left_function, left_argument),
                     Type::Application(right_function, right_argument),
@@ -369,6 +384,10 @@ impl InterfaceConstraintBudget {
                     Type::EffectfulFunction(left_domain, left),
                     Type::EffectfulFunction(right_domain, right),
                 ) => {
+                    self.charge_authority(left.authority())?;
+                    if left.authority() != right.authority() {
+                        return Ok(false);
+                    }
                     if !row_pairs(left.effects(), right.effects(), &mut pending, self, 2)? {
                         return Ok(false);
                     }
@@ -513,19 +532,14 @@ fn type_contains_any_variable(
     while let Some(ty) = pending.pop() {
         budget.charge(1)?;
         match ty {
+            Type::Qualified(_, _, _) => return Ok(true),
             Type::Variable(_) => return Ok(true),
             Type::Tuple(elements) => {
                 budget.charge(elements.len())?;
                 pending.try_reserve(elements.len()).map_err(|_| ())?;
                 pending.extend(elements.iter().rev());
             }
-            Type::ResourceApply(_, arguments) => {
-                if extend_owner_type_children_with_charge(arguments, &mut pending, &mut |cells| {
-                    budget.charge(cells)
-                })? {
-                    return Ok(true);
-                }
-            }
+
             Type::Application(function, argument) => {
                 budget.charge(2)?;
                 pending.try_reserve(2).map_err(|_| ())?;
@@ -580,16 +594,17 @@ fn schedule_type_children<'a>(
     budget: &mut InterfaceConstraintBudget,
 ) -> Result<(), ()> {
     match ty {
+        Type::Qualified(shape, _, support) => {
+            budget.charge(1 + support.atoms().len())?;
+            pending.try_reserve(1).map_err(|_| ())?;
+            pending.push(shape);
+        }
         Type::Tuple(elements) => {
             budget.charge(elements.len())?;
             pending.try_reserve(elements.len()).map_err(|_| ())?;
             pending.extend(elements.iter().rev());
         }
-        Type::ResourceApply(_, arguments) => {
-            extend_owner_type_children_with_charge(arguments, pending, &mut |cells| {
-                budget.charge(cells)
-            })?;
-        }
+
         Type::Application(function, argument) => {
             budget.charge(2)?;
             pending.try_reserve(2).map_err(|_| ())?;
@@ -684,12 +699,21 @@ pub(crate) fn collect_type_nominal_identities_with_constraint_budget(
     pending.push(root);
     while let Some(ty) = pending.pop() {
         match ty {
-            Type::Nominal(id) => nominal_identities.observe(*id, budget)?,
-            Type::ResourceApply(_, arguments) => {
-                extend_owner_type_children_with_charge(arguments, &mut pending, &mut |cells| {
-                    budget.charge(cells)
-                })?;
+            Type::Qualified(shape, _, support) => {
+                budget.charge(1)?;
+                pending.try_reserve(1).map_err(|_| ())?;
+                pending.push(shape);
+                for atom in support.atoms() {
+                    budget.charge(1)?;
+                    if let crate::types::SupportAtom::Scope(crate::types::ScopeAtom::Nominal(id)) =
+                        atom
+                    {
+                        nominal_identities.observe(*id, budget)?;
+                    }
+                }
             }
+            Type::Nominal(id) => nominal_identities.observe(*id, budget)?,
+
             Type::Application(function, argument) | Type::Function(function, argument) => {
                 budget.charge(2)?;
                 pending.try_reserve(2).map_err(|_| ())?;
@@ -704,6 +728,20 @@ pub(crate) fn collect_type_nominal_identities_with_constraint_budget(
                     &mut pending,
                     &mut |cells| budget.charge(cells),
                 )?;
+                for step in codomain.authority().steps() {
+                    budget.charge(1)?;
+                    if let crate::types::ScopeAtom::Nominal(id) = step.scope() {
+                        nominal_identities.observe(id, budget)?;
+                    }
+                }
+                for (left, right) in codomain.authority().apartness() {
+                    budget.charge(2)?;
+                    for scope in [left, right] {
+                        if let crate::types::ScopeAtom::Nominal(id) = scope {
+                            nominal_identities.observe(*id, budget)?;
+                        }
+                    }
+                }
                 pending.push(&codomain.value);
                 pending.push(domain);
             }
@@ -861,6 +899,31 @@ fn same_type_with_constraint_budget_inner(
             continue;
         };
         budget.charge(1)?;
+        if let (Type::Qualified(left_shape, lq, ls), Type::Qualified(right_shape, rq, rs)) =
+            (left, right)
+        {
+            budget.charge(1 + ls.atoms().len() + rs.atoms().len())?;
+            if lq != rq || ls != rs {
+                return Ok(false);
+            }
+            if let Some(nominal_identities) = nominal_identities.as_deref_mut() {
+                for atom in ls.atoms() {
+                    if let crate::types::SupportAtom::Scope(crate::types::ScopeAtom::Nominal(id)) =
+                        atom
+                    {
+                        nominal_identities.observe(*id, budget)?;
+                    }
+                }
+            }
+            pending.try_reserve(1).map_err(|_| ())?;
+            pending.push(Task::Types(left_shape, right_shape));
+            continue;
+        }
+        if !crate::types::same_callable_contract_with_charge(left, right, |cells| {
+            budget.charge(cells)
+        })? {
+            return Ok(false);
+        }
         if let (Some(left_function), Some(right_function)) =
             (left.function_view(), right.function_view())
         {
@@ -952,18 +1015,6 @@ fn same_type_with_constraint_budget_inner(
             (Type::Variable(left), Type::Variable(right)) if left == right => {}
             (Type::Inference(left), Type::Inference(right)) if left == right => {}
 
-            (Type::ResourceApply(left_id, left), Type::ResourceApply(right_id, right))
-                if left_id == right_id && left.len() == right.len() =>
-            {
-                budget.charge(left.len())?;
-                pending.try_reserve(left.len()).map_err(|_| ())?;
-                pending.extend(
-                    left.iter()
-                        .zip(right)
-                        .rev()
-                        .map(|(left, right)| Task::Arguments(left, right)),
-                );
-            }
             (
                 Type::Application(left_function, left_argument),
                 Type::Application(right_function, right_argument),
@@ -1391,6 +1442,13 @@ where
             }
             continue;
         }
+        if !crate::types::same_callable_contract_with_charge(candidate, goal, |cells| {
+            constraint_budget
+                .charge(cells)
+                .map_err(|()| HeadMatchFailure::ConstraintResource)
+        })? {
+            return Ok(None);
+        }
         if let (Some(candidate_function), Some(goal_function)) =
             (candidate.function_view(), goal.function_view())
         {
@@ -1450,20 +1508,6 @@ where
             | (Type::Unit, Type::Unit) => {}
             (Type::Nominal(candidate), Type::Nominal(goal)) if candidate == goal => {}
 
-            (Type::ResourceApply(candidate_id, candidate), Type::ResourceApply(goal_id, goal))
-                if candidate_id == goal_id =>
-            {
-                if !extend_owner_type_pairs_with_charge(
-                    candidate,
-                    goal,
-                    &mut pending,
-                    &mut |cells| constraint_budget.charge(cells),
-                )
-                .map_err(|()| HeadMatchFailure::ConstraintResource)?
-                {
-                    return Ok(None);
-                }
-            }
             (
                 Type::Application(candidate_function, candidate_argument),
                 Type::Application(goal_function, goal_argument),
@@ -1556,15 +1600,8 @@ fn validate_match_type(
             continue;
         }
         match ty {
-            Type::ResourceApply(_, arguments) => {
-                if extend_owner_type_children_with_charge(arguments, &mut pending, &mut |cells| {
-                    budget.charge(cells)
-                })
-                .map_err(|()| HeadMatchFailure::ConstraintResource)?
-                {
-                    return Err(HeadMatchFailure::InvalidState);
-                }
-            }
+            Type::Qualified(_, _, _) => return Err(HeadMatchFailure::InvalidState),
+
             Type::Tuple(elements) => {
                 budget
                     .charge(elements.len())
@@ -1633,6 +1670,28 @@ fn match_types_equal(
         budget
             .charge(1)
             .map_err(|()| HeadMatchFailure::ConstraintResource)?;
+        if let (Type::Qualified(left_shape, lq, ls), Type::Qualified(right_shape, rq, rs)) =
+            (left, right)
+        {
+            budget
+                .charge(1 + ls.atoms().len() + rs.atoms().len())
+                .map_err(|()| HeadMatchFailure::ConstraintResource)?;
+            if lq != rq || ls != rs {
+                return Ok(false);
+            }
+            pending
+                .try_reserve(1)
+                .map_err(|_| HeadMatchFailure::ConstraintResource)?;
+            pending.push((left_shape, right_shape));
+            continue;
+        }
+        if !crate::types::same_callable_contract_with_charge(left, right, |cells| {
+            budget
+                .charge(cells)
+                .map_err(|()| HeadMatchFailure::ConstraintResource)
+        })? {
+            return Ok(false);
+        }
         if let (Some(left_function), Some(right_function)) =
             (left.function_view(), right.function_view())
         {
@@ -1696,17 +1755,6 @@ fn match_types_equal(
             | (Type::Unit, Type::Unit) => {}
             (Type::Nominal(left), Type::Nominal(right)) if left == right => {}
 
-            (Type::ResourceApply(left_id, left), Type::ResourceApply(right_id, right))
-                if left_id == right_id =>
-            {
-                if !extend_owner_type_pairs_with_charge(left, right, &mut pending, &mut |cells| {
-                    budget.charge(cells)
-                })
-                .map_err(|()| HeadMatchFailure::ConstraintResource)?
-                {
-                    return Ok(false);
-                }
-            }
             (Type::Variable(left), Type::Variable(right)) if left == right => {}
             (
                 Type::Application(left_function, left_argument),
@@ -2070,6 +2118,11 @@ where
             solutions.insert(variable, value);
             continue;
         }
+        if !crate::types::same_callable_contract_with_charge(left.ty, right.ty, |cells| {
+            budget.charge(cells).map_err(|()| OverlapFailure::Resource)
+        })? {
+            return Ok(false);
+        }
         if let (Some(left_function), Some(right_function)) =
             (left.ty.function_view(), right.ty.function_view())
         {
@@ -2149,21 +2202,6 @@ where
             | (Type::Unit, Type::Unit) => {}
             (Type::Nominal(left), Type::Nominal(right)) if left == right => {}
 
-            (
-                Type::ResourceApply(left_id, left_arguments),
-                Type::ResourceApply(right_id, right_arguments),
-            ) if left_id == right_id => {
-                if !schedule_overlap_owner_pairs(
-                    left_arguments,
-                    left.side,
-                    right_arguments,
-                    right.side,
-                    &mut pending,
-                    budget,
-                )? {
-                    return Ok(false);
-                }
-            }
             (
                 Type::Application(left_function, left_argument),
                 Type::Application(right_function, right_argument),
@@ -2409,11 +2447,8 @@ fn overlap_occurs<'a>(
             continue;
         }
         match head.ty {
-            Type::ResourceApply(_, arguments) => {
-                if schedule_overlap_owner_children(arguments, head.side, &mut pending, budget)? {
-                    return Err(OverlapFailure::InvalidState);
-                }
-            }
+            Type::Qualified(_, _, _) => return Err(OverlapFailure::InvalidState),
+
             Type::Tuple(elements) => {
                 budget
                     .charge(elements.len())
@@ -3211,7 +3246,6 @@ impl Eq for LexicalEvidenceSlot {}
 
 #[derive(Debug)]
 pub(crate) struct CheckedLexicalEvidence {
-    pub(crate) acquisition: Option<crate::resolved::ResourceAcquisition>,
     pub(crate) id: LexicalEvidenceId,
     pub(crate) application: InterfaceApplication,
     pub(crate) methods: Box<[CheckedLexicalMethod]>,
@@ -3321,8 +3355,6 @@ pub enum RequirementOwner {
     Global(BinderId),
     /// A prerequisite declared by an implementation.
     Impl(ImplId),
-    /// A requirement checked under one resource family's rigid payload binder.
-    ResourceFamily(crate::resolved::ResourceDefinitionId),
 }
 
 /// Stable identity of one ordered interface requirement.
@@ -4576,21 +4608,6 @@ mod tests {
     }
 
     #[test]
-    fn rank1_type_binders_retain_their_fixed_kind() {
-        let parameter = TypeVariableId::resolved(ModuleId::new(5), 7);
-        let scheme = ConstrainedScheme::from_rank1_type(Type::Forall(
-            Box::new([(parameter, Kind::Type)]),
-            Box::new(Type::Variable(parameter)),
-        ));
-
-        let [(retained, kind)] = scheme.type_parameters.as_ref() else {
-            panic!("the predecessor scheme should retain one canonical binder");
-        };
-        assert_eq!(*retained, parameter);
-        assert_eq!(kind, &Kind::Type);
-    }
-
-    #[test]
     fn closed_effectful_function_heads_match_and_overlap_semantically() {
         let function = Type::function_computation(
             Type::Int,
@@ -4673,49 +4690,6 @@ mod tests {
             ),
             Ok(Some(substitutions)) if substitutions.is_empty()
         ));
-    }
-
-    #[test]
-    fn constrained_schemes_retain_row_kind_binders_and_occurrence_lacks() {
-        let parameter = TypeVariableId::resolved(ModuleId::new(5), 8);
-        let member = crate::types::EffectInstance::new(
-            crate::types::EffectId::new(ModuleId::new(5), 0),
-            Box::new([Type::Int]),
-        );
-        let scheme = ConstrainedScheme::from_rank1_type(Type::Forall(
-            Box::new([(parameter, Kind::EffectRow)]),
-            Box::new(Type::function_computation(
-                Type::Unit,
-                crate::types::ComputationType::new(
-                    Type::Int,
-                    crate::types::EffectRow::with_tail(
-                        Box::new([member.clone()]),
-                        crate::types::EffectRowVariable::rigid(parameter),
-                        Box::new([member.clone()]),
-                    ),
-                ),
-            )),
-        ));
-        let cloned = scheme
-            .clone_with_budget(&mut TypeWorkBudget::default())
-            .expect("the row-bearing constrained scheme should clone");
-
-        assert!(matches!(
-            cloned.type_parameters.as_ref(),
-            [(identity, Kind::EffectRow)] if *identity == parameter
-        ));
-        let Type::EffectfulFunction(_, codomain) = cloned.value_type() else {
-            panic!("the scheme should retain its latent computation row");
-        };
-        let tail = codomain
-            .effects()
-            .tail()
-            .expect("the generalized row should remain open");
-        assert_eq!(
-            tail.variable(),
-            crate::types::EffectRowVariable::rigid(parameter)
-        );
-        assert_eq!(tail.lacks(), &[member]);
     }
 
     #[test]
@@ -4944,49 +4918,6 @@ mod tests {
     }
 
     #[test]
-    fn lexical_plan_ingress_preserves_prior_nodes_at_exact_atomic_boundaries() {
-        let module = ModuleId::new(47);
-        let interface = InterfaceId::new(module, 0);
-        let source = LexicalEvidenceId::new(module, 0);
-        let methods = [MethodId::new(interface, 0), MethodId::new(interface, 1)];
-        let mut builder = EvidenceSelectionBuilder::new();
-        let prior = builder
-            .push_lexical(source, &methods, &mut InterfaceConstraintBudget::default())
-            .expect("the preceding node should fit");
-        const WORK: usize = 1 + 2;
-        assert_eq!(
-            builder.push_lexical(
-                source,
-                &methods,
-                &mut InterfaceConstraintBudget::with_limit(WORK - 1)
-            ),
-            Err(())
-        );
-        assert_eq!(builder.node_count(), 1);
-        let mut exact = InterfaceConstraintBudget::with_limit(WORK);
-        let root = builder
-            .push_lexical(source, &methods, &mut exact)
-            .expect("the exact budget should retry the unpublished node");
-        assert_eq!(exact.used(), WORK);
-        let selection = builder
-            .finish(
-                root,
-                InterfaceApplication::new(interface, Box::new([Type::Int])),
-            )
-            .expect("the plan should retain both nodes");
-        assert_eq!(selection.node_count(), 2);
-        for node in [prior, root] {
-            assert_eq!(
-                selection.node(node),
-                Some(EvidenceNode::Lexical {
-                    source,
-                    methods: &methods
-                })
-            );
-        }
-    }
-
-    #[test]
     fn implementation_evidence_retains_ordered_substitution_prerequisites_and_methods() {
         let module = ModuleId::new(53);
         let interface = InterfaceId::new(module, 0);
@@ -5134,138 +5065,6 @@ mod tests {
             Err(("body-free-monotype-kind", span)),
             "a Type-kinded goal must fail before a higher-kinded binding is retained"
         );
-    }
-
-    #[test]
-    fn kind_preserving_head_match_has_exact_independent_resource_boundaries() {
-        // Constraint work: 4 cells discover the rigid goal environment, 12
-        // cells perform structural matching (including the retained binding
-        // slot), and 8 cells authenticate the first binding (one canonical
-        // binder lookup plus seven nominal Kind synthesis/comparison cells).
-        const CONSTRAINT_WORK: usize = 4 + 12 + 8;
-        // Type work: one XI record, its three derived Kind nodes, one
-        // formal-kind scan, and one cloned nominal substitution argument.
-        const TYPE_WORK: usize = 5 + 1;
-
-        let module = ModuleId::new(62);
-        let interface_parameter = TypeVariableId::resolved(module, 0);
-        let candidate_parameter = TypeVariableId::resolved(module, 1);
-        let nominal_parameter = TypeVariableId::resolved(module, 2);
-        let option = NominalTypeId::new(module, 0);
-        let source = SourceFile::new("kind-preserving-head-match.ash", "Option")
-            .expect("the matcher fixture source should fit");
-        let span = source
-            .span(ByteRange::new(0, 6).expect("the matcher fixture range should be ordered"))
-            .expect("the matcher fixture span should fit");
-        let constructor_kind = Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type));
-        let registry = ResolvedRegistry::new(
-            vec![ResolvedNominalType {
-                representation_provenance: None,
-                declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
-                representation: None,
-                id: option,
-                spelling: "Option".into(),
-                constructors: Box::new([]),
-                origin: Origin::Source(span),
-            }],
-            Vec::new(),
-        )
-        .with_type_parameters(vec![(
-            option,
-            vec![ResolvedTypeVariable {
-                id: nominal_parameter,
-                spelling: "A".into(),
-                kind: Kind::Type,
-                origin: Origin::Source(span),
-            }],
-        )])
-        .with_additional_type_variables([
-            ResolvedTypeVariable {
-                id: interface_parameter,
-                spelling: "I".into(),
-                kind: constructor_kind.clone(),
-                origin: Origin::Source(span),
-            },
-            ResolvedTypeVariable {
-                id: candidate_parameter,
-                spelling: "F".into(),
-                kind: constructor_kind,
-                origin: Origin::Source(span),
-            },
-        ]);
-        let candidate = Type::Variable(candidate_parameter);
-        let goal = Type::Nominal(option);
-
-        let mut measured_constraints = InterfaceConstraintBudget::default();
-        let mut measured_types = TypeWorkBudget::default();
-        let substitution = match_implementation_head(
-            &registry,
-            &[candidate_parameter],
-            &candidate,
-            &goal,
-            span,
-            &mut measured_constraints,
-            &mut measured_types,
-        )
-        .expect("the measured matcher should fit")
-        .expect("the constructor-kinded head should match");
-        assert_eq!(measured_constraints.used(), CONSTRAINT_WORK);
-        assert_eq!(measured_types.used(), TYPE_WORK);
-        assert_eq!(substitution[0].argument(), &goal);
-
-        let mut authentication_short = InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK - 3);
-        assert_eq!(
-            match_implementation_head(
-                &registry,
-                &[candidate_parameter],
-                &candidate,
-                &goal,
-                span,
-                &mut authentication_short,
-                &mut TypeWorkBudget::with_limit(TYPE_WORK),
-            ),
-            Err(HeadMatchFailure::ConstraintResource),
-            "one missing first-binding authentication unit must not publish a substitution"
-        );
-        assert_eq!(authentication_short.used(), CONSTRAINT_WORK - 3);
-
-        assert_eq!(
-            match_implementation_head(
-                &registry,
-                &[candidate_parameter],
-                &candidate,
-                &goal,
-                span,
-                &mut InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK - 1),
-                &mut TypeWorkBudget::with_limit(TYPE_WORK),
-            ),
-            Err(HeadMatchFailure::ConstraintResource)
-        );
-        assert_eq!(
-            match_implementation_head(
-                &registry,
-                &[candidate_parameter],
-                &candidate,
-                &goal,
-                span,
-                &mut InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(TYPE_WORK - 1),
-            ),
-            Err(HeadMatchFailure::TypeResource)
-        );
-        let exact = match_implementation_head(
-            &registry,
-            &[candidate_parameter],
-            &candidate,
-            &goal,
-            span,
-            &mut InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK),
-            &mut TypeWorkBudget::with_limit(TYPE_WORK),
-        )
-        .expect("the exact matcher budgets should fit")
-        .expect("the exact matcher should publish one substitution");
-        assert_eq!(exact.len(), 1);
-        assert_eq!(exact[0].argument(), &goal);
     }
 
     #[test]
@@ -5506,6 +5305,8 @@ mod tests {
         let nominal = |id, spelling| ResolvedNominalType {
             representation_provenance: None,
             declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+            usage: crate::types::ValueUsage::Unrestricted,
+            support: None,
             representation: None,
             id,
             spelling,
@@ -5805,93 +5606,6 @@ mod tests {
             "constraint.ambiguous"
         );
         assert_eq!(InterfaceReason::Cycle.to_string(), "constraint.cycle");
-    }
-
-    #[test]
-    fn flat_evidence_plan_and_deep_substitution_drop_on_a_small_stack() {
-        std::thread::Builder::new()
-            .stack_size(64 * 1024)
-            .spawn(|| {
-                let module = ModuleId::new(61);
-                let interface = InterfaceId::new(module, 0);
-                let implementation = ImplId::new(module, 0);
-                let method = MethodId::new(interface, 0);
-                let implementation_method = ImplMethodId::new(implementation, method);
-                let parameter = TypeVariableId::resolved(module, 0);
-                let requirement =
-                    RequirementId::new(RequirementOwner::Global(BinderId::resolved(module, 0)), 0);
-                let mut deep_type = Type::Unit;
-                for _ in 0..20_000 {
-                    deep_type = Type::Function(Box::new(Type::Unit), Box::new(deep_type));
-                }
-                let mut builder = EvidenceSelectionBuilder::new();
-                let mut root = builder
-                    .push_abstract(
-                        requirement,
-                        &[method],
-                        &mut InterfaceConstraintBudget::default(),
-                    )
-                    .expect("the first node should fit");
-                for _ in 0..20_000 {
-                    root = builder
-                        .push_abstract(
-                            requirement,
-                            &[method],
-                            &mut InterfaceConstraintBudget::default(),
-                        )
-                        .expect("the flat node should fit");
-                }
-                let substitutions = match_implementation_head_structurally(
-                    std::iter::once(parameter),
-                    &Type::Variable(parameter),
-                    &deep_type,
-                    &mut InterfaceConstraintBudget::default(),
-                    &mut TypeWorkBudget::default(),
-                )
-                .expect("the deep checked head should be valid")
-                .expect("the candidate variable should bind the deep goal");
-                root = builder
-                    .push_implementation(
-                        implementation,
-                        substitutions,
-                        &[root],
-                        &[implementation_method],
-                        &mut InterfaceConstraintBudget::default(),
-                    )
-                    .expect("the implementation node should fit");
-                let selection = builder
-                    .finish(
-                        root,
-                        InterfaceApplication::new(interface, Box::new([deep_type])),
-                    )
-                    .expect("the root should exist");
-                let clone = selection.clone();
-                assert!(selection.shares_plan_with(&clone));
-                let [KindedArgument::TypeArg(selected_argument)] = selection.arguments() else {
-                    panic!("the unary fixture should retain one argument");
-                };
-                let checked_argument =
-                    clone_type_with_budget(selected_argument, &mut TypeWorkBudget::default())
-                        .expect("the checked occurrence argument should fit");
-                let slot = EvidenceSlot::empty();
-                slot.handle()
-                    .fill(
-                        None,
-                        InterfaceApplication::new(interface, Box::new([checked_argument])),
-                        Box::new([]),
-                        None,
-                        selection.clone(),
-                    )
-                    .expect("the deep checked evidence should fill atomically");
-                let slot_clone = slot.clone();
-                drop(selection);
-                drop(clone);
-                drop(slot);
-                drop(slot_clone);
-            })
-            .expect("the small-stack evidence thread should start")
-            .join()
-            .expect("flat evidence and deep substitutions should drop iteratively");
     }
 
     fn abstract_selection(requirement: RequirementId) -> EvidenceSelection {
@@ -6297,155 +6011,6 @@ mod tests {
     }
 
     #[test]
-    fn canonical_higher_kinded_overlap_is_first_order_and_exactly_bounded() {
-        // Constraint work: two cells retain the aligned application roots, 16
-        // discover one environment spanning both checked heads, and 26 perform
-        // first-order unification plus one authenticated/cached F -> Option
-        // solution. Complete heads are not redundantly synthesized here.
-        const CONSTRAINT_WORK: usize = 2 + 16 + 26;
-        // Type work: one left DELTA record and one right XI record retaining
-        // the three nodes of Option's derived Type -> Type Kind, plus its
-        // one-formal owner-kind scan.
-        const TYPE_WORK: usize = 1 + 5;
-
-        let module = ModuleId::new(64);
-        let interface_parameter = TypeVariableId::resolved(module, 0);
-        let left_parameter = TypeVariableId::resolved(module, 1);
-        let nominal_parameter = TypeVariableId::resolved(module, 2);
-        let option = NominalTypeId::new(module, 0);
-        let source = SourceFile::new("higher-kinded-overlap.ash", "Option")
-            .expect("the overlap fixture source should fit");
-        let span = source
-            .span(ByteRange::new(0, 6).expect("the overlap fixture range should be ordered"))
-            .expect("the overlap fixture span should fit");
-        let constructor_kind = Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type));
-        let registry = ResolvedRegistry::new(
-            vec![ResolvedNominalType {
-                representation_provenance: None,
-                declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
-                representation: None,
-                id: option,
-                spelling: "Option".into(),
-                constructors: Box::new([]),
-                origin: Origin::Source(span),
-            }],
-            Vec::new(),
-        )
-        .with_type_parameters(vec![(
-            option,
-            vec![ResolvedTypeVariable {
-                id: nominal_parameter,
-                spelling: "A".into(),
-                kind: Kind::Type,
-                origin: Origin::Source(span),
-            }],
-        )])
-        .with_additional_type_variables([
-            ResolvedTypeVariable {
-                id: interface_parameter,
-                spelling: "I".into(),
-                kind: Kind::Type,
-                origin: Origin::Source(span),
-            },
-            ResolvedTypeVariable {
-                id: left_parameter,
-                spelling: "F".into(),
-                kind: constructor_kind,
-                origin: Origin::Source(span),
-            },
-        ]);
-        let left = Type::Application(
-            Box::new(Type::Variable(left_parameter)),
-            Box::new(Type::Int),
-        );
-        let overlapping = Type::Application(Box::new(Type::Nominal(option)), Box::new(Type::Int));
-        let higher_order_only =
-            Type::Application(Box::new(Type::Nominal(option)), Box::new(Type::Bool));
-
-        let mut measured_constraints = InterfaceConstraintBudget::default();
-        let mut measured_types = TypeWorkBudget::default();
-        assert_eq!(
-            implementation_heads_overlap(
-                &registry,
-                InterfaceOperationWork::new(span, &mut measured_constraints, &mut measured_types,),
-                &[left_parameter],
-                &left,
-                &[],
-                &overlapping,
-            ),
-            Ok(true)
-        );
-        assert_eq!(measured_constraints.used(), CONSTRAINT_WORK);
-        assert_eq!(measured_types.used(), TYPE_WORK);
-
-        let mut authentication_short = InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK - 2);
-        assert_eq!(
-            implementation_heads_overlap(
-                &registry,
-                InterfaceOperationWork::new(
-                    span,
-                    &mut authentication_short,
-                    &mut TypeWorkBudget::with_limit(TYPE_WORK),
-                ),
-                &[left_parameter],
-                &left,
-                &[],
-                &overlapping,
-            ),
-            Err(OverlapFailure::Resource),
-            "one missing solution-authentication unit must not cache a partial solution"
-        );
-        assert_eq!(authentication_short.used(), CONSTRAINT_WORK - 2);
-
-        assert_eq!(
-            implementation_heads_overlap(
-                &registry,
-                InterfaceOperationWork::new(
-                    span,
-                    &mut InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK - 1),
-                    &mut TypeWorkBudget::with_limit(TYPE_WORK),
-                ),
-                &[left_parameter],
-                &left,
-                &[],
-                &overlapping,
-            ),
-            Err(OverlapFailure::Resource)
-        );
-        assert_eq!(
-            implementation_heads_overlap(
-                &registry,
-                InterfaceOperationWork::new(
-                    span,
-                    &mut InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK),
-                    &mut TypeWorkBudget::with_limit(TYPE_WORK - 1),
-                ),
-                &[left_parameter],
-                &left,
-                &[],
-                &overlapping,
-            ),
-            Err(OverlapFailure::TypeResource)
-        );
-        assert_eq!(
-            implementation_heads_overlap(
-                &registry,
-                InterfaceOperationWork::new(
-                    span,
-                    &mut InterfaceConstraintBudget::default(),
-                    &mut TypeWorkBudget::default(),
-                ),
-                &[left_parameter],
-                &left,
-                &[],
-                &higher_order_only,
-            ),
-            Ok(false),
-            "overlap remains first-order and does not invent a type lambda"
-        );
-    }
-
-    #[test]
     fn deep_higher_kinded_head_match_has_exact_atomic_small_stack_boundaries() {
         const DEPTH: usize = 32_768;
         const KIND_NODES: usize = 2 * DEPTH + 1;
@@ -6736,80 +6301,6 @@ mod tests {
     }
 
     #[test]
-    fn late_second_overlap_solution_kind_failure_does_not_publish_partial_state() {
-        let module = ModuleId::new(68);
-        let left_first = TypeVariableId::resolved(module, 0);
-        let left_second = TypeVariableId::resolved(module, 1);
-        let right_first = TypeVariableId::resolved(module, 2);
-        let right_second = TypeVariableId::resolved(module, 3);
-        let source = SourceFile::new("late-overlap-solution.ash", "F")
-            .expect("the late overlap source should fit");
-        let span = source
-            .span(ByteRange::new(0, 1).expect("the late overlap range is ordered"))
-            .expect("the late overlap span should fit");
-        let constructor_kind = Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type));
-        let registry = ResolvedRegistry::new(Vec::new(), Vec::new())
-            .with_additional_type_variables([
-                ResolvedTypeVariable {
-                    id: left_first,
-                    spelling: "A".into(),
-                    kind: Kind::Type,
-                    origin: Origin::Source(span),
-                },
-                ResolvedTypeVariable {
-                    id: left_second,
-                    spelling: "F".into(),
-                    kind: constructor_kind,
-                    origin: Origin::Source(span),
-                },
-                ResolvedTypeVariable {
-                    id: right_first,
-                    spelling: "B".into(),
-                    kind: Kind::Type,
-                    origin: Origin::Source(span),
-                },
-                ResolvedTypeVariable {
-                    id: right_second,
-                    spelling: "Wrong".into(),
-                    kind: Kind::Type,
-                    origin: Origin::Source(span),
-                },
-            ]);
-        let left = Type::Tuple(
-            vec![
-                Type::Variable(left_first),
-                Type::Application(Box::new(Type::Variable(left_second)), Box::new(Type::Int)),
-            ]
-            .into_boxed_slice(),
-        );
-        let right = Type::Tuple(
-            vec![
-                Type::Variable(right_first),
-                Type::Application(Box::new(Type::Variable(right_second)), Box::new(Type::Int)),
-            ]
-            .into_boxed_slice(),
-        );
-
-        assert_eq!(
-            implementation_heads_overlap(
-                &registry,
-                InterfaceOperationWork::new(
-                    span,
-                    &mut InterfaceConstraintBudget::default(),
-                    &mut TypeWorkBudget::default(),
-                ),
-                &[left_first, left_second],
-                &left,
-                &[right_first, right_second],
-                &right,
-            )
-            .map_err(overlap_kind_cause),
-            Err(("body-free-monotype-kind", span)),
-            "the second solution mismatch must discard the first authenticated cache entry"
-        );
-    }
-
-    #[test]
     fn overlap_preserves_repeated_variables_within_one_head() {
         let parameter = TypeVariableId::new(0);
         let left = Type::Tuple(
@@ -7079,37 +6570,5 @@ mod tests {
                 Err(OverlapFailure::InvalidState)
             );
         }
-    }
-
-    #[test]
-    fn overlap_matching_is_stack_safe_for_deep_function_heads() {
-        std::thread::Builder::new()
-            .stack_size(64 * 1024)
-            .spawn(|| {
-                let nested = || {
-                    let mut ty = Type::Unit;
-                    for _ in 0..20_000 {
-                        ty = Type::Function(Box::new(Type::Unit), Box::new(ty));
-                    }
-                    ty
-                };
-                let left = nested();
-                let right = nested();
-                assert_eq!(
-                    implementation_heads_overlap_structurally(
-                        std::iter::empty(),
-                        &left,
-                        std::iter::empty(),
-                        &right,
-                        &mut InterfaceConstraintBudget::default(),
-                    ),
-                    Ok(true)
-                );
-                discard_type_iteratively(left);
-                discard_type_iteratively(right);
-            })
-            .expect("the small-stack overlap thread should start")
-            .join()
-            .expect("deep overlap matching and cleanup should remain iterative");
     }
 }

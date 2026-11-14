@@ -11,6 +11,7 @@ fn encoder<'a>(source: &SourceFile, work: &'a mut TypeWorkBudget) -> Encoder<'a>
         structural: HashMap::new(),
         kind_records: HashMap::new(),
         quantifier_vectors: HashMap::new(),
+        qualification_vectors: HashMap::new(),
         modules: HashMap::new(),
         sources: HashMap::new(),
         binders: HashMap::new(),
@@ -25,6 +26,7 @@ fn encoder<'a>(source: &SourceFile, work: &'a mut TypeWorkBudget) -> Encoder<'a>
     };
     let mut encoder = encoder;
     encoder.sources.insert(source.id(), 0);
+    encoder.modules.insert(ModuleId::from(source.id()), 0);
     encoder
 }
 fn image(
@@ -252,6 +254,7 @@ fn portable_identity_sort_ignores_insertion_and_process_module_order() {
                     NominalId {
                         module: portable,
                         local: 3,
+                        lexical: false,
                     },
                     portable + 20,
                 ),
@@ -452,5 +455,615 @@ fn portable_row_keys_preserve_ordered_actuals_kinds_tails_and_depth() {
     assert!(matches!(
         key(&mut encoder, &pending, 0),
         Err(ImageFailure::Unsupported(Unsupported::Type))
+    ));
+}
+
+fn qualified_type(first: ModuleId, second: ModuleId) -> Type {
+    use crate::{
+        interface::{ImplId, RequirementId, RequirementOwner},
+        types::{
+            AuthorityContract, AuthorityStep, EffectRow, Kind, ScopeAtom, ScopePhase, ScopeSupport,
+            SupportAtom, TypeVariableId, ValueUsage,
+        },
+    };
+    let s = TypeVariableId::resolved(first, 3);
+    let lexical = ScopeAtom::Nominal(NominalTypeId::lexical(second, 5));
+    let support = ScopeSupport::new_with_budget(
+        [
+            SupportAtom::Scope(ScopeAtom::Variable(s)),
+            SupportAtom::Scope(lexical),
+            SupportAtom::TypeParameter(TypeVariableId::resolved(second, 4)),
+            SupportAtom::Evidence(RequirementId::new(
+                RequirementOwner::Global(BinderId::Resolved {
+                    module: second,
+                    local: 7,
+                }),
+                2,
+            )),
+            SupportAtom::Evidence(RequirementId::new(
+                RequirementOwner::Impl(ImplId::new(first, 2)),
+                1,
+            )),
+        ],
+        &mut TypeWorkBudget::default(),
+    )
+    .unwrap();
+    let authority = AuthorityContract::with_apartness_with_budget(
+        [
+            AuthorityStep::new(ScopeAtom::Variable(s), ScopePhase::Live, ScopePhase::Closed),
+            AuthorityStep::new(lexical, ScopePhase::Live, ScopePhase::Live),
+        ],
+        [(ScopeAtom::Variable(s), lexical)],
+        &mut TypeWorkBudget::default(),
+    )
+    .unwrap();
+    Type::Forall(
+        vec![
+            (s, Kind::Scope),
+            (TypeVariableId::resolved(second, 4), Kind::Type),
+        ]
+        .into_boxed_slice(),
+        Box::new(Type::Qualified(
+            Box::new(Type::function_computation(
+                Type::Unit,
+                crate::types::ComputationType::with_authority(
+                    Type::Int,
+                    EffectRow::empty(),
+                    authority,
+                ),
+            )),
+            ValueUsage::Linear,
+            support,
+        )),
+    )
+}
+
+#[test]
+fn qualified_image_refuses_scope_inference_in_every_metadata_position() {
+    use crate::types::{
+        AuthorityContract, AuthorityStep, ComputationType, EffectId, EffectInstance, EffectRow,
+        EffectRowVariable, InferenceVariableId, ScopeAtom, ScopePhase, ScopeSupport, SupportAtom,
+        TypeVariableId, ValueUsage,
+    };
+    let flexible = ScopeAtom::Inference(InferenceVariableId::new(901));
+    let supported = || {
+        Type::Qualified(
+            Box::new(Type::Int),
+            ValueUsage::Unrestricted,
+            ScopeSupport::new_with_budget(
+                [SupportAtom::Scope(flexible)],
+                &mut TypeWorkBudget::unbounded(),
+            )
+            .unwrap(),
+        )
+    };
+    let phased = AuthorityContract::new_with_budget(
+        [AuthorityStep::new(
+            flexible,
+            ScopePhase::Live,
+            ScopePhase::Live,
+        )],
+        &mut TypeWorkBudget::unbounded(),
+    )
+    .unwrap();
+    let apart = AuthorityContract::with_apartness_with_budget(
+        [],
+        [(
+            flexible,
+            ScopeAtom::Variable(TypeVariableId::generated(700)),
+        )],
+        &mut TypeWorkBudget::unbounded(),
+    )
+    .unwrap();
+    let with_authority = |authority| {
+        Type::function_computation(
+            Type::Unit,
+            ComputationType::with_authority(Type::Int, EffectRow::empty(), authority),
+        )
+    };
+    let source = SourceFile::new("scope-meta-image.ash", "").unwrap();
+    let mut cases = vec![supported(), with_authority(phased), with_authority(apart)];
+    for in_lacks in [false, true] {
+        let instance =
+            EffectInstance::new(EffectId::new(ModuleId::new(1), 0), Box::new([supported()]));
+        let row = if in_lacks {
+            EffectRow::open(
+                EffectRowVariable::rigid(TypeVariableId::generated(701)),
+                Box::new([instance]),
+            )
+        } else {
+            EffectRow::singleton(instance)
+        };
+        cases.push(Type::function_computation(
+            Type::Unit,
+            ComputationType::new(Type::Int, row),
+        ));
+    }
+    for ty in cases {
+        assert!(matches!(
+            qualified_image(&source, &ty, &mut TypeWorkBudget::unbounded()),
+            Err(ImageFailure::Unsupported(Unsupported::Type))
+        ));
+    }
+}
+
+fn qualified_image(
+    source: &SourceFile,
+    ty: &Type,
+    work: &mut TypeWorkBudget,
+) -> Result<(PureImage, u32), ImageFailure> {
+    let mut encoder = encoder(source, work);
+    encoder.modules.insert(ModuleId::new(1), 0);
+    encoder.modules.insert(ModuleId::new(9), 1);
+    let root = encoder.encode_structural(StructuralInput::Type(ty))?;
+    encoder.image.native_fact_prefixes = Some(NativeFactPrefixes::seal(&encoder.image)?);
+    Ok((encoder.image, root))
+}
+fn qualified_decode(
+    image: &PureImage,
+    root: u32,
+    modules: &[ModuleId],
+    work: &mut TypeWorkBudget,
+) -> Result<IterativeTypeOwner, ImageFailure> {
+    let mut decoder = Decoder {
+        image,
+        expected_fact_prefixes: None,
+        sources: CoordinateStorage::Borrowed(&[]),
+        modules: CoordinateStorage::Borrowed(modules),
+        source_declaration_catalogs: HashMap::new(),
+        decoded_types: HashMap::new(),
+        decoded_rows: HashMap::new(),
+        work,
+    };
+    decoder.structural(root)?.ty()
+}
+#[test]
+fn qualified_contract_image_round_trip_relocates_exact_support_and_authority() {
+    let source = SourceFile::new("qualified-wire.ash", "()").unwrap();
+    let ty = IterativeTypeOwner::new(qualified_type(ModuleId::new(1), ModuleId::new(9)));
+    let mut work = TypeWorkBudget::default();
+    let (image, root) = qualified_image(&source, &ty, &mut work).unwrap();
+    let bytes = image.encode_bytes(&mut work).unwrap();
+    let wire = PureImage::decode_bytes(&bytes, &mut work).unwrap();
+    // The target identity ordering reverses the portable module order.
+    let target = [ModuleId::new(91), ModuleId::new(7)];
+    let decoded = qualified_decode(&wire, root, &target, &mut work).unwrap();
+    let expected = IterativeTypeOwner::new(qualified_type(target[0], target[1]));
+    assert_eq!(*decoded, *expected);
+    assert_ne!(*decoded, *ty);
+}
+#[test]
+fn qualified_contract_image_rejects_invalid_permissions_and_phase_payloads() {
+    let source = SourceFile::new("qualified-wire-invalid.ash", "()").unwrap();
+    let ty = IterativeTypeOwner::new(qualified_type(ModuleId::new(1), ModuleId::new(9)));
+    let (mut image, root) = qualified_image(&source, &ty, &mut TypeWorkBudget::default()).unwrap();
+    let slot = image
+        .types
+        .iter()
+        .position(|record| matches!(record.tag, TypeTag::Qualified { .. }))
+        .unwrap();
+    let saved = image.types[slot];
+    if let TypeTag::Qualified { support, .. } = saved.tag {
+        image.types[slot].tag = TypeTag::Qualified { usage: 9, support };
+    }
+    assert!(matches!(
+        qualified_decode(
+            &image,
+            root,
+            &[ModuleId::new(1), ModuleId::new(9)],
+            &mut TypeWorkBudget::default()
+        ),
+        Err(ImageFailure::InvalidRecord)
+    ));
+    image.types[slot] = saved;
+    let authority = image
+        .types
+        .iter()
+        .find_map(|record| {
+            if let TypeTag::ContractFunction { authority } = record.tag {
+                Some(authority)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    // First step: count, variable-scope tag, resolved-variable tag, module, local, before, after.
+    let phase = usize::try_from(authority.start).unwrap() + 5;
+    image.type_children[phase] = 9;
+    assert!(matches!(
+        qualified_decode(
+            &image,
+            root,
+            &[ModuleId::new(1), ModuleId::new(9)],
+            &mut TypeWorkBudget::default()
+        ),
+        Err(ImageFailure::InvalidRecord)
+    ));
+}
+#[test]
+fn qualified_contract_image_encoding_preserves_exact_work_boundaries() {
+    let source = SourceFile::new("qualified-wire-budget.ash", "()").unwrap();
+    let ty = IterativeTypeOwner::new(qualified_type(ModuleId::new(1), ModuleId::new(9)));
+    let mut measured = TypeWorkBudget::default();
+    qualified_image(&source, &ty, &mut measured).unwrap();
+    for prefix in [0, 13] {
+        let mut short = TypeWorkBudget::with_limit(prefix + measured.used() - 1);
+        short.charge(prefix).unwrap();
+        assert!(matches!(
+            qualified_image(&source, &ty, &mut short),
+            Err(ImageFailure::Resource)
+        ));
+        for _ in 0..2 {
+            let mut exact = TypeWorkBudget::with_limit(prefix + measured.used());
+            exact.charge(prefix).unwrap();
+            qualified_image(&source, &ty, &mut exact).unwrap();
+            assert_eq!(exact.used(), prefix + measured.used());
+        }
+    }
+}
+
+#[test]
+fn qualified_contract_portable_order_keys_preserve_full_metadata() {
+    use crate::types::{
+        AuthorityContract, AuthorityStep, EffectRow, ScopeAtom, ScopePhase, ScopeSupport,
+        TypeVariableId, ValueUsage,
+    };
+    let source = SourceFile::new("qualified-order.ash", "()").unwrap();
+    let mut work = TypeWorkBudget::default();
+    let mut encoder = encoder(&source, &mut work);
+    encoder.modules.insert(ModuleId::new(1), 0);
+    encoder.modules.insert(ModuleId::new(9), 1);
+    let original = IterativeTypeOwner::new(qualified_type(ModuleId::new(1), ModuleId::new(9)));
+    let before = encoder
+        .row_order_key(StructuralInput::Type(&original), 0)
+        .unwrap();
+    encoder.modules.insert(ModuleId::new(91), 0);
+    encoder.modules.insert(ModuleId::new(7), 1);
+    let relocated = IterativeTypeOwner::new(qualified_type(ModuleId::new(91), ModuleId::new(7)));
+    assert_eq!(
+        before,
+        encoder
+            .row_order_key(StructuralInput::Type(&relocated), 0)
+            .unwrap()
+    );
+    let bare = Type::function(Type::Unit, Type::Int);
+    let bare_key = encoder
+        .row_order_key(StructuralInput::Type(&bare), 0)
+        .unwrap();
+    let qualified = Type::Qualified(
+        Box::new(bare.clone()),
+        ValueUsage::Linear,
+        ScopeSupport::empty(),
+    );
+    assert_ne!(
+        bare_key,
+        encoder
+            .row_order_key(StructuralInput::Type(&qualified), 0)
+            .unwrap()
+    );
+    let authority = AuthorityContract::new_with_budget(
+        [AuthorityStep::new(
+            ScopeAtom::Variable(TypeVariableId::generated(700)),
+            ScopePhase::Live,
+            ScopePhase::Live,
+        )],
+        &mut TypeWorkBudget::default(),
+    )
+    .unwrap();
+    let live = Type::function_computation(
+        Type::Unit,
+        crate::types::ComputationType::with_authority(Type::Int, EffectRow::empty(), authority),
+    );
+    assert_ne!(
+        bare_key,
+        encoder
+            .row_order_key(StructuralInput::Type(&live), 0)
+            .unwrap()
+    );
+    let identity = Type::function_computation(
+        Type::Unit,
+        crate::types::ComputationType::new(Type::Int, EffectRow::empty()),
+    );
+    assert_eq!(
+        bare_key,
+        encoder
+            .row_order_key(StructuralInput::Type(&identity), 0)
+            .unwrap()
+    );
+    let live_key = encoder
+        .row_order_key(StructuralInput::Type(&live), 0)
+        .unwrap();
+    let closed = Type::function_computation(
+        Type::Unit,
+        crate::types::ComputationType::with_authority(
+            Type::Int,
+            EffectRow::empty(),
+            AuthorityContract::new_with_budget(
+                [AuthorityStep::new(
+                    ScopeAtom::Variable(TypeVariableId::generated(700)),
+                    ScopePhase::Live,
+                    ScopePhase::Closed,
+                )],
+                &mut TypeWorkBudget::default(),
+            )
+            .unwrap(),
+        ),
+    );
+    assert_ne!(
+        live_key,
+        encoder
+            .row_order_key(StructuralInput::Type(&closed), 0)
+            .unwrap()
+    );
+    let apart = Type::function_computation(
+        Type::Unit,
+        crate::types::ComputationType::with_authority(
+            Type::Int,
+            EffectRow::empty(),
+            AuthorityContract::with_apartness_with_budget(
+                [],
+                [(
+                    ScopeAtom::Variable(TypeVariableId::generated(700)),
+                    ScopeAtom::Variable(TypeVariableId::generated(701)),
+                )],
+                &mut TypeWorkBudget::default(),
+            )
+            .unwrap(),
+        ),
+    );
+    let apart_key = encoder
+        .row_order_key(StructuralInput::Type(&apart), 0)
+        .unwrap();
+    assert_ne!(bare_key, apart_key);
+    assert_ne!(live_key, apart_key);
+}
+
+fn qualified_authority_view(source: &SourceFile) -> ResolvedTypeProvenance {
+    use crate::{
+        resolved::{ResolvedAuthorityOccurrence, ResolvedSupportOccurrence},
+        types::{AuthorityStep, ScopeAtom, ScopePhase, TypeVariableId, ValueUsage},
+    };
+    let span = |start, end| source.span(ByteRange::new(start, end).unwrap()).unwrap();
+    let all = span(0, 13);
+    let module = ModuleId::from(source.id());
+    let s = ScopeAtom::Variable(TypeVariableId::resolved(module, 0));
+    let t = ScopeAtom::Variable(TypeVariableId::resolved(module, 1));
+    ResolvedTypeProvenance::new(
+        vec![
+            P::Fact(span(8, 9)),
+            P::Qualified {
+                span: all,
+                ty: 0,
+                usage: Some(ValueUsage::Linear),
+                support: Some(
+                    vec![
+                        ResolvedSupportOccurrence {
+                            atom: crate::types::SupportAtom::Scope(t),
+                            span: span(2, 3),
+                        },
+                        ResolvedSupportOccurrence {
+                            atom: crate::types::SupportAtom::Scope(s),
+                            span: span(0, 1),
+                        },
+                        ResolvedSupportOccurrence {
+                            atom: crate::types::SupportAtom::TypeParameter(
+                                TypeVariableId::resolved(module, 2),
+                            ),
+                            span: span(4, 5),
+                        },
+                    ]
+                    .into_boxed_slice(),
+                ),
+            },
+            P::Qualified {
+                span: all,
+                ty: 1,
+                usage: None,
+                support: Some(Box::new([])),
+            },
+            P::Qualified {
+                span: all,
+                ty: 2,
+                usage: Some(ValueUsage::Affine),
+                support: None,
+            },
+            P::Function {
+                span: all,
+                domain: 0,
+                codomain: 3,
+                effect_arguments: Box::new([0, 2]),
+                authority: vec![
+                    ResolvedAuthorityOccurrence {
+                        step: AuthorityStep::new(t, ScopePhase::Live, ScopePhase::Live),
+                        span: span(2, 7),
+                        before_span: span(4, 5),
+                        after_span: span(6, 7),
+                    },
+                    ResolvedAuthorityOccurrence {
+                        step: AuthorityStep::new(s, ScopePhase::Unissued, ScopePhase::Closed),
+                        span: span(0, 13),
+                        before_span: span(10, 11),
+                        after_span: span(12, 13),
+                    },
+                ]
+                .into_boxed_slice(),
+            },
+        ],
+        4,
+    )
+}
+
+#[test]
+fn qualified_authority_provenance_round_trips_written_order_and_omission() {
+    let source = SourceFile::new("qualified-provenance.ash", "S T L C x y z").unwrap();
+    let originals = [qualified_authority_view(&source)];
+    let original = image(&source, &originals, &mut TypeWorkBudget::unbounded()).unwrap();
+    let wire = original
+        .encode_bytes(&mut TypeWorkBudget::unbounded())
+        .unwrap();
+    let facts = original
+        .encode_native_expectations(&mut TypeWorkBudget::unbounded())
+        .unwrap();
+    let decoded = PureImage::decode_bytes(&wire, &mut TypeWorkBudget::unbounded()).unwrap();
+    decoded
+        .admit_expected_native_facts(&facts, &mut TypeWorkBudget::unbounded())
+        .unwrap();
+    let restored = restore(&decoded, &source, &mut TypeWorkBudget::unbounded()).unwrap();
+    assert!(
+        crate::resolved::same_resolved_type_provenance_with_budget(
+            &originals[0],
+            &restored.views[0],
+            &mut TypeWorkBudget::unbounded()
+        )
+        .unwrap()
+    );
+    let rebuilt = image(&source, &restored.views, &mut TypeWorkBudget::unbounded()).unwrap();
+    assert_eq!(
+        rebuilt
+            .encode_bytes(&mut TypeWorkBudget::unbounded())
+            .unwrap(),
+        wire
+    );
+    assert_eq!(
+        rebuilt
+            .encode_native_expectations(&mut TypeWorkBudget::unbounded())
+            .unwrap(),
+        facts
+    );
+    // A valid permission mutation still cannot match the sealed original facts.
+    let mut donor = image(&source, &originals, &mut TypeWorkBudget::unbounded()).unwrap();
+    let ProvenanceRecord::Qualified { usage, .. } = &mut donor.provenance[1] else {
+        panic!()
+    };
+    *usage = Some(0);
+    assert!(matches!(
+        donor.admit_expected_native_facts(&facts, &mut TypeWorkBudget::unbounded()),
+        Err(ImageFailure::InvalidRecord)
+    ));
+}
+
+#[test]
+fn qualified_authority_provenance_refuses_bad_roots_words_and_tags() {
+    let source = SourceFile::new("qualified-provenance.ash", "S T L C x y z").unwrap();
+    let originals = [qualified_authority_view(&source)];
+    for mutation in 0..4 {
+        let mut donor = image(&source, &originals, &mut TypeWorkBudget::unbounded()).unwrap();
+        match mutation {
+            0 => {
+                let ProvenanceRecord::Qualified { ty, .. } = &mut donor.provenance[1] else {
+                    panic!()
+                };
+                *ty = 1; // Provenance may reference only earlier arena nodes.
+            }
+            1 => {
+                let ProvenanceRecord::Qualified { usage, .. } = &mut donor.provenance[1] else {
+                    panic!()
+                };
+                *usage = Some(255);
+            }
+            2 => {
+                let ProvenanceRecord::Qualified { support, .. } = &mut donor.provenance[1] else {
+                    panic!()
+                };
+                *support = Some(Slice {
+                    start: u32::MAX,
+                    len: 1,
+                });
+            }
+            3 => {
+                let ProvenanceRecord::Function { authority, .. } = donor.provenance[4] else {
+                    panic!()
+                };
+                // Variable Scope atom: atom tag, resolved tag, module, local.
+                donor.type_children[authority.start as usize + 4] = 99;
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            matches!(
+                restore(&donor, &source, &mut TypeWorkBudget::unbounded()),
+                Err(ImageFailure::InvalidRecord)
+            ),
+            "mutation {mutation}"
+        );
+    }
+}
+
+#[test]
+fn qualified_authority_provenance_charges_every_short_prefix_and_exact_retry() {
+    let source = SourceFile::new("qualified-provenance.ash", "S T L C x y z").unwrap();
+    let originals = [qualified_authority_view(&source)];
+    let mut measured = TypeWorkBudget::unbounded();
+    let encoded = image(&source, &originals, &mut measured).unwrap();
+    let required = measured.used();
+    assert!(required > 1);
+    for remaining in 0..required {
+        let mut short = TypeWorkBudget::with_limit(7 + remaining);
+        short.charge(7).unwrap();
+        assert!(matches!(
+            image(&source, &originals, &mut short),
+            Err(ImageFailure::Resource)
+        ));
+    }
+    let mut exact = TypeWorkBudget::with_limit(7 + required);
+    exact.charge(7).unwrap();
+    image(&source, &originals, &mut exact).unwrap();
+    assert_eq!(exact.used(), 7 + required);
+    let mut measured = TypeWorkBudget::unbounded();
+    restore(&encoded, &source, &mut measured).unwrap();
+    let required = measured.used();
+    assert!(required > 1);
+    for remaining in 0..required {
+        let mut short = TypeWorkBudget::with_limit(11 + remaining);
+        short.charge(11).unwrap();
+        assert!(matches!(
+            restore(&encoded, &source, &mut short),
+            Err(ImageFailure::Resource)
+        ));
+    }
+    let mut exact = TypeWorkBudget::with_limit(11 + required);
+    exact.charge(11).unwrap();
+    restore(&encoded, &source, &mut exact).unwrap();
+    assert_eq!(exact.used(), 11 + required);
+}
+
+#[test]
+fn lexical_scope_wire_tag_is_distinct_from_retained_control() {
+    fn round_trip(tag: NodeTag) -> NodeTag {
+        let mut work = TypeWorkBudget::unbounded();
+        let mut writer = WireWriter {
+            output: WireOutput::Encoded(Vec::new()),
+            work: &mut work,
+        };
+        tag.write(&mut writer).unwrap();
+        let WireOutput::Encoded(bytes) = writer.output else {
+            unreachable!()
+        };
+        let mut reader = WireReader {
+            bytes: &bytes,
+            offset: 0,
+            work: &mut work,
+        };
+        let decoded = NodeTag::read(&mut reader).unwrap();
+        assert_eq!(reader.offset, bytes.len());
+        decoded
+    }
+    assert!(matches!(
+        round_trip(NodeTag::LocalNominalScope {
+            owner: NominalId {
+                module: 0,
+                local: 3,
+                lexical: true
+            },
+            body: 17,
+        }),
+        NodeTag::LocalNominalScope {
+            owner: NominalId {
+                module: 0,
+                local: 3,
+                lexical: true
+            },
+            body: 17,
+        }
     ));
 }

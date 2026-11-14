@@ -12,8 +12,10 @@ Semantics](static-semantics.md) defines its type requirements.
 
 ## Grammar
 
-The following grammar is the complete Ash surface grammar. Each `;` terminates
-an EBNF production; it is not Ash source punctuation.
+The following grammar describes the core Ash surface grammar and expression
+syntax. [Syntax expansion](syntax-expansion.md) describes the supported
+expression and declaration forms and their boundaries. Each `;` terminates an
+EBNF production; it is not Ash source punctuation.
 
 ```ebnf
 module ::= { import_declaration line_end } { module_declaration line_end } ;
@@ -22,8 +24,8 @@ module_declaration ::=
   | newtype_declaration
   | interface_declaration
   | implementation_declaration
-  | effect_declaration
   | foreign_library_declaration
+  | foreign_abstract_declaration
   | syntax_declaration
   | global_definition ;
 
@@ -43,51 +45,87 @@ import_item ::=
 import_name ::= identifier | upper_identifier ;
 
 syntax_declaration ::=
-  "pub" "syntax" identifier matcher_item { matcher_item }
-  "=>" ( template_block | "using" identifier ) ;
+    "pub" "syntax" identifier matcher_item { matcher_item }
+      "=>" ( template_block | "using" identifier )
+  | "pub" "syntax" "declaration" ":" "(" identifier ")"
+      { declaration_matcher_item }
+      "=>" ( declaration_template_block [ generator_clause ]
+           | "using" identifier )
+  | "pub" "syntax" "derive" ":" "(" identifier ")"
+      [ "$" identifier ":" "ident" ]
+      "=>" ( declaration_template_block | "using" identifier ) ;
 matcher_item ::= matcher_literal | "$" identifier ":" ( "expr" | "ident" ) ;
+declaration_capture_name ::= identifier | upper_identifier | reserved_word ;
+declaration_matcher_item ::=
+    matcher_literal
+  | "$" declaration_capture_name ":"
+      ( "ident" | "expr" | "type" | "pattern" | "declaration" )
+  | "(" { declaration_matcher_item } ")"
+  | "{" { declaration_matcher_item | line_end } "}"
+  | "$" "(" { declaration_matcher_item } ")"
+      [ repetition_separator ] ( "*" | "+" ) ;
 template_block ::= "{" { template_element } "}" ;
 template_element ::=
     template_token
   | "$" identifier
   | "(" { template_element } ")"
   | "{" { template_element } "}" ;
+declaration_template_block ::= "{" { declaration_template_element } "}" ;
+declaration_template_element ::=
+    template_token
+  | "$" declaration_capture_name
+  | "$" "(" { declaration_template_element | line_end } ")"
+      [ repetition_separator ] ( "*" | "+" ) [ generator_clause ]
+  | "$" "{" expression "}"
+  | "$" block
+  | "(" { declaration_template_element } ")"
+  | "{" { declaration_template_element | line_end } "}"
+  | line_end ;
+generator_clause ::=
+  "with" "{" [ line_end ] generator_binding
+    { line_end generator_binding } [ line_end ] "}" ;
+generator_binding ::=
+  "$" generator_name "from" generator_seed "step" step_reference ;
+generator_name ::= identifier | upper_identifier ;
+generator_seed ::= /expression-with-in-scope-expression-capture-splices/ ;
+step_reference ::= identifier | qualified_term_reference ;
 syntax_invocation ::= identifier syntax_matcher_input ;
 matcher_literal ::= /one permitted literal token/ ;
+repetition_separator ::= /one permitted non-delimiter token/ ;
 template_token ::= /one token other than a group delimiter or "$"/ ;
+reserved_word ::= /a reserved word listed in lexical structure/ ;
 syntax_matcher_input ::= /input accepted by the selected syntax matcher/ ;
 
 type_declaration ::=
-  [ "pub" [ "opaque" ] ]
+  [ "pub" [ "opaque" ] ] [ usage_modifier ]
   "type" upper_identifier [ type_parameters ] "=" [ line_end ] constructor_declaration
-  { line_end "|" constructor_declaration } ;
+  { line_end "|" constructor_declaration } [ line_end deriving_clause ] ;
 type_parameters ::=
   "<" type_parameter { "," type_parameter } ">" ;
 type_parameter ::= upper_identifier [ ":" kind ] ;
 kind ::= kind_atom [ "->" kind ] ;
-kind_atom ::= "Type" | "EffectRow" | "(" kind ")" ;
+kind_atom ::= "Type" | "Scope" | "EffectRow" | "(" kind ")" ;
 constructor_declaration ::=
   upper_identifier [ "(" type { "," type } ")" ] ;
 newtype_declaration ::=
-  [ "pub" [ "opaque" ] ]
+  [ "pub" [ "opaque" ] ] [ usage_modifier ]
   "newtype" upper_identifier [ type_parameters ] "="
-  upper_identifier "(" type ")" ;
+  upper_identifier "(" type ")" [ line_end deriving_clause ] ;
+usage_modifier ::= "linear" | "affine" ;
+deriving_clause ::= "deriving" "(" identifier { "," identifier } [ "," ] ")" ;
 
-effect_declaration ::=
-  [ "pub" ] "effect" upper_identifier [ type_parameters ]
-  "{" line_end
-  effect_operation { line_end effect_operation } [ line_end ]
-  "}" ;
-effect_operation ::= identifier ":" type ;
-
+foreign_abstract_declaration ::=
+  [ "pub" ] "foreign" [ usage_modifier ] "type" upper_identifier
+  [ type_parameters ] ":" type ;
 foreign_library_declaration ::=
   [ "pub" ] "foreign" "library" upper_identifier
   "{" line_end foreign_member
   { line_end foreign_member } [ line_end ] "}" ;
 foreign_member ::= "profile" string_literal | foreign_symbol ;
 foreign_symbol ::=
-  "symbol" upper_identifier ":" type
-  "{" [ line_end ] "name" string_literal [ line_end ] "}" ;
+  "symbol" upper_identifier [ type_parameters ] ":" type
+  "{" [ line_end ] "name" string_literal [ line_end ]
+  [ "callable" identifier [ line_end ] ] "}" ;
 string_literal ::= /double-quoted-UTF-8-with-defined-escapes/ ;
 
 interface_declaration ::=
@@ -155,39 +193,14 @@ match_expression ::=
   "match" expression "{" line_end
   match_arm { line_end match_arm } [ line_end ] "}" ;
 match_arm ::= pattern "=>" expression ;
-handler_expression ::=
-  "handle" expression "with" effect_instance [ "using" primary_expression ]
-  "{" line_end
-  handler_clause { line_end handler_clause } [ line_end ]
-  "}" ;
-handler_clause ::= identifier pattern "=>" expression ;
-resume_expression ::= "resume" expression ;
-discard_expression ::= "discard" ;
-retain_expression ::= "retain" ;
-resource_expression ::=
-    "resource" "cell" "<" upper_identifier ">" identifier
-      "=" primary_expression block
-  | "resource" nominal_type_reference type_arguments identifier
-      "=" primary_expression block ;
-hook_expression ::= "hook" effect_instance block ;
-registration_expression ::=
-  "register" effect_instance primary_expression block ;
-cleanup_expression ::= "cleanup" expression block ;
-region_expression ::=
-  "region" "<" upper_identifier ">" identifier
-    [ "=" primary_expression ] block ;
-region_selection_expression ::= "using" primary_expression block ;
+scope_expression ::= "scope" "<" upper_identifier ">" block ;
 
 expression ::=
     syntax_invocation
   | block
   | function_expression
   | match_expression
-  | handler_expression
-  | resume_expression
-  | resource_expression
-  | region_expression
-  | region_selection_expression
+  | scope_expression
   | equality_expression ;
 equality_expression ::= additive_expression [ "==" additive_expression ] ;
 additive_expression ::=
@@ -202,17 +215,12 @@ primary_expression ::=
   | unit
   | unqualified_term_reference
   | qualified_term_reference
-  | perform_expression
-  | discard_expression
-  | retain_expression
-  | hook_expression
-  | registration_expression
-  | cleanup_expression
-  | parenthesized_expression ;
+  | parenthesized_expression
+  | quotation ;
+quotation ::= "syntax" "{" quoted_expression "}" ;
+quoted_expression ::= /one expression with quotation holes and inner escapes/ ;
 unqualified_term_reference ::= identifier | upper_identifier ;
 qualified_term_reference ::= upper_identifier "." import_name ;
-perform_expression ::= "perform" operation_reference primary_expression ;
-operation_reference ::= effect_reference [ effect_arguments ] "." identifier ;
 parenthesized_expression ::=
   "(" expression [ "," expression { "," expression } ] ")" ;
 
@@ -233,8 +241,15 @@ juxtaposed_constructor_pattern ::=
   constructor_reference ( pattern | juxtaposed_constructor_pattern ) ;
 typed_pattern ::= pattern ":" type ;
 type ::= atomic_type | atomic_type "->" computation_type ;
-computation_type ::= type [ "!" effect_row ] ;
-atomic_type ::=
+computation_type ::= type [ "!" effect_row ] [ authority_contract ] ;
+authority_contract ::= "state" "{" [ authority_step { "," authority_step } ] "}" ;
+authority_step ::= scope_reference ":" scope_phase "->" scope_phase ;
+scope_phase ::= "Unissued" | "Live" | "Closed" ;
+scope_reference ::= upper_identifier | upper_identifier "." upper_identifier ;
+scope_support ::= "@" "{" [ support_atom { "," support_atom } ] "}" ;
+support_atom ::= scope_reference | "support" "(" upper_identifier ")" ;
+atomic_type ::= [ usage_modifier ] unqualified_atomic_type [ scope_support ] ;
+unqualified_atomic_type ::=
   "Int"
   | "Bool"
   | "Unit"
@@ -270,14 +285,31 @@ line_end ::= /logical-newline-in-module-or-block-context/ ;
 `syntax_invocation` is selected by a locally imported syntax name; the
 remainder is determined by that declaration's matcher, not by a global parser
 extension. A syntax name begins with a lowercase letter and is not a reserved
-word. A matcher occupies one logical line, has at least one uniquely named
-capture, ends in an expression capture, and separates adjacent captures with
-literal tokens. It has no repetition, alternatives, or
+word. An expression matcher occupies one logical line, has at least one
+uniquely named capture, ends in an expression capture, and separates adjacent
+captures with literal tokens. It has no repetition, alternatives, or
 optional items. Group delimiters, logical line ends, `$`, and `=>` are not
 matcher literals. A template retains balanced token groups and named splices;
 its substituted body must parse as one block expression. The definition and
 import restrictions are specified in
 [syntax expansion](syntax-expansion.md#definitions-and-imports).
+
+A declaration matcher can use the five capture kinds, balanced groups and
+repetitions described in [declaration syntax](syntax-expansion.md#imported-declaration-syntax).
+Its expanded output is a sequence of ordinary module declarations. A reserved
+word can be a declaration capture metaname and a read of that capture; this
+does not make it an ordinary identifier, an expression-matcher capture name,
+a generator name, or an ordinary quotation variable.
+
+A generator seed is an Ash expression with available expression-capture
+splices. Generator clauses apply to declaration templates and their
+repetitions; clauses on derive templates remain under development. An escape
+in a declaration template or quotation contains an ordinary block when a
+logical line end follows its opening brace; otherwise it contains exactly one
+result expression and closes before a logical line end at its own level. Nested
+groups follow their ordinary line rules. This inline escape does not change the
+`block` production. The [syntax expansion specification](syntax-expansion.md)
+describes generator scope, quotation and escapes.
 
 `line_end` is the logical boundary defined by [lexical
 structure](lexical-structure.md#whitespace-and-logical-lines). Imports must
@@ -288,8 +320,9 @@ nor a block uses a trailing semicolon.
 
 A foreign library contains exactly one profile and zero or more symbols. The
 profile and symbol link names use the quoted-string lexical form. Each symbol
-has a closed source function signature and a `name` clause; there are no library
-or symbol type parameters. [Static semantics](static-semantics.md#source-foreign-declarations)
+has a source function signature closed under its explicit Scope parameters and
+a `name` clause. A library has no type parameters; a symbol may bind Scope
+parameters and optionally publish one lowercase `callable` name. [Static semantics](static-semantics.md#source-foreign-declarations)
 defines the supported pointer/Bytes/void mapping. Effect arguments elsewhere
 retain their written order and the kinds required by their declarations.
 
@@ -331,16 +364,27 @@ members, as in `List.Option` and `List.Some`. Qualification has exactly these
 two components; it does not repeat the dependency's path.
 
 An unmodified declaration is private. On a declaration, `pub` marks a global,
-nominal data type, `newtype`, interface, effect, foreign library,
-or implementation as public.
+nominal data type, `newtype`, foreign-abstract type, interface, effect, foreign
+library, or implementation as public.
 On an import, `pub` re-exports the selected channels. `pub opaque type` exports
 the nominal name without exporting its constructors; `pub opaque newtype`
 applies the same access rule to the sole newtype constructor. `pub type` and
 `pub newtype` export the nominal name and accessible constructor or constructor
-family. `opaque` is valid only between `pub` and `type` or `newtype`;
-constructors cannot carry individual modifiers. An equational global
+family. `opaque` follows `pub`, before the optional usage modifier and `type`
+or `newtype`. The contextual modifiers `linear` and `affine` apply to
+module-level nominal declarations and qualified atomic or grouped value types.
+A declaration with no modifier is unrestricted. A type qualification with no
+modifier preserves its underlying permission; a bare function arrow describes
+unrestricted code. The modifiers retain their ordinary identifier meaning
+outside these positions. Constructors cannot carry individual modifiers. An equational global
 writes `pub` once before its global signature, not on its equation heads. An
 inline operational global writes `pub` before `fn`.
+
+A finite support bound may mix Scope references with `support(A)`, the retained
+support projection of an already bound Type formal. The projection takes one
+unqualified parameter name, not an arbitrary type expression. Repeated entries
+normalize with the ordinary finite support union. `support` is contextual only
+inside this bound; resolution and kind checking authenticate its parameter.
 
 An interface declaration has one or more ordered parameters, an optional
 determination edge, and a nonempty body of method signatures. Each side of an
@@ -355,13 +399,6 @@ provides no associated declaration, associated-output projection, default
 method, named implementation, general determination graph, or runtime
 dictionary form.
 
-An effect declaration has zero or more ordered parameters and one or more
-operations. Each operation writes one lowercase name and one type with exactly
-one outer function domain. That outer operation result has no effect-row
-annotation; the requested instance comes from the enclosing effect. An
-operation has no parameter list, requirement, visibility modifier, body,
-default, or associated declaration.
-
 A present method `type_parameters` list is nonempty by the existing production
 and uses the same optionally kinded `type_parameter` entries as other
 declarations. An absent list is syntactically distinct. Missing separators,
@@ -369,13 +406,13 @@ kinds, or the closing angle bracket are syntax failures; recovery does not
 publish a partial method binder list.
 
 Every declaration-level type binder uses `type_parameter`. Its optional kind
-annotation contains `Type`, `EffectRow`, a function kind, or a parenthesized
-kind. Static semantics admits `EffectRow` in complete global and eligible
+annotation contains `Type`, `Scope`, `EffectRow`, a function kind, or a
+parenthesized kind. Static semantics admits `EffectRow` in complete global and eligible
 generalized-local binders. It forbids `EffectRow` within a written function-kind
-annotation. A resource acquisition identity binder has kind `Type`.
+annotation.
 The spellings
-`Type` and `EffectRow` are contextual: they denote kinds only inside a kind
-annotation and remain ordinary `upper_identifier` spellings elsewhere. For
+`Type`, `Scope` and `EffectRow` are contextual: they denote kinds only inside a
+kind annotation and remain ordinary `upper_identifier` spellings elsewhere. For
 example, this complete entry module declares and uses a nominal type named
 `Type`:
 
@@ -437,64 +474,14 @@ no explicit type abstraction or type-application form; `value<Type>` is not an
 expression.
 
 A function result may carry a row of exact effect instances and at most one row
-tail. Source value-function annotations include the purity-compatible allocation
-default, whether the row is omitted or written, including `! {}`. The default
-expands idempotently at every arrow, including nested arrows; other written
-instances remain visible. The outer arrow declaring an effect operation is an
-operation shape, not a value-function annotation. The
-[computation-row rules](static-semantics.md#computation-types-and-effect-rows)
-define this expansion. A row tail is one uppercase
-variable after `|`; name resolution and static semantics require it to denote an
-admitted `EffectRow` binder. Effect arguments use the same nonempty ordered
-`type_arguments` form as named types. Empty rows write `{}`, closed rows list
-instances, and open rows either append `| R` to known instances or write only
-`| R`.
-
-A `region<R> r [= provider] { body }` establishes a lexical region. The optional
-provider is an ordinary primary expression returning the allocate/release pair;
-omission selects the host-backed default pair. `using r { body }` selects live
-access for construction in the body without creating an owner. Their operands
-retain ordinary expression precedence and lexical scope.
-
-`perform` consumes one primary-expression operand. A non-primary operand must be
-parenthesized. A handler contains one or more clauses, each with one operation
-name, one pattern, and one expression body. Its optional `using` operand is a
-primary expression associating the handler with a retained-control store.
-`resume` consumes one expression; `discard` and `retain` are nullary primary
-expressions. Name resolution and static semantics restrict these completion
-forms to their owning operation clause.
-
-A builtin resource expression selects `cell` and writes one fresh uppercase
-identity binder. The named form supports the canonical generic cell and
-retained-control Store families through imports and re-exports:
-`resource Cell.Cell<R, T> c = initializer { body }` and
-`resource Control.Store<N, D> store = initializer { body }`. Each requires its
-complete two-argument application, with a fresh identity in position zero.
-Other named provider instantiation is unsupported.
-
-Both forms write one ordinary value binder, one primary-expression initializer
-and a block body. The value binder is not a pattern or wildcard. A non-primary
-initializer, such as `40 + 1` or `make ()`, must be parenthesized. The initializer
-uses the preceding scope. A generic cell's T also uses that scope; a Store's D
-may refer to its fresh N. The identity and value binder are visible in the body.
-The builtin designator remains an ordinary identifier outside this position.
-[Static semantics](static-semantics.md#generic-cell-foundation) defines cell
-admission. Its [retained-control section](static-semantics.md#scoped-retained-control)
-defines the Store descriptor and admission.
-
-A hook expression names an exact effect instance followed by a block. A
-registration expression names an exact effect instance, one primary-expression
-transformer and a block. A non-primary transformer, such as a function
-expression or application, must be parenthesized. Neither form introduces a
-source-visible binder. Static semantics determines whether the target is a
-hook API and checks the transformer's type.
-
-A cleanup expression contains an action expression followed by its body block.
-Unlike a registration transformer, its action may be an ungrouped application,
-operator expression or function expression. The action ends before the following
-body block; grouping disambiguates an action with a trailing block. Cleanup is
-a primary expression and introduces no source-visible binder or namespace.
-Both action-owned blocks and the cleanup body retain the ordinary line-end rules.
+tail. Each written row attaches only to its own computation codomain, including
+inside nested arrows. Ordinary value-function arrows introduce no implicit
+allocation requirement. The [computation-row rules](static-semantics.md#computation-types-and-effect-rows)
+define row formation and composition. A row tail is one uppercase variable after
+`|`; resolution and static semantics require an admitted `EffectRow` binder.
+Effect arguments use the nonempty ordered `type_arguments` form. Empty rows write
+`{}`, closed rows list instances, and open rows append `| R` to known instances
+or write only `| R`.
 
 The executable test `syntax_local_recursive_group_example_is_executable`
 checks a complete entry module containing a two-member recursive group. The
@@ -525,13 +512,6 @@ addition associate to the left. Equality is non-associative, so `a == b == c`
 is invalid. Function arrows associate to the right, so `Int -> Int -> Int`
 means `Int -> (Int -> Int)`.
 
-`perform` has primary-expression precedence after consuming its single primary
-operand. `handle` and `resume` have the same loose prefix boundary as `match`:
-their operand extends to the handler delimiter or the end of the surrounding
-expression. A handled or resumed expression must be parenthesized to serve as
-an application or infix operand. Therefore `resume x + y` resumes with `x + y`,
-while `(resume x) + y` resumes with `x` and then adds `y`.
-
 An imported syntax invocation also has a loose prefix boundary. Its final
 expression capture extends to the enclosing expression boundary; a non-final
 expression capture stops at its next matcher literal at the current level.
@@ -539,14 +519,6 @@ Complete nested invocations consume their own literals first. Parentheses are
 required to use an invocation as an application or infix operand. Once a
 syntax name is selected, malformed input does not fall back to an ordinary
 application. See [matching and expansion](syntax-expansion.md#matching-and-expansion).
-
-A resource expression ends at its body block. Like a block, it must be
-parenthesized to serve as an application or infix operand. The primary
-initializer rule does not make the complete resource expression primary.
-
-Hook and registration expressions also end at their body blocks, but both are
-primary expressions. Their complete forms can therefore serve as application
-or infix operands without additional parentheses.
 
 `!` attaches to the complete computation codomain immediately to its left after
 parentheses are applied. Thus `A -> B -> C ! {E}` is a pure call from `A` that

@@ -293,7 +293,7 @@ fn method_rich_capture_publication_fits_the_default_type_work_budget() {
         &[("dep.ash", &dependency)],
     );
     let checked = check_graph(&graph);
-    assert_eq!(checked.len(), 4);
+    assert_eq!(checked.len(), 2);
     let checked_ids = checked
         .iter()
         .map(|module| module.module())
@@ -328,7 +328,7 @@ fn shared_capture_graph_exports_fit_the_default_type_work_budget() {
         &[("dep.ash", &dependency)],
     );
     let checked = check_graph(&graph);
-    assert_eq!(checked.len(), 4);
+    assert_eq!(checked.len(), 2);
     let checked_ids = checked
         .iter()
         .map(|module| module.module())
@@ -355,7 +355,7 @@ fn unreferenced_private_constructor_families_do_not_invalidate_exports() {
     );
     let checked = check_graph(&graph);
     assert_eq!(checked.len(), graph.modules().len());
-    assert_eq!(checked.len(), 4);
+    assert_eq!(checked.len(), 2);
     assert!(
         checked
             .iter()
@@ -373,6 +373,293 @@ fn unreferenced_private_constructor_families_do_not_invalidate_exports() {
     .expect("unused private constructors must not invalidate the public API");
     assert_eq!(output.value_display(), "42");
     assert_eq!(output.type_display(), "Int");
+}
+
+#[test]
+fn conflicting_public_name_import_retains_the_second_selector() {
+    let tree = ModuleTree::create();
+    let graph = load(
+        &tree,
+        concat!(
+            "pub import first (answer as shared)\n",
+            "pub import second (answer as shared)\n",
+        ),
+        &[
+            ("first.ash", "pub answer : Unit -> Int\nanswer () = 1\n"),
+            ("second.ash", "pub answer : Unit -> Int\nanswer () = 2\n"),
+        ],
+    );
+
+    let error = resolve_entry_error(&graph);
+    let entry = module_named(&graph, "entry.ash").source();
+    let diagnostic = error.diagnostic();
+
+    assert_eq!(error.reason, ResolveReason::ImportConflict);
+    assert!(span_matches_last(
+        diagnostic.primary.span(),
+        entry,
+        "shared"
+    ));
+    assert_eq!(
+        diagnostic.primary.message(),
+        "this file-wide name is already bound"
+    );
+    assert!(diagnostic.related.is_empty());
+    assert!(diagnostic.expected.is_none());
+    assert_eq!(diagnostic.found.as_deref(), Some("shared"));
+    assert!(diagnostic.help.is_none());
+}
+
+#[test]
+fn implementation_selector_rejects_a_public_nominal() {
+    let tree = ModuleTree::create();
+    let graph = load(
+        &tree,
+        "import dependency (impl Nominal)\n",
+        &[("dependency.ash", "pub type Nominal = Nominal\n")],
+    );
+
+    let error = resolve_entry_error(&graph);
+
+    assert_eq!(error.reason, ResolveReason::InterfaceKind);
+    assert_eq!(error.reason.to_string(), "resolve.interface-kind");
+}
+
+#[test]
+fn opaque_constructor_family_withholding_crosses_nominal_only_facades() {
+    const BASE: &str = concat!(
+        "pub opaque type Token =\n",
+        "Seal(Int)\n",
+        "| Stamp(Int)\n\n",
+        "pub opaque type Other =\n",
+        "Noise(Int)\n",
+        "| Echo(Int)\n",
+    );
+    let facade_cases = [
+        (
+            &[("facade.ash", "pub import base (Token as PublicToken)\n")][..],
+            "facade",
+            "Facade",
+        ),
+        (
+            &[
+                ("inner.ash", "pub import base (Token as WrappedToken)\n"),
+                (
+                    "outer.ash",
+                    "pub import inner (WrappedToken as PublicToken)\n",
+                ),
+            ][..],
+            "outer",
+            "Outer",
+        ),
+    ];
+
+    for (facades, visible_module, qualifier) in facade_cases {
+        for constructor in ["Seal", "Stamp"] {
+            for qualified in [false, true] {
+                let entry = if qualified {
+                    format!(
+                        "import {visible_module} as {qualifier}\n\n\
+                         main : Unit -> {qualifier}.PublicToken\n\
+                         main () = {qualifier}.{constructor}(1)\n"
+                    )
+                } else {
+                    format!("import {visible_module} ({constructor})\n")
+                };
+                let tree = ModuleTree::create();
+                let mut dependencies = vec![("base.ash", BASE)];
+                dependencies.extend_from_slice(facades);
+                let graph = load(&tree, &entry, &dependencies);
+
+                let error = resolve_entry_error(&graph);
+                let diagnostic = error.diagnostic();
+                let base = module_named(&graph, "base.ash");
+                let constructor_start = base
+                    .source()
+                    .text()
+                    .find(constructor)
+                    .expect("the defining constructor spelling should exist");
+
+                assert_eq!(error.reason, ResolveReason::OpaqueConstructor);
+                assert_eq!(diagnostic.found.as_deref(), Some(constructor));
+                assert_eq!(
+                    diagnostic.primary.message(),
+                    "this constructor belongs to an opaque type",
+                );
+                assert_eq!(
+                    diagnostic.primary.span().source(),
+                    module_named(&graph, "entry.ash").source().id(),
+                );
+                assert_eq!(
+                    usize::try_from(diagnostic.primary.span().range().start())
+                        .expect("the selected constructor offset should fit"),
+                    entry
+                        .rfind(constructor)
+                        .expect("the selected constructor spelling should exist"),
+                );
+                assert_eq!(diagnostic.related.len(), 1);
+                assert_eq!(
+                    diagnostic.related[0].message(),
+                    "the inaccessible declaration is here",
+                );
+                assert_eq!(diagnostic.related[0].span().source(), base.source().id());
+                assert_eq!(
+                    usize::try_from(diagnostic.related[0].span().range().start())
+                        .expect("the constructor offset should fit"),
+                    constructor_start,
+                );
+            }
+        }
+
+        for constructor in ["Noise", "Echo"] {
+            for qualified in [false, true] {
+                let entry = if qualified {
+                    format!(
+                        "import {visible_module} as {qualifier}\n\n\
+                         main : Unit -> {qualifier}.PublicToken\n\
+                         main () = {qualifier}.{constructor}(1)\n"
+                    )
+                } else {
+                    format!("import {visible_module} ({constructor})\n")
+                };
+                let tree = ModuleTree::create();
+                let mut dependencies = vec![("base.ash", BASE)];
+                dependencies.extend_from_slice(facades);
+                let graph = load(&tree, &entry, &dependencies);
+
+                let error = resolve_entry_error(&graph);
+                let diagnostic = error.diagnostic();
+                assert_eq!(error.reason, ResolveReason::UnavailableExport);
+                assert_eq!(diagnostic.found.as_deref(), Some(constructor));
+                assert_eq!(
+                    diagnostic.primary.message(),
+                    "the dependency exports no declaration with this spelling",
+                );
+                assert_eq!(
+                    diagnostic.primary.span().source(),
+                    module_named(&graph, "entry.ash").source().id(),
+                );
+                assert_eq!(
+                    usize::try_from(diagnostic.primary.span().range().start())
+                        .expect("the selected constructor offset should fit"),
+                    entry
+                        .rfind(constructor)
+                        .expect("the selected constructor spelling should exist"),
+                );
+                assert!(diagnostic.related.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn owner_distinct_opaque_constructor_markers_survive_one_shared_facade() {
+    for (selected, outer_name, defining_module) in [
+        ("PublicA", "OuterA", "a.ash"),
+        ("PublicB", "OuterB", "b.ash"),
+    ] {
+        for qualified in [false, true] {
+            let entry = if qualified {
+                format!(
+                    "import outer as Outer\n\n\
+                     main : Unit -> Outer.{outer_name}\n\
+                     main () = Outer.Seal(1)\n"
+                )
+            } else {
+                "import outer (Seal)\n".to_owned()
+            };
+            let outer = format!("pub import facade ({selected} as {outer_name})\n");
+            let tree = ModuleTree::create();
+            let graph = load(
+                &tree,
+                &entry,
+                &[
+                    ("a.ash", "pub opaque type A = Seal(Int)\n"),
+                    ("b.ash", "pub opaque type B = Seal(Int)\n"),
+                    (
+                        "facade.ash",
+                        concat!(
+                            "pub import a (A as PublicA)\n",
+                            "pub import b (B as PublicB)\n",
+                        ),
+                    ),
+                    ("outer.ash", &outer),
+                ],
+            );
+
+            let error = resolve_entry_error(&graph);
+            let diagnostic = error.diagnostic();
+            let defining = module_named(&graph, defining_module);
+            assert_eq!(error.reason, ResolveReason::OpaqueConstructor);
+            assert_eq!(diagnostic.found.as_deref(), Some("Seal"));
+            assert_eq!(diagnostic.related.len(), 1);
+            assert_eq!(
+                diagnostic.related[0].span().source(),
+                defining.source().id(),
+            );
+            assert_eq!(
+                usize::try_from(diagnostic.related[0].span().range().start())
+                    .expect("the defining constructor offset should fit"),
+                defining
+                    .source()
+                    .text()
+                    .find("Seal")
+                    .expect("the defining constructor should exist"),
+            );
+        }
+    }
+}
+
+#[test]
+fn opaque_constructor_diagnostics_follow_facade_import_order() {
+    for (facade, defining_module) in [
+        (
+            concat!(
+                "pub import a (A as PublicA, A as AlternateA)\n",
+                "pub import b (B as PublicB)\n",
+            ),
+            "a.ash",
+        ),
+        (
+            concat!(
+                "pub import b (B as PublicB, B as AlternateB)\n",
+                "pub import a (A as PublicA)\n",
+            ),
+            "b.ash",
+        ),
+    ] {
+        for entry in [
+            "import facade (Seal)\n".to_owned(),
+            concat!(
+                "import facade as Facade\n\n",
+                "main : Unit -> Facade.PublicA\n",
+                "main () = Facade.Seal(1)\n",
+            )
+            .to_owned(),
+        ] {
+            let tree = ModuleTree::create();
+            let graph = load(
+                &tree,
+                &entry,
+                &[
+                    ("a.ash", "pub opaque type A = Seal(Int)\n"),
+                    ("b.ash", "pub opaque type B = Seal(Int)\n"),
+                    ("facade.ash", facade),
+                ],
+            );
+
+            let error = resolve_entry_error(&graph);
+            let diagnostic = error.diagnostic();
+            let defining = module_named(&graph, defining_module);
+            assert_eq!(error.reason, ResolveReason::OpaqueConstructor);
+            assert_eq!(diagnostic.found.as_deref(), Some("Seal"));
+            assert_eq!(diagnostic.related.len(), 1);
+            assert_eq!(
+                diagnostic.related[0].span().source(),
+                defining.source().id(),
+            );
+        }
+    }
 }
 
 #[test]
@@ -596,56 +883,6 @@ fn implementation_selector_rejects_an_unavailable_interface() {
             None => assert!(diagnostic.related.is_empty()),
         }
     }
-}
-
-#[test]
-fn conflicting_public_name_import_retains_the_second_selector() {
-    let tree = ModuleTree::create();
-    let graph = load(
-        &tree,
-        concat!(
-            "pub import first (answer as shared)\n",
-            "pub import second (answer as shared)\n",
-        ),
-        &[
-            ("first.ash", "pub answer : Unit -> Int\nanswer () = 1\n"),
-            ("second.ash", "pub answer : Unit -> Int\nanswer () = 2\n"),
-        ],
-    );
-
-    let error = resolve_entry_error(&graph);
-    let entry = module_named(&graph, "entry.ash").source();
-    let diagnostic = error.diagnostic();
-
-    assert_eq!(error.reason, ResolveReason::ImportConflict);
-    assert!(span_matches_last(
-        diagnostic.primary.span(),
-        entry,
-        "shared"
-    ));
-    assert_eq!(
-        diagnostic.primary.message(),
-        "this file-wide name is already bound"
-    );
-    assert!(diagnostic.related.is_empty());
-    assert!(diagnostic.expected.is_none());
-    assert_eq!(diagnostic.found.as_deref(), Some("shared"));
-    assert!(diagnostic.help.is_none());
-}
-
-#[test]
-fn implementation_selector_rejects_a_public_nominal() {
-    let tree = ModuleTree::create();
-    let graph = load(
-        &tree,
-        "import dependency (impl Nominal)\n",
-        &[("dependency.ash", "pub type Nominal = Nominal\n")],
-    );
-
-    let error = resolve_entry_error(&graph);
-
-    assert_eq!(error.reason, ResolveReason::InterfaceKind);
-    assert_eq!(error.reason.to_string(), "resolve.interface-kind");
 }
 
 #[test]
@@ -1381,243 +1618,6 @@ fn name_reexports_preserve_privacy_opacity_and_identity() {
     let error = resolve_entry_error(&graph);
     assert_eq!(error.reason, ResolveReason::UnavailableExport);
     assert_eq!(error.diagnostic().found.as_deref(), Some("private_answer"));
-}
-
-#[test]
-fn opaque_constructor_family_withholding_crosses_nominal_only_facades() {
-    const BASE: &str = concat!(
-        "pub opaque type Token =\n",
-        "Seal(Int)\n",
-        "| Stamp(Int)\n\n",
-        "pub opaque type Other =\n",
-        "Noise(Int)\n",
-        "| Echo(Int)\n",
-    );
-    let facade_cases = [
-        (
-            &[("facade.ash", "pub import base (Token as PublicToken)\n")][..],
-            "facade",
-            "Facade",
-        ),
-        (
-            &[
-                ("inner.ash", "pub import base (Token as WrappedToken)\n"),
-                (
-                    "outer.ash",
-                    "pub import inner (WrappedToken as PublicToken)\n",
-                ),
-            ][..],
-            "outer",
-            "Outer",
-        ),
-    ];
-
-    for (facades, visible_module, qualifier) in facade_cases {
-        for constructor in ["Seal", "Stamp"] {
-            for qualified in [false, true] {
-                let entry = if qualified {
-                    format!(
-                        "import {visible_module} as {qualifier}\n\n\
-                         main : Unit -> {qualifier}.PublicToken\n\
-                         main () = {qualifier}.{constructor}(1)\n"
-                    )
-                } else {
-                    format!("import {visible_module} ({constructor})\n")
-                };
-                let tree = ModuleTree::create();
-                let mut dependencies = vec![("base.ash", BASE)];
-                dependencies.extend_from_slice(facades);
-                let graph = load(&tree, &entry, &dependencies);
-
-                let error = resolve_entry_error(&graph);
-                let diagnostic = error.diagnostic();
-                let base = module_named(&graph, "base.ash");
-                let constructor_start = base
-                    .source()
-                    .text()
-                    .find(constructor)
-                    .expect("the defining constructor spelling should exist");
-
-                assert_eq!(error.reason, ResolveReason::OpaqueConstructor);
-                assert_eq!(diagnostic.found.as_deref(), Some(constructor));
-                assert_eq!(
-                    diagnostic.primary.message(),
-                    "this constructor belongs to an opaque type",
-                );
-                assert_eq!(
-                    diagnostic.primary.span().source(),
-                    module_named(&graph, "entry.ash").source().id(),
-                );
-                assert_eq!(
-                    usize::try_from(diagnostic.primary.span().range().start())
-                        .expect("the selected constructor offset should fit"),
-                    entry
-                        .rfind(constructor)
-                        .expect("the selected constructor spelling should exist"),
-                );
-                assert_eq!(diagnostic.related.len(), 1);
-                assert_eq!(
-                    diagnostic.related[0].message(),
-                    "the inaccessible declaration is here",
-                );
-                assert_eq!(diagnostic.related[0].span().source(), base.source().id());
-                assert_eq!(
-                    usize::try_from(diagnostic.related[0].span().range().start())
-                        .expect("the constructor offset should fit"),
-                    constructor_start,
-                );
-            }
-        }
-
-        for constructor in ["Noise", "Echo"] {
-            for qualified in [false, true] {
-                let entry = if qualified {
-                    format!(
-                        "import {visible_module} as {qualifier}\n\n\
-                         main : Unit -> {qualifier}.PublicToken\n\
-                         main () = {qualifier}.{constructor}(1)\n"
-                    )
-                } else {
-                    format!("import {visible_module} ({constructor})\n")
-                };
-                let tree = ModuleTree::create();
-                let mut dependencies = vec![("base.ash", BASE)];
-                dependencies.extend_from_slice(facades);
-                let graph = load(&tree, &entry, &dependencies);
-
-                let error = resolve_entry_error(&graph);
-                let diagnostic = error.diagnostic();
-                assert_eq!(error.reason, ResolveReason::UnavailableExport);
-                assert_eq!(diagnostic.found.as_deref(), Some(constructor));
-                assert_eq!(
-                    diagnostic.primary.message(),
-                    "the dependency exports no declaration with this spelling",
-                );
-                assert_eq!(
-                    diagnostic.primary.span().source(),
-                    module_named(&graph, "entry.ash").source().id(),
-                );
-                assert_eq!(
-                    usize::try_from(diagnostic.primary.span().range().start())
-                        .expect("the selected constructor offset should fit"),
-                    entry
-                        .rfind(constructor)
-                        .expect("the selected constructor spelling should exist"),
-                );
-                assert!(diagnostic.related.is_empty());
-            }
-        }
-    }
-}
-
-#[test]
-fn owner_distinct_opaque_constructor_markers_survive_one_shared_facade() {
-    for (selected, outer_name, defining_module) in [
-        ("PublicA", "OuterA", "a.ash"),
-        ("PublicB", "OuterB", "b.ash"),
-    ] {
-        for qualified in [false, true] {
-            let entry = if qualified {
-                format!(
-                    "import outer as Outer\n\n\
-                     main : Unit -> Outer.{outer_name}\n\
-                     main () = Outer.Seal(1)\n"
-                )
-            } else {
-                "import outer (Seal)\n".to_owned()
-            };
-            let outer = format!("pub import facade ({selected} as {outer_name})\n");
-            let tree = ModuleTree::create();
-            let graph = load(
-                &tree,
-                &entry,
-                &[
-                    ("a.ash", "pub opaque type A = Seal(Int)\n"),
-                    ("b.ash", "pub opaque type B = Seal(Int)\n"),
-                    (
-                        "facade.ash",
-                        concat!(
-                            "pub import a (A as PublicA)\n",
-                            "pub import b (B as PublicB)\n",
-                        ),
-                    ),
-                    ("outer.ash", &outer),
-                ],
-            );
-
-            let error = resolve_entry_error(&graph);
-            let diagnostic = error.diagnostic();
-            let defining = module_named(&graph, defining_module);
-            assert_eq!(error.reason, ResolveReason::OpaqueConstructor);
-            assert_eq!(diagnostic.found.as_deref(), Some("Seal"));
-            assert_eq!(diagnostic.related.len(), 1);
-            assert_eq!(
-                diagnostic.related[0].span().source(),
-                defining.source().id(),
-            );
-            assert_eq!(
-                usize::try_from(diagnostic.related[0].span().range().start())
-                    .expect("the defining constructor offset should fit"),
-                defining
-                    .source()
-                    .text()
-                    .find("Seal")
-                    .expect("the defining constructor should exist"),
-            );
-        }
-    }
-}
-
-#[test]
-fn opaque_constructor_diagnostics_follow_facade_import_order() {
-    for (facade, defining_module) in [
-        (
-            concat!(
-                "pub import a (A as PublicA, A as AlternateA)\n",
-                "pub import b (B as PublicB)\n",
-            ),
-            "a.ash",
-        ),
-        (
-            concat!(
-                "pub import b (B as PublicB, B as AlternateB)\n",
-                "pub import a (A as PublicA)\n",
-            ),
-            "b.ash",
-        ),
-    ] {
-        for entry in [
-            "import facade (Seal)\n".to_owned(),
-            concat!(
-                "import facade as Facade\n\n",
-                "main : Unit -> Facade.PublicA\n",
-                "main () = Facade.Seal(1)\n",
-            )
-            .to_owned(),
-        ] {
-            let tree = ModuleTree::create();
-            let graph = load(
-                &tree,
-                &entry,
-                &[
-                    ("a.ash", "pub opaque type A = Seal(Int)\n"),
-                    ("b.ash", "pub opaque type B = Seal(Int)\n"),
-                    ("facade.ash", facade),
-                ],
-            );
-
-            let error = resolve_entry_error(&graph);
-            let diagnostic = error.diagnostic();
-            let defining = module_named(&graph, defining_module);
-            assert_eq!(error.reason, ResolveReason::OpaqueConstructor);
-            assert_eq!(diagnostic.found.as_deref(), Some("Seal"));
-            assert_eq!(diagnostic.related.len(), 1);
-            assert_eq!(
-                diagnostic.related[0].span().source(),
-                defining.source().id(),
-            );
-        }
-    }
 }
 
 #[test]

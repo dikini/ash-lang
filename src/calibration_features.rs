@@ -20,10 +20,10 @@ use crate::{
     module::ModuleGraph,
     surface::{
         SurfaceBlock, SurfaceDefinition, SurfaceDefinitionKind, SurfaceEffectInstance,
-        SurfaceEffectRow, SurfaceEquation, SurfaceExpr, SurfaceExprKind, SurfaceHandlerClause,
-        SurfaceImportSelection, SurfaceInterfaceApplication, SurfaceKind, SurfaceKindKind,
-        SurfaceLocalDeclaration, SurfaceModule, SurfacePattern, SurfacePatternKind, SurfaceType,
-        SurfaceTypeDeclaration, SurfaceTypeKind, SurfaceTypeParameter,
+        SurfaceEffectRow, SurfaceEquation, SurfaceExpr, SurfaceExprKind, SurfaceImportSelection,
+        SurfaceInterfaceApplication, SurfaceKind, SurfaceKindKind, SurfaceLocalDeclaration,
+        SurfaceModule, SurfacePattern, SurfacePatternKind, SurfaceType, SurfaceTypeDeclaration,
+        SurfaceTypeKind, SurfaceTypeParameter,
     },
 };
 
@@ -45,20 +45,19 @@ struct Features {
     import_selectors: usize,
     dependency_edges: usize,
     module_depth: usize,
-    resource_definitions: usize,
-    resource_sites: usize,
+
     scope_depth: usize,
     definitions: usize,
     type_declarations: usize,
     interfaces: usize,
     implementations: usize,
-    effects: usize,
+
     expressions: usize,
     patterns: usize,
     applications: usize,
     functions: usize,
     matches: usize,
-    handlers: usize,
+
     literal_string_bytes: usize,
 }
 
@@ -76,7 +75,6 @@ enum Visit<'a> {
     Row(&'a SurfaceEffectRow, usize),
     Effect(&'a SurfaceEffectInstance, usize),
     Application(&'a SurfaceInterfaceApplication, bool),
-    Handler(&'a SurfaceHandlerClause, usize),
 }
 
 /// Emits one immutable source-graph feature record for the calibration harness.
@@ -160,19 +158,7 @@ fn seed_module<'a>(
             pending.push(Visit::Type(&method.annotation, 1));
         }
     }
-    features.effects += module.effects.len();
-    features.nodes += module.effects.len();
-    for effect in &module.effects {
-        pending.extend(effect.parameters.iter().map(Visit::Parameter));
-        features.interface_members += effect.operations.len();
-        features.nodes += effect.operations.len();
-        pending.extend(
-            effect
-                .operations
-                .iter()
-                .map(|operation| Visit::Type(&operation.annotation, 1)),
-        );
-    }
+
     features.implementations += module.implementations.len();
     features.nodes += module.implementations.len();
     for implementation in &module.implementations {
@@ -191,26 +177,6 @@ fn seed_module<'a>(
                 .equations
                 .iter()
                 .map(|equation| Visit::Equation(equation, 0)),
-        );
-    }
-    features.resource_definitions += module.resources.len();
-    features.nodes += module.resources.len();
-    for resource in &module.resources {
-        pending.extend(resource.parameters.iter().map(Visit::Parameter));
-        pending.push(Visit::Parameter(&resource.answer));
-        pending.push(Visit::Type(&resource.input, 1));
-        pending.push(Visit::Type(&resource.state, 1));
-        pending.push(Visit::Type(&resource.result, 1));
-        pending.push(Visit::Application(&resource.provider, true));
-        pending.push(Visit::Effect(&resource.provided, 1));
-        pending.push(Visit::Effect(&resource.interpreted, 1));
-        pending.push(Visit::Expr(&resource.acquire, 0));
-        pending.push(Visit::Expr(&resource.finish, 0));
-        pending.extend(
-            resource
-                .handlers
-                .iter()
-                .map(|handler| Visit::Handler(handler, 0)),
         );
     }
 }
@@ -326,9 +292,7 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                     | SurfaceExprKind::Boolean(_)
                     | SurfaceExprKind::Unit
                     | SurfaceExprKind::Name(_)
-                    | SurfaceExprKind::TemplateSplice(_)
-                    | SurfaceExprKind::Discard
-                    | SurfaceExprKind::Retain => {}
+                    | SurfaceExprKind::TemplateSplice(_) => {}
                     SurfaceExprKind::SyntaxInvocation { captures, .. } => {
                         for capture in captures {
                             if let crate::surface::SurfaceSyntaxCapture::Expression(expression) =
@@ -353,6 +317,9 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                         pending.push(Visit::Expr(&binary.right, scope));
                     }
                     SurfaceExprKind::Block(block) => pending.push(Visit::Block(block, scope)),
+                    SurfaceExprKind::Scope(opening) => {
+                        pending.push(Visit::Block(&opening.body, scope));
+                    }
                     SurfaceExprKind::Function(function) => {
                         features.functions += 1;
                         pending.push(Visit::Pattern(&function.parameter));
@@ -366,62 +333,6 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                             pending.push(Visit::Pattern(&arm.pattern));
                             pending.push(Visit::Expr(&arm.body, scope));
                         }
-                    }
-                    SurfaceExprKind::Perform(perform) => {
-                        pending.extend(perform.arguments.iter().map(|ty| Visit::Type(ty, 1)));
-                        pending.push(Visit::Expr(&perform.operand, scope));
-                    }
-                    SurfaceExprKind::Handle(handler) => {
-                        features.handlers += 1;
-                        pending.push(Visit::Expr(&handler.body, scope));
-                        if let Some(store) = &handler.store {
-                            pending.push(Visit::Expr(store, scope));
-                        }
-                        pending.push(Visit::Effect(&handler.effect, 1));
-                        pending.extend(
-                            handler
-                                .clauses
-                                .iter()
-                                .map(|clause| Visit::Handler(clause, scope)),
-                        );
-                    }
-                    SurfaceExprKind::Resume(operand) => {
-                        pending.push(Visit::Expr(operand, scope));
-                    }
-                    SurfaceExprKind::Resource(resource) => {
-                        features.resource_sites += 1;
-                        pending.push(Visit::Expr(&resource.initializer, scope));
-                        pending.push(Visit::Block(&resource.body, scope));
-                    }
-
-                    SurfaceExprKind::ProviderResource(resource) => {
-                        features.resource_sites += 1;
-                        pending.extend(resource.arguments.iter().map(|ty| Visit::Type(ty, 1)));
-                        pending.push(Visit::Expr(&resource.initializer, scope));
-                        pending.push(Visit::Block(&resource.body, scope));
-                    }
-                    SurfaceExprKind::Region(region) => {
-                        if let Some(provider) = &region.provider {
-                            pending.push(Visit::Expr(provider, scope));
-                        }
-                        pending.push(Visit::Block(&region.body, scope));
-                    }
-                    SurfaceExprKind::RegionSelection(selection) => {
-                        pending.push(Visit::Expr(&selection.region, scope));
-                        pending.push(Visit::Block(&selection.body, scope));
-                    }
-                    SurfaceExprKind::Hook(hook) => {
-                        pending.push(Visit::Effect(&hook.effect, 1));
-                        pending.push(Visit::Block(&hook.body, scope));
-                    }
-                    SurfaceExprKind::Registration(registration) => {
-                        pending.push(Visit::Effect(&registration.effect, 1));
-                        pending.push(Visit::Expr(&registration.transformer, scope));
-                        pending.push(Visit::Block(&registration.body, scope));
-                    }
-                    SurfaceExprKind::Cleanup(cleanup) => {
-                        pending.push(Visit::Expr(&cleanup.action, scope));
-                        pending.push(Visit::Block(&cleanup.body, scope));
                     }
                 }
             }
@@ -447,6 +358,9 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                 features.type_nodes += 1;
                 features.type_depth = features.type_depth.max(depth);
                 match &ty.kind {
+                    SurfaceTypeKind::Qualified { ty, .. } => {
+                        pending.push(Visit::Type(ty, depth + 1));
+                    }
                     SurfaceTypeKind::RowArgument(row) => {
                         pending.push(Visit::Row(row, depth + 1));
                     }
@@ -477,7 +391,8 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                         pending.push(Visit::Kind(domain, depth + 1));
                         pending.push(Visit::Kind(codomain, depth + 1));
                     }
-                    SurfaceKindKind::Type | SurfaceKindKind::EffectRow => {}
+                    SurfaceKindKind::Type | SurfaceKindKind::Scope | SurfaceKindKind::EffectRow => {
+                    }
                 }
             }
             Visit::Parameter(parameter) => {
@@ -501,10 +416,6 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
             Visit::Application(application, requirement) => {
                 features.requirements += usize::from(requirement);
                 pending.extend(application.arguments.iter().map(|ty| Visit::Type(ty, 1)));
-            }
-            Visit::Handler(handler, scope) => {
-                pending.push(Visit::Pattern(&handler.pattern));
-                pending.push(Visit::Expr(&handler.body, scope));
             }
         }
     }

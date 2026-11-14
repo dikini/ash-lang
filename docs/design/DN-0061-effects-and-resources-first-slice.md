@@ -157,12 +157,13 @@ general form or rule is a design gap, while a specified general rule awaiting
 implementation is an implementation gap. An unresolved mapping is not evidence
 that a specialized checker is necessary or that a general rule is sufficient.
 
-Retained-control Stores and their private `retain` clauses, lexical regions,
-registrations, native and network resources are outside this slice. Facts and
-obligations from them may cross its boundary where relevant; such facts must be
-established, explicitly assumed or recorded as open obligations. Their own
-rules are left for later work. Implicit root allocation and its environmental
-premises still apply to the complete path.
+The joint foundation selected below now includes real lexical arena backing
+and a non-memory completion example as effect-design drivers. A complete
+retained-control Store rewrite, registrations, independent process lifetimes
+and broad native/network APIs remain outside a bounded initial slice unless
+explicitly selected. Their crossed facts and obligations must be established,
+explicitly assumed or recorded as open obligations. Implicit root allocation
+and its environmental premises still apply to the complete path.
 
 The current generic cell is evidence for the facts to recover, not a required
 permanent resource foundation. The intended direction is a variable of type
@@ -269,11 +270,36 @@ boundary and continuation gaps against the effect rule catalogue.
 The [effect-to-interface account](effects-resources/first-slice-rule-resolution.md#effect-to-interface-elaboration-and-function-properties)
 derives a tested example and records the proposed general rules for function
 use, escape, lifetime and completion.
-The [effect-interface elaboration proposal](effects-resources/effect-interface-elaboration-proposal.md)
-and [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md) are accepted
-as one effects package. Implementation is pending. This acceptance covers the
-effects elaboration and its stated type-system dependencies; resource and
-cleanup design beyond its stated bridge remains exploratory.
+The user combined effects and resources-as-effects in one design path on
+2026-11-05. [DN-0063](DN-0063-resources-through-typed-capabilities-and-handlers.md)
+is the shared exploring design; [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md)
+is the proposed joint foundation transition. Resources are primary drivers of
+the ordinary interface/function contracts: lexical services, typed access,
+retained dependencies, backing validity and completion are reviewed together.
+The fixed-result worker/`Comp` requirements remain withdrawn and the old
+implementation remains frozen.
+
+[TASK-0065](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md)
+plans that common base from explicit Ash programs. It does not require new
+effect/resource syntax or expansion-specific DX. The former
+[companion](effects-resources/effect-interface-elaboration-proposal.md) now
+records the separate sugar/DX follow-up under
+[TASK-0066](../tasks/TASK-0066-effects-resources-syntax-and-dx.md), which will
+need its own source proposal. Ordinary diagnostics and provenance still apply
+to the base. The split is not permission to hide missing general typing or
+completion guarantees in an expander.
+
+The future expansion remains conservatively syntax-directed and structurally
+idempotent, including unchanged manual CPS under the chosen syntax rules.
+Each function has one form and contract. Exact expansion regions and any
+opt-in/opt-out marker remain open. Those choices do not gate base acceptance.
+
+Ordered implementation slices should follow the agreed common interfaces and
+production acceptance path. New internal close/Store bridges are not an
+automatic prerequisite; justify any retained bridge by its real consumer and
+compare it with direct replacement. DN-0063's value rows and general usage
+foundation remain design questions, not implemented guarantees. Neither this
+reorganization nor milestone intent authorizes implementation or integration.
 
 An effect declaration must be able to state interface requirements on its
 parameters. For example, the proposed `Failure<E>` effect can require
@@ -468,14 +494,14 @@ checking for an established fact. Check new composition obligations using the
 established facts of the constituents. An index of proofs and obligations may
 be used if needed, with the reason for every entry and its consumers.
 
-The initial effects-to-interfaces delivery has one accepted verification gap:
-ordinary function typing cannot yet fully check one-shot use of generated
-continuations. General usage properties remain future work. A Core certificate
-from that delivery must not claim this missing fact or an unconditional
-correctness guarantee that depends on it. This is an exception for that
-delivery, not a change to the slice's eventual verification goal or the current
-language's structural checks. The [effects proposal](effects-resources/effect-interface-elaboration-proposal.md#current-behavior-and-intended-change)
-records the scope of the gap.
+The earlier effects-to-interfaces plan acknowledged incomplete checking of
+one-shot continuation use. General usage properties remain future work. The
+joint foundation must state that gap, its remaining restrictions and their
+checking boundaries; ordinary function types do not also establish nonescape
+or disposal when dropped. A Core certificate must not claim the missing fact
+or an unconditional guarantee that depends on it. The
+[joint proposal](../proposals/CP-0032-row-indexed-handler-contexts.md#completion-and-usage)
+records these obligations without changing current structural checks.
 
 The result must cover the real source-to-typed-Core path and replace mandatory
 in-scope reconstruction for its consumers. Shared verification remains for

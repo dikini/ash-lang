@@ -312,7 +312,7 @@ fn higher_order_abstract_evidence_observes_true() {
             "impl Equal<Int> {\n",
             "equal (left, right) = left == right\n",
             "}\n\n",
-            "same : A -> A -> Bool where Equal<A>\n",
+            "same : A -> ((A -> Bool) @ {support(A)}) where Equal<A>\n",
             "same left = fn(right) {\n",
             "equal(left, right)\n",
             "}\n\n",

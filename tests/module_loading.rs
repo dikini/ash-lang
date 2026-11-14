@@ -7,8 +7,8 @@ use std::{
 use ash::{
     driver::{FileFailure, PipelineFailure, RunConfiguration, compile_path, execute},
     module::{
-        LoadGraphError, MODULE_PATH_SEGMENT_LIMIT, MODULE_PENDING_LIMIT, ModuleReason,
-        ModuleResource, ModuleRoots, load_module_graph,
+        LoadGraphError, MODULE_PATH_SEGMENT_LIMIT, ModuleReason, ModuleResource, ModuleRoots,
+        load_module_graph,
     },
     parser::{ResourceFailure, STRUCTURAL_DEPTH_LIMIT},
 };
@@ -65,31 +65,6 @@ fn display_names(graph: &ash::module::ModuleGraph) -> Vec<String> {
         .collect()
 }
 
-fn assert_compiler_service_graph(graph: &ash::module::ModuleGraph) -> ash::module::ModuleId {
-    let [foreign, region, ..] = graph.modules() else {
-        panic!("the graph should retain both canonical service modules");
-    };
-    assert_eq!(foreign.source().display_path(), "@builtin.foreign");
-    assert_eq!(region.source().display_path(), "@compiler.region");
-    assert_ne!(foreign.id(), region.id());
-    assert!(foreign.dependencies().is_empty());
-    let [host_edge] = region.dependencies() else {
-        panic!("the region service should retain one host dependency");
-    };
-    assert_eq!(host_edge.target(), foreign.id());
-    for module in &graph.modules()[2..] {
-        assert_eq!(
-            module
-                .dependencies()
-                .last()
-                .expect("each source module should retain its trailing compiler service edge")
-                .target(),
-            region.id()
-        );
-    }
-    region.id()
-}
-
 #[test]
 fn loads_relative_descendants_in_dependency_order() {
     let tree = TempTree::create();
@@ -99,17 +74,42 @@ fn loads_relative_descendants_in_dependency_order() {
 
     let graph = load_module_graph(&entry, &ModuleRoots::empty()).expect("graph should load");
 
-    assert_compiler_service_graph(&graph);
     assert_eq!(
         display_names(&graph),
-        [
-            "@builtin.foreign",
-            "@compiler.region",
-            "constants.ash",
-            "math.ash",
-            "entry.ash"
-        ]
+        ["constants.ash", "math.ash", "entry.ash"]
     );
+    let [constants, math, entry_module] = graph.modules() else {
+        panic!("the fixture declares exactly three source modules");
+    };
+    assert_eq!(
+        Path::new(constants.source().display_path()),
+        fs::canonicalize(tree.path("helpers/constants.ash")).unwrap()
+    );
+    assert_eq!(
+        Path::new(math.source().display_path()),
+        fs::canonicalize(tree.path("helpers/math.ash")).unwrap()
+    );
+    assert_eq!(
+        Path::new(entry_module.source().display_path()),
+        fs::canonicalize(tree.path("entry.ash")).unwrap()
+    );
+    assert!(constants.dependencies().is_empty());
+    for (importer, target, import) in [
+        (math, constants.id(), "import constants as Constants"),
+        (entry_module, math.id(), "import helpers.math as Math"),
+    ] {
+        let [edge] = importer.dependencies() else {
+            panic!("each importer has its one declared source edge");
+        };
+        assert_eq!(edge.target(), target);
+        let span = edge.import_span();
+        assert_eq!(span.source(), importer.source().id());
+        let range = span.range();
+        assert_eq!(
+            &importer.source().text()[range.start() as usize..range.end() as usize],
+            import
+        );
+    }
     assert_eq!(
         graph.modules().last().map(|module| module.id()),
         Some(graph.entry())
@@ -155,17 +155,13 @@ fn staged_body_syntax_failure_preserves_graph_context_and_partial_work() {
     for reject_dependency in [false, true] {
         let tree = TempTree::create();
         let entry_body = if reject_dependency { "42" } else { ")" };
-        let entry = tree.write(
-            "entry.ash",
-            &format!(
-                "import dependency as Dependency\nmain : Unit -> Int\nmain () = {entry_body}\n"
-            ),
+        let entry_text = format!(
+            "import dependency as Dependency\nmain : Unit -> Int\nmain () = {entry_body}\n"
         );
+        let entry = tree.write("entry.ash", &entry_text);
         let dependency_body = if reject_dependency { ")" } else { "42" };
-        tree.write(
-            "dependency.ash",
-            &format!("value : Unit -> Int\nvalue () = {dependency_body}\n"),
-        );
+        let dependency_text = format!("value : Unit -> Int\nvalue () = {dependency_body}\n");
+        tree.write("dependency.ash", &dependency_text);
         let failure = compile_path(RunConfiguration {
             entry,
             roots: ModuleRoots::empty(),
@@ -185,21 +181,30 @@ fn staged_body_syntax_failure_preserves_graph_context_and_partial_work() {
             panic!("expected graph-owned diagnostics");
         };
         let retained = context.sources().collect::<Vec<_>>();
-        assert_eq!(retained.len(), 4);
-        assert!(
-            retained
-                .iter()
-                .any(|source| source.display_path().ends_with("entry.ash"))
-        );
-        assert!(
-            retained
-                .iter()
-                .any(|source| source.display_path().ends_with("dependency.ash"))
-        );
-        let bytes = retained
+        assert_eq!(retained.len(), 2);
+        let mut names = retained
             .iter()
-            .map(|source| source.text().len())
-            .sum::<usize>();
+            .map(|source| {
+                Path::new(source.display_path())
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["dependency.ash", "entry.ash"]);
+        for (name, text) in [
+            ("entry.ash", entry_text.as_str()),
+            ("dependency.ash", dependency_text.as_str()),
+        ] {
+            let source = retained
+                .iter()
+                .find(|source| Path::new(source.display_path()).file_name().unwrap() == name)
+                .unwrap();
+            assert_eq!(source.text(), text);
+        }
+        let bytes = entry_text.len() + dependency_text.len();
         let work = failure
             .compilation_work()
             .expect("paid graph work is reported");
@@ -300,141 +305,22 @@ fn syntax_selector_requires_a_checked_export_before_importer_body() {
 }
 
 #[test]
-fn ordinary_global_named_syntax_remains_importable() {
+fn ordinary_global_named_syntax_value_remains_importable() {
     let tree = TempTree::create();
     let entry = tree.write(
         "entry.ash",
-        "import library (syntax as value)\nmain : Unit -> Int\nmain () = value ()\n",
+        "import library (syntax_value as value)\nmain : Unit -> Int\nmain () = value ()\n",
     );
-    tree.write("library.ash", "pub syntax : Unit -> Int\nsyntax () = 42\n");
+    tree.write(
+        "library.ash",
+        "pub syntax_value : Unit -> Int\nsyntax_value () = 42\n",
+    );
     let compiled = compile_path(RunConfiguration {
         entry,
         roots: ModuleRoots::empty(),
     })
     .unwrap();
     assert_eq!(execute(&compiled).unwrap().value_display(), "42");
-}
-
-#[test]
-fn syntax_import_selection_reserves_only_the_selected_name() {
-    let tree = TempTree::create();
-    tree.write(
-        "forms.ash",
-        "pub syntax twice $value:expr => {\n$value + $value\n}\npub syntax bind $name:ident in $body:expr => {\nlet $name = 0\n$body\n}\n",
-    );
-    tree.write(
-        "values.ash",
-        "pub twice : Int -> Int\ntwice value = value\n",
-    );
-    tree.write("api.ash", "pub interface Check<T> {\ntwice : T -> Int\n}\n");
-
-    let entry = tree.write(
-        "entry.ash",
-        "import forms (syntax twice, syntax twice)\nmain : Unit -> Int\nmain () = 42\n",
-    );
-    let configuration = || RunConfiguration {
-        entry: entry.clone(),
-        roots: ModuleRoots::empty(),
-    };
-    let failure = compile_path(configuration()).expect_err("duplicate syntax selections reject");
-    assert_eq!(failure.reason_code(), "resolve.import-conflict");
-
-    tree.write(
-        "entry.ash",
-        "import forms (syntax twice as double)\ntwice : Int -> Int\ntwice value = value\nmain : Unit -> Int\nmain () = (double 1) + twice 40\n",
-    );
-    let compiled = compile_path(configuration()).expect("renaming leaves the old term name free");
-    assert_eq!(execute(&compiled).unwrap().value_display(), "42");
-
-    tree.write(
-        "entry.ash",
-        "import forms as Forms\ntwice : Int -> Int\ntwice value = value + value\nmain : Unit -> Int\nmain () = twice 21\n",
-    );
-    let compiled =
-        compile_path(configuration()).expect("a complete import does not activate syntax");
-    assert_eq!(execute(&compiled).unwrap().value_display(), "42");
-
-    tree.write(
-        "entry.ash",
-        "import forms (syntax twice)\nimport values as Values\neffect Ask {\n  twice : Unit -> Unit\n}\nf : Unit -> Unit ! {Ask}\nf () = perform Ask.twice ()\nmain : Unit -> Int\nmain () = Values.twice 42\n",
-    );
-    let compiled = compile_path(configuration()).expect("qualified members remain free");
-    assert_eq!(execute(&compiled).unwrap().value_display(), "42");
-
-    tree.write(
-        "entry.ash",
-        "import forms (syntax twice)\nimport api as Api\nmain : Unit -> Int\nmain () = {\nnewtype Token = Token(Unit)\nwith Api.Check<Token> {\ntwice ignored = 42\n}\nApi.twice(Token(()))\n}\n",
-    );
-    let compiled = compile_path(configuration()).expect("evidence method selectors remain free");
-    assert_eq!(execute(&compiled).unwrap().value_display(), "42");
-
-    let mut accepted = Vec::new();
-    for (case, source) in [
-        (
-            "global",
-            "import forms (syntax twice)\ntwice : Int -> Int\ntwice value = value\nmain : Unit -> Int\nmain () = 42\n",
-        ),
-        (
-            "parameter",
-            "import forms (syntax twice)\nf : Int -> Int\nf twice = 42\nmain : Unit -> Int\nmain () = f 0\n",
-        ),
-        (
-            "local",
-            "import forms (syntax twice)\nmain : Unit -> Int\nmain () = {\nlet twice = 0\n42\n}\n",
-        ),
-        (
-            "pattern",
-            "import forms (syntax twice)\nmain : Unit -> Int\nmain () = match 0 {\ntwice => 42\n}\n",
-        ),
-        (
-            "recursive binder",
-            "import forms (syntax twice)\nmain : Unit -> Int\nmain () = {\nlet rec twice : Int -> Int = fn(value) {\nvalue\n}\n42\n}\n",
-        ),
-        (
-            "interface method",
-            "import forms (syntax twice)\ninterface Check<T> {\ntwice : T -> T\n}\nmain : Unit -> Int\nmain () = 42\n",
-        ),
-        (
-            "resource handle",
-            "import forms (syntax twice)\nimport @builtin.cell as Cell\nmain : Unit -> Int\nmain () = resource cell<R> twice = 0 {\n42\n}\n",
-        ),
-        (
-            "region handle",
-            "import forms (syntax twice)\nmain : Unit -> Int\nmain () = region<R> twice {\n42\n}\n",
-        ),
-        (
-            "term import",
-            "import forms (syntax twice)\nimport values (twice)\nmain : Unit -> Int\nmain () = 42\n",
-        ),
-        (
-            "captured binder",
-            "import forms (syntax twice, syntax bind)\nmain : Unit -> Int\nmain () = bind twice in 42\n",
-        ),
-    ] {
-        tree.write("entry.ash", source);
-        match compile_path(configuration()) {
-            Ok(_) => accepted.push(case),
-            Err(failure) => {
-                assert_eq!(failure.reason_code(), "resolve.import-conflict", "{case}");
-                let diagnostics = ash::presentation::compile_file_diagnostics(&failure).unwrap();
-                let mut output = Vec::new();
-                ash::presentation::write_json(&mut output, &diagnostics[0]).unwrap();
-                let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-                let labels = json["labels"].as_array().unwrap();
-                assert_eq!(labels[1]["relationship"], "syntax_import", "{case}");
-                let start = labels[0]["byte_start"].as_u64().unwrap() as usize;
-                let end = labels[0]["byte_end"].as_u64().unwrap() as usize;
-                assert_eq!(&source[start..end], "twice", "{case}");
-                let start = labels[1]["byte_start"].as_u64().unwrap() as usize;
-                let end = labels[1]["byte_end"].as_u64().unwrap() as usize;
-                assert!(source[start..end].contains("syntax twice"), "{case}");
-            }
-        }
-    }
-    assert!(
-        accepted.is_empty(),
-        "selected syntax spelling was accepted as a source term binder: {accepted:?}"
-    );
 }
 
 #[test]
@@ -488,15 +374,30 @@ fn loads_an_absolute_path_from_its_named_root() {
 
     let graph = load_module_graph(&entry, &roots).expect("named graph should load");
 
-    assert_compiler_service_graph(&graph);
+    assert_eq!(display_names(&graph), ["list.ash", "entry.ash"]);
+    let [list, entry_module] = graph.modules() else {
+        panic!("the fixture declares the list source and its importer");
+    };
     assert_eq!(
-        display_names(&graph),
-        [
-            "@builtin.foreign",
-            "@compiler.region",
-            "list.ash",
-            "entry.ash"
-        ]
+        Path::new(list.source().display_path()),
+        fs::canonicalize(tree.path("standard/collections/list.ash")).unwrap()
+    );
+    assert_eq!(
+        Path::new(entry_module.source().display_path()),
+        fs::canonicalize(tree.path("app/entry.ash")).unwrap()
+    );
+    assert!(list.dependencies().is_empty());
+    assert_eq!(entry_module.id(), graph.entry());
+    let [edge] = entry_module.dependencies() else {
+        panic!("entry retains its single named-root import");
+    };
+    assert_eq!(edge.target(), list.id());
+    let span = edge.import_span();
+    assert_eq!(span.source(), entry_module.source().id());
+    let range = span.range();
+    assert_eq!(
+        &entry_module.source().text()[range.start() as usize..range.end() as usize],
+        "import @std.collections.list as List"
     );
 }
 
@@ -510,24 +411,55 @@ fn a_diamond_admits_one_canonical_shared_module() {
 
     let graph = load_module_graph(&entry, &ModuleRoots::empty()).expect("diamond should load");
 
-    assert_compiler_service_graph(&graph);
-    assert_eq!(graph.modules().len(), 6);
     assert_eq!(
         display_names(&graph),
-        [
-            "@builtin.foreign",
-            "@compiler.region",
-            "shared.ash",
-            "left.ash",
-            "right.ash",
-            "entry.ash"
-        ]
+        ["shared.ash", "left.ash", "right.ash", "entry.ash"]
     );
-    let shared = graph
-        .modules()
-        .iter()
-        .find(|module| module.source().display_path().ends_with("shared.ash"))
-        .expect("shared module should be admitted");
+    let [shared, left, right, entry_module] = graph.modules() else {
+        panic!("the diamond declares exactly four source modules");
+    };
+    for (module, path) in [
+        (shared, "shared.ash"),
+        (left, "left.ash"),
+        (right, "right.ash"),
+        (entry_module, "entry.ash"),
+    ] {
+        assert_eq!(
+            Path::new(module.source().display_path()),
+            fs::canonicalize(tree.path(path)).unwrap()
+        );
+    }
+    assert!(shared.dependencies().is_empty());
+    for importer in [left, right] {
+        let [edge] = importer.dependencies() else {
+            panic!("each diamond branch has one declared shared import");
+        };
+        assert_eq!(edge.target(), shared.id());
+        let span = edge.import_span();
+        assert_eq!(span.source(), importer.source().id());
+        let range = span.range();
+        assert_eq!(
+            &importer.source().text()[range.start() as usize..range.end() as usize],
+            "import shared as Shared"
+        );
+    }
+    assert_eq!(entry_module.id(), graph.entry());
+    let [left_edge, right_edge] = entry_module.dependencies() else {
+        panic!("entry retains its two declared branch imports");
+    };
+    for (edge, target, import) in [
+        (left_edge, left.id(), "import left as Left"),
+        (right_edge, right.id(), "import right as Right"),
+    ] {
+        assert_eq!(edge.target(), target);
+        let span = edge.import_span();
+        assert_eq!(span.source(), entry_module.source().id());
+        let range = span.range();
+        assert_eq!(
+            &entry_module.source().text()[range.start() as usize..range.end() as usize],
+            import
+        );
+    }
     let incoming = graph
         .modules()
         .iter()
@@ -553,20 +485,37 @@ fn overlapping_roots_reuse_one_canonical_module_identity() {
 
     let graph = load_module_graph(&entry, &roots).expect("both routes should share a module");
 
-    let region = assert_compiler_service_graph(&graph);
-    assert_eq!(graph.modules().len(), 4);
-    let entry_module = graph
-        .modules()
-        .iter()
-        .find(|module| module.id() == graph.entry())
-        .expect("the entry should remain in the graph");
-    assert_eq!(entry_module.dependencies().len(), 3);
-    assert_eq!(entry_module.dependencies()[2].target(), region);
-    assert_ne!(entry_module.dependencies()[0].target(), region);
+    assert_eq!(display_names(&graph), ["shared.ash", "entry.ash"]);
+    let [shared, entry_module] = graph.modules() else {
+        panic!("both authored routes must reach one source identity");
+    };
     assert_eq!(
-        entry_module.dependencies()[0].target(),
-        entry_module.dependencies()[1].target()
+        Path::new(shared.source().display_path()),
+        fs::canonicalize(tree.path("root/pkg/shared.ash")).unwrap()
     );
+    assert_eq!(
+        Path::new(entry_module.source().display_path()),
+        fs::canonicalize(tree.path("app/entry.ash")).unwrap()
+    );
+    assert!(shared.dependencies().is_empty());
+    assert_eq!(entry_module.id(), graph.entry());
+    let [first, second] = entry_module.dependencies() else {
+        panic!("entry retains exactly its two authored routes");
+    };
+    assert_eq!(first.target(), shared.id());
+    assert_eq!(first.target(), second.target());
+    for (edge, import) in [
+        (first, "import @broad.pkg.shared as Broad"),
+        (second, "import @narrow.shared as Narrow"),
+    ] {
+        let span = edge.import_span();
+        assert_eq!(span.source(), entry_module.source().id());
+        let range = span.range();
+        assert_eq!(
+            &entry_module.source().text()[range.start() as usize..range.end() as usize],
+            import
+        );
+    }
 }
 
 #[test]
@@ -619,20 +568,37 @@ fn alternate_symlink_paths_share_one_module_identity() {
     let graph = load_module_graph(&entry, &ModuleRoots::empty())
         .expect("alternate canonical paths should load once");
 
-    let region = assert_compiler_service_graph(&graph);
-    assert_eq!(graph.modules().len(), 4);
-    let entry_module = graph
-        .modules()
-        .iter()
-        .find(|module| module.id() == graph.entry())
-        .expect("the entry should remain in the graph");
-    assert_eq!(entry_module.dependencies().len(), 3);
-    assert_eq!(entry_module.dependencies()[2].target(), region);
-    assert_ne!(entry_module.dependencies()[0].target(), region);
+    assert_eq!(display_names(&graph), ["actual.ash", "entry.ash"]);
+    let [shared, entry_module] = graph.modules() else {
+        panic!("both authored routes must reach one source identity");
+    };
     assert_eq!(
-        entry_module.dependencies()[0].target(),
-        entry_module.dependencies()[1].target()
+        Path::new(shared.source().display_path()),
+        fs::canonicalize(tree.path("actual.ash")).unwrap()
     );
+    assert_eq!(
+        Path::new(entry_module.source().display_path()),
+        fs::canonicalize(tree.path("entry.ash")).unwrap()
+    );
+    assert!(shared.dependencies().is_empty());
+    assert_eq!(entry_module.id(), graph.entry());
+    let [first, second] = entry_module.dependencies() else {
+        panic!("entry retains exactly its two authored routes");
+    };
+    assert_eq!(first.target(), shared.id());
+    assert_eq!(first.target(), second.target());
+    for (edge, import) in [
+        (first, "import actual as Actual"),
+        (second, "import alternate as Alternate"),
+    ] {
+        let span = edge.import_span();
+        assert_eq!(span.source(), entry_module.source().id());
+        let range = span.range();
+        assert_eq!(
+            &entry_module.source().text()[range.start() as usize..range.end() as usize],
+            import
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -839,39 +805,6 @@ fn path_segment_budget_rejects_before_filesystem_resolution() {
 }
 
 #[test]
-fn repeated_canonical_edges_do_not_exhaust_the_active_frame_budget() {
-    let tree = TempTree::create();
-    let mut source = String::with_capacity(MODULE_PENDING_LIMIT * 30);
-    for index in 0..MODULE_PENDING_LIMIT {
-        source.push_str(&format!("import shared as M{index}\n"));
-    }
-    let entry = tree.write("entry.ash", &source);
-    tree.write("shared.ash", "");
-
-    let graph = load_module_graph(&entry, &ModuleRoots::empty())
-        .expect("a two-frame graph should not exhaust the active frame budget");
-
-    let region = assert_compiler_service_graph(&graph);
-    assert_eq!(graph.modules().len(), 4);
-    let shared = graph
-        .modules()
-        .iter()
-        .find(|module| module.source().display_path().ends_with("shared.ash"))
-        .unwrap()
-        .id();
-    let entry = graph
-        .module(graph.entry())
-        .expect("the entry identity should remain admitted");
-    assert_eq!(entry.dependencies().len(), MODULE_PENDING_LIMIT + 1);
-    assert!(
-        entry.dependencies()[..MODULE_PENDING_LIMIT]
-            .iter()
-            .all(|edge| edge.target() == shared)
-    );
-    assert_eq!(entry.dependencies()[MODULE_PENDING_LIMIT].target(), region);
-}
-
-#[test]
 fn dependency_failure_selection_follows_depth_first_source_order() {
     let tree = TempTree::create();
     let entry = tree.write(
@@ -913,16 +846,34 @@ fn a_deep_dependency_chain_loads_and_drops_on_a_small_stack() {
         .spawn(move || {
             let graph = load_module_graph(&entry, &ModuleRoots::empty())
                 .expect("the explicit graph worklist should admit the deep chain");
-            assert_compiler_service_graph(&graph);
-            assert_eq!(graph.modules().len(), DEPTH + 3);
-            for (module, index) in graph.modules()[2..].iter().zip((0..=DEPTH).rev()) {
-                assert!(
-                    module
-                        .source()
-                        .display_path()
-                        .ends_with(&format!("module{index}.ash"))
+            assert_eq!(graph.modules().len(), DEPTH + 1);
+            let mut next = None;
+            for (module, index) in graph.modules().iter().zip((0..=DEPTH).rev()) {
+                assert_eq!(
+                    Path::new(module.source().display_path()),
+                    fs::canonicalize(entry.with_file_name(format!("module{index}.ash"))).unwrap()
                 );
+                if index == DEPTH {
+                    assert!(module.dependencies().is_empty());
+                    assert!(module.source().text().is_empty());
+                } else {
+                    let [edge] = module.dependencies() else {
+                        panic!("each chain importer retains its single next-module edge");
+                    };
+                    assert_eq!(Some(edge.target()), next);
+                    let import = format!("import module{} as Next", index + 1);
+                    assert_eq!(module.source().text(), format!("{import}\n"));
+                    let span = edge.import_span();
+                    assert_eq!(span.source(), module.source().id());
+                    let range = span.range();
+                    assert_eq!(
+                        &module.source().text()[range.start() as usize..range.end() as usize],
+                        import
+                    );
+                }
+                next = Some(module.id());
             }
+            assert_eq!(next, Some(graph.entry()));
         })
         .expect("the small-stack loader thread should start")
         .join()
@@ -955,6 +906,7 @@ fn root_configuration_rejects_every_reserved_word() {
         "type",
         "match",
         "import",
+        "syntax",
         "as",
         "pub",
         "opaque",
@@ -991,7 +943,7 @@ fn failed_nested_import_retains_admitted_sources_after_files_are_removed() {
         .unwrap();
     assert_eq!(source.text(), child_text);
     assert_eq!(source.location(span).unwrap().start().line(), 1);
-    assert_eq!(error.sources().count(), 4);
+    assert_eq!(error.sources().count(), 2);
     let mut retained_names = error
         .sources()
         .map(|source| {
@@ -1003,15 +955,7 @@ fn failed_nested_import_retains_admitted_sources_after_files_are_removed() {
         })
         .collect::<Vec<_>>();
     retained_names.sort();
-    assert_eq!(
-        retained_names,
-        [
-            "@builtin.foreign",
-            "@compiler.region",
-            "child.ash",
-            "entry.ash"
-        ]
-    );
+    assert_eq!(retained_names, ["child.ash", "entry.ash"]);
     assert_eq!(error.module_reason(), Some(ModuleReason::NotFound));
     assert!(error.is_source_rejection());
 }
@@ -1030,7 +974,7 @@ fn rejected_dependency_keeps_its_source_and_the_import_location() {
         .find(|source| source.id() == import.source())
         .unwrap();
     assert_eq!(importer.text(), entry_text);
-    assert_eq!(error.sources().count(), 4);
+    assert_eq!(error.sources().count(), 2);
     let mut retained_names = error
         .sources()
         .map(|source| {
@@ -1042,15 +986,7 @@ fn rejected_dependency_keeps_its_source_and_the_import_location() {
         })
         .collect::<Vec<_>>();
     retained_names.sort();
-    assert_eq!(
-        retained_names,
-        [
-            "@builtin.foreign",
-            "@compiler.region",
-            "child.ash",
-            "entry.ash"
-        ]
-    );
+    assert_eq!(retained_names, ["child.ash", "entry.ash"]);
     let LoadGraphError::Syntax(failure) = error.failure() else {
         panic!("syntax failure");
     };

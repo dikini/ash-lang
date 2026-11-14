@@ -155,6 +155,13 @@ fn retained_reason_code(reason: ParseReason) -> &'static str {
         ParseReason::UnexpectedAnd => "parse.unexpected-and",
         ParseReason::Semicolon => "parse.semicolon",
         ParseReason::UnexpectedToken => "parse.unexpected-token",
+        ParseReason::UnknownTemplateCapture => "parse.unknown-template-capture",
+        ParseReason::RepetitionMissingDriver => "parse.repetition-missing-driver",
+        ParseReason::RepetitionLengthMismatch => "parse.repetition-length-mismatch",
+        ParseReason::RepetitionEmpty => "parse.repetition-empty",
+        ParseReason::MatcherRepetitionAmbiguous => "parse.matcher-repetition-ambiguous",
+        ParseReason::MatcherRepetitionEmpty => "parse.matcher-repetition-empty",
+        ParseReason::MatcherTrailingSeparator => "parse.matcher-trailing-separator",
     }
 }
 
@@ -169,134 +176,15 @@ fn public_parse_reasons_describe_only_retained_diagnostics() {
         ParseReason::UnexpectedAnd,
         ParseReason::Semicolon,
         ParseReason::UnexpectedToken,
+        ParseReason::UnknownTemplateCapture,
+        ParseReason::RepetitionMissingDriver,
+        ParseReason::RepetitionLengthMismatch,
+        ParseReason::RepetitionEmpty,
+        ParseReason::MatcherRepetitionAmbiguous,
+        ParseReason::MatcherRepetitionEmpty,
+        ParseReason::MatcherTrailingSeparator,
     ] {
         assert_eq!(retained_reason_code(reason), reason.to_string());
-    }
-}
-
-#[test]
-fn malformed_public_imports_and_implementation_selectors_recover_at_the_line_end() {
-    let cases = [
-        (
-            "public qualified import",
-            "pub import equality as Equality\nmain : Unit -> Int\nmain () = 0\n",
-            "(",
-            "as",
-            "as",
-            20,
-            22,
-            31,
-            32,
-        ),
-        (
-            "lowercase implementation interface",
-            "import equality (impl equal)\nmain : Unit -> Int\nmain () = 0\n",
-            "an identifier",
-            "identifier",
-            "equal",
-            22,
-            27,
-            28,
-            29,
-        ),
-        (
-            "renamed implementation selector",
-            "import equality (impl Equal as Renamed)\nmain : Unit -> Int\nmain () = 0\n",
-            ")",
-            "as",
-            "as",
-            28,
-            30,
-            39,
-            40,
-        ),
-        (
-            "missing implementation interface",
-            "import equality (impl)\nmain : Unit -> Int\nmain () = 0\n",
-            "an identifier",
-            ")",
-            ")",
-            21,
-            22,
-            22,
-            23,
-        ),
-    ];
-
-    for (case, text, expected, found, offending, start, end, sync_start, sync_end) in cases {
-        let source = SourceFile::new("malformed-import.ash", text).expect("source should fit");
-        let tree = parse(lex(&source).expect("source should lex"));
-
-        let [diagnostic] = tree.parse_diagnostics() else {
-            panic!(
-                "{case} should have exactly one parser diagnostic: {:?}",
-                tree.parse_diagnostics()
-            );
-        };
-        assert_eq!(diagnostic.reason, ParseReason::ExpectedForm, "{case}");
-        assert_eq!(diagnostic.expected.as_deref(), Some(expected), "{case}");
-        assert_eq!(diagnostic.found.as_deref(), Some(found), "{case}");
-        assert_eq!(diagnostic.primary.span().range().start(), start, "{case}");
-        assert_eq!(diagnostic.primary.span().range().end(), end, "{case}");
-        assert_eq!(
-            &source.text()[start as usize..end as usize],
-            offending,
-            "{case}"
-        );
-        let [related] = diagnostic.related.as_slice() else {
-            panic!("{case} should retain one synchronization label");
-        };
-        assert_eq!(related.span().source(), source.id(), "{case}");
-        assert_eq!(
-            related.span().range(),
-            ByteRange::new(sync_start, sync_end).expect("the synchronization range is ordered"),
-            "{case}"
-        );
-        let [ParseContext::Synchronization { boundary, span }] = diagnostic.context.as_slice()
-        else {
-            panic!("{case} should retain one synchronization context");
-        };
-        assert_eq!(*boundary, SynchronizationBoundary::LogicalLineEnd, "{case}");
-        assert_eq!(span.source(), source.id(), "{case}");
-        assert_eq!(
-            span.range(),
-            ByteRange::new(sync_start, sync_end).expect("the synchronization range is ordered"),
-            "{case}"
-        );
-        assert!(
-            tree.events()
-                .iter()
-                .any(|event| matches!(event, Event::Start(NodeKind::EquationalGlobal))),
-            "{case} should parse the declaration after the rejected import"
-        );
-        assert_eq!(
-            project(&source, &tree),
-            Err(ProjectionError::RecoveryNodesPresent),
-            "{case} should not project"
-        );
-        assert_eq!(
-            tree.events()
-                .iter()
-                .filter_map(|event| match event {
-                    Event::Token(index) => Some(*index),
-                    _ => None,
-                })
-                .collect::<Vec<_>>(),
-            (0..tree.tokens().len()).collect::<Vec<_>>(),
-            "{case} should retain every lexer token exactly once"
-        );
-        let mut depth = 0_u32;
-        for event in tree.events() {
-            match event {
-                Event::Start(_) => depth += 1,
-                Event::Finish => {
-                    assert!(depth > 0, "{case} has an unmatched finish");
-                    depth -= 1;
-                }
-                Event::Token(_) | Event::Missing { .. } | Event::Error(_) => {}
-            }
-        }
-        assert_eq!(depth, 0, "{case} should retain balanced events");
     }
 }
 

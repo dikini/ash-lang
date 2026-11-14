@@ -184,11 +184,6 @@ fn every_expected_form_has_an_exact_translation() {
             "Тук се очаква сигнатура на метод на интерфейса.",
         ),
         (
-            ExpectedForm::EffectOperation,
-            "An effect operation signature is required here.",
-            "Тук се очаква сигнатура на операция на ефекта.",
-        ),
-        (
             ExpectedForm::InterfaceApplication,
             "An interface application is required here.",
             "Тук се очаква прилагане на интерфейс.",
@@ -342,6 +337,7 @@ fn unclosed_group_renders_from_parser_facts_in_both_languages() {
             {"name":"found", "kind":"syntax", "value":"end-of-file"}
         ])
     );
+    assert_eq!(json["labels"].as_array().unwrap().len(), 2);
     assert_eq!(json["labels"][0]["relationship"], "opening_group");
     assert_eq!(json["labels"][1]["relationship"], "recovery_position");
     assert_eq!(json["labels"][0]["facts"], serde_json::json!([]));

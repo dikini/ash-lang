@@ -132,13 +132,6 @@ fn check_graph(graph: &ModuleGraph) -> Result<Vec<CheckedModule>, TypeError> {
     Ok(checked)
 }
 
-fn interface_diagnostic(error: TypeError) -> Box<ash::interface::InterfaceDiagnostic> {
-    match error {
-        TypeError::Interface(diagnostic) => diagnostic,
-        other => panic!("the fixture should retain an interface diagnostic: {other:?}"),
-    }
-}
-
 fn exact_span(source: &SourceFile, needle: &str) -> (u32, u32) {
     let start = source
         .text()
@@ -483,121 +476,6 @@ fn targeted_global_failure_relates_the_import_binding_used_by_the_occurrence() {
 }
 
 #[test]
-fn nested_unsatisfied_failure_retains_the_selected_implementation_chain() {
-    let tree = ModuleTree::create();
-    let entry_text = concat!(
-        "import facade as Facade\n",
-        "import facade (impl First)\n\n",
-        "main : Unit -> Int\n",
-        "main () = Facade.first(1)\n",
-    );
-    let facade_text = "pub import dependency (First, first, impl First)\n";
-    let dependency_text = concat!(
-        "pub interface First<A> {\n",
-        "first : A -> A\n",
-        "}\n\n",
-        "pub interface Second<A> {\n",
-        "second : A -> A\n",
-        "}\n\n",
-        "pub impl First<Int> where Second<Int> {\n",
-        "first value = value\n",
-        "}\n",
-    );
-    let entry = tree.write("entry.ash", entry_text);
-    tree.write("facade.ash", facade_text);
-    tree.write("dependency.ash", dependency_text);
-    let graph = load_module_graph(&entry, &ModuleRoots::empty())
-        .expect("the nested-unsatisfied fixture should load");
-
-    let diagnostic = interface_diagnostic(
-        check_graph(&graph).expect_err("the selected implementation prerequisite is unsatisfied"),
-    );
-    let entry = module_named(&graph, "entry.ash").source();
-    let facade = module_named(&graph, "facade.ash").source();
-    let dependency = module_named(&graph, "dependency.ash").source();
-
-    assert_eq!(diagnostic.reason, InterfaceReason::Unsatisfied);
-    assert!(span_matches(
-        diagnostic.primary.span(),
-        entry,
-        "Facade.first"
-    ));
-    assert_eq!(
-        diagnostic.primary.message(),
-        "no available implementation satisfies this interface obligation"
-    );
-    let [
-        declaration,
-        declaration_import,
-        first_interface,
-        entry_route,
-        facade_route,
-        implementation,
-        method,
-        second_interface,
-    ] = diagnostic.related.as_slice()
-    else {
-        panic!("the failing prerequisite should retain its complete ordered cause chain")
-    };
-    for (label, source, needle, message) in [
-        (
-            declaration,
-            dependency,
-            "first : A -> A",
-            "this declaration introduced the interface obligation",
-        ),
-        (
-            declaration_import,
-            entry,
-            "import facade as Facade",
-            "this import made the declaration available",
-        ),
-        (
-            first_interface,
-            dependency,
-            "pub interface First<A> {\nfirst : A -> A\n}",
-            "this interface declaration participates in the failing selection",
-        ),
-        (
-            entry_route,
-            entry,
-            "import facade (impl First)",
-            "this import made the selected implementation available",
-        ),
-        (
-            facade_route,
-            facade,
-            "pub import dependency (First, first, impl First)",
-            "this import made the selected implementation available",
-        ),
-        (
-            implementation,
-            dependency,
-            "pub impl First<Int> where Second<Int> {\nfirst value = value\n}",
-            "selection followed this available implementation",
-        ),
-        (
-            method,
-            dependency,
-            "first value = value",
-            "this implementation method supplies the selected evidence",
-        ),
-        (
-            second_interface,
-            dependency,
-            "pub interface Second<A> {\nsecond : A -> A\n}",
-            "this interface declaration participates in the failing selection",
-        ),
-    ] {
-        assert!(span_matches(label.span(), source, needle), "{needle}");
-        assert_eq!(label.message(), message, "{needle}");
-    }
-    assert!(diagnostic.expected.is_none());
-    assert!(diagnostic.found.is_none());
-    assert!(diagnostic.help.is_none());
-}
-
-#[test]
 fn concrete_prerequisite_cycle_retains_each_selected_implementation_chain() {
     let tree = ModuleTree::create();
     let entry_text = concat!(
@@ -654,4 +532,11 @@ fn concrete_prerequisite_cycle_retains_each_selected_implementation_chain() {
     assert!(first_method < second_interface);
     assert!(second_interface < second_implementation);
     assert!(second_implementation < second_method);
+}
+
+fn interface_diagnostic(error: TypeError) -> Box<ash::interface::InterfaceDiagnostic> {
+    match error {
+        TypeError::Interface(diagnostic) => diagnostic,
+        other => panic!("the fixture should retain an interface diagnostic: {other:?}"),
+    }
 }

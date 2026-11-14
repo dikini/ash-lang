@@ -44,6 +44,12 @@ pub(crate) enum SelectionFailure {
     TypeResource,
     ConstraintResource,
     InvalidState,
+    UnsupportedQualifiedHead {
+        span: Span,
+    },
+    ValueUsage {
+        span: Option<Span>,
+    },
     Kind {
         context: crate::kind::KindFailureContext,
         span: Option<Span>,
@@ -835,11 +841,6 @@ impl EvidenceSelector {
         constraint_work: &mut InterfaceConstraintBudget,
         type_work: &mut TypeWorkBudget,
     ) -> Result<(), SelectionFailure> {
-        if let Some(api) = crate::resolved::ResourceApi::for_module(fact.id.module())
-            && !api.interface(fact)
-        {
-            return Err(SelectionFailure::InvalidState);
-        }
         if fact.parameters.is_empty() {
             return Err(SelectionFailure::InvalidState);
         }
@@ -1120,9 +1121,6 @@ impl EvidenceSelector {
         constraint_work: &mut InterfaceConstraintBudget,
         type_work: &mut TypeWorkBudget,
     ) -> Result<(), SelectionFailure> {
-        if fact.interface().module().is_builtin_resource() {
-            return Err(SelectionFailure::InvalidState);
-        }
         if self.implementation_indices.contains_key(&fact.id) {
             return Err(SelectionFailure::InvalidState);
         }
@@ -1260,7 +1258,6 @@ impl EvidenceSelector {
             .charge(resolved.prerequisites.len().saturating_add(1))
             .map_err(|()| SelectionFailure::ConstraintResource)?;
         if resolved.id != checked.id
-            || checked.interface().module().is_builtin_resource()
             || resolved.head.interface.id != checked.interface()
             || resolved.head.arguments.len() != checked.arguments().len()
             || !resolved.prerequisite_only_parameters.is_empty()
@@ -1737,21 +1734,37 @@ impl EvidenceSelector {
         argument: Type,
         constraint_work: &mut InterfaceConstraintBudget,
     ) -> Result<(), SelectionFailure> {
-        let argument = IterativeTypeOwner::new(argument);
+        self.push_abstract_application(
+            id,
+            InterfaceApplication::new(interface, Box::new([argument])),
+            constraint_work,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_abstract_application(
+        &mut self,
+        id: RequirementId,
+        application: InterfaceApplication,
+        constraint_work: &mut InterfaceConstraintBudget,
+    ) -> Result<(), SelectionFailure> {
         constraint_work
             .charge(1)
-            .and_then(|()| constraint_work.charge_type(&argument))
             .map_err(|()| SelectionFailure::ConstraintResource)?;
-        let span = self.interface_entry(interface)?.span;
+        for argument in application.arguments() {
+            match argument {
+                KindedArgument::TypeArg(ty) => constraint_work.charge_type(ty),
+                KindedArgument::RowArg(_) => constraint_work.charge_argument(argument),
+            }
+            .map_err(|()| SelectionFailure::ConstraintResource)?;
+        }
+        let span = self.interface_entry(application.interface())?.span;
         self.abstracts
             .try_reserve(1)
             .map_err(|_| SelectionFailure::ConstraintResource)?;
         self.abstracts.push(RequirementEntry {
             id,
-            application: InterfaceApplication::new_kinded(
-                interface,
-                Box::new([KindedArgument::TypeArg(argument.into_inner())]),
-            ),
+            application,
             span,
         });
         Ok(())
@@ -2964,12 +2977,13 @@ impl EvidenceSelector {
         slot_ids
             .try_reserve(self.selected.len())
             .map_err(|_| SelectionFailure::ConstraintResource)?;
-        for mut selected in self.selected.drain(..) {
-            let interface = selected.checked_application.interface();
-            let application = std::mem::replace(
-                &mut selected.checked_application,
-                InterfaceApplication::new_kinded(interface, Box::new([])),
-            );
+        // Callbacks own their roots. Stage charged copies so a failed
+        // normalization leaves every selected occurrence available for retry.
+        for selected in &self.selected {
+            let application = selected
+                .checked_application
+                .clone_with_budget(type_work)
+                .map_err(|()| SelectionFailure::TypeResource)?;
             let checked_application = zonk_application(application, &mut zonk, type_work)?;
             let selection = selected
                 .selection
@@ -2998,7 +3012,16 @@ impl EvidenceSelector {
             method_arguments
                 .try_reserve(selected.method_arguments.len())
                 .map_err(|_| SelectionFailure::TypeResource)?;
-            for argument in std::mem::take(&mut selected.method_arguments).into_vec() {
+            for argument in &selected.method_arguments {
+                let argument = match clone_type_with_budget(argument, type_work) {
+                    Ok(argument) => argument,
+                    Err(()) => {
+                        for argument in method_arguments {
+                            discard_type_iteratively(argument);
+                        }
+                        return Err(SelectionFailure::TypeResource);
+                    }
+                };
                 match zonk_type(argument, &mut zonk, type_work) {
                     Ok(argument) => method_arguments.push(argument),
                     Err(failure) => {
@@ -3009,8 +3032,18 @@ impl EvidenceSelector {
                     }
                 }
             }
-            let checked_value_type = match selected.checked_value_type.take() {
+            let checked_value_type = match &selected.checked_value_type {
                 Some(checked_value_type) => {
+                    let checked_value_type =
+                        match clone_type_with_budget(checked_value_type, type_work) {
+                            Ok(ty) => ty,
+                            Err(()) => {
+                                for argument in method_arguments {
+                                    discard_type_iteratively(argument);
+                                }
+                                return Err(SelectionFailure::TypeResource);
+                            }
+                        };
                     match zonk_type(checked_value_type, &mut zonk, type_work) {
                         Ok(checked_value_type) => Some(checked_value_type),
                         Err(failure) => {
@@ -3023,7 +3056,7 @@ impl EvidenceSelector {
                 }
                 None => None,
             };
-            let Some(slot) = selected.slot.take() else {
+            let Some(slot) = selected.slot.as_ref() else {
                 for argument in method_arguments {
                     discard_type_iteratively(argument);
                 }
@@ -3047,9 +3080,14 @@ impl EvidenceSelector {
                 checked_application,
                 method_arguments: method_arguments.into_boxed_slice(),
                 checked_value_type,
-                selection: selected.selection.take(),
-                slot: Some(slot),
+                selection: None,
+                slot: None,
             });
+        }
+        // No fallible operation follows the ownership transfer.
+        for (occurrence, mut selected) in occurrences.iter_mut().zip(self.selected.drain(..)) {
+            occurrence.selection = selected.selection.take();
+            occurrence.slot = selected.slot.take();
         }
         Ok(PendingEvidencePublication {
             occurrences,
@@ -3619,7 +3657,7 @@ impl EvidenceSelector {
                 return Err(SelectionFailure::InvalidState);
             }
         }
-        validate_candidate_scope(&parameter_set, arguments, constraint_work)?;
+        validate_candidate_scope(&parameter_set, arguments, span, constraint_work)?;
         Ok(parameters)
     }
 
@@ -3629,7 +3667,7 @@ impl EvidenceSelector {
     }
 
     #[cfg(test)]
-    fn add_interface_raw(
+    pub(crate) fn add_interface_raw(
         &mut self,
         id: InterfaceId,
         parameter: TypeVariableId,
@@ -3649,7 +3687,7 @@ impl EvidenceSelector {
     }
 
     #[cfg(test)]
-    fn add_interface_parameters_with_determination_raw(
+    pub(crate) fn add_interface_parameters_with_determination_raw(
         &mut self,
         id: InterfaceId,
         parameters: Vec<TypeVariableId>,
@@ -3696,7 +3734,7 @@ impl EvidenceSelector {
     }
 
     #[cfg(test)]
-    fn canonical_registry_for_test(&self) -> ResolvedRegistry {
+    pub(crate) fn canonical_registry_for_test(&self) -> ResolvedRegistry {
         let mut binders = HashMap::new();
         let mut nominal_arities = HashMap::new();
         let mut roots = Vec::new();
@@ -3760,6 +3798,7 @@ impl EvidenceSelector {
                     .or_insert(arity);
             }
             match ty {
+                Type::Qualified(shape, _, _) => pending.push(shape),
                 Type::Application(function, argument) | Type::Function(function, argument) => {
                     pending.push(argument);
                     pending.push(function);
@@ -3785,14 +3824,7 @@ impl EvidenceSelector {
                     pending.push(codomain.value());
                     pending.push(domain);
                 }
-                Type::ResourceApply(_, arguments) => {
-                    extend_owner_type_children_with_charge(
-                        arguments.iter(),
-                        &mut pending,
-                        &mut |_| Ok::<(), ()>(()),
-                    )
-                    .unwrap();
-                }
+
                 Type::Tuple(elements) => pending.extend(elements.iter().rev()),
                 Type::Forall(_, body) => pending.push(body),
                 Type::Bytes
@@ -3847,6 +3879,8 @@ impl EvidenceSelector {
             nominals.push(crate::resolved::ResolvedNominalType {
                 representation_provenance: None,
                 declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
                 representation: None,
                 id,
                 spelling: "Nominal".to_owned(),
@@ -3924,6 +3958,7 @@ fn map_ingress_kind_failure(failure: KindFailure) -> SelectionFailure {
 fn validate_candidate_scope(
     allowed: &HashSet<TypeVariableId>,
     roots: &[&KindedArgument],
+    span: Span,
     constraint_work: &mut InterfaceConstraintBudget,
 ) -> Result<(), SelectionFailure> {
     constraint_work
@@ -3957,6 +3992,9 @@ fn validate_candidate_scope(
             .charge(1)
             .map_err(|()| SelectionFailure::ConstraintResource)?;
         match ty {
+            Type::Qualified(_, _, _) => {
+                return Err(SelectionFailure::UnsupportedQualifiedHead { span });
+            }
             Type::Variable(variable) => {
                 constraint_work
                     .charge(1)
@@ -3975,25 +4013,7 @@ fn validate_candidate_scope(
                 pending.push(argument);
                 pending.push(function);
             }
-            Type::ResourceApply(_, arguments) => {
-                visit_owner_components_with_charge(
-                    arguments.iter(),
-                    &mut |cells| constraint_work.charge(cells),
-                    |ty, _| {
-                        pending.try_reserve(1).map_err(|_| ())?;
-                        pending.push(ty);
-                        Ok(())
-                    },
-                    |tail, _| {
-            invalid_scope |= !matches!(tail.variable(), EffectRowVariable::Rigid(id) if allowed.contains(&id));
-            Ok(())
-        },
-                )
-                .map_err(|()| SelectionFailure::ConstraintResource)?;
-                if invalid_scope {
-                    return Err(SelectionFailure::InvalidState);
-                }
-            }
+
             Type::EffectfulFunction(domain, codomain) => {
                 if let Some(variable) = codomain.tail_variable() {
                     match variable {
@@ -4356,26 +4376,9 @@ fn type_is_inference_free(
             .charge(1)
             .map_err(|()| SelectionFailure::ConstraintResource)?;
         match ty {
+            Type::Qualified(shape, _, _) => pending.push(shape),
             Type::Inference(_) => return Ok(false),
-            Type::ResourceApply(_, arguments) => {
-                visit_owner_components_with_charge(
-                    arguments.iter(),
-                    &mut |cells| constraint_work.charge(cells),
-                    |ty, _| {
-                        pending.try_reserve(1).map_err(|_| ())?;
-                        pending.push(ty);
-                        Ok(())
-                    },
-                    |tail, _| {
-                        row_inference |= matches!(tail.variable(), EffectRowVariable::Inference(_));
-                        Ok(())
-                    },
-                )
-                .map_err(|()| SelectionFailure::ConstraintResource)?;
-                if row_inference {
-                    return Ok(false);
-                }
-            }
+
             Type::Tuple(elements) => {
                 constraint_work
                     .charge(elements.len())
@@ -4607,6 +4610,11 @@ struct GoalKey {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum GoalCell {
+    Qualified(crate::types::ValueUsage, usize),
+    Support(crate::types::SupportAtom),
+    ContractFunction(bool, usize, usize),
+    AuthorityStep(crate::types::AuthorityStep),
+    Apart(crate::types::ScopeAtom, crate::types::ScopeAtom),
     Argument(usize),
     Bytes,
     String,
@@ -4621,7 +4629,6 @@ enum GoalCell {
     EffectRow(usize),
     TypeArgument,
     RowArgument,
-    Resource(crate::types::ResourceDefinitionId, usize),
 
     Tail(EffectRowVariable, usize),
     EffectInstance(crate::types::EffectId, usize),
@@ -4735,6 +4742,20 @@ fn goal_key(
                 pending.extend(instance.arguments().iter().rev().map(Task::Argument));
             }
             Task::Type(ty) => match ty {
+                Type::Qualified(shape, usage, support) => {
+                    constraint_work
+                        .charge(support.atoms().len() + 1)
+                        .map_err(|()| SelectionFailure::ConstraintResource)?;
+                    cells
+                        .try_reserve(support.atoms().len() + 1)
+                        .map_err(|_| SelectionFailure::ConstraintResource)?;
+                    cells.push(GoalCell::Qualified(*usage, support.atoms().len()));
+                    cells.extend(support.atoms().iter().copied().map(GoalCell::Support));
+                    pending
+                        .try_reserve(1)
+                        .map_err(|_| SelectionFailure::ConstraintResource)?;
+                    pending.push(Task::Type(shape));
+                }
                 Type::Bytes => cells.push(GoalCell::Bytes),
                 Type::String => cells.push(GoalCell::String),
                 Type::Int => cells.push(GoalCell::Int),
@@ -4756,16 +4777,6 @@ fn goal_key(
                         .map_err(|_| SelectionFailure::ConstraintResource)?;
                     pending.extend(elements.iter().rev().map(Task::Type));
                 }
-                Type::ResourceApply(id, arguments) => {
-                    cells.push(GoalCell::Resource(*id, arguments.len()));
-                    constraint_work
-                        .charge(arguments.len())
-                        .map_err(|()| SelectionFailure::ConstraintResource)?;
-                    pending
-                        .try_reserve(arguments.len())
-                        .map_err(|_| SelectionFailure::ConstraintResource)?;
-                    pending.extend(arguments.iter().rev().map(Task::Argument));
-                }
 
                 Type::Application(left, right) => {
                     constraint_work
@@ -4784,13 +4795,48 @@ fn goal_key(
                     pending.push(Task::Type(left));
                 }
                 Type::EffectfulFunction(domain, codomain) => {
+                    let authority = codomain.authority();
+                    if !authority.is_identity() {
+                        let count = authority
+                            .steps()
+                            .len()
+                            .checked_add(authority.apartness().len())
+                            .and_then(|n| n.checked_add(1))
+                            .ok_or(SelectionFailure::ConstraintResource)?;
+                        constraint_work
+                            .charge(count)
+                            .map_err(|()| SelectionFailure::ConstraintResource)?;
+                        cells
+                            .try_reserve(count)
+                            .map_err(|_| SelectionFailure::ConstraintResource)?;
+                        cells.push(GoalCell::ContractFunction(
+                            !codomain.effects().is_empty(),
+                            authority.steps().len(),
+                            authority.apartness().len(),
+                        ));
+                        cells.extend(
+                            authority
+                                .steps()
+                                .iter()
+                                .copied()
+                                .map(GoalCell::AuthorityStep),
+                        );
+                        cells.extend(
+                            authority
+                                .apartness()
+                                .iter()
+                                .map(|(left, right)| GoalCell::Apart(*left, *right)),
+                        );
+                    }
                     constraint_work
                         .charge(if codomain.effects().is_empty() { 2 } else { 3 })
                         .map_err(|()| SelectionFailure::ConstraintResource)?;
-                    if codomain.effects().is_empty() {
+                    if codomain.effects().is_empty() && authority.is_identity() {
                         cells.push(GoalCell::Function);
                     } else {
-                        cells.push(GoalCell::EffectfulFunction);
+                        if authority.is_identity() {
+                            cells.push(GoalCell::EffectfulFunction);
+                        }
                         pending.push(Task::Row(codomain.effects()));
                     }
                     pending.push(Task::Type(codomain.value()));
@@ -4937,17 +4983,14 @@ mod tests {
         );
     }
     use crate::{
-        interface::{
-            CheckedImplMethod, CheckedRequirement, EvidenceNode, EvidenceSlot, RequirementOwner,
-        },
+        interface::{EvidenceNode, EvidenceSlot, RequirementOwner},
         module::ModuleId,
         resolved::{
-            Binder, BinderId, CheckedImplementationFact, CheckedImplementationMethodFact,
-            CheckedInterfaceFact, CheckedInterfaceMethodFact, ImplementationAuthorization,
-            ImplementationRouteHop, ResolvedImplementation, ResolvedImplementationMethodGroup,
-            ResolvedInterfaceApplication, ResolvedInterfaceOccurrence, ResolvedNominalType,
-            ResolvedOwnerArgument, ResolvedRequirement, ResolvedTypeProvenance,
-            ResolvedTypeProvenanceNode, ResolvedTypeVariable,
+            BinderId, CheckedImplementationFact, CheckedInterfaceFact, CheckedInterfaceMethodFact,
+            ImplementationAuthorization, ImplementationRouteHop, ResolvedImplementation,
+            ResolvedInterfaceApplication, ResolvedInterfaceOccurrence, ResolvedOwnerArgument,
+            ResolvedRequirement, ResolvedTypeProvenance, ResolvedTypeProvenanceNode,
+            ResolvedTypeVariable,
         },
         source::{ByteRange, Origin, SourceFile},
     };
@@ -5220,409 +5263,6 @@ mod tests {
         assert_eq!(fixture.selector.method_rigidity_count(), 0);
         assert!(fixture.missing_slot.selection().is_none());
         assert!(fixture.repeat_slot.selection().is_none());
-    }
-
-    #[test]
-    fn isolated_method_rigidity_close_skips_earlier_unrelated_selection_failure() {
-        let IsolatedRigidityFixture {
-            mut selector,
-            registry,
-            target,
-            missing_interface,
-            repeat_interface: _,
-            current,
-            missing_slot,
-            repeat_slot,
-        } = isolated_rigidity_fixture();
-
-        assert!(
-            selector
-                .close_method_rigidity_with_registry(
-                    &registry,
-                    target,
-                    |ty, _| Ok(ty),
-                    &mut InterfaceConstraintBudget::default(),
-                    &mut TypeWorkBudget::default(),
-                )
-                .expect("only the matching exact-current obligation should close")
-        );
-
-        assert_eq!(selector.pending.len(), 1);
-        assert_eq!(
-            selector.pending[0].application.interface(),
-            missing_interface
-        );
-        assert_eq!(selector.pending_method_rigidity_count, 0);
-        assert_eq!(selector.selected.len(), 1);
-        assert_eq!(selector.method_rigidity_count(), 1);
-        let check = selector
-            .method_rigidity(0)
-            .expect("the matching occurrence should retain one rigidity relation");
-        assert_eq!(check.method_arguments(), &[Type::Bool]);
-        assert_eq!(check.rigid_arguments(), &[Type::Int]);
-        let selection = selector.selected[0]
-            .selection
-            .as_ref()
-            .expect("the matching occurrence should retain private selection");
-        assert!(matches!(
-            selection.node(selection.root()),
-            Some(EvidenceNode::Implementation { implementation, .. })
-                if implementation == current
-        ));
-        assert!(missing_slot.selection().is_none());
-        assert!(repeat_slot.selection().is_none());
-        assert!(matches!(
-            selector.prepare_publication(
-                |ty, _| Ok(ty),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            ),
-            Err(SelectionFailure::InvalidState)
-        ));
-        assert!(missing_slot.selection().is_none());
-        assert!(repeat_slot.selection().is_none());
-    }
-
-    #[test]
-    fn isolated_method_rigidity_close_has_exact_atomic_retry_boundaries() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // local source mirrors additionally compare the argument tags.
-        // Complete-application matching adds three aligned carrier cells to
-        // the prior scalar constraint path. Three application clones and one
-        // zonk vector add four Type-work cells to the three Type nodes.
-        const EXACT_CONSTRAINT_WORK: usize = 25 + 3 + 6;
-        const EXACT_TYPE_WORK: usize = 3 + 4;
-
-        let mut measured = isolated_rigidity_fixture();
-        let mut no_condition = EvidenceSelector::new();
-        assert!(
-            !no_condition
-                .close_method_rigidity_with_registry(
-                    &measured.registry,
-                    MethodRigidityTarget::new(
-                        no_condition.pending_marker(),
-                        measured.target.failure_span(),
-                    ),
-                    |ty, _| Ok(ty),
-                    &mut InterfaceConstraintBudget::with_limit(0),
-                    &mut TypeWorkBudget::with_limit(0),
-                )
-                .expect("the no-condition fast path should consume no resource")
-        );
-        let mut measured_constraints = InterfaceConstraintBudget::default();
-        let mut measured_types = TypeWorkBudget::default();
-        assert!(
-            measured
-                .selector
-                .close_method_rigidity_with_registry(
-                    &measured.registry,
-                    measured.target,
-                    |ty, _| Ok(ty),
-                    &mut measured_constraints,
-                    &mut measured_types,
-                )
-                .expect("the measured isolated close should select exact-current evidence")
-        );
-        let exact_constraints = measured_constraints.used();
-        let exact_types = measured_types.used();
-        assert_eq!(exact_constraints, EXACT_CONSTRAINT_WORK);
-        assert_eq!(exact_types, EXACT_TYPE_WORK);
-
-        let mut constraint_short = isolated_rigidity_fixture();
-        let error = constraint_short
-            .selector
-            .close_method_rigidity_with_registry(
-                &constraint_short.registry,
-                constraint_short.target,
-                |ty, _| Ok(ty),
-                &mut InterfaceConstraintBudget::with_limit(exact_constraints - 1),
-                &mut TypeWorkBudget::with_limit(exact_types),
-            )
-            .expect_err("one-short constraint work should reject before selector mutation");
-        assert_eq!(error.failure(), SelectionFailure::ConstraintResource);
-        assert_isolated_rigidity_fixture_unmodified(&constraint_short);
-        let mut exact_constraint_retry = InterfaceConstraintBudget::with_limit(exact_constraints);
-        let mut exact_type_retry = TypeWorkBudget::with_limit(exact_types);
-        assert!(
-            constraint_short
-                .selector
-                .close_method_rigidity_with_registry(
-                    &constraint_short.registry,
-                    constraint_short.target,
-                    |ty, _| Ok(ty),
-                    &mut exact_constraint_retry,
-                    &mut exact_type_retry,
-                )
-                .expect("the exact retry should close only the matching obligation")
-        );
-        assert_eq!(exact_constraint_retry.used(), exact_constraints);
-        assert_eq!(exact_type_retry.used(), exact_types);
-
-        let mut type_short = isolated_rigidity_fixture();
-        let error = type_short
-            .selector
-            .close_method_rigidity_with_registry(
-                &type_short.registry,
-                type_short.target,
-                |ty, _| Ok(ty),
-                &mut InterfaceConstraintBudget::with_limit(exact_constraints),
-                &mut TypeWorkBudget::with_limit(exact_types - 1),
-            )
-            .expect_err("one-short type work should reject before selector mutation");
-        assert_eq!(error.failure(), SelectionFailure::TypeResource);
-        assert_isolated_rigidity_fixture_unmodified(&type_short);
-        let mut exact_constraint_retry = InterfaceConstraintBudget::with_limit(exact_constraints);
-        let mut exact_type_retry = TypeWorkBudget::with_limit(exact_types);
-        assert!(
-            type_short
-                .selector
-                .close_method_rigidity_with_registry(
-                    &type_short.registry,
-                    type_short.target,
-                    |ty, _| Ok(ty),
-                    &mut exact_constraint_retry,
-                    &mut exact_type_retry,
-                )
-                .expect("the exact type retry should preserve the matching relation")
-        );
-        assert_eq!(exact_constraint_retry.used(), exact_constraints);
-        assert_eq!(exact_type_retry.used(), exact_types);
-
-        let mut invalid = isolated_rigidity_fixture();
-        let invalid_target = MethodRigidityTarget::new(
-            PendingObligationMarker::for_test(
-                invalid.selector.pending.len() + 1,
-                invalid.selector.pending_determined_count,
-            ),
-            invalid.target.failure_span(),
-        );
-        let error = invalid
-            .selector
-            .close_method_rigidity_with_registry(
-                &invalid.registry,
-                invalid_target,
-                |ty, _| Ok(ty),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            )
-            .expect_err("an invalid marker should reject without selector mutation");
-        assert_eq!(error.failure(), SelectionFailure::InvalidState);
-        assert_isolated_rigidity_fixture_unmodified(&invalid);
-
-        let mut duplicate = isolated_rigidity_fixture();
-        let duplicate_site = duplicate.selector.pending[1]
-            .method_rigidity
-            .as_ref()
-            .expect("the fixture should retain the matching condition")
-            .site;
-        let duplicate_slot = EvidenceSlot::empty();
-        duplicate
-            .selector
-            .push_cloned_obligation(
-                &unary_application(duplicate.repeat_interface, Type::Int),
-                MethodObligationMetadata::new(
-                    MethodId::new(duplicate.repeat_interface, 0),
-                    Box::new([Type::Bool]),
-                    Some(MethodRigidityCondition::new(
-                        Box::new([Type::Int]),
-                        duplicate_site,
-                    )),
-                ),
-                SelectionSite::plain(duplicate_slot.handle(), duplicate_site.occurrence_span()),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            )
-            .expect("the duplicate matching condition should stage");
-        let error = duplicate
-            .selector
-            .close_method_rigidity_with_registry(
-                &duplicate.registry,
-                duplicate.target,
-                |ty, _| Ok(ty),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            )
-            .expect_err("two matching source sites should reject without selection");
-        assert_eq!(error.failure(), SelectionFailure::InvalidState);
-        assert_eq!(duplicate.selector.pending.len(), 3);
-        assert_eq!(duplicate.selector.pending_method_rigidity_count, 2);
-        assert!(duplicate.selector.selected.is_empty());
-        assert_eq!(duplicate.selector.method_rigidity_count(), 0);
-        assert!(duplicate.missing_slot.selection().is_none());
-        assert!(duplicate.repeat_slot.selection().is_none());
-        assert!(duplicate_slot.selection().is_none());
-    }
-
-    #[test]
-    fn isolated_method_rigidity_close_charges_the_exact_removal_shift() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // local source mirrors additionally compare the argument tags.
-        const EXACT_CONSTRAINT_WORK: usize = 27 + 3 + 6;
-        const EXACT_TYPE_WORK: usize = 3 + 4;
-
-        let mut fixture = isolated_rigidity_fixture();
-        let trailing_slot = EvidenceSlot::empty();
-        fixture
-            .selector
-            .push_owned_obligation(
-                unary_application(fixture.missing_interface, Type::Bool),
-                SelectionSite::plain(trailing_slot.handle(), fixture.target.failure_span()),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the trailing unrelated obligation should stage");
-
-        let error = fixture
-            .selector
-            .close_method_rigidity_with_registry(
-                &fixture.registry,
-                fixture.target,
-                |ty, _| Ok(ty),
-                &mut InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK - 1),
-                &mut TypeWorkBudget::with_limit(EXACT_TYPE_WORK),
-            )
-            .expect_err("one-short shifted removal should reject without selector mutation");
-        assert_eq!(error.failure(), SelectionFailure::ConstraintResource);
-        assert_eq!(fixture.selector.pending.len(), 3);
-        assert_eq!(
-            unary_argument(&fixture.selector.pending[0].application),
-            &Type::Int
-        );
-        assert_eq!(
-            unary_argument(&fixture.selector.pending[1].application),
-            &Type::Int
-        );
-        assert_eq!(
-            unary_argument(&fixture.selector.pending[2].application),
-            &Type::Bool
-        );
-        assert_eq!(fixture.selector.pending_method_rigidity_count, 1);
-        assert!(fixture.selector.selected.is_empty());
-        assert_eq!(fixture.selector.method_rigidity_count(), 0);
-        assert!(fixture.missing_slot.selection().is_none());
-        assert!(fixture.repeat_slot.selection().is_none());
-        assert!(trailing_slot.selection().is_none());
-
-        let mut exact_constraints = InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK);
-        let mut exact_types = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
-        assert!(
-            fixture
-                .selector
-                .close_method_rigidity_with_registry(
-                    &fixture.registry,
-                    fixture.target,
-                    |ty, _| Ok(ty),
-                    &mut exact_constraints,
-                    &mut exact_types,
-                )
-                .expect("the exact shifted-removal retry should succeed")
-        );
-        assert_eq!(exact_constraints.used(), EXACT_CONSTRAINT_WORK);
-        assert_eq!(exact_types.used(), EXACT_TYPE_WORK);
-        assert_eq!(fixture.selector.pending.len(), 2);
-        assert_eq!(
-            unary_argument(&fixture.selector.pending[0].application),
-            &Type::Int
-        );
-        assert_eq!(
-            unary_argument(&fixture.selector.pending[1].application),
-            &Type::Bool
-        );
-        assert_eq!(fixture.selector.pending_method_rigidity_count, 0);
-        assert_eq!(fixture.selector.selected.len(), 1);
-        assert_eq!(fixture.selector.method_rigidity_count(), 1);
-        assert!(fixture.missing_slot.selection().is_none());
-        assert!(fixture.repeat_slot.selection().is_none());
-        assert!(trailing_slot.selection().is_none());
-    }
-
-    #[test]
-    fn interface_selector_method_scheme_has_exact_atomic_dual_boundaries() {
-        // Binder and index admission costs ten cells; the shared clone
-        // preflight visits the five method-type cells once in each ledger.
-        const EXACT_CONSTRAINT_WORK: usize = 10 + 5;
-
-        let setup = || {
-            let mut fact = interface_fact_with_kind(Kind::Type);
-            let method_parameter = TypeVariableId::resolved(fact.id.module(), 1);
-            fact.methods = Box::new([
-                CheckedInterfaceMethodFact::with_mirrored_binder_authority_for_test(
-                    MethodId::new(fact.id, 0),
-                    "apply".to_owned(),
-                    Box::new([ResolvedTypeVariable {
-                        id: method_parameter,
-                        spelling: "F".to_owned(),
-                        kind: Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type)),
-                        origin: Origin::Source(fact.span),
-                    }]),
-                    Type::Function(
-                        Box::new(Type::Variable(unary_parameter(&fact).id)),
-                        Box::new(Type::Application(
-                            Box::new(Type::Variable(method_parameter)),
-                            Box::new(Type::Variable(unary_parameter(&fact).id)),
-                        )),
-                    ),
-                    Origin::Source(fact.span),
-                    fact.span,
-                    fact.span,
-                )
-                .with_inherited_parameters(
-                    crate::resolved::OwnerId::Interface(fact.id),
-                    &fact.parameters,
-                    &mut TypeWorkBudget::unbounded(),
-                )
-                .expect("fixture inherited owner roles"),
-            ]);
-            let registry = registry_for_interface_fact(&fact);
-            (fact, registry, method_parameter)
-        };
-        let run = |constraint_limit, type_limit| {
-            let (fact, registry, method_parameter) = setup();
-            let mut selector = EvidenceSelector::new();
-            let mut constraints = InterfaceConstraintBudget::with_limit(constraint_limit);
-            let mut types = TypeWorkBudget::with_limit(type_limit);
-            let result =
-                selector.add_interface_fact(&registry, &fact, &mut constraints, &mut types);
-            (
-                result,
-                selector,
-                method_parameter,
-                constraints.used(),
-                types.used(),
-            )
-        };
-
-        let (measured, selector, method_parameter, exact_constraints, exact_types) =
-            run(usize::MAX, usize::MAX);
-        measured.expect("the measured method scheme should publish atomically");
-        assert_eq!(exact_constraints, EXACT_CONSTRAINT_WORK);
-        let method = selector
-            .method(selector.interfaces[0].methods[0].id)
-            .expect("the selector should retain the method scheme");
-        assert_eq!(
-            method.type_parameters(),
-            &[(
-                method_parameter,
-                Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type))
-            )]
-        );
-
-        let (constraint_short, selector, _, _, _) = run(exact_constraints - 1, exact_types);
-        assert!(matches!(
-            constraint_short,
-            Err(SelectionFailure::ConstraintResource)
-        ));
-        assert!(selector.interfaces.is_empty());
-
-        let (type_short, selector, _, _, _) = run(exact_constraints, exact_types - 1);
-        assert!(matches!(type_short, Err(SelectionFailure::TypeResource)));
-        assert!(selector.interfaces.is_empty());
-
-        let (exact, selector, _, used_constraints, used_types) =
-            run(exact_constraints, exact_types);
-        exact.expect("the exact method-scheme budgets should publish atomically");
-        assert_eq!(used_constraints, exact_constraints);
-        assert_eq!(used_types, exact_types);
-        assert_eq!(selector.interfaces.len(), 1);
     }
 
     #[test]
@@ -5954,8 +5594,10 @@ mod tests {
         const EXACT_CONSTRAINT_WORK: usize = 2 + 1 + 1 + 2 + 2;
         // The checked application owns one aligned zonk-vector cell, and the
         // ordered method-argument vector owns two retained Type carriers. The
-        // identity zonk fixture performs no additional Type cloning.
-        const EXACT_TYPE_WORK: usize = 1 + 2;
+        // identity zonk fixture adds no work. Failure-safe staging copies the
+        // application's one vector cell plus Int root, both method roots,
+        // and the checked-value Bool root before transferring originals.
+        const EXACT_TYPE_WORK: usize = 1 + 2 + (1 + 1) + 2 + 1;
 
         let run = |constraint_limit, type_limit| {
             let (interface, method, requirement) = ids();
@@ -6011,97 +5653,6 @@ mod tests {
                 if unary_argument(application) == &Type::Int
         ));
         assert!(slot.selection().is_some());
-    }
-
-    #[test]
-    fn conditional_method_rigidity_ingress_has_exact_atomic_retry_boundaries() {
-        // One method identity, one method argument, one occurrence record, one
-        // rigid argument, one condition record, plus the two-record traversals of the retained
-        // interface Int and fresh method Bool arguments. The checked Unit
-        // value type owns one carrier plus the two-cell retained type walk.
-        const EXACT_CONSTRAINT_WORK: usize = 8 + 3 + 1;
-        // The complete application clone owns one vector cell and its one
-        // primitive argument.
-        const EXACT_TYPE_WORK: usize = 1 + 1;
-        let (interface, _, _) = ids();
-        let source = SourceFile::new("method-rigidity-ingress.ash", "use")
-            .expect("the ingress source should fit");
-        let span = source
-            .span(ByteRange::new(0, 3).expect("the ingress range should be ordered"))
-            .expect("the ingress span should fit");
-        let slot = EvidenceSlot::empty();
-        let mut selector = EvidenceSelector::new();
-
-        let mut short_constraints =
-            InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK - 1);
-        assert_eq!(
-            selector.push_cloned_obligation(
-                &unary_application(interface, Type::Int),
-                MethodObligationMetadata::new(
-                    MethodId::new(interface, 0),
-                    Box::new([Type::Bool]),
-                    Some(MethodRigidityCondition::new(
-                        Box::new([Type::Bool]),
-                        MethodRigiditySite::application(span, span, span),
-                    )),
-                )
-                .with_checked_value_type(Type::Unit),
-                SelectionSite::plain(slot.handle(), span),
-                &mut short_constraints,
-                &mut TypeWorkBudget::with_limit(EXACT_TYPE_WORK),
-            ),
-            Err(SelectionFailure::ConstraintResource)
-        );
-        assert!(selector.pending.is_empty());
-        assert_eq!(selector.pending_method_rigidity_count, 0);
-        assert!(slot.selection().is_none());
-
-        assert_eq!(
-            selector.push_cloned_obligation(
-                &unary_application(interface, Type::Int),
-                MethodObligationMetadata::new(
-                    MethodId::new(interface, 0),
-                    Box::new([Type::Bool]),
-                    Some(MethodRigidityCondition::new(
-                        Box::new([Type::Bool]),
-                        MethodRigiditySite::application(span, span, span),
-                    )),
-                )
-                .with_checked_value_type(Type::Unit),
-                SelectionSite::plain(slot.handle(), span),
-                &mut InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(EXACT_TYPE_WORK - 1),
-            ),
-            Err(SelectionFailure::TypeResource)
-        );
-        assert!(selector.pending.is_empty());
-        assert_eq!(selector.pending_method_rigidity_count, 0);
-        assert!(slot.selection().is_none());
-
-        let mut exact_constraints = InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK);
-        let mut exact_types = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
-        selector
-            .push_cloned_obligation(
-                &unary_application(interface, Type::Int),
-                MethodObligationMetadata::new(
-                    MethodId::new(interface, 0),
-                    Box::new([Type::Bool]),
-                    Some(MethodRigidityCondition::new(
-                        Box::new([Type::Bool]),
-                        MethodRigiditySite::application(span, span, span),
-                    )),
-                )
-                .with_checked_value_type(Type::Unit),
-                SelectionSite::plain(slot.handle(), span),
-                &mut exact_constraints,
-                &mut exact_types,
-            )
-            .expect("the exact conditional ingress budgets should retain one obligation");
-        assert_eq!(exact_constraints.used(), EXACT_CONSTRAINT_WORK);
-        assert_eq!(exact_types.used(), EXACT_TYPE_WORK);
-        assert_eq!(selector.pending.len(), 1);
-        assert_eq!(selector.pending_method_rigidity_count, 1);
-        assert!(slot.selection().is_none());
     }
 
     #[test]
@@ -6248,165 +5799,6 @@ mod tests {
     }
 
     #[test]
-    fn conditional_method_rigidity_is_gated_by_selected_exact_current_identity() {
-        let (interface, method, _) = ids();
-        let module = interface.module();
-        let current = ImplId::new(module, 0);
-        let prerequisite = RequirementId::new(RequirementOwner::Impl(current), 0);
-        let source = SourceFile::new("conditional-rigidity-selection.ash", "use")
-            .expect("the conditional selection source should fit");
-        let span = source
-            .span(ByteRange::new(0, 3).expect("the conditional range should be ordered"))
-            .expect("the conditional span should fit");
-
-        let mut abstract_selector = EvidenceSelector::new();
-        abstract_selector.add_interface_raw(
-            interface,
-            TypeVariableId::new(0),
-            vec![(method, Type::Unit)],
-        );
-        abstract_selector.add_implementation_raw(implementation(
-            current,
-            interface,
-            Vec::new(),
-            Type::Int,
-            vec![(prerequisite, interface, Type::Int)],
-            vec![ImplMethodId::new(current, method)],
-        ));
-        let abstract_registry = abstract_selector.canonical_registry_for_test();
-        abstract_selector
-            .enter_implementation_scope(
-                current,
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            )
-            .expect("the identity-equal prerequisite scope should fit");
-        let abstract_marker = abstract_selector.pending_marker();
-        let abstract_slot = EvidenceSlot::empty();
-        abstract_selector
-            .push_cloned_obligation(
-                &unary_application(interface, Type::Int),
-                MethodObligationMetadata::new(
-                    MethodId::new(interface, 0),
-                    Box::new([Type::Bool]),
-                    Some(MethodRigidityCondition::new(
-                        Box::new([Type::Int]),
-                        MethodRigiditySite::application(span, span, span),
-                    )),
-                )
-                .with_checked_value_type(Type::Unit),
-                SelectionSite::plain(abstract_slot.handle(), span),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            )
-            .expect("the abstract-dispatch conditional occurrence should stage");
-        abstract_selector
-            .close_with_registry(
-                &abstract_registry,
-                abstract_marker,
-                |ty, _| Ok(ty),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            )
-            .expect("abstract evidence should retain its existing priority");
-        assert_eq!(abstract_selector.method_rigidity_count(), 0);
-        assert_eq!(abstract_selector.pending_method_rigidity_count, 0);
-        let abstract_selection = abstract_selector.selected[0]
-            .selection
-            .as_ref()
-            .expect("the abstract occurrence should retain private selection");
-        assert!(matches!(
-            abstract_selection.node(abstract_selection.root()),
-            Some(EvidenceNode::Abstract {
-                requirement: selected,
-                ..
-            }) if selected == prerequisite
-        ));
-        assert!(abstract_slot.selection().is_none());
-        abstract_selector
-            .prepare_publication(
-                |ty, _| Ok(ty),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            )
-            .expect("abstract dispatch needs no rigidity relation")
-            .publish()
-            .expect("the abstract occurrence should publish atomically");
-        assert_eq!(abstract_slot.method_arguments(), &[Type::Bool]);
-
-        let mut current_selector = EvidenceSelector::new();
-        current_selector.add_interface_raw(
-            interface,
-            TypeVariableId::new(0),
-            vec![(method, Type::Unit)],
-        );
-        current_selector.add_implementation_raw(implementation(
-            current,
-            interface,
-            Vec::new(),
-            Type::Int,
-            Vec::new(),
-            vec![ImplMethodId::new(current, method)],
-        ));
-        let current_registry = current_selector.canonical_registry_for_test();
-        current_selector
-            .enter_implementation_scope(
-                current,
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            )
-            .expect("the exact-current scope should fit");
-        let current_marker = current_selector.pending_marker();
-        let current_slot = EvidenceSlot::empty();
-        current_selector
-            .push_cloned_obligation(
-                &unary_application(interface, Type::Int),
-                MethodObligationMetadata::new(
-                    MethodId::new(interface, 0),
-                    Box::new([Type::Bool]),
-                    Some(MethodRigidityCondition::new(
-                        Box::new([Type::Int]),
-                        MethodRigiditySite::application(span, span, span),
-                    )),
-                )
-                .with_checked_value_type(Type::Unit),
-                SelectionSite::plain(current_slot.handle(), span),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            )
-            .expect("the exact-current conditional occurrence should stage");
-        current_selector
-            .close_with_registry(
-                &current_registry,
-                current_marker,
-                |ty, _| Ok(ty),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            )
-            .expect("the exact-current implementation should select unchanged");
-        assert_eq!(current_selector.method_rigidity_count(), 1);
-        let check = current_selector
-            .method_rigidity(0)
-            .expect("exact-current selection should expose one private rigidity check");
-        assert_eq!(check.method_arguments(), &[Type::Bool]);
-        assert_eq!(check.rigid_arguments(), &[Type::Int]);
-        assert_eq!(
-            check.site(),
-            MethodRigiditySite::application(span, span, span)
-        );
-        assert!(current_slot.selection().is_none());
-        assert!(matches!(
-            current_selector.prepare_publication(
-                |ty, _| Ok(ty),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            ),
-            Err(SelectionFailure::InvalidState)
-        ));
-        assert!(current_slot.selection().is_none());
-    }
-
-    #[test]
     fn pending_method_payload_zonk_failure_discards_staged_types_on_a_small_stack() {
         const DEPTH: usize = 32_768;
 
@@ -6453,314 +5845,6 @@ mod tests {
             .expect("the small-stack publication thread should start")
             .join()
             .expect("staged method arguments must be dismantled iteratively on zonk failure");
-    }
-
-    #[test]
-    fn interface_selector_retains_kinds_at_exact_atomic_boundaries() {
-        fn exercise(imported: bool) {
-            // One retained parameter record, one canonical binder lookup,
-            // and three Kind-pair cells.
-            const EXACT_CONSTRAINT_WORK: usize = 5;
-            // One retained binder record plus the three nodes in Type -> Type.
-            const EXACT_TYPE_WORK: usize = 4;
-            let kind = Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type));
-            let fact = interface_fact_with_kind(kind.clone());
-            let registry = registry_for_interface_fact(&fact);
-
-            let mut measured_selector = EvidenceSelector::new();
-            let mut measured_constraints = InterfaceConstraintBudget::default();
-            let mut measured_types = TypeWorkBudget::default();
-            let measured = if imported {
-                measured_selector.add_imported_interface_fact(
-                    &registry,
-                    &fact,
-                    &mut measured_constraints,
-                    &mut measured_types,
-                )
-            } else {
-                measured_selector.add_interface_fact(
-                    &registry,
-                    &fact,
-                    &mut measured_constraints,
-                    &mut measured_types,
-                )
-            };
-            measured.expect("the generous interface ingress budgets should fit");
-            assert_eq!(measured_constraints.used(), EXACT_CONSTRAINT_WORK);
-            assert_eq!(measured_types.used(), EXACT_TYPE_WORK);
-
-            let mut constraint_short_selector = EvidenceSelector::new();
-            let constraint_short = if imported {
-                constraint_short_selector.add_imported_interface_fact(
-                    &registry,
-                    &fact,
-                    &mut InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK - 1),
-                    &mut TypeWorkBudget::with_limit(EXACT_TYPE_WORK),
-                )
-            } else {
-                constraint_short_selector.add_interface_fact(
-                    &registry,
-                    &fact,
-                    &mut InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK - 1),
-                    &mut TypeWorkBudget::with_limit(EXACT_TYPE_WORK),
-                )
-            };
-            assert_eq!(constraint_short, Err(SelectionFailure::ConstraintResource));
-            assert!(constraint_short_selector.interfaces.is_empty());
-            assert!(constraint_short_selector.interface_indices.is_empty());
-            assert!(constraint_short_selector.method_indices.is_empty());
-
-            let mut short_selector = EvidenceSelector::new();
-            let mut short_type = TypeWorkBudget::default();
-            short_type
-                .charge(crate::types::TYPE_WORK_LIMIT - (EXACT_TYPE_WORK - 1))
-                .expect("test setup leaves one fewer retained unit");
-            let short = if imported {
-                short_selector.add_imported_interface_fact(
-                    &registry,
-                    &fact,
-                    &mut InterfaceConstraintBudget::default(),
-                    &mut short_type,
-                )
-            } else {
-                short_selector.add_interface_fact(
-                    &registry,
-                    &fact,
-                    &mut InterfaceConstraintBudget::default(),
-                    &mut short_type,
-                )
-            };
-            assert_eq!(short, Err(SelectionFailure::TypeResource));
-            assert!(short_selector.interfaces.is_empty());
-            assert!(short_selector.interface_indices.is_empty());
-            assert!(short_selector.method_indices.is_empty());
-
-            let mut exact_selector = EvidenceSelector::new();
-            let mut exact_constraints =
-                InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK);
-            let mut exact_type = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
-            let exact = if imported {
-                exact_selector.add_imported_interface_fact(
-                    &registry,
-                    &fact,
-                    &mut exact_constraints,
-                    &mut exact_type,
-                )
-            } else {
-                exact_selector.add_interface_fact(
-                    &registry,
-                    &fact,
-                    &mut exact_constraints,
-                    &mut exact_type,
-                )
-            };
-            assert_eq!(exact, Ok(()));
-            let [parameter] = exact_selector.interfaces[0].parameters.as_ref() else {
-                panic!("the unary fixture should retain one parameter");
-            };
-            assert_eq!(parameter.1, kind);
-            assert_eq!(exact_constraints.used(), EXACT_CONSTRAINT_WORK);
-            assert_eq!(exact_type.charge(1), Err(()));
-        }
-
-        exercise(false);
-        exercise(true);
-    }
-
-    #[test]
-    fn wide_interface_parameter_and_application_ingress_have_exact_retryable_boundaries() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // source mirrors preserve their predecessor structural comparison cost.
-        const WIDTH: usize = 32_768;
-        // Retained parameter ownership, canonical kind authentication, and
-        // the canonical Kind mirror each own one unit per parameter.
-        const INTERFACE_CONSTRAINT_WORK: usize = 3 * WIDTH;
-        const INTERFACE_TYPE_WORK: usize = 2 * WIDTH;
-        // One header record, two cells per resolved/checked leaf pair, the
-        // complete candidate-vector records, interface authentication, scope
-        // roots and visits, then one complete pre-retention type traversal.
-        const APPLICATION_CONSTRAINT_WORK: usize = (7 + 1) * WIDTH + 5;
-        const APPLICATION_TYPE_WORK: usize = 2 * WIDTH;
-
-        let file = SourceFile::new("wide-relational-ingress.ash", "interface implementation")
-            .expect("the wide ingress source should fit");
-        let span = file
-            .span(ByteRange::new(0, 9).expect("the wide ingress range should be ordered"))
-            .expect("the wide ingress span should fit");
-        let module = ModuleId::from(file.id());
-        let interface = InterfaceId::new(module, 0);
-        let implementation = ImplId::new(module, 0);
-        let parameters = (0..WIDTH)
-            .map(|index| ResolvedTypeVariable {
-                id: TypeVariableId::resolved(
-                    module,
-                    u32::try_from(index).expect("the parameter identity should fit"),
-                ),
-                spelling: format!("P{index}"),
-                kind: Kind::Type,
-                origin: Origin::Source(span),
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let fact = CheckedInterfaceFact::without_methods_for_test(
-            interface,
-            "Wide".into(),
-            parameters,
-            Origin::Source(span),
-            span,
-        );
-        let registry = registry_for_interface_fact(&fact);
-        let assert_no_interface = |selector: &EvidenceSelector| {
-            assert!(selector.interfaces.is_empty());
-            assert!(selector.interface_indices.is_empty());
-            assert!(selector.method_indices.is_empty());
-        };
-
-        let mut constraint_retry = EvidenceSelector::new();
-        assert_eq!(
-            constraint_retry.add_interface_fact(
-                &registry,
-                &fact,
-                &mut InterfaceConstraintBudget::with_limit(INTERFACE_CONSTRAINT_WORK - 1),
-                &mut TypeWorkBudget::with_limit(INTERFACE_TYPE_WORK),
-            ),
-            Err(SelectionFailure::ConstraintResource),
-        );
-        assert_no_interface(&constraint_retry);
-        constraint_retry
-            .add_interface_fact(
-                &registry,
-                &fact,
-                &mut InterfaceConstraintBudget::with_limit(INTERFACE_CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(INTERFACE_TYPE_WORK),
-            )
-            .expect("a fresh exact budget should retry the unpublished interface");
-        assert_eq!(constraint_retry.interfaces[0].parameters.len(), WIDTH);
-
-        let mut type_retry = EvidenceSelector::new();
-        assert_eq!(
-            type_retry.add_interface_fact(
-                &registry,
-                &fact,
-                &mut InterfaceConstraintBudget::with_limit(INTERFACE_CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(INTERFACE_TYPE_WORK - 1),
-            ),
-            Err(SelectionFailure::TypeResource),
-        );
-        assert_no_interface(&type_retry);
-        type_retry
-            .add_interface_fact(
-                &registry,
-                &fact,
-                &mut InterfaceConstraintBudget::with_limit(INTERFACE_CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(INTERFACE_TYPE_WORK),
-            )
-            .expect("a fresh exact type budget should retry the unpublished interface");
-
-        let provenance =
-            ResolvedTypeProvenance::new(vec![ResolvedTypeProvenanceNode::Fact(span)], 0);
-        let resolved_arguments = (0..WIDTH)
-            .map(|_| ResolvedOwnerArgument {
-                ty: KindedArgument::TypeArg(Type::Int),
-                provenance: provenance.clone(),
-                origin: Origin::Source(span),
-                span,
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let checked_arguments = vec![Type::Int; WIDTH].into_boxed_slice();
-        let resolved = ResolvedImplementation {
-            id: implementation,
-            public: false,
-            head: ResolvedInterfaceApplication {
-                interface: ResolvedInterfaceOccurrence {
-                    id: interface,
-                    spelling: "Wide".into(),
-                    origin: Origin::Source(span),
-                },
-                arguments: resolved_arguments,
-                span,
-            },
-            head_parameters: Box::new([]),
-            prerequisite_only_parameters: Box::new([]),
-            prerequisites: Box::new([]),
-            method_groups: Box::new([]),
-            span,
-        };
-        let checked = CheckedImplementation::new(
-            0,
-            implementation,
-            test_application(interface, checked_arguments),
-            Box::new([]),
-        );
-        let selector = || {
-            let mut selector = EvidenceSelector::new();
-            selector.add_interface_parameters_raw(
-                interface,
-                fact.parameters
-                    .iter()
-                    .map(|parameter| parameter.id)
-                    .collect(),
-                Vec::new(),
-            );
-            selector
-        };
-        let assert_no_implementation = |selector: &EvidenceSelector| {
-            assert!(selector.implementations.is_empty());
-            assert!(selector.implementation_indices.is_empty());
-            assert!(selector.implementation_candidates.is_empty());
-        };
-
-        let mut application_constraint_retry = selector();
-        assert_eq!(
-            application_constraint_retry.add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(APPLICATION_CONSTRAINT_WORK - 1),
-                &mut TypeWorkBudget::with_limit(APPLICATION_TYPE_WORK),
-            ),
-            Err(SelectionFailure::ConstraintResource),
-        );
-        assert_no_implementation(&application_constraint_retry);
-        application_constraint_retry
-            .add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(APPLICATION_CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(APPLICATION_TYPE_WORK),
-            )
-            .expect("a fresh exact budget should retry the unpublished application");
-        assert_eq!(
-            application_constraint_retry.implementations[0]
-                .application
-                .arguments()
-                .len(),
-            WIDTH,
-        );
-
-        let mut application_type_retry = selector();
-        assert_eq!(
-            application_type_retry.add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(APPLICATION_CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(APPLICATION_TYPE_WORK - 1),
-            ),
-            Err(SelectionFailure::TypeResource),
-        );
-        assert_no_implementation(&application_type_retry);
-        application_type_retry
-            .add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(APPLICATION_CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(APPLICATION_TYPE_WORK),
-            )
-            .expect("a fresh exact type budget should retry the unpublished application");
     }
 
     #[test]
@@ -6854,699 +5938,6 @@ mod tests {
             assert!(selector.interface_indices.is_empty());
             assert!(selector.method_indices.is_empty());
         }
-    }
-
-    #[test]
-    fn local_and_imported_implementation_ingress_have_exact_atomic_boundaries() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // source mirrors preserve their predecessor structural comparison cost.
-        // Both paths authenticate the complete head application and structural
-        // scope. Local ingress additionally compares the resolved and checked
-        // head mirror; imported ingress instead retains one authorization hop.
-        const LOCAL_CONSTRAINT_WORK: usize = 12 + 1;
-        const IMPORTED_CONSTRAINT_WORK: usize = 11 + 1;
-        const TYPE_WORK: usize = 1 + 1;
-
-        let source = SourceFile::new("atomic-implementation-ingress.ash", "impl")
-            .expect("the ingress fixture source should fit");
-        let span = source
-            .span(ByteRange::new(0, 4).expect("the ingress fixture range is ordered"))
-            .expect("the ingress fixture span should fit");
-        let module = ModuleId::new(53);
-        let interface = InterfaceId::new(module, 0);
-        let interface_parameter = TypeVariableId::resolved(module, 0);
-        let implementation = ImplId::new(module, 0);
-
-        let mut authority_selector = EvidenceSelector::new();
-        authority_selector.add_interface_raw(interface, interface_parameter, Vec::new());
-        let registry = authority_selector.canonical_registry_for_test();
-
-        let imported = ImportedImplementationFact::for_test(
-            CheckedImplementationFact {
-                id: implementation,
-                application: unary_application(interface, Type::Int),
-                head_parameters: Box::new([]),
-                prerequisites: Box::new([]),
-                methods: Box::new([]),
-                origin: Origin::Source(span),
-                span,
-            },
-            ImplementationAuthorization::from_hops(vec![ImplementationRouteHop {
-                from: ModuleId::new(1),
-                to: module,
-                import_span: span,
-            }]),
-            None,
-        );
-        let resolved = ResolvedImplementation {
-            id: implementation,
-            public: false,
-            head: ResolvedInterfaceApplication {
-                interface: ResolvedInterfaceOccurrence {
-                    id: interface,
-                    spelling: "I".into(),
-                    origin: Origin::Source(span),
-                },
-                arguments: vec![ResolvedOwnerArgument {
-                    ty: KindedArgument::TypeArg(Type::Int),
-                    provenance: ResolvedTypeProvenance::new(
-                        vec![ResolvedTypeProvenanceNode::Fact(span)],
-                        0,
-                    ),
-                    origin: Origin::Source(span),
-                    span,
-                }]
-                .into_boxed_slice(),
-                span,
-            },
-            head_parameters: Box::new([]),
-            prerequisite_only_parameters: Box::new([]),
-            prerequisites: Box::new([]),
-            method_groups: Box::new([]),
-            span,
-        };
-        let checked = CheckedImplementation::new(
-            0,
-            implementation,
-            unary_application(interface, Type::Int),
-            Box::new([]),
-        );
-
-        let assert_empty = |selector: &EvidenceSelector| {
-            assert!(selector.implementations.is_empty());
-            assert!(selector.implementation_indices.is_empty());
-            assert!(selector.implementation_candidates.is_empty());
-        };
-
-        let mut measured_imported = EvidenceSelector::new();
-        measured_imported.add_interface_raw(interface, interface_parameter, Vec::new());
-        let mut imported_constraints = InterfaceConstraintBudget::default();
-        let mut imported_types = TypeWorkBudget::default();
-        measured_imported
-            .add_implementation_fact(
-                &registry,
-                &imported,
-                &mut imported_constraints,
-                &mut imported_types,
-            )
-            .expect("the measured imported implementation should publish");
-        let imported_constraint_limit = imported_constraints.used();
-        let imported_type_limit = imported_types.used();
-        assert_eq!(imported_constraint_limit, IMPORTED_CONSTRAINT_WORK);
-        assert_eq!(imported_type_limit, TYPE_WORK);
-
-        let mut imported_constraint_short = EvidenceSelector::new();
-        imported_constraint_short.add_interface_raw(interface, interface_parameter, Vec::new());
-        assert_eq!(
-            imported_constraint_short.add_implementation_fact(
-                &registry,
-                &imported,
-                &mut InterfaceConstraintBudget::with_limit(imported_constraint_limit - 1),
-                &mut TypeWorkBudget::with_limit(imported_type_limit),
-            ),
-            Err(SelectionFailure::ConstraintResource)
-        );
-        assert_empty(&imported_constraint_short);
-
-        let mut imported_type_short = EvidenceSelector::new();
-        imported_type_short.add_interface_raw(interface, interface_parameter, Vec::new());
-        assert_eq!(
-            imported_type_short.add_implementation_fact(
-                &registry,
-                &imported,
-                &mut InterfaceConstraintBudget::with_limit(imported_constraint_limit),
-                &mut TypeWorkBudget::with_limit(imported_type_limit - 1),
-            ),
-            Err(SelectionFailure::TypeResource)
-        );
-        assert_empty(&imported_type_short);
-
-        let mut imported_exact = EvidenceSelector::new();
-        imported_exact.add_interface_raw(interface, interface_parameter, Vec::new());
-        imported_exact
-            .add_implementation_fact(
-                &registry,
-                &imported,
-                &mut InterfaceConstraintBudget::with_limit(IMPORTED_CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(TYPE_WORK),
-            )
-            .expect("the exact imported ingress budgets should publish atomically");
-
-        let mut measured_local = EvidenceSelector::new();
-        measured_local.add_interface_raw(interface, interface_parameter, Vec::new());
-        let mut local_constraints = InterfaceConstraintBudget::default();
-        let mut local_types = TypeWorkBudget::default();
-        measured_local
-            .add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut local_constraints,
-                &mut local_types,
-            )
-            .expect("the measured local implementation should publish");
-        let local_constraint_limit = local_constraints.used();
-        let local_type_limit = local_types.used();
-        assert_eq!(local_constraint_limit, LOCAL_CONSTRAINT_WORK);
-        assert_eq!(local_type_limit, TYPE_WORK);
-
-        let mut local_constraint_short = EvidenceSelector::new();
-        local_constraint_short.add_interface_raw(interface, interface_parameter, Vec::new());
-        assert_eq!(
-            local_constraint_short.add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(local_constraint_limit - 1),
-                &mut TypeWorkBudget::with_limit(local_type_limit),
-            ),
-            Err(SelectionFailure::ConstraintResource)
-        );
-        assert_empty(&local_constraint_short);
-
-        let mut local_type_short = EvidenceSelector::new();
-        local_type_short.add_interface_raw(interface, interface_parameter, Vec::new());
-        assert_eq!(
-            local_type_short.add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(local_constraint_limit),
-                &mut TypeWorkBudget::with_limit(local_type_limit - 1),
-            ),
-            Err(SelectionFailure::TypeResource)
-        );
-        assert_empty(&local_type_short);
-
-        let mut local_exact = EvidenceSelector::new();
-        local_exact.add_interface_raw(interface, interface_parameter, Vec::new());
-        local_exact
-            .add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(LOCAL_CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(TYPE_WORK),
-            )
-            .expect("the exact local ingress budgets should publish atomically");
-    }
-
-    #[test]
-    fn generic_implementation_parameter_ingress_has_exact_retryable_boundaries() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // source mirrors preserve their predecessor structural comparison cost.
-        // Relative to a concrete unary head, the rigid parameter adds two
-        // simultaneous parameter-index owners, binder authentication, scope
-        // authentication, and retained-parameter ownership.
-        const IMPORTED_CONSTRAINT_WORK: usize = 17 + 1;
-        const LOCAL_CONSTRAINT_WORK: usize = 18 + 1;
-        const TYPE_WORK: usize = 2;
-
-        let source = SourceFile::new("generic-implementation-ingress.ash", "implementation")
-            .expect("the ingress fixture source should fit");
-        let span = source
-            .span(ByteRange::new(0, 14).expect("the ingress fixture range is ordered"))
-            .expect("the ingress fixture span should fit");
-        let module = ModuleId::from(source.id());
-        let interface = InterfaceId::new(module, 0);
-        let interface_parameter = TypeVariableId::resolved(module, 0);
-        let implementation_parameter = TypeVariableId::resolved(module, 1);
-        let implementation = ImplId::new(module, 0);
-        let parameter = ResolvedTypeVariable {
-            id: implementation_parameter,
-            spelling: "T".into(),
-            kind: Kind::Type,
-            origin: Origin::Source(span),
-        };
-        let argument = Type::Variable(implementation_parameter);
-        let mut authority_selector = EvidenceSelector::new();
-        authority_selector.add_interface_raw(interface, interface_parameter, Vec::new());
-        let registry = authority_selector
-            .canonical_registry_for_test()
-            .with_additional_type_variables([parameter.clone()]);
-        let imported = ImportedImplementationFact::for_test(
-            CheckedImplementationFact {
-                id: implementation,
-                application: unary_application(interface, argument.clone()),
-                head_parameters: Box::new([parameter.clone()]),
-                prerequisites: Box::new([]),
-                methods: Box::new([]),
-                origin: Origin::Source(span),
-                span,
-            },
-            ImplementationAuthorization::from_hops(vec![ImplementationRouteHop {
-                from: ModuleId::new(1),
-                to: module,
-                import_span: span,
-            }]),
-            None,
-        );
-        let resolved = ResolvedImplementation {
-            id: implementation,
-            public: false,
-            head: ResolvedInterfaceApplication {
-                interface: ResolvedInterfaceOccurrence {
-                    id: interface,
-                    spelling: "I".into(),
-                    origin: Origin::Source(span),
-                },
-                arguments: Box::new([ResolvedOwnerArgument {
-                    ty: KindedArgument::TypeArg(argument.clone()),
-                    provenance: ResolvedTypeProvenance::new(
-                        vec![ResolvedTypeProvenanceNode::Fact(span)],
-                        0,
-                    ),
-                    origin: Origin::Source(span),
-                    span,
-                }]),
-                span,
-            },
-            head_parameters: Box::new([parameter]),
-            prerequisite_only_parameters: Box::new([]),
-            prerequisites: Box::new([]),
-            method_groups: Box::new([]),
-            span,
-        };
-        let checked = CheckedImplementation::new(
-            0,
-            implementation,
-            unary_application(interface, argument),
-            Box::new([]),
-        );
-        let selector = || {
-            let mut selector = EvidenceSelector::new();
-            selector.add_interface_raw(interface, interface_parameter, Vec::new());
-            selector
-        };
-        let assert_empty = |selector: &EvidenceSelector| {
-            assert!(selector.implementations.is_empty());
-            assert!(selector.implementation_indices.is_empty());
-            assert!(selector.implementation_candidates.is_empty());
-        };
-
-        let mut imported_retry = selector();
-        assert_eq!(
-            imported_retry.add_implementation_fact(
-                &registry,
-                &imported,
-                &mut InterfaceConstraintBudget::with_limit(IMPORTED_CONSTRAINT_WORK - 1),
-                &mut TypeWorkBudget::with_limit(TYPE_WORK),
-            ),
-            Err(SelectionFailure::ConstraintResource),
-        );
-        assert_empty(&imported_retry);
-        let mut imported_exact_constraints =
-            InterfaceConstraintBudget::with_limit(IMPORTED_CONSTRAINT_WORK);
-        let mut imported_exact_types = TypeWorkBudget::with_limit(TYPE_WORK);
-        imported_retry
-            .add_implementation_fact(
-                &registry,
-                &imported,
-                &mut imported_exact_constraints,
-                &mut imported_exact_types,
-            )
-            .expect("an exact fresh budget should retry the unpublished imported implementation");
-        assert_eq!(imported_exact_constraints.used(), IMPORTED_CONSTRAINT_WORK);
-        assert_eq!(imported_exact_types.used(), TYPE_WORK);
-
-        let mut local_retry = selector();
-        assert_eq!(
-            local_retry.add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(LOCAL_CONSTRAINT_WORK - 1),
-                &mut TypeWorkBudget::with_limit(TYPE_WORK),
-            ),
-            Err(SelectionFailure::ConstraintResource),
-        );
-        assert_empty(&local_retry);
-        let mut local_exact_constraints =
-            InterfaceConstraintBudget::with_limit(LOCAL_CONSTRAINT_WORK);
-        let mut local_exact_types = TypeWorkBudget::with_limit(TYPE_WORK);
-        local_retry
-            .add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut local_exact_constraints,
-                &mut local_exact_types,
-            )
-            .expect("an exact fresh budget should retry the unpublished local implementation");
-        assert_eq!(local_exact_constraints.used(), LOCAL_CONSTRAINT_WORK);
-        assert_eq!(local_exact_types.used(), TYPE_WORK);
-    }
-
-    #[test]
-    fn wide_local_and_imported_implementation_closures_have_exact_retryable_boundaries() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // source mirrors preserve their predecessor structural comparison cost.
-        const LOCAL_WIDTH: usize = 8_192;
-        const IMPORTED_WIDTH: usize = 8_192;
-        const TOTAL_WIDTH: usize = LOCAL_WIDTH + IMPORTED_WIDTH;
-        const EXACT_CONSTRAINT_WORK: usize = (12 + 1) * LOCAL_WIDTH + (11 + 1) * IMPORTED_WIDTH;
-        const EXACT_TYPE_WORK: usize = 2 * TOTAL_WIDTH;
-
-        let source = SourceFile::new("wide-implementation-closure.ash", "implementation")
-            .expect("the wide closure source should fit");
-        let span = source
-            .span(ByteRange::new(0, 14).expect("the wide closure range should be ordered"))
-            .expect("the wide closure span should fit");
-        let module = ModuleId::from(source.id());
-        let imported_module = ModuleId::new(u32::MAX - 1);
-        let registry = ResolvedRegistry::new(Vec::new(), Vec::new());
-        let selector = || {
-            let mut selector = EvidenceSelector::new();
-            for index in 0..TOTAL_WIDTH {
-                let index = u32::try_from(index).expect("the interface index should fit");
-                selector.add_interface_raw(
-                    InterfaceId::new(module, index),
-                    TypeVariableId::resolved(module, index),
-                    Vec::new(),
-                );
-            }
-            selector
-        };
-        let add = |selector: &mut EvidenceSelector,
-                   index: usize,
-                   constraints: &mut InterfaceConstraintBudget,
-                   types: &mut TypeWorkBudget| {
-            let index = u32::try_from(index).expect("the implementation index should fit");
-            let interface = InterfaceId::new(module, index);
-            let implementation = ImplId::new(module, index);
-            if usize::try_from(index).expect("the index should fit") < LOCAL_WIDTH {
-                let resolved_type = ResolvedOwnerArgument {
-                    ty: KindedArgument::TypeArg(Type::Int),
-                    provenance: ResolvedTypeProvenance::new(
-                        vec![ResolvedTypeProvenanceNode::Fact(span)],
-                        0,
-                    ),
-                    origin: Origin::Source(span),
-                    span,
-                };
-                let resolved = ResolvedImplementation {
-                    id: implementation,
-                    public: false,
-                    head: ResolvedInterfaceApplication {
-                        interface: ResolvedInterfaceOccurrence {
-                            id: interface,
-                            spelling: format!("Local{index}"),
-                            origin: Origin::Source(span),
-                        },
-                        arguments: Box::new([resolved_type]),
-                        span,
-                    },
-                    head_parameters: Box::new([]),
-                    prerequisite_only_parameters: Box::new([]),
-                    prerequisites: Box::new([]),
-                    method_groups: Box::new([]),
-                    span,
-                };
-                let checked = CheckedImplementation::new(
-                    0,
-                    implementation,
-                    unary_application(interface, Type::Int),
-                    Box::new([]),
-                );
-                selector.add_local_implementation(
-                    &registry,
-                    &resolved,
-                    &checked,
-                    constraints,
-                    types,
-                )
-            } else {
-                let imported = ImportedImplementationFact::for_test(
-                    CheckedImplementationFact {
-                        id: implementation,
-                        application: unary_application(interface, Type::Int),
-                        head_parameters: Box::new([]),
-                        prerequisites: Box::new([]),
-                        methods: Box::new([]),
-                        origin: Origin::Source(span),
-                        span,
-                    },
-                    ImplementationAuthorization::from_hops(vec![ImplementationRouteHop {
-                        from: module,
-                        to: imported_module,
-                        import_span: span,
-                    }]),
-                    None,
-                );
-                selector.add_implementation_fact(&registry, &imported, constraints, types)
-            }
-        };
-
-        let mut exact_selector = selector();
-        let mut exact_constraints = InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK);
-        let mut exact_types = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
-        for index in 0..TOTAL_WIDTH {
-            add(
-                &mut exact_selector,
-                index,
-                &mut exact_constraints,
-                &mut exact_types,
-            )
-            .expect("the exact graph-wide implementation closure should publish");
-        }
-        assert_eq!(exact_selector.implementations.len(), TOTAL_WIDTH);
-        assert_eq!(exact_constraints.used(), EXACT_CONSTRAINT_WORK);
-        assert_eq!(exact_types.used(), EXACT_TYPE_WORK);
-
-        let mut constraint_retry = selector();
-        let mut short_constraints =
-            InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK - 1);
-        let mut exact_types = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
-        for index in 0..TOTAL_WIDTH - 1 {
-            add(
-                &mut constraint_retry,
-                index,
-                &mut short_constraints,
-                &mut exact_types,
-            )
-            .expect("every affordable closure row should publish");
-        }
-        assert_eq!(
-            add(
-                &mut constraint_retry,
-                TOTAL_WIDTH - 1,
-                &mut short_constraints,
-                &mut exact_types,
-            ),
-            Err(SelectionFailure::ConstraintResource),
-        );
-        assert_eq!(constraint_retry.implementations.len(), TOTAL_WIDTH - 1);
-        add(
-            &mut constraint_retry,
-            TOTAL_WIDTH - 1,
-            &mut InterfaceConstraintBudget::with_limit(11 + 1),
-            &mut TypeWorkBudget::with_limit(2),
-        )
-        .expect("a fresh exact budget should retry the unpublished imported row");
-        assert_eq!(constraint_retry.implementations.len(), TOTAL_WIDTH);
-
-        let mut type_retry = selector();
-        let mut exact_constraints = InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK);
-        let mut short_types = TypeWorkBudget::with_limit(EXACT_TYPE_WORK - 1);
-        for index in 0..TOTAL_WIDTH - 1 {
-            add(
-                &mut type_retry,
-                index,
-                &mut exact_constraints,
-                &mut short_types,
-            )
-            .expect("every completely retained closure row should publish");
-        }
-        assert_eq!(
-            add(
-                &mut type_retry,
-                TOTAL_WIDTH - 1,
-                &mut exact_constraints,
-                &mut short_types,
-            ),
-            Err(SelectionFailure::TypeResource),
-        );
-        assert_eq!(type_retry.implementations.len(), TOTAL_WIDTH - 1);
-        add(
-            &mut type_retry,
-            TOTAL_WIDTH - 1,
-            &mut InterfaceConstraintBudget::with_limit(11 + 1),
-            &mut TypeWorkBudget::with_limit(2),
-        )
-        .expect("a fresh exact type budget should retry the unpublished imported row");
-        assert_eq!(type_retry.implementations.len(), TOTAL_WIDTH);
-    }
-
-    #[test]
-    fn relational_local_implementation_is_admitted_as_one_complete_application() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // source mirrors preserve their predecessor structural comparison cost.
-        let source = SourceFile::new("relational-evidence-ingress.ash", "impl")
-            .expect("the ingress fixture should fit");
-        let span = source
-            .span(ByteRange::new(0, 4).expect("the ingress range is ordered"))
-            .expect("the ingress span should fit");
-        let module = ModuleId::new(54);
-        let interface = InterfaceId::new(module, 0);
-        let left_parameter = TypeVariableId::resolved(module, 0);
-        let right_parameter = TypeVariableId::resolved(module, 1);
-        let implementation = ImplId::new(module, 0);
-        let mut authority = EvidenceSelector::new();
-        authority.add_interface_parameters_raw(
-            interface,
-            vec![left_parameter, right_parameter],
-            Vec::new(),
-        );
-        let registry = authority.canonical_registry_for_test();
-        let resolved_type = |ty| ResolvedOwnerArgument {
-            ty: KindedArgument::TypeArg(ty),
-            provenance: ResolvedTypeProvenance::new(
-                vec![ResolvedTypeProvenanceNode::Fact(span)],
-                0,
-            ),
-            origin: Origin::Source(span),
-            span,
-        };
-        let resolved = ResolvedImplementation {
-            id: implementation,
-            public: false,
-            head: ResolvedInterfaceApplication {
-                interface: ResolvedInterfaceOccurrence {
-                    id: interface,
-                    spelling: "Relation".into(),
-                    origin: Origin::Source(span),
-                },
-                arguments: vec![resolved_type(Type::Int), resolved_type(Type::Bool)]
-                    .into_boxed_slice(),
-                span,
-            },
-            head_parameters: Box::new([]),
-            prerequisite_only_parameters: Box::new([]),
-            prerequisites: Box::new([]),
-            method_groups: Box::new([]),
-            span,
-        };
-        let checked = CheckedImplementation::new(
-            0,
-            implementation,
-            test_application(interface, Box::new([Type::Int, Type::Bool])),
-            Box::new([]),
-        );
-        const EXACT_CONSTRAINT_WORK: usize = 1 + (2 * 2) + (2 + 2) + (1 + 1 + 2 + 2) + (2 * 2) + 2;
-        const EXACT_TYPE_WORK: usize = 2 + 2;
-        let add_authority = |selector: &mut EvidenceSelector| {
-            selector.add_interface_parameters_raw(
-                interface,
-                vec![left_parameter, right_parameter],
-                Vec::new(),
-            );
-        };
-        let mut short_selector = EvidenceSelector::new();
-        add_authority(&mut short_selector);
-        assert_eq!(
-            short_selector.add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK - 1),
-                &mut TypeWorkBudget::with_limit(EXACT_TYPE_WORK),
-            ),
-            Err(SelectionFailure::ConstraintResource),
-        );
-        assert!(short_selector.implementations.is_empty());
-        assert!(short_selector.implementation_indices.is_empty());
-        assert!(short_selector.implementation_candidates.is_empty());
-
-        let mut type_short_selector = EvidenceSelector::new();
-        add_authority(&mut type_short_selector);
-        assert_eq!(
-            type_short_selector.add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(EXACT_TYPE_WORK - 1),
-            ),
-            Err(SelectionFailure::TypeResource),
-        );
-        assert!(type_short_selector.implementations.is_empty());
-
-        let mut exact_selector = EvidenceSelector::new();
-        add_authority(&mut exact_selector);
-        let mut exact_constraints = InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK);
-        let mut exact_types = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
-        exact_selector
-            .add_local_implementation(
-                &registry,
-                &resolved,
-                &checked,
-                &mut exact_constraints,
-                &mut exact_types,
-            )
-            .expect("the complete two-argument application should publish atomically");
-        assert_eq!(exact_constraints.used(), EXACT_CONSTRAINT_WORK);
-        assert_eq!(exact_types.used(), EXACT_TYPE_WORK);
-        assert_eq!(
-            exact_selector.implementations[0].application.arguments(),
-            &[
-                KindedArgument::TypeArg(Type::Int),
-                KindedArgument::TypeArg(Type::Bool)
-            ],
-        );
-    }
-
-    #[test]
-    fn local_prerequisite_clone_discards_a_deep_first_argument_on_second_failure() {
-        const DEPTH: usize = 16_384;
-        const DEEP_ARGUMENT_CELLS: usize = 1 + 2 * DEPTH;
-        // Two vector records precede the two retained prerequisite arguments.
-        const FIRST_ARGUMENT_PREFIX: usize = 2 + DEEP_ARGUMENT_CELLS;
-        const EXACT_TYPE_WORK: usize = FIRST_ARGUMENT_PREFIX + 1;
-
-        std::thread::Builder::new()
-            .name("local-prerequisite-partial-clone-owner".to_owned())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let source = SourceFile::new("local-prerequisite-clone.ash", "Pair")
-                    .expect("the prerequisite fixture should fit");
-                let span = source
-                    .span(ByteRange::new(0, 4).expect("the fixture range is ordered"))
-                    .expect("the fixture span should fit");
-                let resolved_type = |ty| ResolvedOwnerArgument {
-                    ty: KindedArgument::TypeArg(ty),
-                    provenance: ResolvedTypeProvenance::new(
-                        vec![ResolvedTypeProvenanceNode::Fact(span)],
-                        0,
-                    ),
-                    origin: Origin::Source(span),
-                    span,
-                };
-                let mut deep = Type::Int;
-                for _ in 0..DEPTH {
-                    deep = Type::Application(Box::new(deep), Box::new(Type::Unit));
-                }
-                let arguments = vec![resolved_type(deep), resolved_type(Type::Bool)];
-
-                let mut one_short = TypeWorkBudget::with_limit(FIRST_ARGUMENT_PREFIX);
-                assert!(matches!(
-                    clone_local_prerequisite_arguments(&arguments, &mut one_short),
-                    Err(SelectionFailure::TypeResource),
-                ));
-                assert_eq!(one_short.used(), FIRST_ARGUMENT_PREFIX);
-
-                let mut exact = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
-                let cloned = clone_local_prerequisite_arguments(&arguments, &mut exact)
-                    .expect("a fresh exact prerequisite clone should retain both arguments");
-                assert_eq!(cloned.0.len(), 2);
-                assert_eq!(exact.used(), EXACT_TYPE_WORK);
-                drop(cloned);
-                for argument in arguments {
-                    argument.discard_iteratively();
-                }
-            })
-            .expect("the small-stack prerequisite worker should start")
-            .join()
-            .expect("partial and complete prerequisite clones must dismantle iteratively");
     }
 
     #[test]
@@ -7658,365 +6049,6 @@ mod tests {
         assert!(exact_selector.implementations.is_empty());
         assert!(exact_selector.implementation_indices.is_empty());
         assert!(exact_selector.implementation_candidates.is_empty());
-    }
-
-    #[test]
-    fn higher_kinded_implementation_ingress_has_exact_atomic_and_scope_boundaries() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // source mirrors preserve their predecessor structural comparison cost.
-        // Candidate authentication is:
-        //   2 parameter slots + 1 parameter scan + 1 canonical lookup
-        //   + 2 relation slots + 2 interface lookups
-        //   + 2 root slots + 2 * 6 application/child scope cells = 21.
-        // Imported carrier retention adds 6 flat records (including one
-        // method ID/span pair) and two 6-cell constraint traversals; local
-        // retention adds 5 flat records and the same traversals. Retention
-        // clones the two 3-node Types.
-        const RELATION_VECTOR_WORK: usize = 2 * 2 + 2;
-        const AUTHENTICATION_WORK: usize = 22 + 2;
-        const RELATION_CONSTRAINT_WORK: usize = 6 + 6;
-        const RELATION_TYPE_CELLS: usize = 3 + 3;
-        const IMPORTED_CARRIER_WORK: usize = 6;
-        const LOCAL_CARRIER_WORK: usize = 5;
-        const LOCAL_RESOLVED_CHECKED_MIRROR_WORK: usize = 2 + 4;
-        const IMPORTED_CONSTRAINT_WORK: usize = RELATION_VECTOR_WORK
-            + AUTHENTICATION_WORK
-            + IMPORTED_CARRIER_WORK
-            + RELATION_CONSTRAINT_WORK;
-        const LOCAL_CONSTRAINT_WORK: usize = RELATION_VECTOR_WORK
-            + LOCAL_RESOLVED_CHECKED_MIRROR_WORK
-            + AUTHENTICATION_WORK
-            + LOCAL_CARRIER_WORK
-            + RELATION_CONSTRAINT_WORK;
-        const RETAINED_TYPE_WORK: usize = 2 + RELATION_TYPE_CELLS;
-        const LATE_TYPE_SHORT_WORK: usize = RETAINED_TYPE_WORK - 1;
-
-        let source = SourceFile::new("higher-kinded-ingress.ash", "implementation")
-            .expect("the higher-kinded ingress source should fit");
-        let span = source
-            .span(ByteRange::new(0, 14).expect("the ingress range is ordered"))
-            .expect("the ingress span should fit");
-        let module = ModuleId::new(93);
-        let interface = InterfaceId::new(module, 0);
-        let interface_parameter = TypeVariableId::resolved(module, 0);
-        let function = TypeVariableId::resolved(module, 1);
-        let outside = TypeVariableId::resolved(module, 2);
-        let implementation = ImplId::new(module, 0);
-        let method = MethodId::new(interface, 0);
-        let implementation_method = ImplMethodId::new(implementation, method);
-        let method_binder = BinderId::resolved(module, 10);
-        let prerequisite = RequirementId::new(RequirementOwner::Impl(implementation), 0);
-        let function_kind = Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type));
-        let registry = ResolvedRegistry::new(Vec::new(), Vec::new())
-            .with_additional_type_variables([
-                ResolvedTypeVariable {
-                    id: interface_parameter,
-                    spelling: "A".into(),
-                    kind: Kind::Type,
-                    origin: Origin::Source(span),
-                },
-                ResolvedTypeVariable {
-                    id: function,
-                    spelling: "F".into(),
-                    kind: function_kind.clone(),
-                    origin: Origin::Source(span),
-                },
-                ResolvedTypeVariable {
-                    id: outside,
-                    spelling: "G".into(),
-                    kind: function_kind.clone(),
-                    origin: Origin::Source(span),
-                },
-            ]);
-        let parameter = |id| ResolvedTypeVariable {
-            id,
-            spelling: if id == function { "F" } else { "G" }.into(),
-            kind: function_kind.clone(),
-            origin: Origin::Source(span),
-        };
-        let application =
-            |id, argument| Type::Application(Box::new(Type::Variable(id)), Box::new(argument));
-        let resolved_type = |ty| ResolvedOwnerArgument {
-            ty: KindedArgument::TypeArg(ty),
-            provenance: ResolvedTypeProvenance::new(
-                vec![ResolvedTypeProvenanceNode::Fact(span)],
-                0,
-            ),
-            origin: Origin::Source(span),
-            span,
-        };
-        let imported = |parameters: Vec<ResolvedTypeVariable>, prerequisite_argument| {
-            ImportedImplementationFact::for_test(
-                CheckedImplementationFact {
-                    id: implementation,
-                    application: unary_application(interface, application(function, Type::Int)),
-                    head_parameters: parameters.into_boxed_slice(),
-                    prerequisites: vec![CheckedRequirement {
-                        id: prerequisite,
-                        application: unary_application(interface, prerequisite_argument),
-                        origin: Origin::Source(span),
-                        span,
-                    }]
-                    .into_boxed_slice(),
-                    methods: vec![CheckedImplementationMethodFact {
-                        capture: crate::core::capture::CaptureValueSummary::default(),
-                        id: implementation_method,
-                        method,
-                        binder: method_binder,
-                        scheme: ConstrainedScheme {
-                            type_parameters: Box::new([]),
-                            requirements: Box::new([]),
-                            value_type: Type::Unit,
-                        },
-                        head_type_parameter_count: 0,
-                        origin: Origin::Source(span),
-                        span,
-                    }]
-                    .into_boxed_slice(),
-                    origin: Origin::Source(span),
-                    span,
-                },
-                ImplementationAuthorization::from_hops(vec![ImplementationRouteHop {
-                    from: ModuleId::new(1),
-                    to: module,
-                    import_span: span,
-                }]),
-                None,
-            )
-        };
-        let resolved =
-            |parameters: Vec<ResolvedTypeVariable>, prerequisite_argument| ResolvedImplementation {
-                id: implementation,
-                public: false,
-                head: ResolvedInterfaceApplication {
-                    interface: ResolvedInterfaceOccurrence {
-                        id: interface,
-                        spelling: "Construct".into(),
-                        origin: Origin::Source(span),
-                    },
-                    arguments: vec![resolved_type(application(function, Type::Int))]
-                        .into_boxed_slice(),
-                    span,
-                },
-                head_parameters: parameters.into_boxed_slice(),
-                prerequisite_only_parameters: Box::new([]),
-                prerequisites: vec![ResolvedRequirement {
-                    id: prerequisite,
-                    application: ResolvedInterfaceApplication {
-                        interface: ResolvedInterfaceOccurrence {
-                            id: interface,
-                            spelling: "Construct".into(),
-                            origin: Origin::Source(span),
-                        },
-                        arguments: vec![resolved_type(prerequisite_argument)].into_boxed_slice(),
-                        span,
-                    },
-                }]
-                .into_boxed_slice(),
-                method_groups: vec![ResolvedImplementationMethodGroup {
-                    contextual_parameters: Box::new([]),
-                    method: Some(method),
-                    identity: Some(implementation_method),
-                    binder: Binder {
-                        id: method_binder,
-                        spelling: "construct".into(),
-                        origin: Origin::Source(span),
-                    },
-                    equations: Box::new([]),
-                    span,
-                }]
-                .into_boxed_slice(),
-                span,
-            };
-        let checked = CheckedImplementation::new(
-            0,
-            implementation,
-            unary_application(interface, application(function, Type::Int)),
-            vec![CheckedImplMethod {
-                source_group: 0,
-                id: implementation_method,
-                method,
-                binder: method_binder,
-            }]
-            .into_boxed_slice(),
-        );
-        let valid_imported =
-            || imported(vec![parameter(function)], application(function, Type::Bool));
-        let valid_resolved =
-            || resolved(vec![parameter(function)], application(function, Type::Bool));
-        let selector = || {
-            let mut selector = EvidenceSelector::new();
-            selector.add_interface_raw(interface, interface_parameter, Vec::new());
-            selector
-        };
-        let assert_empty = |selector: &EvidenceSelector| {
-            assert!(selector.implementations.is_empty());
-            assert!(selector.implementation_indices.is_empty());
-            assert!(selector.implementation_candidates.is_empty());
-        };
-
-        let mut measured_imported = selector();
-        let mut imported_constraints = InterfaceConstraintBudget::default();
-        let mut imported_types = TypeWorkBudget::default();
-        measured_imported
-            .add_implementation_fact(
-                &registry,
-                &valid_imported(),
-                &mut imported_constraints,
-                &mut imported_types,
-            )
-            .expect("the measured imported higher-kinded fact should publish");
-        assert_eq!(imported_constraints.used(), IMPORTED_CONSTRAINT_WORK);
-        assert_eq!(imported_types.used(), RETAINED_TYPE_WORK);
-
-        let mut imported_constraint_short = selector();
-        assert_eq!(
-            imported_constraint_short.add_implementation_fact(
-                &registry,
-                &valid_imported(),
-                &mut InterfaceConstraintBudget::with_limit(IMPORTED_CONSTRAINT_WORK - 1),
-                &mut TypeWorkBudget::with_limit(RETAINED_TYPE_WORK),
-            ),
-            Err(SelectionFailure::ConstraintResource)
-        );
-        assert_empty(&imported_constraint_short);
-
-        let mut imported_type_short = selector();
-        let mut imported_late_type_work = TypeWorkBudget::with_limit(RETAINED_TYPE_WORK - 1);
-        assert_eq!(
-            imported_type_short.add_implementation_fact(
-                &registry,
-                &valid_imported(),
-                &mut InterfaceConstraintBudget::with_limit(IMPORTED_CONSTRAINT_WORK),
-                &mut imported_late_type_work,
-            ),
-            Err(SelectionFailure::TypeResource)
-        );
-        assert_eq!(
-            imported_late_type_work.used(),
-            LATE_TYPE_SHORT_WORK,
-            "the prerequisite and partial head clones must remain local on late failure"
-        );
-        assert_empty(&imported_type_short);
-
-        let mut imported_exact = selector();
-        imported_exact
-            .add_implementation_fact(
-                &registry,
-                &valid_imported(),
-                &mut InterfaceConstraintBudget::with_limit(IMPORTED_CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(RETAINED_TYPE_WORK),
-            )
-            .expect("the exact imported higher-kinded ingress budgets should fit");
-
-        let mut measured_local = selector();
-        let mut local_constraints = InterfaceConstraintBudget::default();
-        let mut local_types = TypeWorkBudget::default();
-        measured_local
-            .add_local_implementation(
-                &registry,
-                &valid_resolved(),
-                &checked,
-                &mut local_constraints,
-                &mut local_types,
-            )
-            .expect("the measured local higher-kinded fact should publish");
-        assert_eq!(local_constraints.used(), LOCAL_CONSTRAINT_WORK);
-        assert_eq!(local_types.used(), RETAINED_TYPE_WORK);
-
-        let mut local_constraint_short = selector();
-        assert_eq!(
-            local_constraint_short.add_local_implementation(
-                &registry,
-                &valid_resolved(),
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(LOCAL_CONSTRAINT_WORK - 1),
-                &mut TypeWorkBudget::with_limit(RETAINED_TYPE_WORK),
-            ),
-            Err(SelectionFailure::ConstraintResource)
-        );
-        assert_empty(&local_constraint_short);
-
-        let mut local_type_short = selector();
-        let mut local_late_type_work = TypeWorkBudget::with_limit(RETAINED_TYPE_WORK - 1);
-        assert_eq!(
-            local_type_short.add_local_implementation(
-                &registry,
-                &valid_resolved(),
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(LOCAL_CONSTRAINT_WORK),
-                &mut local_late_type_work,
-            ),
-            Err(SelectionFailure::TypeResource)
-        );
-        assert_eq!(
-            local_late_type_work.used(),
-            LATE_TYPE_SHORT_WORK,
-            "the local prerequisite and partial head clones must not publish"
-        );
-        assert_empty(&local_type_short);
-
-        let mut local_exact = selector();
-        local_exact
-            .add_local_implementation(
-                &registry,
-                &valid_resolved(),
-                &checked,
-                &mut InterfaceConstraintBudget::with_limit(LOCAL_CONSTRAINT_WORK),
-                &mut TypeWorkBudget::with_limit(RETAINED_TYPE_WORK),
-            )
-            .expect("the exact local higher-kinded ingress budgets should fit");
-
-        let mut missing = selector();
-        let missing_registry = ResolvedRegistry::new(Vec::new(), Vec::new())
-            .with_additional_type_variables([ResolvedTypeVariable {
-                id: interface_parameter,
-                spelling: "A".into(),
-                kind: Kind::Type,
-                origin: Origin::Source(span),
-            }]);
-        let failure = missing
-            .add_implementation_fact(
-                &missing_registry,
-                &valid_imported(),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            )
-            .unwrap_err();
-        let SelectionFailure::Kind { context, .. } = failure else {
-            panic!("missing canonical binder must retain its kind cause")
-        };
-        assert_eq!(context.name(), "missing-canonical-binder");
-        assert_eq!(context.span(), span);
-        assert_empty(&missing);
-
-        let mut duplicate = selector();
-        assert_eq!(
-            duplicate.add_local_implementation(
-                &registry,
-                &resolved(
-                    vec![parameter(function), parameter(function)],
-                    application(function, Type::Bool),
-                ),
-                &checked,
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            ),
-            Err(SelectionFailure::InvalidState)
-        );
-        assert_empty(&duplicate);
-
-        let mut out_of_scope = selector();
-        assert_eq!(
-            out_of_scope.add_implementation_fact(
-                &registry,
-                &imported(vec![parameter(function)], application(outside, Type::Bool)),
-                &mut InterfaceConstraintBudget::default(),
-                &mut TypeWorkBudget::default(),
-            ),
-            Err(SelectionFailure::InvalidState)
-        );
-        assert_empty(&out_of_scope);
     }
 
     #[test]
@@ -8251,242 +6283,6 @@ mod tests {
     }
 
     #[test]
-    fn full_higher_kinded_selection_has_exact_atomic_dual_limits() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // source mirrors preserve their predecessor structural comparison cost.
-        // Constraint work is the additive sum of one close/initial task pair,
-        // two canonical Option<T> goal environments, three head inspections
-        // (ground mismatch, higher-kinded match, ground prerequisite), root
-        // and prerequisite scheduling, two Finish/result nodes, and checked
-        // argument publication.
-        const CLOSE_AND_INITIAL_TASK_WORK: usize = 2;
-        const GOAL_ENVIRONMENT_WORK: usize = 2 * (1 + 8);
-        const HEAD_MATCH_WORK: usize = (18 + 2) + (32 + 2) + (18 + 2);
-        // Each goal key now carries one argument-position sentinel, observed
-        // by the two active-set charges and the Finish charge for both goals.
-        const GOAL_CONTROL_AND_SCHEDULING_WORK: usize = 28 + 19 + (2 * 3);
-        const FINISH_AND_RESULT_WORK: usize = 7 + 9;
-        const CHECKED_ARGUMENT_PUBLICATION_WORK: usize = 7;
-        // Two retained pending-publication carrier records plus the six-cell
-        // exact comparison between checked and selected Option<Int> goals.
-        const PENDING_PUBLICATION_WORK: usize = 2 + 6;
-        // Full owner argument scope, kind, and goal-key records add 19 units.
-        const EXACT_CONSTRAINT_WORK: usize = 19
-            + CLOSE_AND_INITIAL_TASK_WORK
-            + GOAL_ENVIRONMENT_WORK
-            + HEAD_MATCH_WORK
-            + GOAL_CONTROL_AND_SCHEDULING_WORK
-            + FINISH_AND_RESULT_WORK
-            + CHECKED_ARGUMENT_PUBLICATION_WORK
-            + PENDING_PUBLICATION_WORK;
-
-        // Type work retains the initial goal clone, both canonical nominal
-        // environments, the authenticated F -> Option substitution, its
-        // replacement index/value, the instantiated prerequisite, and the
-        // final selection argument.
-        const INITIAL_GOAL_CLONE_WORK: usize = 1 + 3;
-        // Each one-formal XI costs four retained cells and one owner-kind scan.
-        const GOAL_ENVIRONMENT_TYPE_WORK: usize = 2 * 5;
-        const MATCHED_SUBSTITUTION_TYPE_WORK: usize = 1;
-        const REPLACEMENT_INDEX_AND_VALUE_WORK: usize = 2;
-        // Replacement retention plus the retained three-cell prerequisite result.
-        const PREREQUISITE_SUBSTITUTION_WORK: usize = 1 + 3;
-        const SELECTION_ARGUMENT_WORK: usize = 1 + 3;
-        // Closing and publication each move one complete application through
-        // an aligned zonk buffer before either result is visible.
-        const APPLICATION_ZONK_VECTOR_WORK: usize = 2;
-        const EXACT_TYPE_WORK: usize = 1
-            + INITIAL_GOAL_CLONE_WORK
-            + GOAL_ENVIRONMENT_TYPE_WORK
-            + MATCHED_SUBSTITUTION_TYPE_WORK
-            + REPLACEMENT_INDEX_AND_VALUE_WORK
-            + PREREQUISITE_SUBSTITUTION_WORK
-            + SELECTION_ARGUMENT_WORK
-            + APPLICATION_ZONK_VECTOR_WORK;
-
-        let source = SourceFile::new("higher-kinded-selection-budget.ash", "selection")
-            .expect("the higher-kinded selection source should fit");
-        let span = source
-            .span(ByteRange::new(0, 9).expect("the selection range is ordered"))
-            .expect("the selection span should fit");
-        let module = ModuleId::new(94);
-        let interface = InterfaceId::new(module, 0);
-        let method = MethodId::new(interface, 0);
-        let interface_parameter = TypeVariableId::resolved(module, 0);
-        let function = TypeVariableId::resolved(module, 1);
-        let nominal_parameter = TypeVariableId::resolved(module, 2);
-        let option = NominalTypeId::new(module, 0);
-        let base = ImplId::new(module, 0);
-        let generic = ImplId::new(module, 1);
-        let prerequisite = RequirementId::new(RequirementOwner::Impl(generic), 0);
-        let apply = |function, argument| Type::Application(Box::new(function), Box::new(argument));
-        let option_of = |argument| apply(Type::Nominal(option), argument);
-        let function_of = |argument| apply(Type::Variable(function), argument);
-        let setup = || {
-            let registry = ResolvedRegistry::new(
-                vec![ResolvedNominalType {
-                    representation_provenance: None,
-                    declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
-                    representation: None,
-                    id: option,
-                    spelling: "Option".into(),
-                    constructors: Box::new([]),
-                    origin: Origin::Source(span),
-                }],
-                Vec::new(),
-            )
-            .with_type_parameters(vec![(
-                option,
-                vec![ResolvedTypeVariable {
-                    id: nominal_parameter,
-                    spelling: "A".into(),
-                    kind: Kind::Type,
-                    origin: Origin::Source(span),
-                }],
-            )])
-            .with_additional_type_variables([
-                ResolvedTypeVariable {
-                    id: interface_parameter,
-                    spelling: "A".into(),
-                    kind: Kind::Type,
-                    origin: Origin::Source(span),
-                },
-                ResolvedTypeVariable {
-                    id: function,
-                    spelling: "F".into(),
-                    kind: Kind::Arrow(Box::new(Kind::Type), Box::new(Kind::Type)),
-                    origin: Origin::Source(span),
-                },
-            ]);
-            let mut selector = EvidenceSelector::new();
-            selector.add_interface_raw(interface, interface_parameter, vec![(method, Type::Unit)]);
-            selector.add_implementation_raw(implementation(
-                base,
-                interface,
-                Vec::new(),
-                option_of(Type::Bool),
-                Vec::new(),
-                vec![ImplMethodId::new(base, method)],
-            ));
-            selector.add_implementation_raw(implementation(
-                generic,
-                interface,
-                vec![function],
-                function_of(Type::Int),
-                vec![(prerequisite, interface, function_of(Type::Bool))],
-                vec![ImplMethodId::new(generic, method)],
-            ));
-            (selector, registry)
-        };
-        let run = |constraint_limit, type_limit| {
-            let (mut selector, registry) = setup();
-            let marker = selector.pending_marker();
-            let slot = EvidenceSlot::empty();
-            selector
-                .push_obligation(
-                    interface,
-                    option_of(Type::Int),
-                    slot.handle(),
-                    span,
-                    &mut InterfaceConstraintBudget::default(),
-                )
-                .expect("the full-selection obligation should queue");
-            let mut constraints = InterfaceConstraintBudget::with_limit(constraint_limit);
-            let mut types = TypeWorkBudget::with_limit(type_limit);
-            let result = selector.close_with_registry(
-                &registry,
-                marker,
-                |ty, _| Ok(ty),
-                &mut constraints,
-                &mut types,
-            );
-            let result = result.and_then(|()| {
-                let publication = selector
-                    .prepare_publication(|ty, _| Ok(ty), &mut constraints, &mut types)
-                    .map_err(|failure| SelectionError {
-                        failure,
-                        span: None,
-                        declaration_span: None,
-                        import_span: None,
-                        causes: Vec::new(),
-                    })?;
-                publication.publish().map_err(|failure| SelectionError {
-                    failure,
-                    span: None,
-                    declaration_span: None,
-                    import_span: None,
-                    causes: Vec::new(),
-                })
-            });
-            (result, slot, constraints.used(), types.used())
-        };
-
-        let (measured, slot, measured_constraints, measured_types) = run(usize::MAX, usize::MAX);
-        measured.expect("the measured higher-kinded selection should fill its slot");
-        let (_, selection) = slot.filled().expect("the measured slot should be filled");
-        let EvidenceNode::Implementation {
-            implementation,
-            substitution,
-            prerequisites,
-            methods,
-        } = selection
-            .node(selection.root())
-            .expect("the measured selection should retain a root")
-        else {
-            panic!("the higher-kinded candidate should produce concrete evidence")
-        };
-        assert_eq!(implementation, generic);
-        assert_eq!(substitution.len(), 1);
-        assert_eq!(substitution[0].parameter(), function);
-        assert_eq!(substitution[0].argument(), &Type::Nominal(option));
-        assert_eq!(methods, &[ImplMethodId::new(generic, method)]);
-        assert!(matches!(
-            selection.node(prerequisites[0]),
-            Some(EvidenceNode::Implementation {
-                implementation,
-                prerequisites: [],
-                ..
-            }) if implementation == base
-        ));
-        assert_eq!(measured_constraints, EXACT_CONSTRAINT_WORK);
-        assert_eq!(measured_types, EXACT_TYPE_WORK);
-
-        let (constraint_short, constraint_slot, _, _) =
-            run(EXACT_CONSTRAINT_WORK - 1, EXACT_TYPE_WORK);
-        assert_eq!(
-            constraint_short,
-            Err(SelectionError {
-                failure: SelectionFailure::ConstraintResource,
-                span: None,
-                declaration_span: None,
-                import_span: None,
-                causes: Vec::new(),
-            })
-        );
-        assert!(constraint_slot.selection().is_none());
-
-        let (type_short, type_slot, _, _) = run(EXACT_CONSTRAINT_WORK, EXACT_TYPE_WORK - 1);
-        assert_eq!(
-            type_short,
-            Err(SelectionError {
-                failure: SelectionFailure::TypeResource,
-                span: None,
-                declaration_span: None,
-                import_span: None,
-                causes: Vec::new(),
-            })
-        );
-        assert!(type_slot.selection().is_none());
-
-        let (exact, exact_slot, exact_constraints, exact_types) =
-            run(EXACT_CONSTRAINT_WORK, EXACT_TYPE_WORK);
-        exact.expect("the exact higher-kinded selection budgets should fill the slot");
-        assert!(exact_slot.selection().is_some());
-        assert_eq!(exact_constraints, EXACT_CONSTRAINT_WORK);
-        assert_eq!(exact_types, EXACT_TYPE_WORK);
-    }
-
-    #[test]
     fn exact_current_implementation_uses_declared_abstract_prerequisites() {
         let module = ModuleId::new(3);
         let interface = InterfaceId::new(module, 0);
@@ -8696,262 +6492,6 @@ mod tests {
             ),
             Err(SelectionFailure::Reason(InterfaceReason::Ambiguous))
         );
-    }
-
-    #[test]
-    fn determination_snapshot_has_exact_independent_retryable_boundaries() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // source mirrors preserve their predecessor structural comparison cost.
-        // Snapshot/output storage (3), one key-position authentication and
-        // clone (2), inference-free key traversal (1), the concrete candidate
-        // route and first-order key match (8), dependent transaction output
-        // (2), and task publication (1) total 17 constraint units. The goal
-        // key traversal is owned once by its canonical environment rather than
-        // repeated for each candidate. Cloning
-        // the one key, source dependent, and goal dependent costs six type
-        // units including their precharged output slots. Complete owner arguments
-        // add three constraint staging/inspection cells and one retained Type task.
-        const CONSTRAINT_WORK: usize = 17 + 3;
-        const TYPE_WORK: usize = 6 + 1;
-        let module = ModuleId::new(12_001);
-        let interface = InterfaceId::new(module, 0);
-        let method = MethodId::new(interface, 0);
-        let implementation = ImplId::new(module, 0);
-        let mut selector = EvidenceSelector::new();
-        selector.add_interface_parameters_with_determination_raw(
-            interface,
-            vec![
-                TypeVariableId::resolved(module, 0),
-                TypeVariableId::resolved(module, 1),
-            ],
-            Some(DeterminationKey::new(Box::new([0]))),
-            vec![(
-                method,
-                Type::Function(Box::new(Type::Int), Box::new(Type::Bool)),
-            )],
-        );
-        let span = selector
-            .interface_entry(interface)
-            .expect("the determined interface should remain indexed")
-            .span;
-        selector.add_implementation_raw(ImplementationEntry {
-            id: implementation,
-            application: test_application(interface, Box::new([Type::Int, Type::Bool])),
-            parameters: Box::new([]),
-            prerequisites: Box::new([]),
-            methods: Box::new([ImplMethodId::new(implementation, method)]),
-            span,
-            method_spans: vec![span],
-            import_spans: Box::new([]),
-        });
-        let registry = selector.canonical_registry_for_test();
-        let slot = EvidenceSlot::empty();
-        selector
-            .push_owned_obligation(
-                test_application(
-                    interface,
-                    Box::new([
-                        Type::Int,
-                        Type::Inference(crate::types::InferenceVariableId::new(0)),
-                    ]),
-                ),
-                SelectionSite::plain(slot.handle(), span),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the determined obligation should stage");
-
-        let prepare = |constraint_work: &mut InterfaceConstraintBudget,
-                       type_work: &mut TypeWorkBudget| {
-            selector.prepare_determination_snapshot(
-                &registry,
-                PendingObligationMarker::for_test(0, 0),
-                |ty, _| Ok(ty),
-                constraint_work,
-                type_work,
-            )
-        };
-        let mut measured_constraint = InterfaceConstraintBudget::default();
-        let mut measured_type = TypeWorkBudget::default();
-        let measured = prepare(&mut measured_constraint, &mut measured_type)
-            .expect("the measured snapshot should fit");
-        assert_eq!(measured.eligible.as_ref(), [true]);
-        assert_eq!(measured.tasks.len(), 1);
-        let constraint_limit = measured_constraint.used();
-        let type_limit = measured_type.used();
-        assert_eq!(constraint_limit, CONSTRAINT_WORK);
-        assert_eq!(type_limit, TYPE_WORK);
-
-        let mut constraint_short = InterfaceConstraintBudget::with_limit(constraint_limit - 1);
-        assert!(matches!(
-            prepare(
-                &mut constraint_short,
-                &mut TypeWorkBudget::with_limit(type_limit)
-            ),
-            Err(SelectionFailure::ConstraintResource),
-        ));
-        assert_eq!(constraint_short.used(), constraint_limit - 1);
-        let mut type_short = TypeWorkBudget::with_limit(type_limit - 1);
-        assert!(matches!(
-            prepare(
-                &mut InterfaceConstraintBudget::with_limit(constraint_limit),
-                &mut type_short,
-            ),
-            Err(SelectionFailure::TypeResource),
-        ));
-        assert_eq!(type_short.used(), type_limit - 1);
-        for _ in 0..2 {
-            let mut exact_constraint = InterfaceConstraintBudget::with_limit(constraint_limit);
-            let mut exact_type = TypeWorkBudget::with_limit(type_limit);
-            let snapshot = prepare(&mut exact_constraint, &mut exact_type)
-                .expect("the exact snapshot boundary should be reusable");
-            assert_eq!(snapshot.eligible.as_ref(), [true]);
-            assert_eq!(snapshot.tasks.len(), 1);
-            assert_eq!(exact_constraint.used(), constraint_limit);
-            assert_eq!(exact_type.used(), type_limit);
-        }
-    }
-
-    #[test]
-    fn wide_no_edge_snapshot_keeps_the_predecessor_zero_work_fast_path() {
-        const WIDTH: usize = 8_192;
-        let module = ModuleId::new(12_004);
-        let interface = InterfaceId::new(module, 0);
-        let method = MethodId::new(interface, 0);
-        let mut selector = EvidenceSelector::new();
-        selector.add_interface_raw(
-            interface,
-            TypeVariableId::resolved(module, 0),
-            vec![(method, Type::Unit)],
-        );
-        let registry = selector.canonical_registry_for_test();
-        let span = selector
-            .interface_entry(interface)
-            .expect("the ordinary interface should remain indexed")
-            .span;
-        let marker = selector.pending_marker();
-        for _ in 0..WIDTH {
-            selector
-                .push_owned_obligation(
-                    unary_application(interface, Type::Int),
-                    SelectionSite::plain(EvidenceSlot::empty().handle(), span),
-                    &mut InterfaceConstraintBudget::default(),
-                )
-                .expect("the ordinary obligation suffix should stage");
-        }
-
-        let mut constraints = InterfaceConstraintBudget::with_limit(0);
-        let mut types = TypeWorkBudget::with_limit(0);
-        let snapshot = selector
-            .prepare_determination_snapshot(
-                &registry,
-                marker,
-                |ty, _| Ok(ty),
-                &mut constraints,
-                &mut types,
-            )
-            .expect("an all-no-edge suffix should retain the predecessor fast path");
-        assert!(snapshot.eligible.is_empty());
-        assert!(snapshot.tasks.is_empty());
-        assert_eq!(constraints.used(), 0);
-        assert_eq!(types.used(), 0);
-    }
-
-    #[test]
-    fn late_determined_obligation_snapshot_has_exact_linear_retry_boundaries() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // source mirrors preserve their predecessor structural comparison cost.
-        const WIDTH: usize = 1_024;
-        // The fixed suffix is the same 17-unit determined row above, minus the
-        // one snapshot header already accounted for by the width term.
-        const CONSTRAINT_WORK: usize = 3 * WIDTH + 14 + 3;
-        const TYPE_WORK: usize = 6 + 1;
-        let module = ModuleId::new(12_005);
-        let ordinary = InterfaceId::new(module, 0);
-        let ordinary_method = MethodId::new(ordinary, 0);
-        let determined = InterfaceId::new(module, 1);
-        let determined_method = MethodId::new(determined, 0);
-        let implementation = ImplId::new(module, 0);
-        let mut selector = EvidenceSelector::new();
-        selector.add_interface_raw(
-            ordinary,
-            TypeVariableId::resolved(module, 0),
-            vec![(ordinary_method, Type::Unit)],
-        );
-        selector.add_interface_parameters_with_determination_raw(
-            determined,
-            vec![
-                TypeVariableId::resolved(module, 1),
-                TypeVariableId::resolved(module, 2),
-            ],
-            Some(DeterminationKey::new(Box::new([0]))),
-            vec![(determined_method, Type::Unit)],
-        );
-        let span = selector
-            .interface_entry(determined)
-            .expect("the determined interface should remain indexed")
-            .span;
-        selector.add_implementation_raw(ImplementationEntry {
-            id: implementation,
-            application: test_application(determined, Box::new([Type::Int, Type::Bool])),
-            parameters: Box::new([]),
-            prerequisites: Box::new([]),
-            methods: Box::new([ImplMethodId::new(implementation, determined_method)]),
-            span,
-            method_spans: vec![span],
-            import_spans: Box::new([]),
-        });
-        let registry = selector.canonical_registry_for_test();
-        let marker = selector.pending_marker();
-        for _ in 1..WIDTH {
-            selector
-                .push_owned_obligation(
-                    unary_application(ordinary, Type::Int),
-                    SelectionSite::plain(EvidenceSlot::empty().handle(), span),
-                    &mut InterfaceConstraintBudget::default(),
-                )
-                .expect("the no-edge prefix should stage");
-        }
-        selector
-            .push_owned_obligation(
-                test_application(
-                    determined,
-                    Box::new([
-                        Type::Int,
-                        Type::Inference(crate::types::InferenceVariableId::new(0)),
-                    ]),
-                ),
-                SelectionSite::plain(EvidenceSlot::empty().handle(), span),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the late determined obligation should stage");
-        let prepare = |constraint_work: &mut InterfaceConstraintBudget,
-                       type_work: &mut TypeWorkBudget| {
-            selector.prepare_determination_snapshot(
-                &registry,
-                marker,
-                |ty, _| Ok(ty),
-                constraint_work,
-                type_work,
-            )
-        };
-
-        let mut one_short = InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK - 1);
-        assert!(matches!(
-            prepare(&mut one_short, &mut TypeWorkBudget::with_limit(TYPE_WORK)),
-            Err(SelectionFailure::ConstraintResource),
-        ));
-        assert_eq!(one_short.used(), CONSTRAINT_WORK - 1);
-        for _ in 0..2 {
-            let mut exact_constraints = InterfaceConstraintBudget::with_limit(CONSTRAINT_WORK);
-            let mut exact_types = TypeWorkBudget::with_limit(TYPE_WORK);
-            let snapshot = prepare(&mut exact_constraints, &mut exact_types)
-                .expect("the exact late-determined snapshot should remain retryable");
-            assert_eq!(snapshot.eligible.len(), WIDTH);
-            assert!(snapshot.eligible.iter().all(|eligible| *eligible));
-            assert_eq!(snapshot.tasks.len(), 1);
-            assert_eq!(exact_constraints.used(), CONSTRAINT_WORK);
-            assert_eq!(exact_types.used(), TYPE_WORK);
-        }
     }
 
     #[test]
@@ -9424,6 +6964,64 @@ mod tests {
     }
 
     #[test]
+    fn qualified_contract_selection_keys_preserve_qualifiers_and_empty_row_authority() {
+        use crate::types::{
+            AuthorityContract, AuthorityStep, ScopeAtom, ScopePhase, ScopeSupport, SupportAtom,
+            ValueUsage,
+        };
+        let interface = InterfaceId::new(ModuleId::new(10), 0);
+        let scope = ScopeAtom::Variable(TypeVariableId::generated(700));
+        let bare = Type::function(Type::Unit, Type::Int);
+        let key = |ty| {
+            goal_key(
+                &unary_application(interface, ty),
+                &mut InterfaceConstraintBudget::default(),
+            )
+            .unwrap()
+        };
+        let bare_key = key(bare.clone());
+        let support = ScopeSupport::new_with_budget(
+            [SupportAtom::Scope(scope)],
+            &mut TypeWorkBudget::default(),
+        )
+        .unwrap();
+        assert_ne!(
+            bare_key,
+            key(Type::Qualified(
+                Box::new(bare.clone()),
+                ValueUsage::Linear,
+                ScopeSupport::empty()
+            ))
+        );
+        assert_ne!(
+            bare_key,
+            key(Type::Qualified(
+                Box::new(bare),
+                ValueUsage::Unrestricted,
+                support
+            ))
+        );
+        let authority = AuthorityContract::new_with_budget(
+            [AuthorityStep::new(
+                scope,
+                ScopePhase::Live,
+                ScopePhase::Live,
+            )],
+            &mut TypeWorkBudget::default(),
+        )
+        .unwrap();
+        let live = Type::function_computation(
+            Type::Unit,
+            crate::types::ComputationType::with_authority(
+                Type::Int,
+                crate::types::EffectRow::empty(),
+                authority,
+            ),
+        );
+        assert_ne!(bare_key, key(live));
+    }
+
+    #[test]
     fn selection_goal_keys_preserve_closed_and_rigid_open_effect_rows() {
         let interface = InterfaceId::new(ModuleId::new(10), 0);
         let effect = crate::types::EffectId::new(ModuleId::new(11), 0);
@@ -9535,94 +7133,6 @@ mod tests {
                 &mut TypeWorkBudget::default(),
             ),
             Err(SelectionFailure::Reason(InterfaceReason::Unsatisfied))
-        );
-    }
-
-    #[test]
-    fn every_same_interface_candidate_inspection_is_constraint_bounded() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // local source mirrors additionally compare the argument tags.
-        const REJECTED: u32 = 128;
-        // The rigid goal environment is discovered once per selection task.
-        // Each rejected ground candidate owns one ordered inspection, two
-        // aligned application-root cells, and six first-order structural
-        // preflight/mismatch cells.
-        const REJECTED_CANDIDATE_WORK: usize = 1 + 2 + 6 + 1;
-        let (interface, method, _) = ids();
-        let matching = ImplId::new(ModuleId::new(1), 1);
-        let mut baseline = EvidenceSelector::new();
-        baseline.add_interface_raw(
-            interface,
-            TypeVariableId::new(0),
-            vec![(method, Type::Unit)],
-        );
-        baseline.add_implementation_raw(implementation(
-            matching,
-            interface,
-            Vec::new(),
-            Type::Int,
-            Vec::new(),
-            vec![ImplMethodId::new(matching, method)],
-        ));
-        let mut baseline_work = InterfaceConstraintBudget::default();
-        baseline
-            .select(
-                interface,
-                &Type::Int,
-                &mut baseline_work,
-                &mut TypeWorkBudget::default(),
-            )
-            .expect("first candidate");
-
-        let mut selector = EvidenceSelector::new();
-        selector.add_interface_raw(
-            interface,
-            TypeVariableId::new(0),
-            vec![(method, Type::Unit)],
-        );
-        for declaration in 0..REJECTED {
-            let candidate = ImplId::new(ModuleId::new(1), declaration);
-            selector.add_implementation_raw(implementation(
-                candidate,
-                interface,
-                Vec::new(),
-                Type::Bool,
-                Vec::new(),
-                vec![ImplMethodId::new(candidate, method)],
-            ));
-        }
-        let candidate = ImplId::new(ModuleId::new(1), REJECTED);
-        selector.add_implementation_raw(implementation(
-            candidate,
-            interface,
-            Vec::new(),
-            Type::Int,
-            Vec::new(),
-            vec![ImplMethodId::new(candidate, method)],
-        ));
-        let mut measured = InterfaceConstraintBudget::default();
-        selector
-            .select(
-                interface,
-                &Type::Int,
-                &mut measured,
-                &mut TypeWorkBudget::default(),
-            )
-            .expect("second candidate");
-        assert_eq!(
-            measured.used(),
-            baseline_work.used()
-                + usize::try_from(REJECTED).expect("fixture width") * REJECTED_CANDIDATE_WORK,
-            "each rejected ground candidate owns only inspection and structural comparison",
-        );
-        assert_eq!(
-            selector.select(
-                interface,
-                &Type::Int,
-                &mut InterfaceConstraintBudget::with_limit(measured.used() - 1),
-                &mut TypeWorkBudget::default(),
-            ),
-            Err(SelectionFailure::ConstraintResource)
         );
     }
 
@@ -10061,179 +7571,6 @@ mod tests {
     }
 
     #[test]
-    fn owned_pending_ingress_retains_one_scope_head_at_exact_atomic_boundaries() {
-        for depth in [0, 1, 256] {
-            for retry in [false, true] {
-                let (mut selector, application, span) = lexical_ingress_fixture(depth);
-                let head = selector.lexical_head();
-                // Pending record, optional scope index, and both retained type walks.
-                let work = 1 + usize::from(head.is_some()) + 2 + 2;
-                let slot = EvidenceSlot::empty();
-                // Keep an earlier pending occurrence to check append atomicity too.
-                selector
-                    .push_owned_obligation(
-                        application.clone(),
-                        SelectionSite::plain(EvidenceSlot::empty().handle(), span),
-                        &mut InterfaceConstraintBudget::default(),
-                    )
-                    .expect("the existing occurrence should fit");
-                let marker = selector.pending_marker();
-                if retry {
-                    assert_eq!(
-                        selector.push_owned_obligation(
-                            application.clone(),
-                            SelectionSite::plain(slot.handle(), span),
-                            &mut InterfaceConstraintBudget::with_limit(work - 1),
-                        ),
-                        Err(SelectionFailure::ConstraintResource),
-                    );
-                    assert_eq!(selector.pending.len(), marker.pending_len);
-                    assert_eq!(selector.pending_determined_count, marker.determined_count);
-                    assert_eq!(selector.pending[0].lexical_head, head);
-                    assert_eq!(selector.lexical_head(), head);
-                    assert_eq!(selector.lexical_sources.len(), depth);
-                    assert!(slot.selection().is_none());
-                }
-                let mut exact = InterfaceConstraintBudget::with_limit(work);
-                selector
-                    .push_owned_obligation(
-                        application.clone(),
-                        SelectionSite::plain(slot.handle(), span),
-                        &mut exact,
-                    )
-                    .expect("the exact budget should retain one occurrence");
-                assert_eq!(exact.used(), work);
-                assert_eq!(selector.pending.len(), marker.pending_len + 1);
-                assert_eq!(
-                    selector.pending_determined_count,
-                    marker.determined_count + 1
-                );
-                assert_eq!(selector.lexical_sources.len(), depth);
-                assert_eq!(
-                    selector.pending[marker.pending_len].application,
-                    application
-                );
-
-                selector
-                    .add_lexical_source(
-                        LexicalEvidenceId::new(application.interface().module(), depth as u32),
-                        application,
-                        span,
-                        &mut InterfaceConstraintBudget::default(),
-                    )
-                    .expect("the later traversal source should fit");
-                assert_eq!(selector.lexical_head(), Some(depth));
-                assert_eq!(selector.pending[marker.pending_len].lexical_head, head);
-                selector.restore_lexical_head(None);
-                assert_eq!(selector.pending[marker.pending_len].lexical_head, head);
-                assert!(slot.selection().is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn cloned_pending_ingress_retains_one_scope_head_at_exact_atomic_dual_boundaries() {
-        // The predecessor conditional-method fixture costs 12 constraint units
-        // for Int; a complete <N, Int> adds one two-unit retained type walk.
-        const BASE_WORK: usize = 12 + 2;
-        // Two aligned application cells and two leaf clones.
-        const TYPE_WORK: usize = 2 + 2;
-        for depth in [0, 1, 256] {
-            for failure in [
-                None,
-                Some(SelectionFailure::ConstraintResource),
-                Some(SelectionFailure::TypeResource),
-            ] {
-                let (mut selector, application, span) = lexical_ingress_fixture(depth);
-                let head = selector.lexical_head();
-                let work = BASE_WORK + usize::from(head.is_some());
-                let metadata = || {
-                    MethodObligationMetadata::new(
-                        MethodId::new(application.interface(), 0),
-                        Box::new([Type::Bool]),
-                        Some(MethodRigidityCondition::new(
-                            Box::new([Type::Bool]),
-                            MethodRigiditySite::application(span, span, span),
-                        )),
-                    )
-                    .with_checked_value_type(Type::Unit)
-                };
-                let slot = EvidenceSlot::empty();
-                selector
-                    .push_cloned_obligation(
-                        &application,
-                        metadata(),
-                        SelectionSite::plain(EvidenceSlot::empty().handle(), span),
-                        &mut InterfaceConstraintBudget::default(),
-                        &mut TypeWorkBudget::default(),
-                    )
-                    .expect("the existing method occurrence should fit");
-                let marker = selector.pending_marker();
-                if let Some(failure) = failure {
-                    assert_eq!(
-                        selector.push_cloned_obligation(
-                            &application,
-                            metadata(),
-                            SelectionSite::plain(slot.handle(), span),
-                            &mut InterfaceConstraintBudget::with_limit(
-                                work - usize::from(failure == SelectionFailure::ConstraintResource)
-                            ),
-                            &mut TypeWorkBudget::with_limit(
-                                TYPE_WORK - usize::from(failure == SelectionFailure::TypeResource)
-                            ),
-                        ),
-                        Err(failure),
-                    );
-                    assert_eq!(selector.pending.len(), marker.pending_len);
-                    assert_eq!(selector.pending_determined_count, marker.determined_count);
-                    assert_eq!(selector.pending_method_rigidity_count, 1);
-                    assert_eq!(selector.pending[0].lexical_head, head);
-                    assert_eq!(selector.lexical_head(), head);
-                    assert_eq!(selector.lexical_sources.len(), depth);
-                    assert!(slot.selection().is_none());
-                }
-                let mut exact = InterfaceConstraintBudget::with_limit(work);
-                let mut types = TypeWorkBudget::with_limit(TYPE_WORK);
-                selector
-                    .push_cloned_obligation(
-                        &application,
-                        metadata(),
-                        SelectionSite::plain(slot.handle(), span),
-                        &mut exact,
-                        &mut types,
-                    )
-                    .expect("fresh exact budgets should retain the method occurrence");
-                assert_eq!(exact.used(), work);
-                assert_eq!(types.used(), TYPE_WORK);
-                assert_eq!(selector.pending.len(), marker.pending_len + 1);
-                assert_eq!(
-                    selector.pending_determined_count,
-                    marker.determined_count + 1
-                );
-                assert_eq!(selector.pending_method_rigidity_count, 2);
-                assert_eq!(selector.lexical_sources.len(), depth);
-                let pending = &selector.pending[marker.pending_len];
-                assert_eq!(pending.application, application);
-                assert_eq!(pending.method_arguments.as_ref(), &[Type::Bool]);
-                assert_eq!(pending.checked_value_type, Some(Type::Unit));
-                selector
-                    .add_lexical_source(
-                        LexicalEvidenceId::new(application.interface().module(), depth as u32),
-                        application,
-                        span,
-                        &mut InterfaceConstraintBudget::default(),
-                    )
-                    .expect("the later traversal source should fit");
-                assert_eq!(selector.lexical_head(), Some(depth));
-                assert_eq!(selector.pending[marker.pending_len].lexical_head, head);
-                selector.restore_lexical_head(None);
-                assert_eq!(selector.pending[marker.pending_len].lexical_head, head);
-                assert!(slot.selection().is_none());
-            }
-        }
-    }
-
-    #[test]
     fn closing_obligation_transfer_has_an_exact_preallocation_boundary() {
         const WIDTH: usize = 128;
         let (interface, _, _) = ids();
@@ -10402,152 +7739,6 @@ mod tests {
         assert_eq!(ordered.method_rigidities.len(), 2);
         assert_eq!(ordered.method_rigidities[0].selected_index, 0);
         assert_eq!(ordered.method_rigidities[1].selected_index, 2);
-    }
-
-    #[test]
-    fn closure_zonks_then_fills_the_exact_structural_slot() {
-        let (interface, method, _) = ids();
-        let concrete = ImplId::new(ModuleId::new(1), 0);
-        let mut selector = EvidenceSelector::new();
-        selector.add_interface_raw(
-            interface,
-            TypeVariableId::new(0),
-            vec![(method, Type::Unit)],
-        );
-        selector.add_implementation_raw(implementation(
-            concrete,
-            interface,
-            Vec::new(),
-            Type::Int,
-            Vec::new(),
-            vec![ImplMethodId::new(concrete, method)],
-        ));
-        let slot = EvidenceSlot::empty();
-        let file = SourceFile::new("selection.ash", "x").expect("source");
-        let span = file
-            .span(ByteRange::new(0, 1).expect("range"))
-            .expect("span");
-        let mut constraints = InterfaceConstraintBudget::default();
-        selector
-            .push_obligation(
-                interface,
-                Type::Inference(crate::types::InferenceVariableId::new(0)),
-                slot.handle(),
-                span,
-                &mut constraints,
-            )
-            .expect("pending obligation");
-
-        let mut type_work = TypeWorkBudget::default();
-        let close_constraint_start = constraints.used();
-        selector
-            .close(
-                PendingObligationMarker::for_test(0, 0),
-                |argument, _type_work| {
-                    discard_kinded_argument_iteratively(argument);
-                    Ok(KindedArgument::TypeArg(Type::Int))
-                },
-                &mut constraints,
-                &mut type_work,
-            )
-            .expect("selected closure");
-        let exact_constraint_work = constraints.used() - close_constraint_start;
-        let exact_type_work = type_work.used();
-
-        let (checked_application, selection) = slot.filled().expect("filled exact slot");
-        assert_eq!(unary_argument(checked_application), &Type::Int);
-        assert_eq!(selection.arguments(), &[KindedArgument::TypeArg(Type::Int)]);
-        assert!(matches!(
-            selection.node(selection.root()),
-            Some(EvidenceNode::Implementation { implementation, .. })
-                if implementation == concrete
-        ));
-
-        let short_slot = EvidenceSlot::empty();
-        selector
-            .push_obligation(
-                interface,
-                Type::Inference(crate::types::InferenceVariableId::new(1)),
-                short_slot.handle(),
-                span,
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the one-short fixture should retain its obligation");
-        assert_eq!(
-            selector
-                .close(
-                    PendingObligationMarker::for_test(0, 0),
-                    |argument, _type_work| {
-                        discard_kinded_argument_iteratively(argument);
-                        Ok(KindedArgument::TypeArg(Type::Int))
-                    },
-                    &mut InterfaceConstraintBudget::default(),
-                    &mut TypeWorkBudget::with_limit(exact_type_work - 1),
-                )
-                .expect_err("one type-work unit below checked-goal retention must fail")
-                .failure(),
-            SelectionFailure::TypeResource,
-        );
-        assert!(short_slot.selection().is_none());
-
-        let constraint_short_slot = EvidenceSlot::empty();
-        selector
-            .push_obligation(
-                interface,
-                Type::Inference(crate::types::InferenceVariableId::new(3)),
-                constraint_short_slot.handle(),
-                span,
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the constraint-short fixture should retain its obligation");
-        assert_eq!(
-            selector
-                .close(
-                    PendingObligationMarker::for_test(0, 0),
-                    |argument, _type_work| {
-                        discard_kinded_argument_iteratively(argument);
-                        Ok(KindedArgument::TypeArg(Type::Int))
-                    },
-                    &mut InterfaceConstraintBudget::with_limit(exact_constraint_work - 1),
-                    &mut TypeWorkBudget::with_limit(exact_type_work),
-                )
-                .expect_err("one constraint unit below task/result retention must fail")
-                .failure(),
-            SelectionFailure::ConstraintResource,
-        );
-        assert!(constraint_short_slot.selection().is_none());
-
-        let exact_slot = EvidenceSlot::empty();
-        selector
-            .push_obligation(
-                interface,
-                Type::Inference(crate::types::InferenceVariableId::new(2)),
-                exact_slot.handle(),
-                span,
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the exact fixture should retain its obligation");
-        let mut exact_constraints = InterfaceConstraintBudget::with_limit(exact_constraint_work);
-        let mut exact = TypeWorkBudget::with_limit(exact_type_work);
-        selector
-            .close(
-                PendingObligationMarker::for_test(0, 0),
-                |argument, _type_work| {
-                    discard_kinded_argument_iteratively(argument);
-                    Ok(KindedArgument::TypeArg(Type::Int))
-                },
-                &mut exact_constraints,
-                &mut exact,
-            )
-            .expect("the exact checked-goal retention budget should fill its slot");
-        assert_eq!(exact.used(), exact_type_work);
-        assert_eq!(exact_constraints.used(), exact_constraint_work);
-        assert!(matches!(
-            exact_slot.filled(),
-            Some((application, selected))
-                if unary_argument(application) == &Type::Int
-                    && selected.arguments() == [KindedArgument::TypeArg(Type::Int)]
-        ));
     }
 
     #[test]
@@ -10733,125 +7924,6 @@ mod tests {
     }
 
     #[test]
-    fn wide_improvement_candidate_scan_has_an_exact_retryable_boundary() {
-        // Complete owner arguments retain explicit scope/kind/tag records;
-        // source mirrors preserve their predecessor structural comparison cost.
-        const WIDTH: usize = 32_768;
-        const EXACT_CONSTRAINT_WORK: usize = (6 + 1) * WIDTH + 11 + 2;
-        const EXACT_TYPE_WORK: usize = 6 + 1;
-
-        let source = SourceFile::new("wide-improvement-candidates.ash", "improvement")
-            .expect("the wide improvement source should fit");
-        let span = source
-            .span(ByteRange::new(0, 11).expect("the improvement range should be ordered"))
-            .expect("the improvement span should fit");
-        let module = ModuleId::from(source.id());
-        let interface = InterfaceId::new(module, 0);
-        let method = MethodId::new(interface, 0);
-        let key_parameter = TypeVariableId::resolved(module, 0);
-        let dependent_parameter = TypeVariableId::resolved(module, 1);
-        let nominals = (0..WIDTH - 1)
-            .map(|index| ResolvedNominalType {
-                representation_provenance: None,
-                declaration_kind: crate::resolved::ResolvedNominalDeclarationKind::Data,
-                representation: None,
-                id: NominalTypeId::new(
-                    module,
-                    u32::try_from(index).expect("the nominal index should fit"),
-                ),
-                spelling: format!("Key{index}"),
-                constructors: Box::new([]),
-                origin: Origin::Source(span),
-            })
-            .collect::<Vec<_>>();
-        let registry = ResolvedRegistry::new(nominals, Vec::new());
-        let mut selector = EvidenceSelector::new();
-        selector.add_interface_parameters_with_determination_raw(
-            interface,
-            vec![key_parameter, dependent_parameter],
-            Some(DeterminationKey::new(Box::new([0]))),
-            vec![(method, Type::Unit)],
-        );
-        for index in 0..WIDTH {
-            let index = u32::try_from(index).expect("the implementation index should fit");
-            let implementation = ImplId::new(module, index);
-            let key =
-                if usize::try_from(index).expect("the candidate index should fit") + 1 == WIDTH {
-                    Type::Int
-                } else {
-                    Type::Nominal(NominalTypeId::new(module, index))
-                };
-            selector.add_implementation_raw(ImplementationEntry {
-                id: implementation,
-                application: test_application(interface, Box::new([key, Type::Bool])),
-                parameters: Box::new([]),
-                prerequisites: Box::new([]),
-                methods: Box::new([ImplMethodId::new(implementation, method)]),
-                span,
-                method_spans: vec![span],
-                import_spans: Box::new([]),
-            });
-        }
-        let slot = EvidenceSlot::empty();
-        selector
-            .push_owned_obligation(
-                test_application(
-                    interface,
-                    Box::new([
-                        Type::Int,
-                        Type::Inference(crate::types::InferenceVariableId::new(0)),
-                    ]),
-                ),
-                SelectionSite::plain(slot.handle(), span),
-                &mut InterfaceConstraintBudget::default(),
-            )
-            .expect("the wide improvement obligation should stage");
-        let marker = PendingObligationMarker::for_test(0, 0);
-
-        assert!(matches!(
-            selector.prepare_determination_snapshot(
-                &registry,
-                marker,
-                |ty, _| Ok(ty),
-                &mut InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK - 1),
-                &mut TypeWorkBudget::with_limit(EXACT_TYPE_WORK),
-            ),
-            Err(SelectionFailure::ConstraintResource),
-        ));
-        assert_eq!(selector.pending.len(), 1);
-        assert!(selector.selected.is_empty());
-        assert!(slot.selection().is_none());
-
-        let mut exact_constraints = InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK);
-        let mut exact_types = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
-        let snapshot = selector
-            .prepare_determination_snapshot(
-                &registry,
-                marker,
-                |ty, _| Ok(ty),
-                &mut exact_constraints,
-                &mut exact_types,
-            )
-            .expect("a fresh exact budget should retry the unpublished improvement task");
-        assert_eq!(snapshot.eligible.as_ref(), [true]);
-        assert_eq!(snapshot.tasks.len(), 1);
-        assert_eq!(
-            snapshot.tasks[0].key.as_ref(),
-            [KindedArgument::TypeArg(Type::Int)]
-        );
-        assert_eq!(
-            snapshot.tasks[0].expected_dependents.as_ref(),
-            [KindedArgument::TypeArg(Type::Bool)]
-        );
-        assert!(matches!(
-            snapshot.tasks[0].actual_dependents.as_ref(),
-            [KindedArgument::TypeArg(Type::Inference(_))]
-        ));
-        assert_eq!(exact_types.used(), EXACT_TYPE_WORK);
-        assert_eq!(exact_constraints.used(), EXACT_CONSTRAINT_WORK);
-    }
-
-    #[test]
     fn owned_evidence_inputs_fail_without_recursive_drop_on_a_small_stack() {
         const DEPTH: usize = 32_768;
 
@@ -11028,6 +8100,318 @@ mod tests {
         );
         assert_eq!(exact.used(), EXACT_TYPE_WORK);
         assert_eq!(exact.charge(1), Err(()));
+    }
+    #[test]
+    fn isolated_method_rigidity_close_skips_earlier_unrelated_selection_failure() {
+        let IsolatedRigidityFixture {
+            mut selector,
+            registry,
+            target,
+            missing_interface,
+            repeat_interface: _,
+            current,
+            missing_slot,
+            repeat_slot,
+        } = isolated_rigidity_fixture();
+
+        assert!(
+            selector
+                .close_method_rigidity_with_registry(
+                    &registry,
+                    target,
+                    |ty, _| Ok(ty),
+                    &mut InterfaceConstraintBudget::default(),
+                    &mut TypeWorkBudget::default(),
+                )
+                .expect("only the matching exact-current obligation should close")
+        );
+
+        assert_eq!(selector.pending.len(), 1);
+        assert_eq!(
+            selector.pending[0].application.interface(),
+            missing_interface
+        );
+        assert_eq!(selector.pending_method_rigidity_count, 0);
+        assert_eq!(selector.selected.len(), 1);
+        assert_eq!(selector.method_rigidity_count(), 1);
+        let check = selector
+            .method_rigidity(0)
+            .expect("the matching occurrence should retain one rigidity relation");
+        assert_eq!(check.method_arguments(), &[Type::Bool]);
+        assert_eq!(check.rigid_arguments(), &[Type::Int]);
+        let selection = selector.selected[0]
+            .selection
+            .as_ref()
+            .expect("the matching occurrence should retain private selection");
+        assert!(matches!(
+            selection.node(selection.root()),
+            Some(EvidenceNode::Implementation { implementation, .. })
+                if implementation == current
+        ));
+        assert!(missing_slot.selection().is_none());
+        assert!(repeat_slot.selection().is_none());
+        assert!(matches!(
+            selector.prepare_publication(
+                |ty, _| Ok(ty),
+                &mut InterfaceConstraintBudget::default(),
+                &mut TypeWorkBudget::default(),
+            ),
+            Err(SelectionFailure::InvalidState)
+        ));
+        assert!(missing_slot.selection().is_none());
+        assert!(repeat_slot.selection().is_none());
+    }
+
+    #[test]
+    fn isolated_method_rigidity_close_has_exact_atomic_retry_boundaries() {
+        // Complete owner arguments retain explicit scope/kind/tag records;
+        // local source mirrors additionally compare the argument tags.
+        // Complete-application matching adds three aligned carrier cells to
+        // the prior scalar constraint path. Three application clones and one
+        // zonk vector add four Type-work cells to the three Type nodes.
+        const EXACT_CONSTRAINT_WORK: usize = 25 + 3 + 6;
+        const EXACT_TYPE_WORK: usize = 3 + 4;
+
+        let mut measured = isolated_rigidity_fixture();
+        let mut no_condition = EvidenceSelector::new();
+        assert!(
+            !no_condition
+                .close_method_rigidity_with_registry(
+                    &measured.registry,
+                    MethodRigidityTarget::new(
+                        no_condition.pending_marker(),
+                        measured.target.failure_span(),
+                    ),
+                    |ty, _| Ok(ty),
+                    &mut InterfaceConstraintBudget::with_limit(0),
+                    &mut TypeWorkBudget::with_limit(0),
+                )
+                .expect("the no-condition fast path should consume no resource")
+        );
+        let mut measured_constraints = InterfaceConstraintBudget::default();
+        let mut measured_types = TypeWorkBudget::default();
+        assert!(
+            measured
+                .selector
+                .close_method_rigidity_with_registry(
+                    &measured.registry,
+                    measured.target,
+                    |ty, _| Ok(ty),
+                    &mut measured_constraints,
+                    &mut measured_types,
+                )
+                .expect("the measured isolated close should select exact-current evidence")
+        );
+        let exact_constraints = measured_constraints.used();
+        let exact_types = measured_types.used();
+        assert_eq!(exact_constraints, EXACT_CONSTRAINT_WORK);
+        assert_eq!(exact_types, EXACT_TYPE_WORK);
+
+        let mut constraint_short = isolated_rigidity_fixture();
+        let error = constraint_short
+            .selector
+            .close_method_rigidity_with_registry(
+                &constraint_short.registry,
+                constraint_short.target,
+                |ty, _| Ok(ty),
+                &mut InterfaceConstraintBudget::with_limit(exact_constraints - 1),
+                &mut TypeWorkBudget::with_limit(exact_types),
+            )
+            .expect_err("one-short constraint work should reject before selector mutation");
+        assert_eq!(error.failure(), SelectionFailure::ConstraintResource);
+        assert_isolated_rigidity_fixture_unmodified(&constraint_short);
+        let mut exact_constraint_retry = InterfaceConstraintBudget::with_limit(exact_constraints);
+        let mut exact_type_retry = TypeWorkBudget::with_limit(exact_types);
+        assert!(
+            constraint_short
+                .selector
+                .close_method_rigidity_with_registry(
+                    &constraint_short.registry,
+                    constraint_short.target,
+                    |ty, _| Ok(ty),
+                    &mut exact_constraint_retry,
+                    &mut exact_type_retry,
+                )
+                .expect("the exact retry should close only the matching obligation")
+        );
+        assert_eq!(exact_constraint_retry.used(), exact_constraints);
+        assert_eq!(exact_type_retry.used(), exact_types);
+
+        let mut type_short = isolated_rigidity_fixture();
+        let error = type_short
+            .selector
+            .close_method_rigidity_with_registry(
+                &type_short.registry,
+                type_short.target,
+                |ty, _| Ok(ty),
+                &mut InterfaceConstraintBudget::with_limit(exact_constraints),
+                &mut TypeWorkBudget::with_limit(exact_types - 1),
+            )
+            .expect_err("one-short type work should reject before selector mutation");
+        assert_eq!(error.failure(), SelectionFailure::TypeResource);
+        assert_isolated_rigidity_fixture_unmodified(&type_short);
+        let mut exact_constraint_retry = InterfaceConstraintBudget::with_limit(exact_constraints);
+        let mut exact_type_retry = TypeWorkBudget::with_limit(exact_types);
+        assert!(
+            type_short
+                .selector
+                .close_method_rigidity_with_registry(
+                    &type_short.registry,
+                    type_short.target,
+                    |ty, _| Ok(ty),
+                    &mut exact_constraint_retry,
+                    &mut exact_type_retry,
+                )
+                .expect("the exact type retry should preserve the matching relation")
+        );
+        assert_eq!(exact_constraint_retry.used(), exact_constraints);
+        assert_eq!(exact_type_retry.used(), exact_types);
+
+        let mut invalid = isolated_rigidity_fixture();
+        let invalid_target = MethodRigidityTarget::new(
+            PendingObligationMarker::for_test(
+                invalid.selector.pending.len() + 1,
+                invalid.selector.pending_determined_count,
+            ),
+            invalid.target.failure_span(),
+        );
+        let error = invalid
+            .selector
+            .close_method_rigidity_with_registry(
+                &invalid.registry,
+                invalid_target,
+                |ty, _| Ok(ty),
+                &mut InterfaceConstraintBudget::default(),
+                &mut TypeWorkBudget::default(),
+            )
+            .expect_err("an invalid marker should reject without selector mutation");
+        assert_eq!(error.failure(), SelectionFailure::InvalidState);
+        assert_isolated_rigidity_fixture_unmodified(&invalid);
+
+        let mut duplicate = isolated_rigidity_fixture();
+        let duplicate_site = duplicate.selector.pending[1]
+            .method_rigidity
+            .as_ref()
+            .expect("the fixture should retain the matching condition")
+            .site;
+        let duplicate_slot = EvidenceSlot::empty();
+        duplicate
+            .selector
+            .push_cloned_obligation(
+                &unary_application(duplicate.repeat_interface, Type::Int),
+                MethodObligationMetadata::new(
+                    MethodId::new(duplicate.repeat_interface, 0),
+                    Box::new([Type::Bool]),
+                    Some(MethodRigidityCondition::new(
+                        Box::new([Type::Int]),
+                        duplicate_site,
+                    )),
+                ),
+                SelectionSite::plain(duplicate_slot.handle(), duplicate_site.occurrence_span()),
+                &mut InterfaceConstraintBudget::default(),
+                &mut TypeWorkBudget::default(),
+            )
+            .expect("the duplicate matching condition should stage");
+        let error = duplicate
+            .selector
+            .close_method_rigidity_with_registry(
+                &duplicate.registry,
+                duplicate.target,
+                |ty, _| Ok(ty),
+                &mut InterfaceConstraintBudget::default(),
+                &mut TypeWorkBudget::default(),
+            )
+            .expect_err("two matching source sites should reject without selection");
+        assert_eq!(error.failure(), SelectionFailure::InvalidState);
+        assert_eq!(duplicate.selector.pending.len(), 3);
+        assert_eq!(duplicate.selector.pending_method_rigidity_count, 2);
+        assert!(duplicate.selector.selected.is_empty());
+        assert_eq!(duplicate.selector.method_rigidity_count(), 0);
+        assert!(duplicate.missing_slot.selection().is_none());
+        assert!(duplicate.repeat_slot.selection().is_none());
+        assert!(duplicate_slot.selection().is_none());
+    }
+
+    #[test]
+    fn isolated_method_rigidity_close_charges_the_exact_removal_shift() {
+        // Complete owner arguments retain explicit scope/kind/tag records;
+        // local source mirrors additionally compare the argument tags.
+        const EXACT_CONSTRAINT_WORK: usize = 27 + 3 + 6;
+        const EXACT_TYPE_WORK: usize = 3 + 4;
+
+        let mut fixture = isolated_rigidity_fixture();
+        let trailing_slot = EvidenceSlot::empty();
+        fixture
+            .selector
+            .push_owned_obligation(
+                unary_application(fixture.missing_interface, Type::Bool),
+                SelectionSite::plain(trailing_slot.handle(), fixture.target.failure_span()),
+                &mut InterfaceConstraintBudget::default(),
+            )
+            .expect("the trailing unrelated obligation should stage");
+
+        let error = fixture
+            .selector
+            .close_method_rigidity_with_registry(
+                &fixture.registry,
+                fixture.target,
+                |ty, _| Ok(ty),
+                &mut InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK - 1),
+                &mut TypeWorkBudget::with_limit(EXACT_TYPE_WORK),
+            )
+            .expect_err("one-short shifted removal should reject without selector mutation");
+        assert_eq!(error.failure(), SelectionFailure::ConstraintResource);
+        assert_eq!(fixture.selector.pending.len(), 3);
+        assert_eq!(
+            unary_argument(&fixture.selector.pending[0].application),
+            &Type::Int
+        );
+        assert_eq!(
+            unary_argument(&fixture.selector.pending[1].application),
+            &Type::Int
+        );
+        assert_eq!(
+            unary_argument(&fixture.selector.pending[2].application),
+            &Type::Bool
+        );
+        assert_eq!(fixture.selector.pending_method_rigidity_count, 1);
+        assert!(fixture.selector.selected.is_empty());
+        assert_eq!(fixture.selector.method_rigidity_count(), 0);
+        assert!(fixture.missing_slot.selection().is_none());
+        assert!(fixture.repeat_slot.selection().is_none());
+        assert!(trailing_slot.selection().is_none());
+
+        let mut exact_constraints = InterfaceConstraintBudget::with_limit(EXACT_CONSTRAINT_WORK);
+        let mut exact_types = TypeWorkBudget::with_limit(EXACT_TYPE_WORK);
+        assert!(
+            fixture
+                .selector
+                .close_method_rigidity_with_registry(
+                    &fixture.registry,
+                    fixture.target,
+                    |ty, _| Ok(ty),
+                    &mut exact_constraints,
+                    &mut exact_types,
+                )
+                .expect("the exact shifted-removal retry should succeed")
+        );
+        assert_eq!(exact_constraints.used(), EXACT_CONSTRAINT_WORK);
+        assert_eq!(exact_types.used(), EXACT_TYPE_WORK);
+        assert_eq!(fixture.selector.pending.len(), 2);
+        assert_eq!(
+            unary_argument(&fixture.selector.pending[0].application),
+            &Type::Int
+        );
+        assert_eq!(
+            unary_argument(&fixture.selector.pending[1].application),
+            &Type::Bool
+        );
+        assert_eq!(fixture.selector.pending_method_rigidity_count, 0);
+        assert_eq!(fixture.selector.selected.len(), 1);
+        assert_eq!(fixture.selector.method_rigidity_count(), 1);
+        assert!(fixture.missing_slot.selection().is_none());
+        assert!(fixture.repeat_slot.selection().is_none());
+        assert!(trailing_slot.selection().is_none());
     }
 }
 #[cfg(test)]

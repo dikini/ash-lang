@@ -9,16 +9,29 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Active tasks
 
+- [TASK-0065: Effects and Resources through Ordinary Interfaces](TASK-0065-effects-through-ordinary-interface-composition.md)
+  extends the verified local nominal-use checkpoint with qualified capture,
+  lexical support/fresh authority and a connected opaque native resource;
+  the whole replacement remains incomplete.
 - [TASK-0060: Frame Composition Work](TASK-0060-frame-composition-work.md) tracks
   the capacity repair for [issue #196](https://github.com/dikini/ash-lang/issues/196).
 - [TASK-0059: Nested Cell Validation](TASK-0059-nested-cell-validation.md) tracks
   the correction for [issue #195](https://github.com/dikini/ash-lang/issues/195).
-
-## Planned deliveries
-
 - [TASK-0068: Top-Level Declaration and Derive Macros](TASK-0068-top-level-declaration-macros.md)
-  owns the accepted CP-0034 delivery. Its branch and role assignments remain
-  to be selected; implementation has not started.
+  tracks the declaration and derive transition and its remaining gates.
+
+## Planned and paused deliveries
+
+- [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
+  plans the separate follow-up over the demonstrated base. Its source syntax,
+  idempotent expansion and diagnostics do not gate TASK-0065 acceptance.
+- [TASK-0063: Effects as Interfaces](TASK-0063-effects-as-interfaces.md) is
+  paused, with its implementation and detailed evidence retained in the frozen
+  branch. Supersession awaits acceptance of the replacement contracts and plan;
+  the old delivery is not complete.
+- [TASK-0064: Retire Redundant Effects Contracts](TASK-0064-retire-redundant-effects-contracts.md)
+  is paused for scope reassessment. Replacement slices own their necessary
+  retirement work; a separate cleanup phase is not carried forward automatically.
 
 ## Retained delivery evidence
 

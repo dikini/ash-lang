@@ -140,7 +140,7 @@ one-shot use of generated continuation functions is an accepted known issue.
 Ordinary function types do not establish that property; suitable general usage
 properties remain future work. This exception does not establish cleanup by
 dropping a value, authorize escape, or change current Ash's structural checks.
-See the [effects proposal](effect-interface-elaboration-proposal.md#current-behavior-and-intended-change).
+See the [joint foundation proposal](../../proposals/CP-0032-row-indexed-handler-contexts.md#completion-and-usage).
 
 | Current verifier (2) or implementation evidence (3) | Shared mechanism (1) | Exact remaining gap |
 | --- | --- | --- |

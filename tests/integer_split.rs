@@ -56,39 +56,13 @@ main () = match I.split_base256 $N {
 }
 
 #[test]
-fn split_evaluates_the_effectful_operand() {
-    assert_eq!(
-        run(r#"import @builtin.integer as I
-import @builtin.cell as Cell
-effect Read {
-    value : Unit -> Int
-}
-main : Unit -> (Int, Int, Int)
-main () = resource cell<R> count = 0 {
-let result = handle (I.split_base256 (perform Read.value ())) with Read {
-    value ignored => {
-        let _ = Cell.write (count, (Cell.read count) + 1)
-        resume 257
-    }
-}
-match result {
-    I.Parts((q, r)) => (q, r, Cell.read count)
-    I.Negative => (999, 999, Cell.read count)
-}
-}
-"#),
-        "(1, 1, 1)"
-    );
-}
-
-#[test]
-fn selected_outer_region_keeps_the_split_result_live() {
+fn ordinary_nested_blocks_keep_the_split_result_live() {
     assert_eq!(
         run(r#"import @builtin.integer as I
 main : Unit -> Bool
-main () = region<R> outer {
-    let result = region<S> inner {
-        using outer {
+main () = {
+    let result = {
+        {
             I.split_base256 257
         }
     }

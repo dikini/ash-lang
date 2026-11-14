@@ -1,10 +1,12 @@
 //! Iterative ownership and copies for alternating Type and complete owner rows.
 
+#[cfg(test)]
+use super::IterativeTypeOwner;
 use super::{
-    ComputationType, EffectId, EffectInstance, EffectRow, EffectRowTail, EffectRowVariable,
-    IterativeTypeOwner, Kind, KindedArgument, ResourceDefinitionId, RowReservationSite, Type,
-    TypeVariableId, TypeWorkMeter, allocation_error, charge_kinded_type_parameters,
-    discard_type_iteratively, effect_row_from_owned_parts_with_budget_and_failure, reserve_row,
+    ComputationType, EffectId, EffectInstance, EffectRow, EffectRowTail, EffectRowVariable, Kind,
+    KindedArgument, RowReservationSite, Type, TypeVariableId, TypeWorkMeter, allocation_error,
+    charge_kinded_type_parameters, discard_type_iteratively,
+    effect_row_from_owned_parts_with_budget_and_failure, reserve_row,
 };
 
 #[derive(Clone, Copy)]
@@ -132,6 +134,10 @@ pub(super) fn charge_structural<B: TypeWorkMeter>(
     while let Some(root) = pending.pop() {
         match root {
             StructuralRoot::Type(ty) => match ty {
+                Type::Qualified(shape, _, support) => {
+                    budget.charge(support.atoms().len())?;
+                    schedule(&mut pending, StructuralRoot::Type(shape), budget)?;
+                }
                 Type::Tuple(elements) => {
                     for element in elements {
                         schedule(&mut pending, StructuralRoot::Type(element), budget)?;
@@ -141,13 +147,12 @@ pub(super) fn charge_structural<B: TypeWorkMeter>(
                     schedule(&mut pending, StructuralRoot::Type(left), budget)?;
                     schedule(&mut pending, StructuralRoot::Type(right), budget)?;
                 }
-                Type::ResourceApply(_, arguments) => {
-                    for argument in arguments {
-                        schedule(&mut pending, StructuralRoot::Argument(argument), budget)?;
-                    }
-                }
+
                 Type::EffectfulFunction(domain, codomain) => {
                     budget.charge(1)?;
+                    budget.charge(
+                        codomain.authority.steps().len() + 2 * codomain.authority.apartness().len(),
+                    )?;
                     schedule(&mut pending, StructuralRoot::Type(domain), budget)?;
                     schedule(&mut pending, StructuralRoot::Type(&codomain.value), budget)?;
                     schedule(&mut pending, StructuralRoot::Row(&codomain.effects), budget)?;
@@ -201,6 +206,41 @@ pub(super) fn clone_structural_with_failure<B: TypeWorkMeter>(
     budget: &mut B,
     storage_error: &mut impl FnMut(&mut B) -> B::Error,
 ) -> Result<StructuralValue, B::Error> {
+    clone_structural_with_policy(root, budget, storage_error, false, &mut |id| {
+        Ok(Type::Nominal(id))
+    })
+}
+
+/// Erase checked usage/support/phase proofs only at the runtime boundary.
+/// Scope identities remain in every ordinary type and complete effect row.
+pub(crate) fn erase_validated_type_for_runtime_with<B: TypeWorkMeter>(
+    ty: &Type,
+    scopes: &std::collections::HashMap<super::NominalTypeId, Option<super::InferenceVariableId>>,
+    budget: &mut B,
+    storage_error: &mut impl FnMut(&mut B) -> B::Error,
+    missing_scope: &mut impl FnMut() -> B::Error,
+) -> Result<Type, B::Error> {
+    clone_structural_with_policy(
+        StructuralRoot::Type(ty),
+        budget,
+        storage_error,
+        true,
+        &mut |id| match scopes.get(&id) {
+            Some(Some(key)) => Ok(Type::Inference(*key)),
+            Some(None) => Err(missing_scope()),
+            None => Ok(Type::Nominal(id)),
+        },
+    )
+    .map(StructuralValue::into_inner)
+}
+
+fn clone_structural_with_policy<B: TypeWorkMeter>(
+    root: StructuralRoot<'_>,
+    budget: &mut B,
+    storage_error: &mut impl FnMut(&mut B) -> B::Error,
+    erase_qualifications: bool,
+    nominal: &mut impl FnMut(super::NominalTypeId) -> Result<Type, B::Error>,
+) -> Result<StructuralValue, B::Error> {
     // Leaf copies need no reconstruction storage. Keep their frame separate
     // from the compound worklist: callers such as pattern admission already
     // have large bounded frames on the predecessor's small stack.
@@ -209,7 +249,10 @@ pub(super) fn clone_structural_with_failure<B: TypeWorkMeter>(
             Type::Int => Some(Type::Int),
             Type::Bool => Some(Type::Bool),
             Type::Unit => Some(Type::Unit),
-            Type::Nominal(id) => Some(Type::Nominal(*id)),
+            Type::Nominal(id) => {
+                budget.charge(1)?;
+                return nominal(*id).map(StructuralValue::type_value);
+            }
             Type::Variable(id) => Some(Type::Variable(*id)),
             Type::Inference(id) => Some(Type::Inference(*id)),
             _ => None,
@@ -219,7 +262,13 @@ pub(super) fn clone_structural_with_failure<B: TypeWorkMeter>(
             return Ok(StructuralValue::type_value(leaf));
         }
     }
-    clone_compound_structural_with_failure(root, budget, storage_error)
+    clone_compound_structural_with_failure(
+        root,
+        budget,
+        storage_error,
+        erase_qualifications,
+        nominal,
+    )
 }
 
 #[inline(never)]
@@ -227,14 +276,17 @@ fn clone_compound_structural_with_failure<B: TypeWorkMeter>(
     root: StructuralRoot<'_>,
     budget: &mut B,
     storage_error: &mut impl FnMut(&mut B) -> B::Error,
+    erase_qualifications: bool,
+    nominal: &mut impl FnMut(super::NominalTypeId) -> Result<Type, B::Error>,
 ) -> Result<StructuralValue, B::Error> {
     enum Task<'a> {
         Visit(StructuralRoot<'a>),
         Tuple(usize),
         Application,
-        Resource(ResourceDefinitionId, usize),
+
         Function,
-        EffectfulFunction,
+        EffectfulFunction(super::AuthorityContract),
+        Qualified(super::ValueUsage, super::ScopeSupport),
         Forall(Box<[(TypeVariableId, Kind)]>),
         TypeArgument,
         RowArgument,
@@ -252,6 +304,15 @@ fn clone_compound_structural_with_failure<B: TypeWorkMeter>(
         values.try_reserve(1).map_err(|_| storage_error(budget))?;
         match task {
             Task::Visit(StructuralRoot::Type(ty)) => match ty {
+                Type::Qualified(shape, usage, support) => {
+                    if !erase_qualifications {
+                        let support = support
+                            .clone_precharged()
+                            .map_err(|_| storage_error(budget))?;
+                        pending.push(Task::Qualified(*usage, support));
+                    }
+                    pending.push(Task::Visit(StructuralRoot::Type(shape)));
+                }
                 Type::Bytes => {
                     values.push(StructuralValue::new(StructuralOwned::Type(Type::Bytes)))
                 }
@@ -261,9 +322,7 @@ fn clone_compound_structural_with_failure<B: TypeWorkMeter>(
                 Type::Int => values.push(StructuralValue::new(StructuralOwned::Type(Type::Int))),
                 Type::Bool => values.push(StructuralValue::new(StructuralOwned::Type(Type::Bool))),
                 Type::Unit => values.push(StructuralValue::new(StructuralOwned::Type(Type::Unit))),
-                Type::Nominal(id) => values.push(StructuralValue::new(StructuralOwned::Type(
-                    Type::Nominal(*id),
-                ))),
+                Type::Nominal(id) => values.push(StructuralValue::type_value(nominal(*id)?)),
                 Type::Variable(id) => values.push(StructuralValue::new(StructuralOwned::Type(
                     Type::Variable(*id),
                 ))),
@@ -287,23 +346,7 @@ fn clone_compound_structural_with_failure<B: TypeWorkMeter>(
                             .map(|ty| Task::Visit(StructuralRoot::Type(ty))),
                     );
                 }
-                Type::ResourceApply(id, arguments) => {
-                    pending
-                        .try_reserve(
-                            arguments
-                                .len()
-                                .checked_add(1)
-                                .ok_or_else(|| storage_error(budget))?,
-                        )
-                        .map_err(|_| storage_error(budget))?;
-                    pending.push(Task::Resource(*id, arguments.len()));
-                    pending.extend(
-                        arguments
-                            .iter()
-                            .rev()
-                            .map(|arg| Task::Visit(StructuralRoot::Argument(arg))),
-                    );
-                }
+
                 Type::Application(left, right) => {
                     pending.push(Task::Application);
                     pending.push(Task::Visit(StructuralRoot::Type(right)));
@@ -316,7 +359,14 @@ fn clone_compound_structural_with_failure<B: TypeWorkMeter>(
                 }
                 Type::EffectfulFunction(domain, codomain) => {
                     pending.try_reserve(4).map_err(|_| storage_error(budget))?;
-                    pending.push(Task::EffectfulFunction);
+                    pending.push(Task::EffectfulFunction(if erase_qualifications {
+                        super::AuthorityContract::identity()
+                    } else {
+                        codomain
+                            .authority
+                            .clone_precharged()
+                            .map_err(|_| storage_error(budget))?
+                    }));
                     pending.push(Task::Visit(StructuralRoot::Row(&codomain.effects)));
                     pending.push(Task::Visit(StructuralRoot::Type(&codomain.value)));
                     pending.push(Task::Visit(StructuralRoot::Type(domain)));
@@ -414,21 +464,7 @@ fn clone_compound_structural_with_failure<B: TypeWorkMeter>(
                     children.into_boxed_slice(),
                 ))));
             }
-            Task::Resource(id, count) => {
-                let mut children = Vec::new();
-                reserve_row(&mut children, count, RowReservationSite::CloneArguments)
-                    .map_err(|_| storage_error(budget))?;
-                for value in values.drain(values.len() - count..) {
-                    children.push(
-                        value
-                            .into_argument()
-                            .expect("resource children have argument shape"),
-                    );
-                }
-                values.push(StructuralValue::new(StructuralOwned::Type(
-                    Type::ResourceApply(id, children.into_boxed_slice()),
-                )));
-            }
+
             Task::Instance(id, count) => {
                 let mut children = Vec::new();
                 reserve_row(&mut children, count, RowReservationSite::CloneArguments)
@@ -462,7 +498,19 @@ fn clone_compound_structural_with_failure<B: TypeWorkMeter>(
                 };
                 values.push(StructuralValue::new(StructuralOwned::Type(ty)));
             }
-            Task::EffectfulFunction => {
+            Task::Qualified(usage, support) => {
+                let shape = values
+                    .pop()
+                    .expect("qualified shape")
+                    .into_type()
+                    .expect("qualified Type");
+                values.push(StructuralValue::type_value(Type::Qualified(
+                    Box::new(shape),
+                    usage,
+                    support,
+                )));
+            }
+            Task::EffectfulFunction(authority) => {
                 let row = values
                     .pop()
                     .expect("computation row")
@@ -479,7 +527,10 @@ fn clone_compound_structural_with_failure<B: TypeWorkMeter>(
                     .into_type()
                     .expect("domain Type");
                 values.push(StructuralValue::new(StructuralOwned::Type(
-                    Type::function_computation(domain, ComputationType::new(value, row)),
+                    Type::function_computation(
+                        domain,
+                        ComputationType::with_authority(value, row, authority),
+                    ),
                 )));
             }
             Task::Forall(parameters) => {
@@ -567,6 +618,7 @@ pub(super) fn clone_kind_precharged<B: TypeWorkMeter>(
         match task {
             Task::Visit(Kind::Type) => values.push(Kind::Type),
             Task::Visit(Kind::EffectRow) => values.push(Kind::EffectRow),
+            Task::Visit(Kind::Scope) => values.push(Kind::Scope),
             Task::Visit(Kind::Arrow(domain, codomain)) => {
                 pending.push(Task::Arrow);
                 pending.push(Task::Visit(codomain));
@@ -610,6 +662,7 @@ pub(super) fn discard_row_iteratively(mut row: EffectRow) {
         Box::new(ComputationType {
             value: Type::Unit,
             effects,
+            authority: super::AuthorityContract::identity(),
         }),
     ));
 }
@@ -958,6 +1011,7 @@ pub(crate) fn visit_owner_type_pairs_with_charge<'a, B: TypeWorkMeter>(
 
 /// Tags an already owned Type-only constructor buffer through its existing
 /// compiler work meter. The input owner protects a failed admission/allocation.
+#[cfg(test)]
 pub(crate) fn type_arguments_to_kinded_with_budget<B: TypeWorkMeter>(
     arguments: Box<[Type]>,
     budget: &mut B,

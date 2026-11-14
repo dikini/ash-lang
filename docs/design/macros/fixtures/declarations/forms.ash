@@ -20,12 +20,6 @@ pub syntax declaration: (make_impl) $I:ident for $T:ident method $m:ident => {
     }
 }
 
-pub syntax declaration: (make_effect) $E:ident operation $op:ident => {
-    pub effect $E {
-        $op : Unit -> Int
-    }
-}
-
 pub syntax declaration: (make_foreign) $L:ident symbol $S:ident => {
     pub foreign library $L {
         profile "x86_64-unknown-linux-gnu"

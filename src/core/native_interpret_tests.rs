@@ -20,9 +20,7 @@ use crate::{
     resolve::{DependencyExports, resolve_module},
     resolved::{CheckedModule, ResolvedRegistry},
     source::Origin,
-    types::{
-        EffectId, EffectInstance, EffectRow, KindedArgument, Type, TypeVariableId, TypeWorkBudget,
-    },
+    types::{EffectInstance, EffectRow, KindedArgument, Type, TypeVariableId, TypeWorkBudget},
 };
 
 const SOURCE: &str = r#"import @builtin.foreign as Foreign
@@ -33,9 +31,6 @@ pub foreign library C {
     symbol Stop : Unit -> Unit { name "fixture_stop" }
     symbol Echo : Foreign.Address -> Foreign.Address { name "fixture_echo" }
     symbol EchoBytes : Bytes -> Foreign.Address { name "fixture_echo_bytes" }
-}
-pub effect Ordinary<Rows : EffectRow, T> {
-    call : T -> T
 }
 "#;
 
@@ -49,11 +44,11 @@ impl Drop for Directory {
 struct Fixture {
     graph: ModuleGraph,
     registry: Arc<ResolvedRegistry>,
+    binding_registry: ResolvedRegistry,
     make: Arc<CheckedForeignSymbol>,
     stop: Arc<CheckedForeignSymbol>,
     echo: Arc<CheckedForeignSymbol>,
     bytes: Arc<CheckedForeignSymbol>,
-    ordinary: EffectId,
 }
 impl Fixture {
     fn new() -> Self {
@@ -128,7 +123,6 @@ impl Fixture {
                 .as_ref()
                 .unwrap(),
         );
-        let ordinary = exports.effect("Ordinary").unwrap().id;
         let defining = checked
             .iter()
             .find(|module| module.module() == graph.entry())
@@ -136,7 +130,7 @@ impl Fixture {
         let effects = defining.effects().to_vec();
         assert_eq!(
             effects.len(),
-            5,
+            4,
             "the standalone donor retains all original declarations"
         );
         let parameters = effects
@@ -167,6 +161,12 @@ impl Fixture {
             address.origin.primary_span(),
         )];
         let mut work = TypeWorkBudget::default();
+        let binding_registry = foreign
+            .registry()
+            .as_ref()
+            .clone()
+            .with_effects_with_budget(effects.clone(), &mut work)
+            .unwrap();
         let mut registry = ResolvedRegistry::default()
             .with_effects_with_budget(effects, &mut work)
             .unwrap()
@@ -181,11 +181,11 @@ impl Fixture {
         Self {
             graph,
             registry,
+            binding_registry,
             make,
             stop,
             echo,
             bytes,
-            ordinary,
         }
     }
 
@@ -336,7 +336,7 @@ impl Fixture {
 
     fn donor(&self) -> Arc<CheckedForeignSymbol> {
         let mut work = TypeWorkBudget::default();
-        let context = ForeignBindingContext::new(&self.registry);
+        let context = ForeignBindingContext::new(&self.binding_registry);
         Arc::new(
             bind_foreign_symbol(
                 self.make.library(),
@@ -454,20 +454,6 @@ fn native_bindings_require_exact_symbols_and_unique_registration() {
     );
     assert!(bindings.invoke(&fixture.donor(), &[]).is_err());
     admit_source_native_program(&program, &bindings, &mut TypeWorkBudget::default()).unwrap();
-    assert!(
-        bindings
-            .try_copy_for_worker(&mut TypeWorkBudget::with_limit(0))
-            .is_err()
-    );
-    let worker = bindings
-        .try_copy_for_worker(&mut TypeWorkBudget::default())
-        .unwrap();
-    admit_source_native_program(&program, &worker, &mut TypeWorkBudget::default()).unwrap();
-    assert_eq!(
-        worker.invoke(&fixture.make, &[]).unwrap(),
-        NativeReply::Address(core::ptr::null_mut())
-    );
-    assert!(worker.invoke(&fixture.donor(), &[]).is_err());
     let mut foreign = SourceNativeBindings::default();
     foreign
         .insert(fixture.donor(), callback, &mut TypeWorkBudget::default())
@@ -479,14 +465,13 @@ fn native_bindings_require_exact_symbols_and_unique_registration() {
 
 #[derive(Clone, Copy, Debug)]
 enum Mutation {
-    Ordinary,
     OtherSymbol,
     SameOperationDonor,
     Duplicate,
     MissingInterpretation,
     ExtraActual,
     WrongTag,
-    WrongKind,
+
     UnboundType,
     UnboundRow,
     ForeignBody,
@@ -504,14 +489,12 @@ fn native_interpret_independently_rejects_malformed_sets_actuals_and_rows() {
     assert_eq!(donor.operation(), fixture.make.operation());
     assert!(!Arc::ptr_eq(&donor, &fixture.make));
     for mutation in [
-        Mutation::Ordinary,
         Mutation::OtherSymbol,
         Mutation::SameOperationDonor,
         Mutation::Duplicate,
         Mutation::MissingInterpretation,
         Mutation::ExtraActual,
         Mutation::WrongTag,
-        Mutation::WrongKind,
         Mutation::UnboundType,
         Mutation::UnboundRow,
         Mutation::ForeignBody,
@@ -529,15 +512,6 @@ fn native_interpret_independently_rejects_malformed_sets_actuals_and_rows() {
             panic!("boundary");
         };
         match mutation {
-            Mutation::Ordinary => {
-                boundary.interpretations[0].effect = EffectInstance::new_kinded(
-                    fixture.ordinary,
-                    Box::new([
-                        KindedArgument::RowArg(EffectRow::empty()),
-                        KindedArgument::TypeArg(Type::Int),
-                    ]),
-                )
-            }
             Mutation::OtherSymbol => boundary.interpretations[0].symbol = Arc::clone(&fixture.stop),
             Mutation::SameOperationDonor => boundary.interpretations[0].symbol = Arc::clone(&donor),
             Mutation::Duplicate => {
@@ -558,19 +532,11 @@ fn native_interpret_independently_rejects_malformed_sets_actuals_and_rows() {
                     Box::new([KindedArgument::RowArg(EffectRow::empty())]),
                 );
             }
-            Mutation::WrongKind | Mutation::UnboundType => {
-                let actual = if matches!(mutation, Mutation::WrongKind) {
-                    fixture
-                        .registry
-                        .effect(fixture.ordinary)
-                        .unwrap()
-                        .parameters[0]
-                        .id
-                } else {
-                    TypeVariableId::generated(0)
-                };
-                boundary.interpretations[0].effect =
-                    EffectInstance::new(fixture.make.effect(), Box::new([Type::Variable(actual)]));
+            Mutation::UnboundType => {
+                boundary.interpretations[0].effect = EffectInstance::new(
+                    fixture.make.effect(),
+                    Box::new([Type::Variable(TypeVariableId::generated(0))]),
+                );
             }
             Mutation::UnboundRow => {
                 boundary.interpretations[0].effect = EffectInstance::new_kinded(
@@ -720,16 +686,8 @@ fn native_interpret_full_validation_has_exact_one_short_and_fresh_work_cuts() {
 fn native_interpret_subtracts_only_listed_exact_instances() {
     let fixture = Fixture::new();
     let other = || fixture.instance(true);
-    let ordinary = || {
-        EffectInstance::new_kinded(
-            fixture.ordinary,
-            Box::new([
-                KindedArgument::RowArg(EffectRow::empty()),
-                KindedArgument::TypeArg(Type::Int),
-            ]),
-        )
-    };
-    let body = EffectRow::closed(Box::new([fixture.instance(false), other(), ordinary()]));
+    let unlisted = || EffectInstance::new(fixture.bytes.effect(), Box::new([]));
+    let body = EffectRow::closed(Box::new([fixture.instance(false), other(), unlisted()]));
     let set = [NativeInterpretation::new(
         fixture.instance(false),
         Arc::clone(&fixture.make),
@@ -740,7 +698,7 @@ fn native_interpret_subtracts_only_listed_exact_instances() {
         &mut TypeWorkBudget::default(),
     )
     .unwrap();
-    assert_eq!(outward, EffectRow::closed(Box::new([other(), ordinary()])));
+    assert_eq!(outward, EffectRow::closed(Box::new([other(), unlisted()])));
     let unused = [NativeInterpretation::new(
         EffectInstance::new(fixture.echo.effect(), Box::new([])),
         Arc::clone(&fixture.echo),

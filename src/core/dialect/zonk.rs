@@ -276,7 +276,7 @@ mod tests {
         assert!(!closed_pattern(&pattern, &mut TypeWorkBudget::default(), true).unwrap());
     }
     #[test]
-    fn settled_zonk_invalidates_changed_rows_and_cleanup_equations() {
+    fn settled_zonk_invalidates_changed_rows() {
         let mut builder = CoreBuilder::<EffectOperationFamily>::with_effect_registry(Arc::new(
             ResolvedRegistry::default(),
         ));
@@ -300,12 +300,6 @@ mod tests {
             .unwrap();
         identity(&mut builder, &mut work).unwrap();
         assert!(builder.settled_zonk_nodes[0]);
-        builder.complete_cleanup_row(id);
-        assert!(builder.settled_zonk_nodes.is_empty());
-        assert_eq!(identity(&mut builder, &mut work).unwrap(), 1);
-        builder.defer_cleanup_row(id).unwrap();
-        assert_eq!(identity(&mut builder, &mut work).unwrap(), 1);
-        assert!(builder.settled_zonk_nodes.is_empty());
     }
     #[test]
     fn settled_zonk_rollback_cannot_reuse_an_old_ordinal_marker() {

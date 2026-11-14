@@ -15,7 +15,7 @@ use super::{
         CoreOperationFamily, CoreTypedExpr, PureOperationFamily, UnvalidatedCoreProgram,
         ValidatedCoreProgram,
     },
-    effect::{EffectClause, EffectExprKind, EffectOperation, EffectOperationFamily},
+    effect::{EffectExprKind, EffectOperation, EffectOperationFamily},
 };
 use crate::{
     source::{GeneratedReason, Origin},
@@ -75,17 +75,16 @@ struct RebuildContext<'a, F: CoreOperationFamily> {
 }
 
 /// One fragment's complete mapping into the assembled Core namespace.
-/// Resolver-qualified identities remain stable; generated identities and
-/// handler owners are mapped separately for each source arena.
+/// Resolver-qualified identities remain stable; generated identities
+/// are mapped separately for each source arena.
 #[derive(Debug, Default)]
 pub(crate) struct FragmentIdentities {
     pub(crate) binders: HashMap<crate::resolved::BinderId, crate::resolved::BinderId>,
     pub(crate) variables: HashMap<crate::types::TypeVariableId, crate::types::TypeVariableId>,
-    pub(crate) handlers: HashMap<super::HandlerId, super::HandlerId>,
 }
 
 /// A method may freshen its own source type binders without copying the
-/// fragment-wide binder, handler and generated-type inventories.
+/// fragment-wide binder and generated-type inventories.
 #[derive(Clone, Copy)]
 pub(crate) struct FragmentIdentityView<'a> {
     pub(crate) base: &'a FragmentIdentities,
@@ -278,10 +277,9 @@ impl<'a> FragmentNodeMap<'a> {
         Ok(rebuilt)
     }
 
-    /// Lifts only the compiler-owned Foreign primitives whose checked Pure
-    /// representation is unchanged in Effect Core. Other pure expressions
-    /// may require Effect-specific region lowering and are not lifted here.
-    pub(crate) fn copy_foreign_pure_as_effect(
+    /// Copies checked common Pure nodes into Effect Core using the same
+    /// identities, child map and paid metadata rebuild as the source family.
+    pub(crate) fn copy_common_pure_as_effect(
         &mut self,
         source: &CoreBuilder<PureOperationFamily>,
         original: NodeId,
@@ -289,18 +287,6 @@ impl<'a> FragmentNodeMap<'a> {
     ) -> Result<NodeId, TransformError> {
         self.check_destination_builder(destination)?;
         let expression = self.checked_children(source, original, destination)?;
-        match &expression.kind {
-            PureExprKind::Value(PureValue::Intrinsic(node))
-                if node.module().is_builtin_foreign()
-                    && matches!(
-                        node.operation(),
-                        super::packed::Intrinsic::AddressNull
-                            | super::packed::Intrinsic::AddressIsNull
-                            | super::packed::Intrinsic::AddressEqual
-                    ) => {}
-            PureExprKind::Computation(PureComputation::TypeAbstraction(_)) => {}
-            _ => return Err(BuildError::InvalidPayload.into()),
-        }
         let index = node_index(original)?;
         self.track(index, destination)?;
         let mut context = RebuildContext {
@@ -387,14 +373,7 @@ impl<'a> FragmentNodeMap<'a> {
         let expression = source.nodes.get(index).ok_or(BuildError::InvalidNodeId)?;
         let child_count = S::child_count(&expression.kind);
         destination.charge_rebuild_work(child_count)?;
-        let capture_count =
-            S::region_closure(&expression.kind).map_or(0, |closure| closure.captures.len());
         for child_index in 0..child_count {
-            if !self.identities.preserve_completed_metadata
-                && (1..=capture_count).contains(&child_index)
-            {
-                continue;
-            }
             let child =
                 S::child_at(&expression.kind, child_index).ok_or(BuildError::InvalidPayload)?;
             if child.arena() != self.source_arena {
@@ -486,34 +465,10 @@ impl TransformFamily for PureOperationFamily {
 
 impl TransformFamily for EffectOperationFamily {
     fn collect_operation_binders(
-        kind: &Self::Kind,
-        binders: &mut Vec<crate::resolved::BinderId>,
+        _kind: &Self::Kind,
+        _binders: &mut Vec<crate::resolved::BinderId>,
         _builder: &mut CoreBuilder<Self>,
     ) -> Result<(), TransformError> {
-        if let EffectExprKind::Operation(EffectOperation::Resource(resource)) = kind {
-            binders.push(resource.handle.id());
-        }
-        if let EffectExprKind::Operation(EffectOperation::Store(store)) = kind {
-            binders.push(store.handle.id());
-        }
-        if let EffectExprKind::Operation(EffectOperation::Continue(continuation)) = kind {
-            binders.push(continuation.adapter.answer.id());
-        }
-        if let EffectExprKind::Operation(EffectOperation::Region(scope)) = kind {
-            binders.push(scope.access.id());
-        }
-        if let EffectExprKind::Operation(EffectOperation::RegionClosure(closure)) = kind
-            && let Some(function) = closure.code.function()
-        {
-            binders.push(function.parameter().id());
-        }
-        let handler = match kind {
-            EffectExprKind::Operation(EffectOperation::Handler(handler)) => handler,
-            _ => return Ok(()),
-        };
-        for clause in handler.clauses() {
-            binders.extend(clause.pattern().binder_iter().map(|binder| binder.id()));
-        }
         Ok(())
     }
 
@@ -529,289 +484,6 @@ impl TransformFamily for EffectOperationFamily {
         let effects = copy_expression_row(builder, expression)?;
         let origin = copy_origin(builder, expression.origin()?)?;
         match operation {
-            EffectOperation::Network(network) => {
-                if builder.identities.is_none() || network.linked_result.is_some() {
-                    return Err(TransformError::InvalidValidatedInput);
-                }
-                let handle_type = copy_type(builder, network.handle.ty())?;
-                let handle_id = copy_binder_id(builder, network.handle.id())?;
-                let handle_origin = copy_origin(builder, network.handle.origin())?;
-                let handle = builder.resolved_binder(handle_id, handle_type, handle_origin)?;
-                let mut acquisition = network.acquisition;
-                acquisition.identity = copy_variable_id(builder, acquisition.identity)?;
-                acquisition.handle = copy_binder_id(builder, acquisition.handle)?;
-                let entries = [
-                    copy_binder_id(builder, network.entries[0])?,
-                    copy_binder_id(builder, network.entries[1])?,
-                ];
-                builder.charge_effect_metadata(1)?;
-                builder.network_scope(
-                    Box::new(super::effect::NetworkScopeNode::new(
-                        acquisition,
-                        handle,
-                        entries,
-                        remap(remapped, network.capacity)?,
-                        [
-                            remap(remapped, network.inputs[0])?,
-                            remap(remapped, network.inputs[1])?,
-                        ],
-                        remap(remapped, network.body)?,
-                    )),
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-            EffectOperation::RegionValueRequest(request) => builder.region_operation(
-                EffectOperation::RegionValueRequest(request.clone()),
-                ty.into_inner(),
-                effects,
-                origin,
-            ),
-            EffectOperation::RegionBuffer(buffer) => {
-                use super::region::RegionBufferOperation;
-                let operation = match &buffer.operation {
-                    RegionBufferOperation::Network { effect, operation } => {
-                        if builder.identities.is_none() {
-                            return Err(TransformError::InvalidValidatedInput);
-                        }
-                        RegionBufferOperation::Network {
-                            effect: copy_effect_instance(builder, effect)?,
-                            operation: *operation,
-                        }
-                    }
-                    RegionBufferOperation::Intrinsic(intrinsic) if builder.identities.is_some() => {
-                        RegionBufferOperation::Intrinsic(super::packed::IntrinsicNode::new(
-                            copy_intrinsic(builder, intrinsic.operation())?,
-                            intrinsic.module(),
-                        ))
-                    }
-                    operation => operation.clone(),
-                };
-                builder.region_operation(
-                    EffectOperation::RegionBuffer(super::region::RegionBufferNode {
-                        api: buffer.api,
-                        context: remap(remapped, buffer.context)?,
-                        operand: buffer.operand.map(|id| remap(remapped, id)).transpose()?,
-                        right: buffer.right.map(|id| remap(remapped, id)).transpose()?,
-                        operation,
-                    }),
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-            EffectOperation::RegionTuple(tuple) => {
-                let mut fields = Vec::new();
-                builder.charge_effect_metadata(tuple.fields.len())?;
-                fields
-                    .try_reserve_exact(tuple.fields.len())
-                    .map_err(|_| BuildError::TypeWorkExceeded)?;
-                for field in &tuple.fields {
-                    fields.push(remap(remapped, *field)?);
-                }
-                builder.region_operation(
-                    EffectOperation::RegionTuple(super::region::RegionTupleNode {
-                        constructor: tuple.constructor,
-                        api: tuple.api,
-                        context: remap(remapped, tuple.context)?,
-                        storage: remap(remapped, tuple.storage)?,
-                        fields: fields.into_boxed_slice(),
-                    }),
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-            EffectOperation::RegionClosure(closure) => {
-                let code = if let Some(function) = closure.code.function() {
-                    let parameter = function.parameter();
-                    let parameter_type = copy_type(builder, parameter.ty())?;
-                    let parameter_id = copy_binder_id(builder, parameter.id())?;
-                    let parameter_origin = copy_origin(builder, parameter.origin())?;
-                    let parameter =
-                        builder.resolved_binder(parameter_id, parameter_type, parameter_origin)?;
-                    super::region::RegionClosureCode::Function(super::function::FunctionNode::new(
-                        parameter,
-                        remap(remapped, closure.code.body())?,
-                    ))
-                } else {
-                    super::region::RegionClosureCode::Adapter {
-                        body: remap(remapped, closure.code.body())?,
-                    }
-                };
-                let mut captures = Vec::new();
-                if builder
-                    .identities
-                    .is_none_or(|identities| identities.preserve_completed_metadata)
-                {
-                    builder.charge_effect_metadata(closure.captures.len())?;
-                    captures
-                        .try_reserve_exact(closure.captures.len())
-                        .map_err(|_| BuildError::TypeWorkExceeded)?;
-                    for capture in &closure.captures {
-                        captures.push(remap(remapped, *capture)?);
-                    }
-                }
-                builder.region_operation(
-                    EffectOperation::RegionClosure(super::region::RegionClosureNode {
-                        api: closure.api,
-                        context: remap(remapped, closure.context)?,
-                        storage: remap(remapped, closure.storage)?,
-                        captures: captures.into_boxed_slice(),
-                        code,
-                    }),
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-            EffectOperation::Region(scope) => {
-                let access_type = copy_type(builder, scope.access.ty())?;
-                let access_id = copy_binder_id(builder, scope.access.id())?;
-                let access_origin = copy_origin(builder, scope.access.origin())?;
-                let access = builder.resolved_binder(access_id, access_type, access_origin)?;
-                let identity = copy_variable_id(builder, scope.identity)?;
-                builder.region_operation(
-                    EffectOperation::Region(Box::new(super::region::RegionScopeNode {
-                        entry: scope.entry,
-                        api: scope.api,
-                        identity,
-                        access,
-                        preceding: remap(remapped, scope.preceding)?,
-                        provider: remap(remapped, scope.provider)?,
-                        body: remap(remapped, scope.body)?,
-                    })),
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-            EffectOperation::RegionAllocate(allocation) => builder.region_operation(
-                EffectOperation::RegionAllocate(super::region::RegionAllocateNode {
-                    api: allocation.api,
-                    context: remap(remapped, allocation.context)?,
-                    request: remap(remapped, allocation.request)?,
-                }),
-                ty.into_inner(),
-                effects,
-                origin,
-            ),
-            EffectOperation::Cleanup(scope) => {
-                let callback = copy_binder_id(builder, scope.callback)?;
-                builder.cleanup_scope(
-                    super::effect::CleanupScopeNode {
-                        callback,
-                        body: remap(remapped, scope.body)?,
-                        action: remap(remapped, scope.action)?,
-                        ..*scope
-                    },
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-            EffectOperation::Registration(scope) => {
-                let callback = copy_binder_id(builder, scope.callback)?;
-                let handler = copy_handler_id(builder, scope.handler)?;
-                builder.registration_scope(
-                    super::effect::RegistrationScopeNode {
-                        callback,
-                        handler,
-                        body: remap(remapped, scope.body)?,
-                        ..*scope
-                    },
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-            EffectOperation::Resource(resource) => {
-                let handle_type =
-                    IterativeTypeOwner::new(copy_type(builder, resource.handle.ty())?);
-                let handle_id = copy_binder_id(builder, resource.handle.id())?;
-                let handle_origin = copy_origin(builder, resource.handle.origin())?;
-                let handle =
-                    builder.resolved_binder(handle_id, handle_type.into_inner(), handle_origin)?;
-                let mut acquisition = resource.acquisition;
-                acquisition.identity = copy_variable_id(builder, acquisition.identity)?;
-                acquisition.handle = copy_binder_id(builder, acquisition.handle)?;
-                acquisition.provider = copy_lexical_id(builder, acquisition.provider)?;
-                builder.resource_scope(
-                    Box::new(super::effect::ResourceScopeNode {
-                        acquisition,
-                        handle,
-                        initializer: remap(remapped, resource.initializer)?,
-                        body: remap(remapped, resource.body)?,
-                    }),
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-            EffectOperation::Store(store) => {
-                let handle_type = IterativeTypeOwner::new(copy_type(builder, store.handle.ty())?);
-                let handle_id = copy_binder_id(builder, store.handle.id())?;
-                let handle_origin = copy_origin(builder, store.handle.origin())?;
-                let handle =
-                    builder.resolved_binder(handle_id, handle_type.into_inner(), handle_origin)?;
-                let mut acquisition = store.acquisition;
-                acquisition.identity = copy_variable_id(builder, acquisition.identity)?;
-                acquisition.handle = copy_binder_id(builder, acquisition.handle)?;
-                builder.store_scope(
-                    Box::new(super::effect::StoreScopeNode::new(
-                        acquisition,
-                        handle,
-                        remap(remapped, store.initializer)?,
-                        remap(remapped, store.body)?,
-                    )),
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-            EffectOperation::Continue(continuation) => {
-                let answer = &continuation.adapter.answer;
-                let answer_type = IterativeTypeOwner::new(copy_type(builder, answer.ty())?);
-                let answer_id = copy_binder_id(builder, answer.id())?;
-                let answer_origin = copy_origin(builder, answer.origin())?;
-                let answer =
-                    builder.resolved_binder(answer_id, answer_type.into_inner(), answer_origin)?;
-                builder.continue_control(
-                    super::effect::ContinueNode {
-                        store: remap(remapped, continuation.store)?,
-                        key: remap(remapped, continuation.key)?,
-                        adapter: Box::new(super::effect::ContinueAdapter {
-                            answer,
-                            some: remap(remapped, continuation.adapter.some)?,
-                            none: remap(remapped, continuation.adapter.none)?,
-                        }),
-                    },
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-            EffectOperation::RetainedRoot(root) => builder.retained_root(
-                super::effect::RetainedRootNode {
-                    store: remap(remapped, root.store)?,
-                    handler: remap(remapped, root.handler)?,
-                },
-                ty.into_inner(),
-                effects,
-                origin,
-            ),
-            EffectOperation::Retain(retain) => {
-                let handler = copy_handler_id(builder, retain.handler)?;
-                let owner = copy_resume_id(builder, retain.owner)?;
-                builder.retain_control(
-                    super::effect::RetainNode { handler, owner },
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-
             EffectOperation::NativeInterpret(boundary) => {
                 let copied = (|| -> Result<_, TransformError> {
                     builder.charge_effect_metadata(boundary.interpretations().len())?;
@@ -847,92 +519,6 @@ impl TransformFamily for EffectOperationFamily {
                     ty.into_inner(),
                     effects,
                     origin,
-                )
-            }
-            EffectOperation::Resume(node) => {
-                let handler = copy_handler_id(builder, node.handler())?;
-                let owner = copy_resume_id(builder, node.owner())?;
-                builder.resume(
-                    handler,
-                    owner,
-                    node.use_state(),
-                    remap(remapped, node.value())?,
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-            EffectOperation::Discard(node) => {
-                let handler = copy_handler_id(builder, node.handler())?;
-                let owner = copy_resume_id(builder, node.owner())?;
-                builder.discard(
-                    handler,
-                    owner,
-                    node.use_state(),
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                )
-            }
-            EffectOperation::Handler(node) => {
-                let registration = node
-                    .hook_registration
-                    .as_ref()
-                    .map(|registration| {
-                        builder.charge_effect_metadata(1)?;
-                        let mut copied = registration
-                            .with_target(copy_effect_instance(builder, &registration.target)?);
-                        copied.callback = copy_binder_id(builder, copied.callback)?;
-                        copied.input = copy_binder_id(builder, copied.input)?;
-                        copied.previous = copy_binder_id(builder, copied.previous)?;
-                        copied.next = copy_binder_id(builder, copied.next)?;
-                        copied.resume = copy_resume_id(builder, copied.resume)?;
-                        Ok::<_, TransformError>(Box::new(copied))
-                    })
-                    .transpose()?;
-                let effect = copy_effect_instance(builder, node.effect())?;
-                let root = node
-                    .hook_root()
-                    .map(|root| {
-                        builder.charge_effect_metadata(1)?;
-                        let mut copied =
-                            root.with_target(copy_effect_instance(builder, &root.target)?);
-                        copied.input = copy_binder_id(builder, copied.input)?;
-                        copied.resume = copy_resume_id(builder, copied.resume)?;
-                        Ok::<_, TransformError>(copied)
-                    })
-                    .transpose()?;
-                let body = remap(remapped, node.body())?;
-                let mut clauses = Vec::new();
-                builder.charge_effect_metadata(node.clauses().len())?;
-                clauses
-                    .try_reserve_exact(node.clauses().len())
-                    .map_err(|_| TransformError::Build(BuildError::TypeWorkExceeded))?;
-                for clause in node.clauses() {
-                    let clause_body = remap(remapped, clause.body())?;
-                    let resume = copy_resume_id(builder, clause.resume())?;
-                    let clause_origin = copy_origin(builder, clause.origin())?;
-                    clauses.push(EffectClause::new(
-                        clause.operation(),
-                        resume,
-                        CoreMatchArm::new(
-                            rebuild_pattern_in_context(builder, clause.pattern())?,
-                            clause_body,
-                            clause_origin,
-                        ),
-                    ));
-                }
-                let handler_id = copy_handler_id(builder, node.id())?;
-                builder.handler_with_contracts(
-                    handler_id,
-                    body,
-                    effect,
-                    clauses,
-                    ty.into_inner(),
-                    effects,
-                    origin,
-                    root,
-                    registration,
                 )
             }
         }
@@ -1072,63 +658,18 @@ fn copy_variable_id<F: CoreOperationFamily>(
     }
 }
 
-fn copy_handler_id<F: CoreOperationFamily>(
-    builder: &mut RebuildContext<'_, F>,
-    identity: super::HandlerId,
-) -> Result<super::HandlerId, BuildError> {
-    let Some(identities) = builder.identities else {
-        return Ok(identity);
-    };
-    builder.charge_rebuild_work(1)?;
-    identities
-        .base
-        .handlers
-        .get(&identity)
-        .copied()
-        .ok_or(BuildError::InvalidPayload)
-}
-copy_identity!(copy_resume_id, resume, crate::resolved::ResumeId);
 copy_identity!(copy_nominal_id, nominal, crate::types::NominalTypeId);
 copy_identity!(
     copy_constructor_id,
     constructor,
     crate::types::ConstructorId
 );
-copy_identity!(
-    copy_lexical_id,
-    lexical,
-    crate::interface::LexicalEvidenceId
-);
 
 fn copy_intrinsic<F: CoreOperationFamily>(
-    builder: &mut RebuildContext<'_, F>,
+    _builder: &mut RebuildContext<'_, F>,
     operation: super::packed::Intrinsic,
 ) -> Result<super::packed::Intrinsic, BuildError> {
-    use super::packed::Intrinsic;
-    Ok(match operation {
-        Intrinsic::RegionHostAllocate {
-            owner,
-            configuration,
-        } => Intrinsic::RegionHostAllocate {
-            owner: copy_variable_id(builder, owner)?,
-            configuration,
-        },
-        Intrinsic::RegionHostRelease {
-            owner,
-            configuration,
-        } => Intrinsic::RegionHostRelease {
-            owner: copy_variable_id(builder, owner)?,
-            configuration,
-        },
-        Intrinsic::RegionFromBacking {
-            owner,
-            address_module,
-        } => Intrinsic::RegionFromBacking {
-            owner: copy_variable_id(builder, owner)?,
-            address_module,
-        },
-        operation => operation,
-    })
+    Ok(operation)
 }
 
 struct IterativeArgumentBuffer(Vec<crate::types::KindedArgument>);
@@ -1303,14 +844,28 @@ pub fn fold_literal_primitives(
 pub fn identity_effect_traversal(
     program: &super::ValidatedEffectProgram,
 ) -> Result<super::UnvalidatedEffectProgram, TransformError> {
-    rebuild(program, false)
+    identity_effect_traversal_with_nodes(program, &[]).map(|(program, _)| program)
+}
+
+pub(crate) fn identity_effect_traversal_with_nodes(
+    program: &super::ValidatedEffectProgram,
+    candidates: &[NodeId],
+) -> Result<(super::UnvalidatedEffectProgram, Vec<NodeId>), TransformError> {
+    rebuild_with_mapped_nodes(program, false, 0, candidates)
 }
 
 /// Folds pure literal primitives inside validated effect Core.
 pub fn fold_effect_literal_primitives(
     program: &super::ValidatedEffectProgram,
 ) -> Result<super::UnvalidatedEffectProgram, TransformError> {
-    rebuild(program, true)
+    fold_effect_literal_primitives_with_nodes(program, &[]).map(|(program, _)| program)
+}
+
+pub(crate) fn fold_effect_literal_primitives_with_nodes(
+    program: &super::ValidatedEffectProgram,
+    candidates: &[NodeId],
+) -> Result<(super::UnvalidatedEffectProgram, Vec<NodeId>), TransformError> {
+    rebuild_with_mapped_nodes(program, true, 0, candidates)
 }
 
 fn rebuild<F: TransformFamily>(
@@ -1325,6 +880,16 @@ fn rebuild_with_initial_type_work<F: TransformFamily>(
     fold_literal_primitives: bool,
     initial_type_work: usize,
 ) -> Result<UnvalidatedCoreProgram<F>, TransformError> {
+    rebuild_with_mapped_nodes(program, fold_literal_primitives, initial_type_work, &[])
+        .map(|(program, _)| program)
+}
+
+fn rebuild_with_mapped_nodes<F: TransformFamily>(
+    program: &ValidatedCoreProgram<F>,
+    fold_literal_primitives: bool,
+    initial_type_work: usize,
+    candidates: &[NodeId],
+) -> Result<(UnvalidatedCoreProgram<F>, Vec<NodeId>), TransformError> {
     let mut builder = CoreBuilder::<F>::with_registry_and_method_evidence(
         Arc::clone(program.registry()),
         Arc::clone(program.method_evidence()),
@@ -1442,9 +1007,35 @@ fn rebuild_with_initial_type_work<F: TransformFamily>(
             anchor.occurrence,
         )?;
     }
+    let mapped = remap_node_candidates(program, candidates, &remapped, &mut builder)?;
     let mut rebuilt = builder.finish(root).map_err(TransformError::from)?;
     rebuilt.generated_parameter_anchors = Arc::clone(program.generated_parameter_anchors());
-    Ok(rebuilt)
+    Ok((rebuilt, mapped))
+}
+
+fn remap_node_candidates<F: CoreOperationFamily>(
+    program: &ValidatedCoreProgram<F>,
+    candidates: &[NodeId],
+    remapped: &[Option<NodeId>],
+    builder: &mut CoreBuilder<F>,
+) -> Result<Vec<NodeId>, TransformError> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    // One paid candidate visit authenticates its original arena/index and
+    // reads the exact mapping. Shape authority remains with the consumer.
+    builder.charge_rebuild_work(candidates.len())?;
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(candidates.len())
+        .map_err(|_| BuildError::TypeWorkExceeded)?;
+    for candidate in candidates {
+        program
+            .node(*candidate)
+            .ok_or(TransformError::InvalidValidatedInput)?;
+        output.push(remap(remapped, *candidate)?);
+    }
+    Ok(output)
 }
 
 fn rebuild_node<F: TransformFamily>(
@@ -2207,554 +1798,6 @@ mod tests {
     }
 
     #[test]
-    fn linked_method_transforms_have_exact_anchor_remap_and_arc_lifecycle_boundaries() {
-        // Complete normal identity and folding rebuilds each consume 2,025
-        // units. Their independently counted carriers (20), candidate visits
-        // (5), and the explicit terms below leave a fixed 1,946-unit subtotal
-        // for Effect reconstruction and structural application copies. This
-        // whole-boundary subtotal is not a local anchor tariff; normal retries
-        // retain it without measuring their own allowance.
-        // Four complete applications add four vector-copy slots, four retained
-        // argument slots, three non-edge envelopes, and five edge admissions.
-        // All-method catalog lookup costs eight cells; concrete-source lookup
-        // adds one cell per replay. Sidecar visits cost A=4 and the embedded
-        // prerequisite producer remap costs G=1 before its NodeId lookup.
-        const EFFECT_RECONSTRUCTION_AND_COPY_WORK: usize = 1_946;
-        const CONCRETE_SOURCE_LOOKUP_WORK: usize = 4;
-        const COMPLETE_APPLICATION_WORK: usize = 4 + 4 + 3 + 5;
-        const ALL_METHOD_CATALOG_LOOKUP_WORK: usize = 8;
-        const CORE_WORK: usize = EFFECT_RECONSTRUCTION_AND_COPY_WORK
-            + COMPLETE_APPLICATION_WORK
-            + ALL_METHOD_CATALOG_LOOKUP_WORK
-            + CONCRETE_SOURCE_LOOKUP_WORK;
-        const ANCHOR_REPLAY_WORK: usize = 4;
-        const PRODUCER_REMAP_WORK: usize = 1;
-        // Constructor admission reserves both the E=4 consumed bitmap and
-        // the E=4 anchor carrier, adding the second E term to prior totals.
-        const CONSTRUCTOR_SECOND_CARRIER_WORK: usize = 4;
-        // Index construction adds two E-bounded tables plus one original
-        // expectation visit and retained position per row. Authentication
-        // replaces prior duplicate/whole-table scans with two key lookups,
-        // one retained key, and exact shortlisted original-position visits.
-        const CONSTRUCTOR_INDEX_WORK: usize = 4 * ANCHOR_REPLAY_WORK;
-        const PRIOR_ANCHOR_DUPLICATE_SCAN_WORK: usize = 1 + 2 + 3;
-        const PRIOR_EXPECTATION_SCAN_WORK: usize = 4 * ANCHOR_REPLAY_WORK;
-        const INDEXED_ANCHOR_KEY_WORK: usize = 3 * ANCHOR_REPLAY_WORK;
-        // Complete tags add four anchor-clone visits, four retained tag
-        // admissions, and two additional selected-application comparisons.
-        const COMPLETE_TAG_REPLAY_WORK: usize = 4 + 4 + 2;
-        const IDENTITY_WORK: usize = CORE_WORK
-            + COMPLETE_TAG_REPLAY_WORK
-            + ANCHOR_REPLAY_WORK
-            + PRODUCER_REMAP_WORK
-            + CONSTRUCTOR_SECOND_CARRIER_WORK
-            + 1; // exact selected producer matcher entry during anchor replay
-        const FOLD_WORK: usize = IDENTITY_WORK;
-        let fixture = linked_method_transform_fixture();
-        assert_eq!(
-            fixture.program.method_evidence_anchors().len(),
-            ANCHOR_REPLAY_WORK,
-        );
-        assert_eq!(
-            fixture
-                .program
-                .method_evidence_anchors()
-                .iter()
-                .filter(|anchor| matches!(
-                    anchor.role,
-                    super::super::dialect::MethodEvidenceAnchorRole::AdapterEdge { .. }
-                ))
-                .count(),
-            PRODUCER_REMAP_WORK,
-        );
-        let expectations = fixture.program.method_evidence().expectations();
-        assert_eq!(expectations.len(), ANCHOR_REPLAY_WORK);
-        // The validated original anchor records its admitted expectation.
-        // Replay keeps that immutable catalog and order. Every same-key
-        // position through the admitted one is visited, including consumed
-        // positions; unrelated keys and the untouched full predicate add no
-        // new scan debit. Derive this count from coordinates, not measured
-        // transform work or a larger allowance chosen after refusal.
-        let mut indexed_candidate_work = 0;
-        for anchor in fixture.program.method_evidence_anchors() {
-            let expected = &expectations[anchor.expectation];
-            assert_eq!(expected.occurrence, anchor.occurrence);
-            assert_eq!(expected.method, anchor.method);
-            indexed_candidate_work += expectations[..=anchor.expectation]
-                .iter()
-                .filter(|candidate| {
-                    candidate.occurrence == anchor.occurrence && candidate.method == anchor.method
-                })
-                .count();
-        }
-        // Fallible tuple/match carriers now charge each copied edge. Pattern
-        // rebuilding additionally charges its initial queue, every visited
-        // pattern/finish carrier, and tuple/constructor pending storage.
-        let mut payload_carrier_work = 0;
-        for index in 0..fixture.program.node_count() {
-            let kind = &fixture
-                .program
-                .node(NodeId::new(fixture.program.root().arena(), index as u32))
-                .unwrap()
-                .kind;
-            match EffectOperationFamily::pure(kind) {
-                Some(PureExprKind::Computation(PureComputation::Tuple(tuple))) => {
-                    payload_carrier_work += tuple.elements().len()
-                }
-                Some(PureExprKind::Computation(PureComputation::Match(matching))) => {
-                    payload_carrier_work += matching.arms().len();
-                    for arm in matching.arms() {
-                        let mut patterns = vec![arm.pattern()];
-                        let (mut nodes, mut tuples, mut constructors, mut tuple_edges) =
-                            (0, 0, 0, 0);
-                        while let Some(pattern) = patterns.pop() {
-                            nodes += 1;
-                            match &pattern.kind {
-                                CorePatternKind::Tuple(elements) => {
-                                    tuples += 1;
-                                    tuple_edges += elements.len();
-                                    patterns.extend(elements.iter());
-                                }
-                                CorePatternKind::Constructor { payload, .. } => {
-                                    constructors += 1;
-                                    patterns.extend(payload.as_deref());
-                                }
-                                _ => {}
-                            }
-                        }
-                        payload_carrier_work +=
-                            1 + nodes + 2 * tuples + 3 * constructors + 2 * tuple_edges;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let registry = Arc::clone(fixture.program.registry());
-        let catalog = Arc::clone(fixture.program.method_evidence());
-        let weak_registry = Arc::downgrade(&registry);
-        let weak_catalog = Arc::downgrade(&catalog);
-        let sources = fixture.sources();
-        for (fold, exact_work) in [(false, IDENTITY_WORK), (true, FOLD_WORK)] {
-            let exact_work = exact_work
-                + payload_carrier_work
-                + CONSTRUCTOR_INDEX_WORK
-                + INDEXED_ANCHOR_KEY_WORK
-                + indexed_candidate_work
-                - PRIOR_ANCHOR_DUPLICATE_SCAN_WORK
-                - PRIOR_EXPECTATION_SCAN_WORK;
-            assert_eq!(
-                rebuild_with_initial_type_work(
-                    &fixture.program,
-                    fold,
-                    TYPE_WORK_LIMIT - (exact_work - 1),
-                )
-                .expect_err("one missing anchor-remap unit must reject the transform"),
-                TransformError::Build(BuildError::TypeWorkExceeded),
-            );
-            let rebuilt = rebuild_with_initial_type_work(
-                &fixture.program,
-                fold,
-                TYPE_WORK_LIMIT - exact_work,
-            )
-            .expect("the exact anchor-remap allowance should fit");
-            assert!(Arc::ptr_eq(&rebuilt.registry, &registry));
-            assert!(Arc::ptr_eq(&rebuilt.method_evidence, &catalog));
-            super::super::validate_effect_modules(rebuilt, &sources, &fixture.module_sources)
-                .expect("the exactly rebuilt anchors should freshly validate");
-        }
-        drop(sources);
-        drop(registry);
-        drop(catalog);
-        drop(fixture);
-        assert!(weak_registry.upgrade().is_none());
-        assert!(weak_catalog.upgrade().is_none());
-    }
-
-    type GlobalRowShape = (BinderId, Vec<TypeVariableId>);
-
-    fn global_row_shape(registry: &ResolvedRegistry) -> Vec<GlobalRowShape> {
-        registry
-            .global_parameter_rows()
-            .iter()
-            .map(|row| (row.owner(), row.parameters().to_vec()))
-            .collect()
-    }
-
-    // Independent manual Pure contracts retain only their own ordinary
-    // canonical fold/F metadata, not a Source Effect program's registry.
-    fn isolated_pure_fold_registry(fixture: &LinkedTransformFixture) -> Arc<ResolvedRegistry> {
-        let rows = fixture.program.registry().global_parameter_rows();
-        let mut rows = rows
-            .iter()
-            .filter(|row| row.owner().module() == Some(fixture.graph.entry()));
-        let row = rows.next().expect("entry fold row");
-        assert!(rows.next().is_none());
-        let [parameter] = row.parameters() else {
-            panic!("fold F parameter")
-        };
-        let canonical = fixture
-            .program
-            .registry()
-            .type_variable(*parameter)
-            .unwrap()
-            .clone();
-        assert!(matches!(canonical.kind, Kind::Arrow(_, _)));
-        Arc::new(
-            ResolvedRegistry::default()
-                .with_image_global_parameters(
-                    vec![(row.owner(), vec![canonical])],
-                    &mut crate::types::TypeWorkBudget::default(),
-                )
-                .unwrap(),
-        )
-    }
-
-    fn has_constant_folded_literal<F: TransformFamily>(
-        program: &UnvalidatedCoreProgram<F>,
-    ) -> bool {
-        program.nodes.iter().any(|node| {
-            matches!(
-                F::pure(&node.kind),
-                Some(PureExprKind::Value(PureValue::Integer(_)))
-            ) && node.origin.as_ref().is_some_and(|origin| {
-                origin.generated_reason() == Some(GeneratedReason::ConstantFolding)
-            })
-        })
-    }
-
-    fn deep_origin(source: &SourceFile, depth: usize) -> Origin {
-        let mut origin = Origin::Source(
-            source
-                .span(ByteRange::new(0, 1).expect("the deep origin range should be ordered"))
-                .expect("the deep origin span should fit"),
-        );
-        for _ in 0..depth {
-            origin = Origin::Generated {
-                cause: Box::new(origin),
-                reason: GeneratedReason::TypeChecking,
-            };
-        }
-        origin
-    }
-
-    fn origin_depth(root: &Origin) -> usize {
-        let mut depth = 0;
-        let mut current = root;
-        loop {
-            match current {
-                Origin::Source(_) | Origin::Expansion { .. } => return depth,
-                Origin::Generated { cause, .. } => current = cause,
-                Origin::Related { primary, .. } => current = primary,
-            }
-            depth += 1;
-        }
-    }
-
-    fn row_bearing_fold_program_with_initial_type_work(
-        registry: Arc<ResolvedRegistry>,
-        owner: BinderId,
-        parameter: TypeVariableId,
-        origin: Origin,
-        initial_type_work: usize,
-    ) -> Result<UnvalidatedProgram, BuildError> {
-        let parameter_kind = registry
-            .type_variable(parameter)
-            .ok_or(BuildError::InvalidPayload)?
-            .kind
-            .clone();
-        let mut builder = CoreBuilder::with_registry(registry);
-        builder.charge_type_work_for_test(initial_type_work)?;
-        builder.reserve_resolved_binders([owner])?;
-        let left = builder.integer(
-            crate::integer::Integer::parse_decimal("1").expect("the left literal should parse"),
-            Type::Int,
-            origin.clone(),
-        )?;
-        let right = builder.integer(
-            crate::integer::Integer::parse_decimal("2").expect("the right literal should parse"),
-            Type::Int,
-            origin.clone(),
-        )?;
-        let body = builder.primitive(Primitive::Add, left, right, Type::Int, origin.clone())?;
-        let parameter_binder = builder.binder(Type::Unit, origin.clone())?;
-        let function_type = Type::Function(Box::new(Type::Unit), Box::new(Type::Int));
-        let function = builder.function(
-            parameter_binder,
-            body,
-            function_type.clone(),
-            origin.clone(),
-        )?;
-        let scheme = Type::Forall(
-            Box::new([(parameter, parameter_kind.clone())]),
-            Box::new(function_type),
-        );
-        let abstraction = builder.type_abstraction(
-            vec![(parameter, parameter_kind)],
-            function,
-            scheme.clone(),
-            origin.clone(),
-        )?;
-        let global = builder.resolved_binder(owner, scheme, origin.clone())?;
-        let group_body = builder.unit(Type::Unit, origin.clone())?;
-        let root = builder.recursive_binding(
-            vec![(global, abstraction)],
-            group_body,
-            Type::Unit,
-            origin,
-        )?;
-        builder.finish(root)
-    }
-
-    fn application_type(depth: usize) -> Type {
-        let mut result = Type::Unit;
-        for _ in 0..depth {
-            result = Type::Application(Box::new(result), Box::new(Type::Unit));
-        }
-        result
-    }
-
-    fn application_spine_depth(root: &Type) -> usize {
-        let mut depth = 0;
-        let mut current = root;
-        loop {
-            match current {
-                Type::Application(function, argument) => {
-                    assert!(matches!(argument.as_ref(), Type::Unit));
-                    depth += 1;
-                    current = function;
-                }
-                Type::Unit => return depth,
-                _ => panic!("the deep transform payload must remain a Unit application spine"),
-            }
-        }
-    }
-
-    fn deep_arrow_kind(depth: usize) -> Kind {
-        let mut result = Kind::Type;
-        for _ in 0..depth {
-            result = Kind::Arrow(Box::new(Kind::Type), Box::new(result));
-        }
-        result
-    }
-
-    fn arrow_kind_depth(root: &Kind) -> usize {
-        let mut depth = 0;
-        let mut current = root;
-        loop {
-            match current {
-                Kind::Arrow(domain, codomain) => {
-                    assert!(matches!(domain.as_ref(), Kind::Type));
-                    depth += 1;
-                    current = codomain;
-                }
-                Kind::Type | Kind::EffectRow => return depth,
-            }
-        }
-    }
-
-    #[test]
-    fn source_identity_retains_opaque_region_metadata_under_exact_child_remapping() {
-        use super::super::region::{RegionBufferOperation, RegionClosureCode};
-        let mut seen = [false; 7];
-        for text in [
-            include_str!("../../tests/fixtures/first-stratum/valid/v008-mixed.ash"),
-            "main : Unit -> Bool\nmain () = true\n",
-            "main : Unit -> Unit\nmain () = ()\n",
-            "main : Unit -> Bool\nmain () = 1 == 1\n",
-        ] {
-            let fixture = linked_transform_fixture(text);
-            let after = super::super::validate_effect_modules(
-                identity_effect_traversal(&fixture.program).unwrap(),
-                &fixture.sources(),
-                &fixture.module_sources,
-            )
-            .expect("the same Source identity should independently validate");
-            let mut forward = std::collections::HashMap::new();
-            let mut reverse = std::collections::HashMap::new();
-            let mut pending = vec![(fixture.program.root(), after.root())];
-            while let Some((left, right)) = pending.pop() {
-                if let Some(previous) = forward.insert(left, right) {
-                    assert_eq!(previous, right);
-                    continue;
-                }
-                assert!(reverse.insert(right, left).is_none());
-                let a = fixture.program.node(left).unwrap();
-                let b = after.node(right).unwrap();
-                assert_eq!(a.ty, b.ty);
-                assert_eq!(a.effects, b.effects);
-                assert_eq!(a.origin, b.origin);
-                let binder = |value: &super::super::TypedBinder| {
-                    (value.id(), value.ty().clone(), value.origin().clone())
-                };
-                match (&a.kind, &b.kind) {
-                    (EffectExprKind::Pure(_), EffectExprKind::Pure(_)) => {} // Complete public comparison lives in semantics.rs.
-                    (EffectExprKind::Operation(a), EffectExprKind::Operation(b)) => match (a, b) {
-                        (EffectOperation::Region(a), EffectOperation::Region(b)) => {
-                            seen[0] = true;
-                            assert_eq!(a.entry, b.entry);
-                            assert_eq!(a.api, b.api);
-                            assert_eq!(a.identity, b.identity);
-                            assert_eq!(binder(&a.access), binder(&b.access));
-                        }
-                        (
-                            EffectOperation::RegionAllocate(a),
-                            EffectOperation::RegionAllocate(b),
-                        ) => {
-                            seen[1] = true;
-                            assert_eq!(a.api, b.api);
-                        }
-                        (
-                            EffectOperation::RegionValueRequest(a),
-                            EffectOperation::RegionValueRequest(b),
-                        ) => {
-                            seen[2] = true;
-                            assert_eq!(a, b);
-                        }
-                        (EffectOperation::RegionBuffer(a), EffectOperation::RegionBuffer(b)) => {
-                            assert_eq!(a.api, b.api);
-                            assert_eq!(a.operation, b.operation);
-                            assert_eq!(a.operand.is_some(), b.operand.is_some());
-                            assert_eq!(a.right.is_some(), b.right.is_some());
-                            if matches!(
-                                a.operation,
-                                RegionBufferOperation::IntegerArithmetic(Primitive::Add)
-                            ) {
-                                seen[3] = true;
-                            }
-                            if matches!(
-                                a.operation,
-                                RegionBufferOperation::IntegerArithmetic(Primitive::Multiply)
-                            ) {
-                                seen[4] = true;
-                            }
-                        }
-                        (EffectOperation::RegionTuple(a), EffectOperation::RegionTuple(b)) => {
-                            assert_eq!(a.api, b.api);
-                            assert_eq!(a.constructor, b.constructor);
-                            assert_eq!(a.fields.len(), b.fields.len());
-                        }
-                        (EffectOperation::RegionClosure(a), EffectOperation::RegionClosure(b)) => {
-                            seen[5] = true;
-                            assert_eq!(a.api, b.api);
-                            assert_eq!(a.captures.len(), b.captures.len());
-                            match (&a.code, &b.code) {
-                                (
-                                    RegionClosureCode::Function(a),
-                                    RegionClosureCode::Function(b),
-                                ) => assert_eq!(binder(a.parameter()), binder(b.parameter())),
-                                (
-                                    RegionClosureCode::Adapter { .. },
-                                    RegionClosureCode::Adapter { .. },
-                                ) => {}
-                                _ => panic!("identity changed stored code kind"),
-                            }
-                        }
-                        (EffectOperation::Request(a), EffectOperation::Request(b)) => {
-                            seen[6] = true;
-                            assert_eq!(a.effect(), b.effect());
-                            assert_eq!(a.operation(), b.operation());
-                        }
-                        (EffectOperation::Handler(a), EffectOperation::Handler(b)) => {
-                            assert_eq!(a.id(), b.id());
-                            assert_eq!(a.effect(), b.effect());
-                            assert_eq!(a.hook_root, b.hook_root);
-                            assert_eq!(a.hook_registration, b.hook_registration);
-                            assert_eq!(a.clauses().len(), b.clauses().len());
-                            for (a, b) in a.clauses().iter().zip(b.clauses()) {
-                                assert_eq!(a.operation(), b.operation());
-                                assert_eq!(a.resume(), b.resume());
-                                assert_eq!(a.pattern().ty, b.pattern().ty);
-                                assert_eq!(a.pattern().origin, b.pattern().origin);
-                                match (&a.pattern().kind, &b.pattern().kind) {
-                                    (CorePatternKind::Binder(a), CorePatternKind::Binder(b)) => {
-                                        assert_eq!(binder(a), binder(b))
-                                    }
-                                    _ => assert_eq!(a.pattern(), b.pattern()),
-                                }
-                                assert_eq!(a.origin(), b.origin());
-                            }
-                        }
-                        (EffectOperation::Resume(a), EffectOperation::Resume(b)) => {
-                            assert_eq!(a.handler(), b.handler());
-                            assert_eq!(a.owner(), b.owner());
-                            assert_eq!(a.use_state(), b.use_state());
-                        }
-                        (EffectOperation::Discard(a), EffectOperation::Discard(b)) => {
-                            assert_eq!(a, b)
-                        }
-                        _ => panic!("unexpected or changed Effect operation in original Sources"),
-                    },
-                    _ => panic!("identity changed a Core family"),
-                }
-                assert_eq!(a.kind.child_count(), b.kind.child_count());
-                pending.extend((0..a.kind.child_count()).map(|index| {
-                    (
-                        a.kind.child_at(index).unwrap(),
-                        b.kind.child_at(index).unwrap(),
-                    )
-                }));
-            }
-            assert_eq!(forward.len(), fixture.program.node_count());
-            assert_eq!(reverse.len(), after.node_count());
-        }
-        assert!(
-            seen.into_iter().all(|present| present),
-            "original Sources must reach region/allocation/request/closure/Add/Multiply controls"
-        );
-    }
-
-    #[test]
-    fn unchecked_transforms_share_the_exact_nonempty_global_row_registry() {
-        let fixture = linked_row_bearing_fold_fixture();
-        let registry = Arc::clone(fixture.program.registry());
-        let rows = global_row_shape(&registry);
-        let entry_rows = rows
-            .iter()
-            .filter(|(owner, _)| owner.module() == Some(fixture.graph.entry()))
-            .collect::<Vec<_>>();
-        assert_eq!(entry_rows.len(), 1);
-        assert_eq!(entry_rows[0].1.len(), 1);
-        assert!(matches!(
-            &registry.type_variable(entry_rows[0].1[0]).unwrap().kind,
-            Kind::Arrow(_, _)
-        ));
-
-        let identity = identity_effect_traversal(&fixture.program)
-            .expect("the row-bearing identity traversal should rebuild");
-        let folded = fold_effect_literal_primitives(&fixture.program)
-            .expect("the row-bearing literal fold should rebuild independently");
-        assert!(Arc::ptr_eq(&identity.registry, &registry));
-        assert!(Arc::ptr_eq(&folded.registry, &registry));
-        assert_eq!(global_row_shape(&identity.registry), rows);
-        assert_eq!(global_row_shape(&folded.registry), rows);
-        assert!(!has_constant_folded_literal(&identity));
-        // Source arithmetic retains RegionBuffer/default-allocation effects;
-        // the isolated Pure donor below proves actual scalar folding.
-        assert!(!has_constant_folded_literal(&folded));
-        let arithmetic = |nodes: &[super::super::dialect::StoredNode<EffectOperationFamily>]| {
-            nodes.iter().filter(|node| matches!(&node.kind,
-            EffectExprKind::Operation(EffectOperation::RegionBuffer(buffer))
-                if matches!(buffer.operation, super::super::region::RegionBufferOperation::IntegerArithmetic(_)))).count()
-        };
-        assert!(arithmetic(&identity.nodes) > 0);
-        assert_eq!(arithmetic(&folded.nodes), arithmetic(&identity.nodes));
-        assert_ne!(identity.arena, fixture.program.root().arena());
-        assert_ne!(folded.arena, fixture.program.root().arena());
-
-        let sources = fixture.sources();
-        let identity =
-            super::super::validate_effect_modules(identity, &sources, &fixture.module_sources)
-                .expect("the row-bearing identity traversal should independently revalidate");
-        let folded =
-            super::super::validate_effect_modules(folded, &sources, &fixture.module_sources)
-                .expect("the row-bearing literal fold should independently revalidate");
-        assert!(Arc::ptr_eq(identity.registry(), &registry));
-        assert!(Arc::ptr_eq(folded.registry(), &registry));
-        assert_eq!(global_row_shape(identity.registry()), rows);
-        assert_eq!(global_row_shape(folded.registry()), rows);
-    }
-
-    #[test]
     fn row_bearing_construction_and_identity_have_exact_independent_type_work() {
         std::thread::Builder::new()
             .name("exact-row-bearing-construction-and-identity".into())
@@ -2804,17 +1847,19 @@ mod tests {
                     0,
                 )
                 .unwrap();
+                let mixed = super::super::validate::validate_modules(
+                    mixed,
+                    &fixture.sources(),
+                    &fixture.module_sources,
+                )
+                .expect("the complete Source registry should admit the common Pure program");
+                assert!(Arc::ptr_eq(mixed.registry(), fixture.program.registry()));
                 assert_eq!(
-                    super::super::validate::validate_modules(
-                        mixed,
-                        &fixture.sources(),
-                        &fixture.module_sources,
-                    )
-                    .unwrap_err()
-                    .reason(),
-                    super::super::ValidationReason::Registry,
-                    "Pure admission must reject the complete Source Effect registry"
+                    global_row_shape(mixed.registry()),
+                    global_row_shape(fixture.program.registry())
                 );
+                assert_eq!(mixed.node_count(), 7);
+                drop(mixed);
                 let registry_owners_before = Arc::strong_count(&registry);
 
                 let short = row_bearing_fold_program_with_initial_type_work(
@@ -3020,71 +2065,618 @@ mod tests {
     }
 
     #[test]
-    fn generic_cell_core_builder_reconstruction_is_exact_and_fresh_retryable() {
-        let (program, sources, relation) =
-            crate::core::validate::generic_cell_source_fixture_for_test(
-                "import @builtin.generic_cell as Cell\nmain : Unit -> Int\nmain () = resource Cell.Cell<R, Int> c = 41 {\nCell.read c + 1\n}\n",
-                None,
-            );
-        let refs = sources.iter().collect::<Vec<_>>();
-        for fold in [false, true] {
-            // This is the CoreBuilder ledger, separate from source inference.
-            // Find the exact smallest remaining allowance with fresh builders.
-            let mut low = 0;
-            let mut high = crate::types::TYPE_WORK_LIMIT;
-            while low < high {
-                let allowance = low + (high - low) / 2;
-                match rebuild_with_initial_type_work(
-                    &program,
-                    fold,
-                    crate::types::TYPE_WORK_LIMIT - allowance,
-                ) {
-                    Ok(output) => {
-                        drop(output);
-                        high = allowance;
-                    }
-                    Err(TransformError::Build(super::super::BuildError::TypeWorkExceeded)) => {
-                        low = allowance + 1
-                    }
-                    Err(error) => panic!("unexpected builder refusal: {error:?}"),
-                }
-            }
-            let exact = low;
-            assert!(exact > 0);
-            assert!(
-                matches!(
-                    rebuild_with_initial_type_work(
-                        &program,
-                        fold,
-                        crate::types::TYPE_WORK_LIMIT - exact + 1
-                    ),
-                    Err(TransformError::Build(
-                        super::super::BuildError::TypeWorkExceeded
-                    ))
-                ),
-                "one-short publishes no Core output"
-            );
-            for _ in 0..2 {
-                let output = rebuild_with_initial_type_work(
-                    &program,
-                    fold,
-                    crate::types::TYPE_WORK_LIMIT - exact,
+    fn row_bearing_deep_abstraction_failure_dismantles_integrated_transform_state() {
+        std::thread::Builder::new()
+            .name("integrated-row-bearing-transform-owner".into())
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                const TYPE_DEPTH: usize = 32_768;
+                const KIND_DEPTH: usize = 16_384;
+                const KIND_NODES: usize = 2 * KIND_DEPTH + 1;
+                const TYPE_CELLS: usize = 2 * TYPE_DEPTH + 1;
+                // Forall root + binder record + binder Kind + body Type.
+                const SCHEME_WORK: usize = 1 + 1 + KIND_NODES + TYPE_CELLS;
+                // The abstraction payload independently clones its binder
+                // record and Kind after the body remap succeeds.
+                const PARAMETER_WORK: usize = 1 + KIND_NODES;
+                const REBUILD_WORK: usize = SCHEME_WORK + PARAMETER_WORK + SCHEME_WORK;
+                const BODY_WORK: usize = 1;
+
+                let fixture = linked_row_bearing_fold_fixture();
+                let registry = isolated_pure_fold_registry(&fixture);
+                let rows = global_row_shape(&registry);
+                let entry_rows = rows
+                    .iter()
+                    .filter(|(owner, _)| owner.module() == Some(fixture.graph.entry()))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let [(owner, parameters)] = entry_rows.as_slice() else {
+                    panic!("the integrated transform fixture must retain one global row");
+                };
+                let [resolved_parameter] = parameters.as_slice() else {
+                    panic!("the integrated transform row must retain one parameter");
+                };
+                assert!(owner.module().is_some());
+                assert!(matches!(
+                    registry
+                        .type_variable(*resolved_parameter)
+                        .expect("the row parameter must retain its canonical record")
+                        .kind,
+                    Kind::Arrow(_, _),
+                ));
+
+                let source = fixture
+                    .graph
+                    .modules()
+                    .iter()
+                    .find(|module| module.id() == fixture.graph.entry())
+                    .expect("the integrated fixture must retain its source")
+                    .source();
+                let span = source
+                    .span(ByteRange::new(0, 1).expect("the integrated range is ordered"))
+                    .expect("the integrated span belongs to its source");
+                let pure = row_bearing_fold_program_with_initial_type_work(
+                    Arc::clone(&registry),
+                    *owner,
+                    *resolved_parameter,
+                    Origin::Source(span),
+                    0,
                 )
                 .unwrap();
-                let admitted =
-                    crate::core::validate_effect_modules(output, &refs, &relation).unwrap();
+                let pure = super::super::validate::validate_modules(
+                    pure,
+                    &fixture.sources(),
+                    &fixture.module_sources,
+                )
+                .unwrap();
+                let generated_parameter = TypeVariableId::generated(90_001);
+                let parameter_kind = deep_arrow_kind(KIND_DEPTH);
+                let expression = super::super::TypedExpr {
+                    effects: (),
+                    ty: Type::Forall(
+                        Box::new([(generated_parameter, parameter_kind.clone())]),
+                        Box::new(application_type(TYPE_DEPTH)),
+                    ),
+                    origin: deep_origin(source, super::super::CORE_PAYLOAD_DEPTH_LIMIT),
+                    kind: PureExprKind::Computation(PureComputation::TypeAbstraction(
+                        super::super::type_ops::TypeAbstractionNode::new(
+                            vec![(generated_parameter, parameter_kind)],
+                            pure.root(),
+                        ),
+                    )),
+                };
+
+                let Type::Forall(scheme_parameters, scheme_body) = &expression.ty else {
+                    panic!("the integrated input must retain its deep scheme");
+                };
+                assert_eq!(scheme_parameters[0].0, generated_parameter);
+                assert_eq!(arrow_kind_depth(&scheme_parameters[0].1), KIND_DEPTH);
+                assert_eq!(application_spine_depth(scheme_body), TYPE_DEPTH);
+                let PureExprKind::Computation(PureComputation::TypeAbstraction(abstraction)) =
+                    &expression.kind
+                else {
+                    panic!("the integrated input must remain a type abstraction");
+                };
+                assert_eq!(abstraction.body(), pure.root());
+                assert_eq!(abstraction.parameters()[0].0, generated_parameter);
+                assert_eq!(arrow_kind_depth(&abstraction.parameters()[0].1), KIND_DEPTH);
                 assert_eq!(
-                    crate::eval::evaluate_effect(&admitted)
-                        .unwrap()
-                        .value
-                        .to_string(),
-                    "42"
+                    origin_depth(&expression.origin),
+                    super::super::CORE_PAYLOAD_DEPTH_LIMIT,
                 );
-            }
-            println!(
-                "generic CoreBuilder fold={fold} exactwork={exact}; one-short refused; two fresh retries42"
-            );
+                const { assert!(BODY_WORK + REBUILD_WORK < TYPE_WORK_LIMIT) };
+
+                let owners_before = Arc::strong_count(&registry);
+                let mut output = CoreBuilder::with_registry(Arc::clone(&registry));
+                let body = output
+                    .unit(Type::Unit, Origin::Source(span))
+                    .expect("the mapped output body must fit");
+                let mut remapped = vec![None; pure.node_count()];
+                remapped[node_index(pure.root()).expect("the root index must fit")] = Some(body);
+                output
+                    .charge_type_work_for_test(TYPE_WORK_LIMIT - BODY_WORK - (REBUILD_WORK - 1))
+                    .expect("the late one-short allowance must fit");
+                let error = rebuild_node(&mut output, &pure, &remapped, &expression, false)
+                    .expect_err(
+                        "one missing final admission cell must reject the rebuilt abstraction",
+                    );
+                assert_eq!(error, TransformError::Build(BuildError::TypeWorkExceeded));
+                drop(output);
+                assert_eq!(Arc::strong_count(&registry), owners_before);
+                assert_eq!(global_row_shape(&registry), rows);
+
+                let mut exact_output = CoreBuilder::with_registry(Arc::clone(&registry));
+                let exact_body = exact_output
+                    .unit(Type::Unit, Origin::Source(span))
+                    .expect("the exact mapped output body must fit");
+                let mut exact_remapped = vec![None; pure.node_count()];
+                exact_remapped[node_index(pure.root()).expect("the exact root index must fit")] =
+                    Some(exact_body);
+                exact_output
+                    .charge_type_work_for_test(TYPE_WORK_LIMIT - BODY_WORK - REBUILD_WORK)
+                    .expect("the exact integrated allowance must fit");
+                let rebuilt = rebuild_node(
+                    &mut exact_output,
+                    &pure,
+                    &exact_remapped,
+                    &expression,
+                    false,
+                )
+                .expect("the exact integrated allowance must rebuild the abstraction");
+                let exact = exact_output
+                    .finish(rebuilt)
+                    .expect("the exact integrated output must finish unchecked");
+                assert!(Arc::ptr_eq(&exact.registry, &registry));
+                assert_eq!(global_row_shape(&exact.registry), rows);
+                exact.discard_iteratively();
+                assert_eq!(Arc::strong_count(&registry), owners_before);
+
+                expression.discard_iteratively();
+                drop(fixture);
+                drop(registry);
+            })
+            .expect("the integrated transform worker must start")
+            .join()
+            .expect("integrated rejected and exact transform state must dismantle on 256 KiB");
+    }
+
+    #[test]
+    fn linked_method_transforms_have_exact_anchor_remap_and_arc_lifecycle_boundaries() {
+        // Both common-node rebuilds copy/admit 184 result-type cells twice,
+        // plus actual binder/pattern types, type arguments/parameters, empty
+        // rows, and the 33-node remap. No Primitive can fold in this graph.
+        const RECONSTRUCTION_WORK: usize = 2 * 184
+            + 2 * (1 + 5 + 3 + 1)
+            + 2 * (3 + 18 + 5)
+            + 2 * (1 + 1)
+            + 2 * (5 + 3 + 1 + 1 + 1)
+            + 5
+            + 6
+            + 20
+            + 12
+            + 33;
+        // Actual anchor application copies, lookups, authority/source checks,
+        // key lookups, complete matchers, retained records and owner arguments.
+        // Exact shortlisted candidate visits remain graph-derived below.
+        const ANCHOR_FIXED_WORK: usize = 14 + 20 + 2 + 4 + 8 + 72 + 41 + 18;
+        const ANCHOR_REPLAY_WORK: usize = 4;
+        const PRODUCER_REMAP_WORK: usize = 1;
+        // Six E-bounded constructor carriers, reconstruction, anchor replay,
+        // A sidecar visits, G producer remaps, and E consumed bitmap visits.
+        const FIXED_WORK: usize = 6 * ANCHOR_REPLAY_WORK
+            + RECONSTRUCTION_WORK
+            + ANCHOR_FIXED_WORK
+            + ANCHOR_REPLAY_WORK
+            + PRODUCER_REMAP_WORK
+            + ANCHOR_REPLAY_WORK;
+        let fixture = linked_method_transform_fixture();
+        assert_eq!(fixture.program.node_count(), 33);
+        assert_eq!(
+            fixture.program.method_evidence_anchors().len(),
+            ANCHOR_REPLAY_WORK,
+        );
+        assert_eq!(
+            fixture
+                .program
+                .method_evidence_anchors()
+                .iter()
+                .filter(|anchor| matches!(
+                    anchor.role,
+                    super::super::dialect::MethodEvidenceAnchorRole::AdapterEdge { .. }
+                ))
+                .count(),
+            PRODUCER_REMAP_WORK,
+        );
+        let expectations = fixture.program.method_evidence().expectations();
+        assert_eq!(expectations.len(), ANCHOR_REPLAY_WORK);
+        // The validated original anchor records its admitted expectation.
+        // Replay keeps that immutable catalog and order. Every same-key
+        // position through the admitted one is visited, including consumed
+        // positions; unrelated keys and the untouched full predicate add no
+        // new scan debit. Derive this count from coordinates, not measured
+        // transform work or a larger allowance chosen after refusal.
+        let mut indexed_candidate_work = 0;
+        for anchor in fixture.program.method_evidence_anchors() {
+            let expected = &expectations[anchor.expectation];
+            assert_eq!(expected.occurrence, anchor.occurrence);
+            assert_eq!(expected.method, anchor.method);
+            indexed_candidate_work += expectations[..=anchor.expectation]
+                .iter()
+                .filter(|candidate| {
+                    candidate.occurrence == anchor.occurrence && candidate.method == anchor.method
+                })
+                .count();
         }
+        assert_eq!(indexed_candidate_work, 5);
+        // Fallible tuple/match carriers now charge each copied edge. Pattern
+        // rebuilding additionally charges its initial queue, every visited
+        // pattern/finish carrier, and tuple/constructor pending storage.
+        let mut payload_carrier_work = 0;
+        for index in 0..fixture.program.node_count() {
+            let kind = &fixture
+                .program
+                .node(NodeId::new(fixture.program.root().arena(), index as u32))
+                .unwrap()
+                .kind;
+            match EffectOperationFamily::pure(kind) {
+                Some(PureExprKind::Computation(PureComputation::Tuple(tuple))) => {
+                    payload_carrier_work += tuple.elements().len()
+                }
+                Some(PureExprKind::Computation(PureComputation::Match(matching))) => {
+                    payload_carrier_work += matching.arms().len();
+                    for arm in matching.arms() {
+                        let mut patterns = vec![arm.pattern()];
+                        let (mut nodes, mut tuples, mut constructors, mut tuple_edges) =
+                            (0, 0, 0, 0);
+                        while let Some(pattern) = patterns.pop() {
+                            nodes += 1;
+                            match &pattern.kind {
+                                CorePatternKind::Tuple(elements) => {
+                                    tuples += 1;
+                                    tuple_edges += elements.len();
+                                    patterns.extend(elements.iter());
+                                }
+                                CorePatternKind::Constructor { payload, .. } => {
+                                    constructors += 1;
+                                    patterns.extend(payload.as_deref());
+                                }
+                                _ => {}
+                            }
+                        }
+                        payload_carrier_work +=
+                            1 + nodes + 2 * tuples + 3 * constructors + 2 * tuple_edges;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(payload_carrier_work, 20);
+        let registry = Arc::clone(fixture.program.registry());
+        let catalog = Arc::clone(fixture.program.method_evidence());
+        let weak_registry = Arc::downgrade(&registry);
+        let weak_catalog = Arc::downgrade(&catalog);
+        let sources = fixture.sources();
+        for fold in [false, true] {
+            let exact_work = FIXED_WORK + payload_carrier_work + indexed_candidate_work;
+            assert_eq!(exact_work, 779);
+            assert_eq!(
+                rebuild_with_initial_type_work(
+                    &fixture.program,
+                    fold,
+                    TYPE_WORK_LIMIT - (exact_work - 1),
+                )
+                .expect_err("one missing anchor-remap unit must reject the transform"),
+                TransformError::Build(BuildError::TypeWorkExceeded),
+            );
+            let rebuilt = rebuild_with_initial_type_work(
+                &fixture.program,
+                fold,
+                TYPE_WORK_LIMIT - exact_work,
+            )
+            .expect("the exact anchor-remap allowance should fit");
+            assert!(Arc::ptr_eq(&rebuilt.registry, &registry));
+            assert!(Arc::ptr_eq(&rebuilt.method_evidence, &catalog));
+            super::super::validate_effect_modules(rebuilt, &sources, &fixture.module_sources)
+                .expect("the exactly rebuilt anchors should freshly validate");
+        }
+        drop(sources);
+        drop(registry);
+        drop(catalog);
+        drop(fixture);
+        assert!(weak_registry.upgrade().is_none());
+        assert!(weak_catalog.upgrade().is_none());
+    }
+
+    type GlobalRowShape = (BinderId, Vec<TypeVariableId>);
+
+    fn global_row_shape(registry: &ResolvedRegistry) -> Vec<GlobalRowShape> {
+        registry
+            .global_parameter_rows()
+            .iter()
+            .map(|row| (row.owner(), row.parameters().to_vec()))
+            .collect()
+    }
+
+    // Independent manual Pure contracts retain only their own ordinary
+    // canonical fold/F metadata, not a Source Effect program's registry.
+    fn isolated_pure_fold_registry(fixture: &LinkedTransformFixture) -> Arc<ResolvedRegistry> {
+        let rows = fixture.program.registry().global_parameter_rows();
+        let mut rows = rows
+            .iter()
+            .filter(|row| row.owner().module() == Some(fixture.graph.entry()));
+        let row = rows.next().expect("entry fold row");
+        assert!(rows.next().is_none());
+        let [parameter] = row.parameters() else {
+            panic!("fold F parameter")
+        };
+        let canonical = fixture
+            .program
+            .registry()
+            .type_variable(*parameter)
+            .unwrap()
+            .clone();
+        assert!(matches!(canonical.kind, Kind::Arrow(_, _)));
+        Arc::new(
+            ResolvedRegistry::default()
+                .with_image_global_parameters(
+                    vec![(row.owner(), vec![canonical])],
+                    &mut crate::types::TypeWorkBudget::default(),
+                )
+                .unwrap(),
+        )
+    }
+
+    fn has_constant_folded_literal<F: TransformFamily>(
+        program: &UnvalidatedCoreProgram<F>,
+    ) -> bool {
+        program.nodes.iter().any(|node| {
+            matches!(
+                F::pure(&node.kind),
+                Some(PureExprKind::Value(PureValue::Integer(_)))
+            ) && node.origin.as_ref().is_some_and(|origin| {
+                origin.generated_reason() == Some(GeneratedReason::ConstantFolding)
+            })
+        })
+    }
+
+    fn deep_origin(source: &SourceFile, depth: usize) -> Origin {
+        let mut origin = Origin::Source(
+            source
+                .span(ByteRange::new(0, 1).expect("the deep origin range should be ordered"))
+                .expect("the deep origin span should fit"),
+        );
+        for _ in 0..depth {
+            origin = Origin::Generated {
+                cause: Box::new(origin),
+                reason: GeneratedReason::TypeChecking,
+            };
+        }
+        origin
+    }
+
+    fn origin_depth(root: &Origin) -> usize {
+        let mut depth = 0;
+        let mut current = root;
+        loop {
+            match current {
+                Origin::Source(_) | Origin::Expansion { .. } => return depth,
+                Origin::Generated { cause, .. } => current = cause,
+                Origin::Related { primary, .. } => current = primary,
+            }
+            depth += 1;
+        }
+    }
+
+    fn row_bearing_fold_program_with_initial_type_work(
+        registry: Arc<ResolvedRegistry>,
+        owner: BinderId,
+        parameter: TypeVariableId,
+        origin: Origin,
+        initial_type_work: usize,
+    ) -> Result<UnvalidatedProgram, BuildError> {
+        let parameter_kind = registry
+            .type_variable(parameter)
+            .ok_or(BuildError::InvalidPayload)?
+            .kind
+            .clone();
+        let mut builder = CoreBuilder::with_registry(registry);
+        builder.charge_type_work_for_test(initial_type_work)?;
+        builder.reserve_resolved_binders([owner])?;
+        let left = builder.integer(
+            crate::integer::Integer::parse_decimal("1").expect("the left literal should parse"),
+            Type::Int,
+            origin.clone(),
+        )?;
+        let right = builder.integer(
+            crate::integer::Integer::parse_decimal("2").expect("the right literal should parse"),
+            Type::Int,
+            origin.clone(),
+        )?;
+        let body = builder.primitive(Primitive::Add, left, right, Type::Int, origin.clone())?;
+        let parameter_binder = builder.binder(Type::Unit, origin.clone())?;
+        let function_type = Type::Function(Box::new(Type::Unit), Box::new(Type::Int));
+        let function = builder.function(
+            parameter_binder,
+            body,
+            function_type.clone(),
+            origin.clone(),
+        )?;
+        let scheme = Type::Forall(
+            Box::new([(parameter, parameter_kind.clone())]),
+            Box::new(function_type),
+        );
+        let abstraction = builder.type_abstraction(
+            vec![(parameter, parameter_kind)],
+            function,
+            scheme.clone(),
+            origin.clone(),
+        )?;
+        let global = builder.resolved_binder(owner, scheme, origin.clone())?;
+        let group_body = builder.unit(Type::Unit, origin.clone())?;
+        let root = builder.recursive_binding(
+            vec![(global, abstraction)],
+            group_body,
+            Type::Unit,
+            origin,
+        )?;
+        builder.finish(root)
+    }
+
+    fn application_type(depth: usize) -> Type {
+        let mut result = Type::Unit;
+        for _ in 0..depth {
+            result = Type::Application(Box::new(result), Box::new(Type::Unit));
+        }
+        result
+    }
+
+    fn application_spine_depth(root: &Type) -> usize {
+        let mut depth = 0;
+        let mut current = root;
+        loop {
+            match current {
+                Type::Application(function, argument) => {
+                    assert!(matches!(argument.as_ref(), Type::Unit));
+                    depth += 1;
+                    current = function;
+                }
+                Type::Unit => return depth,
+                _ => panic!("the deep transform payload must remain a Unit application spine"),
+            }
+        }
+    }
+
+    fn deep_arrow_kind(depth: usize) -> Kind {
+        let mut result = Kind::Type;
+        for _ in 0..depth {
+            result = Kind::Arrow(Box::new(Kind::Type), Box::new(result));
+        }
+        result
+    }
+
+    fn arrow_kind_depth(root: &Kind) -> usize {
+        let mut depth = 0;
+        let mut current = root;
+        loop {
+            match current {
+                Kind::Arrow(domain, codomain) => {
+                    assert!(matches!(domain.as_ref(), Kind::Type));
+                    depth += 1;
+                    current = codomain;
+                }
+                Kind::Type | Kind::Scope | Kind::EffectRow => return depth,
+            }
+        }
+    }
+
+    #[test]
+    fn unchecked_transforms_share_the_exact_nonempty_global_row_registry() {
+        let fixture = linked_row_bearing_fold_fixture();
+        let registry = Arc::clone(fixture.program.registry());
+        let rows = global_row_shape(&registry);
+        let entry_rows = rows
+            .iter()
+            .filter(|(owner, _)| owner.module() == Some(fixture.graph.entry()))
+            .collect::<Vec<_>>();
+        assert_eq!(entry_rows.len(), 1);
+        assert_eq!(entry_rows[0].1.len(), 1);
+        assert!(matches!(
+            &registry.type_variable(entry_rows[0].1[0]).unwrap().kind,
+            Kind::Arrow(_, _)
+        ));
+
+        let identity = identity_effect_traversal(&fixture.program)
+            .expect("the row-bearing identity traversal should rebuild");
+        let folded = fold_effect_literal_primitives(&fixture.program)
+            .expect("the row-bearing literal fold should rebuild independently");
+        assert!(Arc::ptr_eq(&identity.registry, &registry));
+        assert!(Arc::ptr_eq(&folded.registry, &registry));
+        assert_eq!(global_row_shape(&identity.registry), rows);
+        assert_eq!(global_row_shape(&folded.registry), rows);
+        assert!(!has_constant_folded_literal(&identity));
+        let original_adds = fixture.program.nodes().iter().filter(|node| matches!(
+            &node.kind,
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Primitive(operation)))
+                if operation.primitive() == Primitive::Add
+        )).collect::<Vec<_>>();
+        let [original_add] = original_adds.as_slice() else {
+            panic!("the unique authored Add");
+        };
+        assert_eq!(original_add.ty, Type::Int);
+        assert!(original_add.effects().is_empty());
+        let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Primitive(operation))) =
+            &original_add.kind
+        else {
+            panic!("the original common Add");
+        };
+        for (id, expected) in [(operation.left(), "1"), (operation.right(), "2")] {
+            let node = fixture.program.node(id).unwrap();
+            let EffectExprKind::Pure(PureExprKind::Value(PureValue::Integer(integer))) = &node.kind
+            else {
+                panic!("the ordered original integer operand");
+            };
+            assert_eq!(integer.value().to_string(), expected);
+            assert_eq!(node.ty, Type::Int);
+            assert!(node.effects().is_empty());
+        }
+        let span = original_add.origin.primary_span();
+        let source = fixture
+            .sources()
+            .into_iter()
+            .find(|source| source.id() == span.source())
+            .unwrap();
+        assert_eq!(
+            &source.text()[span.range().start() as usize..span.range().end() as usize],
+            "1 + 2"
+        );
+        let identity_adds = identity
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.kind {
+                EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Primitive(
+                    operation,
+                ))) if operation.primitive() == Primitive::Add => Some((node, operation)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [(identity_add, operation)] = identity_adds.as_slice() else {
+            panic!("the unique identity Add");
+        };
+        assert_eq!(identity_add.ty, Type::Int);
+        assert!(identity_add.effects.is_empty());
+        assert_eq!(identity_add.origin.as_ref(), Some(&original_add.origin));
+        for (id, expected) in [(operation.left(), "1"), (operation.right(), "2")] {
+            assert_eq!(id.arena(), identity.arena);
+            let node = &identity.nodes[usize::try_from(id.value()).unwrap()];
+            let EffectExprKind::Pure(PureExprKind::Value(PureValue::Integer(integer))) = &node.kind
+            else {
+                panic!("the ordered original integer operand");
+            };
+            assert_eq!(integer.value().to_string(), expected);
+            assert_eq!(node.ty, Type::Int);
+            assert!(node.effects.is_empty());
+        }
+        let folded_literals = folded
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.origin.as_ref().is_some_and(|origin| {
+                    origin.generated_reason() == Some(GeneratedReason::ConstantFolding)
+                })
+            })
+            .collect::<Vec<_>>();
+        let [literal] = folded_literals.as_slice() else {
+            panic!("the unique folded literal");
+        };
+        let EffectExprKind::Pure(PureExprKind::Value(PureValue::Integer(integer))) = &literal.kind
+        else {
+            panic!("the folded Int literal");
+        };
+        assert_eq!(integer.value().to_string(), "3");
+        assert_eq!(literal.ty, Type::Int);
+        assert!(literal.effects.is_empty());
+        assert_eq!(
+            literal.origin.as_ref(),
+            Some(&Origin::Generated {
+                cause: Box::new(original_add.origin.clone()),
+                reason: GeneratedReason::ConstantFolding,
+            })
+        );
+        assert!(has_constant_folded_literal(&folded));
+        assert_ne!(identity.arena, fixture.program.root().arena());
+        assert_ne!(folded.arena, fixture.program.root().arena());
+
+        let sources = fixture.sources();
+        let identity =
+            super::super::validate_effect_modules(identity, &sources, &fixture.module_sources)
+                .expect("the row-bearing identity traversal should independently revalidate");
+        let folded =
+            super::super::validate_effect_modules(folded, &sources, &fixture.module_sources)
+                .expect("the row-bearing literal fold should independently revalidate");
+        assert!(Arc::ptr_eq(identity.registry(), &registry));
+        assert!(Arc::ptr_eq(folded.registry(), &registry));
+        assert_eq!(global_row_shape(identity.registry()), rows);
+        assert_eq!(global_row_shape(folded.registry()), rows);
     }
 
     #[test]
@@ -3134,50 +2726,6 @@ mod tests {
                 .expect("the exact transform allowance fits");
         super::super::validate::validate(transformed, &[&source])
             .expect("the exact transform preserves canonical binder kinds");
-    }
-
-    #[test]
-    fn discard_rebuild_preserves_owner_usage_and_empty_row_without_children() {
-        use crate::{
-            core::{DiscardNode, HandlerId, ResumeUse},
-            resolved::ResumeId,
-            types::EffectRow,
-        };
-        let source = SourceFile::new("discard-transform.ash", "discard").unwrap();
-        let origin = Origin::Source(source.span(ByteRange::new(0, 7).unwrap()).unwrap());
-        let expression = CoreTypedExpr {
-            ty: Type::Unit,
-            effects: EffectRow::empty(),
-            origin,
-            kind: EffectExprKind::Operation(EffectOperation::Discard(DiscardNode::new(
-                HandlerId::new(7),
-                ResumeId::new(9),
-                ResumeUse::Consumed,
-            ))),
-        };
-        let mut builder = CoreBuilder::<EffectOperationFamily>::with_effect_registry(Arc::new(
-            ResolvedRegistry::default(),
-        ));
-        let root = EffectOperationFamily::rebuild_operation(
-            &mut RebuildContext {
-                builder: &mut builder,
-                identities: None,
-            },
-            &[],
-            &expression,
-        )
-        .unwrap();
-        let rebuilt = &builder.nodes[root.index().unwrap()];
-        assert_eq!(rebuilt.kind, expression.kind);
-        assert_eq!(rebuilt.ty, Type::Unit);
-        assert!(rebuilt.effects.is_empty());
-        assert_eq!(rebuilt.origin.as_ref(), Some(&expression.origin));
-        assert_eq!(
-            crate::core::validate_effect(builder.finish(root).unwrap(), &[&source])
-                .unwrap_err()
-                .reason(),
-            crate::core::ValidationReason::Resume
-        );
     }
 
     #[test]
@@ -3393,528 +2941,6 @@ mod tests {
             )
             .expect("fresh exact allocation retries");
         }
-    }
-
-    #[test]
-    fn fragment_handler_relocation_preserves_hook_coordinates_and_retries() {
-        use crate::{
-            core::effect::{HandlerId, HandlerNode},
-            module::ModuleId,
-            resolved::{HookRegistrationContract, HookRootContract, ResumeId},
-            types::{EffectId, EffectInstance, EffectRow, OperationId},
-        };
-
-        let source = SourceFile::new("fragment-handler.ash", "handler").unwrap();
-        let span = source.span(ByteRange::new(0, 7).unwrap()).unwrap();
-        let origin = Origin::Source(span);
-        let effect = EffectId::new(ModuleId::new(0), 0);
-        let source_type = TypeVariableId::generated(0);
-        let target_type = TypeVariableId::generated(10);
-        let source_binders = [0, 1, 2, 3].map(BinderId::generated);
-        let target_binders = [10, 11, 12, 13].map(BinderId::generated);
-        let identities = FragmentIdentities {
-            binders: source_binders.into_iter().zip(target_binders).collect(),
-            variables: HashMap::from([(source_type, target_type)]),
-            handlers: HashMap::from([(HandlerId::new(0), HandlerId::new(7))]),
-        };
-        let prepare = || {
-            let mut builder = CoreBuilder::<EffectOperationFamily>::with_effect_registry(Arc::new(
-                ResolvedRegistry::default(),
-            ));
-            let body = builder.unit(Type::Unit, origin.clone()).unwrap();
-            let instance = || {
-                EffectInstance::new(effect, vec![Type::Variable(source_type)].into_boxed_slice())
-            };
-            let handler = HandlerNode::new(HandlerId::new(0), body, instance(), Vec::new())
-                .with_hook_registration(Some(HookRegistrationContract {
-                    target: instance(),
-                    span,
-                    target_span: span,
-                    operation: OperationId::new(effect, 0),
-                    callback: source_binders[0],
-                    input: source_binders[1],
-                    previous: source_binders[2],
-                    next: source_binders[3],
-                    resume: ResumeId::new(3),
-                }))
-                .with_hook_root(Some(HookRootContract {
-                    target: instance(),
-                    span,
-                    target_span: span,
-                    operation: OperationId::new(effect, 0),
-                    input: source_binders[1],
-                    resume: ResumeId::new(4),
-                }));
-            let expression = CoreTypedExpr {
-                ty: Type::Unit,
-                effects: EffectRow::empty(),
-                origin: origin.clone(),
-                kind: EffectExprKind::Operation(EffectOperation::Handler(handler)),
-            };
-            (builder, vec![Some(body)], expression)
-        };
-        let (mut measured, remapped, expression) = prepare();
-        let before = measured.type_work.used();
-        let root = EffectOperationFamily::rebuild_operation(
-            &mut RebuildContext {
-                builder: &mut measured,
-                identities: Some(FragmentIdentityView::new(&identities, None)),
-            },
-            &remapped,
-            &expression,
-        )
-        .expect("the complete fragment mapping succeeds");
-        let work = measured.type_work.used() - before;
-        let EffectExprKind::Operation(EffectOperation::Handler(handler)) =
-            &measured.nodes[root.index().unwrap()].kind
-        else {
-            panic!("the rebuilt operation remains a handler");
-        };
-        assert_eq!(handler.id(), HandlerId::new(7));
-        let expected_target =
-            EffectInstance::new(effect, vec![Type::Variable(target_type)].into_boxed_slice());
-        assert_eq!(handler.effect(), &expected_target);
-        let registration = handler.hook_registration().expect("registration retained");
-        assert_eq!(registration.target, expected_target);
-        assert_eq!(
-            [
-                registration.callback,
-                registration.input,
-                registration.previous,
-                registration.next
-            ],
-            target_binders,
-        );
-        assert_eq!(registration.resume, ResumeId::new(3));
-        let root_contract = handler.hook_root().expect("root retained");
-        assert_eq!(root_contract.target, expected_target);
-        assert_eq!(root_contract.input, target_binders[1]);
-        assert_eq!(root_contract.resume, ResumeId::new(4));
-
-        let (mut short, remapped, expression) = prepare();
-        let retained = short.nodes.len();
-        short
-            .charge_type_work_for_test(TYPE_WORK_LIMIT - short.type_work.used() - (work - 1))
-            .unwrap();
-        assert_eq!(
-            EffectOperationFamily::rebuild_operation(
-                &mut RebuildContext {
-                    builder: &mut short,
-                    identities: Some(FragmentIdentityView::new(&identities, None)),
-                },
-                &remapped,
-                &expression,
-            ),
-            Err(TransformError::Build(BuildError::TypeWorkExceeded)),
-        );
-        assert_eq!(short.nodes.len(), retained);
-        for _ in 0..2 {
-            let (mut retry, remapped, expression) = prepare();
-            retry
-                .charge_type_work_for_test(TYPE_WORK_LIMIT - retry.type_work.used() - work)
-                .unwrap();
-            EffectOperationFamily::rebuild_operation(
-                &mut RebuildContext {
-                    builder: &mut retry,
-                    identities: Some(FragmentIdentityView::new(&identities, None)),
-                },
-                &remapped,
-                &expression,
-            )
-            .expect("a fresh exact-work retry succeeds");
-        }
-        let (mut rejected, remapped, expression) = prepare();
-        let mut incomplete = identities;
-        incomplete.binders.remove(&source_binders[3]);
-        assert_eq!(
-            EffectOperationFamily::rebuild_operation(
-                &mut RebuildContext {
-                    builder: &mut rejected,
-                    identities: Some(FragmentIdentityView::new(&incomplete, None)),
-                },
-                &remapped,
-                &expression,
-            ),
-            Err(TransformError::Build(BuildError::InvalidPayload)),
-        );
-        assert_eq!(rejected.nodes.len(), 1);
-    }
-
-    #[test]
-    fn fragment_network_relocation_defers_linked_result_until_assembly() {
-        use crate::{
-            core::effect::NetworkScopeNode, module::ModuleId, resolved::NetworkAcquisition,
-            types::EffectRow,
-        };
-
-        let source = SourceFile::new("fragment-network.ash", "network").unwrap();
-        let span = source.span(ByteRange::new(0, 7).unwrap()).unwrap();
-        let origin = Origin::Source(span);
-        let mut original = CoreBuilder::<EffectOperationFamily>::with_effect_registry(Arc::new(
-            ResolvedRegistry::default(),
-        ));
-        let handle = original.binder(Type::Unit, origin.clone()).unwrap();
-        let old_handle = handle.id();
-        let old_inputs = [
-            original.unit(Type::Unit, origin.clone()).unwrap(),
-            original.unit(Type::Unit, origin.clone()).unwrap(),
-            original.unit(Type::Unit, origin.clone()).unwrap(),
-            original.unit(Type::Unit, origin.clone()).unwrap(),
-        ];
-        let old_type = TypeVariableId::generated(0);
-        let old_entries = [BinderId::generated(1), BinderId::generated(2)];
-        let expression = CoreTypedExpr {
-            ty: Type::Unit,
-            effects: EffectRow::empty(),
-            origin: origin.clone(),
-            kind: EffectExprKind::Operation(EffectOperation::Network(Box::new(
-                NetworkScopeNode::new(
-                    NetworkAcquisition {
-                        builtin: ModuleId::new(0),
-                        identity: old_type,
-                        handle: old_handle,
-                        span,
-                    },
-                    handle,
-                    old_entries,
-                    old_inputs[0],
-                    [old_inputs[1], old_inputs[2]],
-                    old_inputs[3],
-                ),
-            ))),
-        };
-        let new_handle = BinderId::generated(10);
-        let new_entries = [BinderId::generated(11), BinderId::generated(12)];
-        let new_type = TypeVariableId::generated(10);
-        let identities = FragmentIdentities {
-            binders: HashMap::from([
-                (old_handle, new_handle),
-                (old_entries[0], new_entries[0]),
-                (old_entries[1], new_entries[1]),
-            ]),
-            variables: HashMap::from([(old_type, new_type)]),
-            handlers: HashMap::new(),
-        };
-        let mut destination = CoreBuilder::<EffectOperationFamily>::with_effect_registry(Arc::new(
-            ResolvedRegistry::default(),
-        ));
-        destination.reserve_resolved_binders([new_handle]).unwrap();
-        let new_inputs = [
-            destination.unit(Type::Unit, origin.clone()).unwrap(),
-            destination.unit(Type::Unit, origin.clone()).unwrap(),
-            destination.unit(Type::Unit, origin.clone()).unwrap(),
-            destination.unit(Type::Unit, origin.clone()).unwrap(),
-        ];
-        let remapped: Vec<_> = new_inputs.into_iter().map(Some).collect();
-        let relocated = EffectOperationFamily::rebuild_operation(
-            &mut RebuildContext {
-                builder: &mut destination,
-                identities: Some(FragmentIdentityView::new(&identities, None)),
-            },
-            &remapped,
-            &expression,
-        )
-        .expect("the network fragment relocates");
-        let network = match &destination.nodes[relocated.index().unwrap()].kind {
-            EffectExprKind::Operation(EffectOperation::Network(network)) => network,
-            _ => panic!("the rebuilt operation remains a network"),
-        };
-        assert_eq!(network.acquisition.identity, new_type);
-        assert_eq!(network.acquisition.handle, new_handle);
-        assert_eq!(network.handle.id(), new_handle);
-        assert_eq!(network.entries, new_entries);
-        assert_eq!(network.capacity, new_inputs[0]);
-        assert_eq!(network.inputs, [new_inputs[1], new_inputs[2]]);
-        assert_eq!(network.body, new_inputs[3]);
-        assert_eq!(network.linked_result, None);
-        destination
-            .set_network_linked_result(new_inputs[3])
-            .unwrap();
-        let EffectExprKind::Operation(EffectOperation::Network(network)) =
-            &destination.nodes[relocated.index().unwrap()].kind
-        else {
-            unreachable!();
-        };
-        assert_eq!(network.linked_result, Some(new_inputs[3]));
-    }
-
-    #[test]
-    fn effect_handler_rebuild_is_exact_retryable_and_deep_drop_safe() {
-        std::thread::Builder::new()
-            .stack_size(64 * 1024)
-            .spawn(|| {
-                use crate::{
-                    core::effect::{HandlerId, HandlerNode},
-                    resolved::ResumeId,
-                    types::{EffectId, EffectInstance, EffectRow, OperationId},
-                };
-                let source = SourceFile::new("effect-transform.ash", "handler").unwrap();
-                let origin = Origin::Source(source.span(ByteRange::new(0, 7).unwrap()).unwrap());
-                let effect = EffectId::new(crate::module::ModuleId::new(0), 0);
-                let prepare = |deep| {
-                    let mut builder = CoreBuilder::<EffectOperationFamily>::with_effect_registry(
-                        Arc::new(ResolvedRegistry::default()),
-                    );
-                    let body = builder.unit(Type::Unit, origin.clone()).unwrap();
-                    let clauses = (0..4)
-                        .map(|ordinal| {
-                            EffectClause::new(
-                                OperationId::new(effect, ordinal),
-                                ResumeId::new(ordinal),
-                                CoreMatchArm::new(
-                                    CorePattern::new(
-                                        Type::Unit,
-                                        origin.clone(),
-                                        CorePatternKind::Wildcard,
-                                    ),
-                                    body,
-                                    origin.clone(),
-                                ),
-                            )
-                        })
-                        .collect();
-                    let expression = CoreTypedExpr {
-                        ty: Type::Unit,
-                        effects: EffectRow::empty(),
-                        origin: origin.clone(),
-                        kind: EffectExprKind::Operation(EffectOperation::Handler(
-                            HandlerNode::new(
-                                HandlerId::new(0),
-                                body,
-                                EffectInstance::new(
-                                    effect,
-                                    vec![deep, Type::Unit].into_boxed_slice(),
-                                ),
-                                clauses,
-                            ),
-                        )),
-                    };
-                    (builder, vec![Some(body)], expression)
-                };
-                let admitted = || application_type(super::super::CORE_PAYLOAD_DEPTH_LIMIT - 2);
-                let (mut measured, remapped, expression) = prepare(admitted());
-                let before = measured.type_work.used();
-                EffectOperationFamily::rebuild_operation(
-                    &mut RebuildContext {
-                        builder: &mut measured,
-                        identities: None,
-                    },
-                    &remapped,
-                    &expression,
-                )
-                .unwrap();
-                let work = measured.type_work.used() - before;
-
-                let (mut short, remapped, expression) = prepare(admitted());
-                let retained = short.nodes.len();
-                short
-                    .charge_type_work_for_test(
-                        TYPE_WORK_LIMIT - short.type_work.used() - (work - 1),
-                    )
-                    .unwrap();
-                assert_eq!(
-                    EffectOperationFamily::rebuild_operation(
-                        &mut RebuildContext {
-                            builder: &mut short,
-                            identities: None
-                        },
-                        &remapped,
-                        &expression,
-                    ),
-                    Err(TransformError::Build(BuildError::TypeWorkExceeded)),
-                );
-                assert_eq!(short.nodes.len(), retained);
-                for _ in 0..2 {
-                    let (mut retry, remapped, expression) = prepare(admitted());
-                    retry
-                        .charge_type_work_for_test(TYPE_WORK_LIMIT - retry.type_work.used() - work)
-                        .unwrap();
-                    EffectOperationFamily::rebuild_operation(
-                        &mut RebuildContext {
-                            builder: &mut retry,
-                            identities: None,
-                        },
-                        &remapped,
-                        &expression,
-                    )
-                    .expect("fresh exact retry");
-                }
-                let rejected_type = (0..32_768).fold(Type::Unit, |ty, _| {
-                    Type::Function(Box::new(Type::Unit), Box::new(ty))
-                });
-                let (mut rejected, remapped, expression) = prepare(rejected_type);
-                assert_eq!(
-                    EffectOperationFamily::rebuild_operation(
-                        &mut RebuildContext {
-                            builder: &mut rejected,
-                            identities: None
-                        },
-                        &remapped,
-                        &expression,
-                    ),
-                    Err(TransformError::Build(BuildError::TypeDepthExceeded)),
-                );
-                expression.discard_iteratively();
-            })
-            .unwrap()
-            .join()
-            .expect("deep effect metadata teardown stays on the small stack");
-    }
-
-    #[test]
-    fn row_bearing_deep_abstraction_failure_dismantles_integrated_transform_state() {
-        std::thread::Builder::new()
-            .name("integrated-row-bearing-transform-owner".into())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                const TYPE_DEPTH: usize = 32_768;
-                const KIND_DEPTH: usize = 16_384;
-                const KIND_NODES: usize = 2 * KIND_DEPTH + 1;
-                const TYPE_CELLS: usize = 2 * TYPE_DEPTH + 1;
-                // Forall root + binder record + binder Kind + body Type.
-                const SCHEME_WORK: usize = 1 + 1 + KIND_NODES + TYPE_CELLS;
-                // The abstraction payload independently clones its binder
-                // record and Kind after the body remap succeeds.
-                const PARAMETER_WORK: usize = 1 + KIND_NODES;
-                const REBUILD_WORK: usize = SCHEME_WORK + PARAMETER_WORK + SCHEME_WORK;
-                const BODY_WORK: usize = 1;
-
-                let fixture = linked_row_bearing_fold_fixture();
-                let registry = isolated_pure_fold_registry(&fixture);
-                let rows = global_row_shape(&registry);
-                let entry_rows = rows
-                    .iter()
-                    .filter(|(owner, _)| owner.module() == Some(fixture.graph.entry()))
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let [(owner, parameters)] = entry_rows.as_slice() else {
-                    panic!("the integrated transform fixture must retain one global row");
-                };
-                let [resolved_parameter] = parameters.as_slice() else {
-                    panic!("the integrated transform row must retain one parameter");
-                };
-                assert!(owner.module().is_some());
-                assert!(matches!(
-                    registry
-                        .type_variable(*resolved_parameter)
-                        .expect("the row parameter must retain its canonical record")
-                        .kind,
-                    Kind::Arrow(_, _),
-                ));
-
-                let source = fixture
-                    .graph
-                    .modules()
-                    .iter()
-                    .find(|module| module.id() == fixture.graph.entry())
-                    .expect("the integrated fixture must retain its source")
-                    .source();
-                let span = source
-                    .span(ByteRange::new(0, 1).expect("the integrated range is ordered"))
-                    .expect("the integrated span belongs to its source");
-                let pure = row_bearing_fold_program_with_initial_type_work(
-                    Arc::clone(&registry),
-                    *owner,
-                    *resolved_parameter,
-                    Origin::Source(span),
-                    0,
-                )
-                .unwrap();
-                let pure = super::super::validate::validate_modules(
-                    pure,
-                    &fixture.sources(),
-                    &fixture.module_sources,
-                )
-                .unwrap();
-                let generated_parameter = TypeVariableId::generated(90_001);
-                let parameter_kind = deep_arrow_kind(KIND_DEPTH);
-                let expression = super::super::TypedExpr {
-                    effects: (),
-                    ty: Type::Forall(
-                        Box::new([(generated_parameter, parameter_kind.clone())]),
-                        Box::new(application_type(TYPE_DEPTH)),
-                    ),
-                    origin: deep_origin(source, super::super::CORE_PAYLOAD_DEPTH_LIMIT),
-                    kind: PureExprKind::Computation(PureComputation::TypeAbstraction(
-                        super::super::type_ops::TypeAbstractionNode::new(
-                            vec![(generated_parameter, parameter_kind)],
-                            pure.root(),
-                        ),
-                    )),
-                };
-
-                let Type::Forall(scheme_parameters, scheme_body) = &expression.ty else {
-                    panic!("the integrated input must retain its deep scheme");
-                };
-                assert_eq!(scheme_parameters[0].0, generated_parameter);
-                assert_eq!(arrow_kind_depth(&scheme_parameters[0].1), KIND_DEPTH);
-                assert_eq!(application_spine_depth(scheme_body), TYPE_DEPTH);
-                let PureExprKind::Computation(PureComputation::TypeAbstraction(abstraction)) =
-                    &expression.kind
-                else {
-                    panic!("the integrated input must remain a type abstraction");
-                };
-                assert_eq!(abstraction.body(), pure.root());
-                assert_eq!(abstraction.parameters()[0].0, generated_parameter);
-                assert_eq!(arrow_kind_depth(&abstraction.parameters()[0].1), KIND_DEPTH);
-                assert_eq!(
-                    origin_depth(&expression.origin),
-                    super::super::CORE_PAYLOAD_DEPTH_LIMIT,
-                );
-                const { assert!(BODY_WORK + REBUILD_WORK < TYPE_WORK_LIMIT) };
-
-                let owners_before = Arc::strong_count(&registry);
-                let mut output = CoreBuilder::with_registry(Arc::clone(&registry));
-                let body = output
-                    .unit(Type::Unit, Origin::Source(span))
-                    .expect("the mapped output body must fit");
-                let mut remapped = vec![None; pure.node_count()];
-                remapped[node_index(pure.root()).expect("the root index must fit")] = Some(body);
-                output
-                    .charge_type_work_for_test(TYPE_WORK_LIMIT - BODY_WORK - (REBUILD_WORK - 1))
-                    .expect("the late one-short allowance must fit");
-                let error = rebuild_node(&mut output, &pure, &remapped, &expression, false)
-                    .expect_err(
-                        "one missing final admission cell must reject the rebuilt abstraction",
-                    );
-                assert_eq!(error, TransformError::Build(BuildError::TypeWorkExceeded));
-                drop(output);
-                assert_eq!(Arc::strong_count(&registry), owners_before);
-                assert_eq!(global_row_shape(&registry), rows);
-
-                let mut exact_output = CoreBuilder::with_registry(Arc::clone(&registry));
-                let exact_body = exact_output
-                    .unit(Type::Unit, Origin::Source(span))
-                    .expect("the exact mapped output body must fit");
-                let mut exact_remapped = vec![None; pure.node_count()];
-                exact_remapped[node_index(pure.root()).expect("the exact root index must fit")] =
-                    Some(exact_body);
-                exact_output
-                    .charge_type_work_for_test(TYPE_WORK_LIMIT - BODY_WORK - REBUILD_WORK)
-                    .expect("the exact integrated allowance must fit");
-                let rebuilt = rebuild_node(
-                    &mut exact_output,
-                    &pure,
-                    &exact_remapped,
-                    &expression,
-                    false,
-                )
-                .expect("the exact integrated allowance must rebuild the abstraction");
-                let exact = exact_output
-                    .finish(rebuilt)
-                    .expect("the exact integrated output must finish unchecked");
-                assert!(Arc::ptr_eq(&exact.registry, &registry));
-                assert_eq!(global_row_shape(&exact.registry), rows);
-                exact.discard_iteratively();
-                assert_eq!(Arc::strong_count(&registry), owners_before);
-
-                expression.discard_iteratively();
-                drop(fixture);
-                drop(registry);
-            })
-            .expect("the integrated transform worker must start")
-            .join()
-            .expect("integrated rejected and exact transform state must dismantle on 256 KiB");
     }
 
     #[test]
@@ -4181,6 +3207,113 @@ mod tests {
     }
 
     #[test]
+    fn node_candidate_transport_is_paid_exact_and_refuses_invalid_coordinates() {
+        use crate::types::TypeWorkBudget;
+        let source = SourceFile::new("transform-node-candidates.ash", "1 + 2").unwrap();
+        let origin = Origin::Source(source.span(ByteRange::new(0, 5).unwrap()).unwrap());
+        let mut builder = CoreBuilder::new();
+        let left = builder
+            .integer(
+                crate::integer::Integer::parse_decimal("1").unwrap(),
+                Type::Int,
+                origin.clone(),
+            )
+            .unwrap();
+        let right = builder
+            .integer(
+                crate::integer::Integer::parse_decimal("2").unwrap(),
+                Type::Int,
+                origin.clone(),
+            )
+            .unwrap();
+        let root = builder
+            .primitive(Primitive::Add, left, right, Type::Int, origin.clone())
+            .unwrap();
+        let program = super::super::validate(builder.finish(root).unwrap(), &[&source]).unwrap();
+        let mut destination = CoreBuilder::new();
+        let target = destination.unit(Type::Unit, origin.clone()).unwrap();
+        let mapped = vec![Some(target); program.node_count()];
+        // Two actual candidate visits; each owns its arena/index and map lookup.
+        for prefix in [0, 17] {
+            for cut in 0..2 {
+                destination.with_rebuild_type_work(|work| {
+                    *work = TypeWorkBudget::with_limit(prefix + cut);
+                    work.charge(prefix).unwrap();
+                });
+                assert!(matches!(
+                    remap_node_candidates(&program, &[left, root], &mapped, &mut destination),
+                    Err(TransformError::Build(BuildError::TypeWorkExceeded))
+                ));
+                assert_eq!(
+                    destination.with_rebuild_type_work(|work| work.used()),
+                    prefix
+                );
+            }
+            for _ in 0..2 {
+                destination.with_rebuild_type_work(|work| {
+                    *work = TypeWorkBudget::with_limit(prefix + 2);
+                    work.charge(prefix).unwrap();
+                });
+                assert_eq!(
+                    remap_node_candidates(&program, &[left, root], &mapped, &mut destination)
+                        .unwrap(),
+                    [target, target]
+                );
+                assert_eq!(
+                    destination.with_rebuild_type_work(|work| work.used()),
+                    prefix + 2
+                );
+                assert_eq!(destination.node_checkpoint(), 1);
+            }
+            destination.with_rebuild_type_work(|work| {
+                *work = TypeWorkBudget::with_limit(prefix);
+                work.charge(prefix).unwrap();
+            });
+            assert!(
+                remap_node_candidates(&program, &[], &[], &mut destination)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                destination.with_rebuild_type_work(|work| work.used()),
+                prefix
+            );
+        }
+        let mut foreign = CoreBuilder::new();
+        let foreign_node = foreign.unit(Type::Unit, origin).unwrap();
+        let outside = NodeId::new(root.arena(), u32::MAX);
+        for candidate in [foreign_node, outside] {
+            destination.with_rebuild_type_work(|work| *work = TypeWorkBudget::unbounded());
+            assert!(matches!(
+                remap_node_candidates(&program, &[candidate], &mapped, &mut destination),
+                Err(TransformError::InvalidValidatedInput)
+            ));
+        }
+        destination.with_rebuild_type_work(|work| *work = TypeWorkBudget::unbounded());
+        assert!(matches!(
+            remap_node_candidates(
+                &program,
+                &[left],
+                &vec![None; program.node_count()],
+                &mut destination
+            ),
+            Err(TransformError::InvalidValidatedInput)
+        ));
+        assert!(
+            matches!(
+                rebuild_with_mapped_nodes(&program, true, 0, &[left]),
+                Err(TransformError::InvalidValidatedInput)
+            ),
+            "folded-away original is not mapped by index coincidence"
+        );
+        for fold in [false, true] {
+            let (rebuilt, nodes) = rebuild_with_mapped_nodes(&program, fold, 0, &[root]).unwrap();
+            assert_eq!(nodes, [rebuilt.root]);
+            assert_ne!(nodes[0].arena(), root.arena());
+        }
+    }
+
+    #[test]
     fn transforms_rebuild_validated_newtype_conversions() {
         const REMAP_WORK: usize = 2; // one slot per input node
         const CHILD_COPY_WORK: usize = 2; // clone + admit `Unit`
@@ -4232,6 +3365,26 @@ mod tests {
                 .expect_err("one-short newtype transform must reject"),
                 TransformError::Build(BuildError::TypeWorkExceeded),
             );
+            assert!(matches!(
+                rebuild_with_mapped_nodes(
+                    &program,
+                    fold_literal_primitives,
+                    TYPE_WORK_LIMIT - (EXACT_WORK + 2 - 1),
+                    &[child, root]
+                ),
+                Err(TransformError::Build(BuildError::TypeWorkExceeded))
+            ));
+            for _ in 0..2 {
+                let (rebuilt, mapped) = rebuild_with_mapped_nodes(
+                    &program,
+                    fold_literal_primitives,
+                    TYPE_WORK_LIMIT - (EXACT_WORK + 2),
+                    &[child, root],
+                )
+                .unwrap();
+                assert_eq!(mapped.len(), 2);
+                assert_eq!(mapped[1], rebuilt.root);
+            }
             for _ in 0..2 {
                 let rebuilt = rebuild_with_initial_type_work(
                     &program,

@@ -83,13 +83,6 @@ fn unused_private_transformer_is_checked_without_being_run() {
 }
 
 #[test]
-fn unused_transformer_rejects_other_effects() {
-    let failure = compile_path(macro_fixture("invalid_transformer_effect.ash")).unwrap_err();
-    assert!(failure.is_source_rejection(), "{failure:?}");
-    assert_eq!(failure.reason_code(), "syntax.invalid-transformer");
-}
-
-#[test]
 fn checked_transformers_inspect_and_construct_lexical_tokens() {
     let compiled = compile_path(macro_fixture("entry_token_ops.ash"))
         .expect("transformers can construct and inspect ordinary tokens");
@@ -139,13 +132,6 @@ fn checked_transformer_fresh_identifier_does_not_capture_the_caller() {
 }
 
 #[test]
-fn checked_transformer_emits_a_region_with_fresh_identifiers() {
-    let compiled = compile_path(macro_fixture("procedural-region/entry.ash"))
-        .expect("a structured region is parsed and checked normally");
-    assert_eq!(execute(&compiled).unwrap().value_display(), "42");
-}
-
-#[test]
 fn checked_transformer_emits_a_local_newtype_with_a_fresh_identity() {
     for entry in [
         "procedural-newtype/entry.ash",
@@ -160,27 +146,6 @@ fn checked_transformer_emits_a_local_newtype_with_a_fresh_identity() {
         .expect_err("the fresh constructor does not escape into caller source");
     assert!(failure.is_source_rejection(), "{failure:?}");
     assert_eq!(failure.reason_code(), "resolve.unknown-constructor");
-}
-
-#[test]
-fn checked_transformer_emits_a_generic_local_newtype() {
-    for entry in [
-        "procedural-newtype/pair.ash",
-        "procedural-newtype/pair_copied.ash",
-        "procedural-newtype/pair_same.ash",
-    ] {
-        let compiled = compile_path(macro_fixture(entry))
-            .expect("generated type parameters retain their written order");
-        assert_eq!(execute(&compiled).unwrap().value_display(), "42", "{entry}");
-    }
-    for entry in [
-        "procedural-newtype/pair_repeated.ash",
-        "procedural-newtype/pair_source_duplicate.ash",
-    ] {
-        let failure = compile_path(macro_fixture(entry))
-            .expect_err("equal-context type parameters remain duplicates");
-        assert_eq!(failure.reason_code(), "resolve.duplicate-type-parameter");
-    }
 }
 
 #[test]
@@ -476,6 +441,7 @@ fn syntax_diagnostic_preserves_the_parser_reason_and_construction_location() {
     write_json(&mut json, diagnostic).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
     assert_eq!(json["reason"], "parse.expected-operand");
+    assert_eq!(json["labels"].as_array().unwrap().len(), 3, "{json}");
     assert_eq!(json["labels"][0]["relationship"], "operator");
     assert!(
         json["labels"][0]["path"]

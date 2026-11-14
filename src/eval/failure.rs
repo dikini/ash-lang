@@ -28,28 +28,17 @@ pub enum RuntimeResource {
     KindDisposal,
     /// Pending uniquely owned environment entries.
     EnvironmentDisposal,
-    /// Pending captured control frames.
-    CapturedDisposal,
+
     /// Runtime work ledger units.
     WorkUnits,
-    /// Concurrent live resource owners.
-    ResourceOwners,
-    /// Concurrent live source cleanup owners.
-    CleanupOwners,
-    /// Concurrent live registration owners.
-    RegistrationOwners,
-    /// Representable fresh registration identities.
-    RegistrationKeys,
-    /// Pending invocations retained by a registration owner.
-    RegistrationInvocations,
+
     /// Representable fresh activation keys.
     ActivationKeys,
     /// Representable lexical environment bindings.
     EnvironmentBindings,
     /// Retained control frames.
     FrameStorage,
-    /// Slot entries owning retained control.
-    RetainedSlots,
+
     /// Effect trace events.
     EffectTrace,
     /// Ordinary evaluator trace events.
@@ -62,10 +51,6 @@ pub enum RuntimeResource {
     InstantiationEntries,
     /// Temporary structural metadata retained during instantiation.
     InstantiationStorage,
-    /// Pending references used to inspect captured control before discard.
-    CaptureInspection,
-    /// Registration identities retained while inspecting captured control.
-    RegistrationIdentities,
 }
 
 impl RuntimeResource {
@@ -77,25 +62,19 @@ impl RuntimeResource {
             Self::TypeDisposal => "type disposal tasks",
             Self::KindDisposal => "kind disposal tasks",
             Self::EnvironmentDisposal => "environment disposal entries",
-            Self::CapturedDisposal => "captured disposal frames",
+
             Self::WorkUnits => "runtime work units",
-            Self::ResourceOwners => "resource owners",
-            Self::CleanupOwners => "cleanup owners",
-            Self::RegistrationOwners => "registration owners",
-            Self::RegistrationKeys => "representable registration keys",
-            Self::RegistrationInvocations => "registration invocations",
+
             Self::ActivationKeys => "representable activation keys",
             Self::EnvironmentBindings => "representable environment bindings",
             Self::FrameStorage => "control frames",
-            Self::RetainedSlots => "retained control slots",
+
             Self::EffectTrace => "effect trace events",
             Self::EvaluationTrace => "evaluation trace events",
             Self::ResultHeapCells => "result heap cells",
             Self::HeapCells => "runtime heap cells",
             Self::InstantiationEntries => "instantiation entries",
             Self::InstantiationStorage => "instantiation storage cells",
-            Self::CaptureInspection => "capture inspection entries",
-            Self::RegistrationIdentities => "registration identities",
         }
     }
 }
@@ -123,8 +102,7 @@ pub enum RuntimePhase {
     Capture,
     /// Ordinary source evaluation.
     Evaluation,
-    /// Preparing a source cleanup action, not host destruction.
-    Cleanup,
+
     /// Selecting or performing an effect operation.
     Access,
     /// Destroying retained runtime state after evaluation stops.
@@ -141,7 +119,7 @@ impl RuntimePhase {
             Self::Acquisition => "acquisition",
             Self::Capture => "capture",
             Self::Evaluation => "evaluation",
-            Self::Cleanup => "source cleanup",
+
             Self::Access => "access",
             Self::Teardown => "teardown",
             Self::DiagnosticPreparation => "diagnostic preparation",
@@ -310,7 +288,6 @@ mod tests {
             RuntimePhase::Access,
             RuntimePhase::Teardown,
             RuntimePhase::Evaluation,
-            RuntimePhase::Cleanup,
             RuntimePhase::DiagnosticPreparation,
         ] {
             for cause in [

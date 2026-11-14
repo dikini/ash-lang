@@ -69,7 +69,7 @@ and exclusions remain at their linked owners.
 | DN-0030: compiler macros and hooks | Typed Core validation and runtime effect/resource contracts provide the foundation. | Macros, compiler-phase hooks, staged handlers, registration/selection, and specialized kernels are not implemented. |
 | DN-0031–0032: resource composition | Concept maps and [bounded algebraic derivations](DN-0032-algebra-of-scoped-resource-composition.md) relate candidates to current sequencing and scopes. | General contextual provision, composition laws, and combined soundness remain open. |
 | DN-0033–0034: direct effects and verification | The [one-shot formalization](direct-effects/one-shot/README.md#current-proof-status) establishes stated annotated-model admission, preservation, progress, and bounded execution results. | It is not a complete Ash compiler-correctness proof. Core alignment evidence remains branch-local and incomplete. |
-| DN-0035: regions and verified providers | Current resource dependency rules and historical scalar Arena experiments supply distinct evidence. | Arena experiments establish no current storage API. Lexical region storage and fixed allocator pairs are implemented in DN-0054. General borrowing, alternative ownership and native provider verification are not implemented. |
+| DN-0035: regions and verified providers | Current resource dependency rules and historical scalar Arena experiments supply distinct evidence. | Arena experiments establish no current storage API. DN-0054 records completed M2 lexical region storage and fixed allocator pairs, now retired for ordinary managed construction. General borrowing, alternative ownership and native provider verification are not implemented. |
 | DN-0036: foreign/provider experiments | The [earlier delivery record](provider-experiments/main-delivery-2026-10-08/README.md) preserves its pinned SQLite/scalar Arena observations. The experimental provider/owner execution routes are retired from the smaller foreign boundary. | Retention was not product adoption. Historical results supply no current lifecycle/storage API or wider borrowing/graph support. |
 | DN-0037: Ash-authored foreign interfaces | The smaller [foreign boundary](../../spec/static-semantics.md#source-foreign-declarations) uses passive symbols, opaque Address, readonly synchronous Bytes pointers and generated typed pointer/void bridges. [Binding examples](../../libraries/README.md) reuse ordinary handlers and cleanup. | Numeric/out-pointer slots, foreign text/memory interpretation and full SQLite remain gaps; no native lifecycle or compiler policy is inferred from this note. |
 | DN-0038: resource properties and mutation | Scoped cells already distinguish reusable access from scope-owned release. | General linear/unique usage, borrowing, disposal permissions, and mutable syntax remain candidates. |
@@ -182,6 +182,11 @@ and exclusions remain at their linked owners.
 
 ### Surface language, typing, and elaboration
 
+- [DN-0063: Effects and Resources through Typed Interfaces](DN-0063-resources-through-typed-capabilities-and-handlers.md)
+  — the shared design for ordinary CPS interfaces, lexical services, typed
+  resource dependencies, access decomposition and completion. [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md)
+  follows this exploring design; syntax sugar and DX have a separate follow-up,
+  and general usage remains a known gap.
 - [DN-0062: Hygienic Surface Macros](DN-0062-hygienic-surface-macros.md)
   — a smaller surface and Core, Ash-authored DSLs, hygienic expansion,
   compiler interfaces and diagnostics. The accepted expression-macro slice is
@@ -189,9 +194,9 @@ and exclusions remain at their linked owners.
   See its [design](macros/first-slice.md). Broader ideas remain exploratory.
 - [DN-0061: Effects and Resources as the First Typed Slice](DN-0061-effects-and-resources-first-slice.md)
   — the first semantic slice and its opaque data and function boundaries; its
-  [effects elaboration package](effects-resources/effect-interface-elaboration-proposal.md)
-  is accepted and unimplemented, while resource and cleanup design remains
-  exploratory.
+  shared foundation now follows DN-0063 and proposed CP-0032. The
+  [syntax and DX follow-up](effects-resources/effect-interface-elaboration-proposal.md)
+  is separate; the frozen worker delivery remains paused.
 - [DN-0060: A Roadmap Concept for Typed Data and Control](DN-0060-typed-data-and-control-roadmap.md)
   — a proposed delivery method for semantic fragments, connecting logical
   control judgments and replacing shared analysis with typed evidence.
@@ -205,6 +210,21 @@ and exclusions remain at their linked owners.
 
 ### Effects and dynamic composition
 
+- [DN-0064: A Logical Account of Ash Effects and Delimited Control](DN-0064-logical-account-of-ash-effects.md)
+  — bounded effect and context derivations, executable handler observations,
+  candidate logical accounts and their correspondence obligations.
+- [Effects and resources redesign catalogue](effects-logic/redesign-catalogue-and-proof-plan.md)
+  — current designs and worktrees, evidence limits, linear and affine captures,
+  and proof obligations for one-shot, multi-shot and discardable control.
+- [Common effects/resource typing judgments](effects-logic/common-typing-judgments.md)
+  — candidate usage, capture, live-authority and early-close rules, worked
+  derivations and current-check dispositions; general soundness remains open.
+- [Explicit linear token evaluation](effects-logic/explicit-linear-token-evaluation.md)
+  — checked sequential authority/completion protocol, exact demand algebra and
+  control-policy traces, with source/native realization limits.
+- [Qualified capture and fresh lexical authority](effects-logic/qualified-capture-and-fresh-authority.md)
+  — selected bounded contracts, checked capture/action/frame models, Scope
+  aliasing controls and the connected native realization boundary.
 - [DN-0043: Shorter Surface Alternatives](DN-0043-shorter-surface-alternatives.md)
   — requests and mutable-resource access; a catalogue of scope, handler,
   function, evidence and type-notation alternatives with checked authority.
@@ -298,8 +318,8 @@ and exclusions remain at their linked owners.
   surface syntax and Core semantics, a foreign-library authoring blueprint,
   tooling, and an adoption path into Ash and its standard library.
 - [DN-0035: Region Memory Management and Verified Providers](DN-0035-region-memory-management-and-verified-providers.md)
-  — nested lexical regions, statically selected library policies, immutable
-  sharing, provider verification, and a memory-management reference corpus.
+  — historical lexical-region placement and provider designs, immutable sharing,
+  provider-verification questions and a memory-management reference corpus.
 - [DN-0013: Session and Resource Protocol Stress Tests](DN-0013-session-and-resource-protocol-stress-tests.md) — tests for protocol, multiplicity, continuation, and handler composition machinery.
 - [DN-0014: Finite Kinds and Promotion](DN-0014-finite-kinds-and-promotion.md) — finite nominal static domains and restricted datatype promotion.
 - [DN-0017: Resource Management and Storage Policy](DN-0017-resource-management-and-storage-policy.md) — deterministic cleanup, plural storage policies, transfer, sharing, and cost visibility.
@@ -313,5 +333,7 @@ and exclusions remain at their linked owners.
   records the accepted, implemented generic-cell design and its
   [Main checkpoint evidence](generic-cell/evidence.md).
 - [DN-0054: Base Lexical Region Memory Contracts](DN-0054-base-lexical-region-memory-contracts.md)
-  records the accepted, implemented lexical-region design; its alternative
-  ownership and reclamation extensions are not implemented.
+  records the completed M2 lexical-region design and finite model, now historical
+  after ordinary managed construction retired Source region/allocation-provider selection
+  and implicit allocation rows. Alternative ownership and reclamation
+  extensions remain exploratory.

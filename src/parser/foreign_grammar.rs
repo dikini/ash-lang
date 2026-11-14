@@ -49,7 +49,8 @@ pub(super) fn starts_library(parser: &Parser<'_>) -> bool {
     let offset = usize::from(parser.at(&TokenKind::Pub));
     matches!(parser.nth(offset),Some(TokenKind::Identifier(word)) if word=="foreign")
         && matches!(parser.nth(offset+1),Some(TokenKind::Identifier(word)) if word=="library")
-        && matches!(parser.nth(offset + 2), Some(TokenKind::UpperIdentifier(_)))
+        && (matches!(parser.nth(offset + 2), Some(TokenKind::UpperIdentifier(_)))
+            || parser.nth_is_admission_identifier(offset + 2))
         && parser.nth(offset + 3) == Some(&TokenKind::LeftBrace)
 }
 fn member(parser: &mut Parser<'_>) -> bool {
@@ -61,6 +62,9 @@ fn member(parser: &mut Parser<'_>) -> bool {
     } else if at_word(parser, "symbol") {
         let _ = parser.bump();
         expect_upper_identifier(parser);
+        if parser.at(&TokenKind::Less) {
+            let _ = type_parameters(parser, TypeParameterOwnerBoundary::InterfaceMethod);
+        }
         let _ = parser.expect(&TokenKind::Colon, ExpectedForm::Colon);
         type_expression(parser);
         let _ = parser.expect(&TokenKind::LeftBrace, ExpectedForm::LeftBrace);
@@ -71,6 +75,13 @@ fn member(parser: &mut Parser<'_>) -> bool {
         string(parser);
         if parser.at(&TokenKind::LineEnd) {
             let _ = parser.bump();
+        }
+        if at_word(parser, "callable") {
+            let _ = parser.bump();
+            expect_lower_identifier(parser);
+            if parser.at(&TokenKind::LineEnd) {
+                let _ = parser.bump();
+            }
         }
         let _ = parser.expect(&TokenKind::RightBrace, ExpectedForm::RightBrace);
         true

@@ -44,7 +44,7 @@ LEDGERS = (
 )
 MODEL_FEATURES = (
     "nodes", "type_nodes", "type_depth", "requirements", "interface_members",
-    "imports", "resource_sites",
+    "imports",
 )
 TIME_FORMAT = (
     '{"wall_seconds":%e,"user_seconds":%U,"system_seconds":%S,'
@@ -374,8 +374,7 @@ def feature_vector(record):
         result.update(measured.get("features", {}))
     result = {key: value for key, value in result.items() if numeric(value) and value >= 0}
     for output, left, right in [("type_depth_product", "type_nodes", "type_depth"),
-                                ("import_depth_product", "imports", "module_depth"),
-                                ("resource_size_product", "resource_sites", "nodes")]:
+                                ("import_depth_product", "imports", "module_depth")]:
         if left in result and right in result:
             result[output] = result[left] * result[right]
     return result
@@ -583,7 +582,7 @@ def make_report(output):
         models[phase] = {"simple_size": fit_model(rows, ["nodes"], cap),
                          "measured_complexity": fit_model(rows, names, cap),
                          "size_type_depth": fit_model(rows, ["nodes", "type_depth_product"], cap),
-                         "source_interactions": fit_model(rows, ["nodes", "type_depth_product", "import_depth_product", "resource_size_product"], cap),
+                         "source_interactions": fit_model(rows, ["nodes", "type_depth_product", "import_depth_product"], cap),
                          "family_growth": growth_evidence([case for case in cases if case["accepted_for_models"]], phase)}
     report = {"created_utc": utc_now(), "provenance": run_manifest,
               "cases": cases, "models": models, "failures": failures,

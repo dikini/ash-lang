@@ -10,13 +10,61 @@ use std::{
 
 use crate::module::ModuleId;
 
+/// Structural permissions promised by an ordinary nominal declaration.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ValueUsage {
+    /// Values may be omitted and used repeatedly.
+    #[default]
+    Unrestricted,
+    /// Values may be omitted, but each binding may be used at most once.
+    Affine,
+    /// Each binding must be used exactly once on every normal return path.
+    Linear,
+}
+
+impl ValueUsage {
+    /// Whether a binding may be omitted.
+    #[must_use]
+    pub const fn allows_drop(self) -> bool {
+        !matches!(self, Self::Linear)
+    }
+
+    /// Whether a binding may occur more than once.
+    #[must_use]
+    pub const fn allows_copy(self) -> bool {
+        matches!(self, Self::Unrestricted)
+    }
+
+    /// The permissions supported by both values.
+    #[must_use]
+    pub const fn intersect(self, other: Self) -> Self {
+        if matches!(self, Self::Linear) || matches!(other, Self::Linear) {
+            Self::Linear
+        } else if matches!(self, Self::Affine) || matches!(other, Self::Affine) {
+            Self::Affine
+        } else {
+            Self::Unrestricted
+        }
+    }
+}
+
 mod owner_arguments;
+pub(crate) use owner_arguments::erase_validated_type_for_runtime_with;
+mod qualification;
+pub use qualification::{
+    AuthorityContract, AuthorityStep, ScopeAtom, ScopePhase, ScopeSupport, SupportAtom,
+};
+pub(crate) use qualification::{QualificationFailure, same_callable_contract_with_charge};
+#[cfg(test)]
+mod qualified_tests;
+#[cfg(test)]
+pub(crate) use owner_arguments::type_arguments_to_kinded_with_budget;
 pub(crate) use owner_arguments::{
     IterativeArgumentOwner, clone_kinded_argument_with_budget, clone_kinded_arguments_with_budget,
     discard_kinded_argument_iteratively, extend_owner_type_children_with_charge,
     extend_owner_type_pairs_with_charge, map_kinded_argument_types_with_budget,
-    type_arguments_to_kinded_with_budget, visit_owner_components_with_charge,
-    visit_owner_type_children_with_charge, visit_owner_type_pairs_with_charge,
+    visit_owner_components_with_charge, visit_owner_type_children_with_charge,
+    visit_owner_type_pairs_with_charge,
 };
 use owner_arguments::{
     StructuralRoot, StructuralValue, charge_structural, clone_kind_precharged, clone_structural,
@@ -239,9 +287,17 @@ pub(crate) fn clone_computation_type_with_budget(
     budget: &mut TypeWorkBudget,
 ) -> Result<ComputationType, ()> {
     budget.charge(1)?;
-    Ok(ComputationType::new(
+    let result = ComputationType::new(
         clone_type_with_budget(&computation.value, budget)?,
         clone_effect_row_with_budget(&computation.effects, budget)?,
+    );
+    budget.charge(
+        computation.authority.steps().len() + 2 * computation.authority.apartness().len(),
+    )?;
+    Ok(ComputationType::with_authority(
+        result.value,
+        result.effects,
+        computation.authority.clone_precharged()?,
     ))
 }
 
@@ -281,6 +337,9 @@ fn clone_type(ty: &Type) -> Type {
 pub(crate) enum TypeStructureNode<'a> {
     Type(&'a Type),
     Tail(&'a EffectRowTail),
+    Scope(ScopeAtom),
+    SupportParameter(TypeVariableId),
+    Evidence(crate::interface::RequirementId),
 }
 
 /// Visits all Type payloads and row tails, including recursively nested owner
@@ -290,7 +349,13 @@ pub(crate) fn visit_type_structure_with_budget<B: TypeWorkMeter>(
     budget: &mut B,
     visit: impl FnMut(TypeStructureNode<'_>, &mut B) -> Result<bool, B::Error>,
 ) -> Result<bool, B::Error> {
-    visit_structural_components(StructuralRoot::Type(root), budget, visit, |_, _| Ok(false))
+    visit_structural_components(
+        StructuralRoot::Type(root),
+        budget,
+        visit,
+        |_, _| Ok(false),
+        visit_all_binder_kinds,
+    )
 }
 
 pub(crate) fn visit_argument_structure_with_budget<B: TypeWorkMeter>(
@@ -298,20 +363,71 @@ pub(crate) fn visit_argument_structure_with_budget<B: TypeWorkMeter>(
     budget: &mut B,
     visit: impl FnMut(TypeStructureNode<'_>, &mut B) -> Result<bool, B::Error>,
 ) -> Result<bool, B::Error> {
-    visit_structural_components(StructuralRoot::Argument(root), budget, visit, |_, _| {
-        Ok(false)
-    })
+    visit_structural_components(
+        StructuralRoot::Argument(root),
+        budget,
+        visit,
+        |_, _| Ok(false),
+        visit_all_binder_kinds,
+    )
 }
 
 /// Includes each complete effect identity inside known and lacks rows, even
 /// when those rows occur only as owner arguments. Uses the same paid worklist.
+#[cfg(test)]
 pub(crate) fn visit_type_structure_and_instances_with_budget<B: TypeWorkMeter>(
     root: &Type,
     budget: &mut B,
     visit: impl FnMut(TypeStructureNode<'_>, &mut B) -> Result<bool, B::Error>,
     visit_instance: impl FnMut(&EffectInstance, &mut B) -> Result<bool, B::Error>,
 ) -> Result<bool, B::Error> {
-    visit_structural_components(StructuralRoot::Type(root), budget, visit, visit_instance)
+    visit_structural_components(
+        StructuralRoot::Type(root),
+        budget,
+        visit,
+        visit_instance,
+        visit_all_binder_kinds,
+    )
+}
+
+fn visit_all_binder_kinds<B: TypeWorkMeter>(
+    parameters: &[(TypeVariableId, Kind)],
+    budget: &mut B,
+) -> Result<bool, B::Error> {
+    charge_kinded_type_parameters(parameters, budget)?;
+    Ok(false)
+}
+
+/// Shares the structural worklist while letting a feature query inspect and pay
+/// for binder kinds itself, without also walking irrelevant kind interiors.
+pub(crate) fn visit_type_structure_and_binders_with_budget<B: TypeWorkMeter>(
+    root: &Type,
+    budget: &mut B,
+    visit: impl FnMut(TypeStructureNode<'_>, &mut B) -> Result<bool, B::Error>,
+    visit_binders: impl FnMut(&[(TypeVariableId, Kind)], &mut B) -> Result<bool, B::Error>,
+) -> Result<bool, B::Error> {
+    visit_structural_components(
+        StructuralRoot::Type(root),
+        budget,
+        visit,
+        |_, _| Ok(false),
+        visit_binders,
+    )
+}
+
+pub(crate) fn visit_argument_structure_and_binders_with_budget<B: TypeWorkMeter>(
+    root: &KindedArgument,
+    budget: &mut B,
+    visit: impl FnMut(TypeStructureNode<'_>, &mut B) -> Result<bool, B::Error>,
+    visit_binders: impl FnMut(&[(TypeVariableId, Kind)], &mut B) -> Result<bool, B::Error>,
+) -> Result<bool, B::Error> {
+    visit_structural_components(
+        StructuralRoot::Argument(root),
+        budget,
+        visit,
+        |_, _| Ok(false),
+        visit_binders,
+    )
 }
 
 fn visit_structural_components<B: TypeWorkMeter>(
@@ -319,6 +435,7 @@ fn visit_structural_components<B: TypeWorkMeter>(
     budget: &mut B,
     mut visit: impl FnMut(TypeStructureNode<'_>, &mut B) -> Result<bool, B::Error>,
     mut visit_instance: impl FnMut(&EffectInstance, &mut B) -> Result<bool, B::Error>,
+    mut visit_binders: impl FnMut(&[(TypeVariableId, Kind)], &mut B) -> Result<bool, B::Error>,
 ) -> Result<bool, B::Error> {
     let mut pending = Vec::new();
     fn push<'a, B: TypeWorkMeter>(
@@ -341,21 +458,47 @@ fn visit_structural_components<B: TypeWorkMeter>(
                     return Ok(true);
                 }
                 match ty {
+                    Type::Qualified(shape, _, support) => {
+                        for atom in support.atoms() {
+                            budget.charge(1)?;
+                            let name = match atom {
+                                SupportAtom::Scope(scope) => TypeStructureNode::Scope(*scope),
+                                SupportAtom::TypeParameter(id) => {
+                                    TypeStructureNode::SupportParameter(*id)
+                                }
+                                SupportAtom::Evidence(id) => TypeStructureNode::Evidence(*id),
+                            };
+                            if visit(name, budget)? {
+                                return Ok(true);
+                            }
+                        }
+                        push(&mut pending, StructuralRoot::Type(shape), budget)?;
+                    }
                     Type::Tuple(elements) => {
                         for ty in elements.iter().rev() {
                             push(&mut pending, StructuralRoot::Type(ty), budget)?;
                         }
                     }
-                    Type::ResourceApply(_, arguments) => {
-                        for argument in arguments.iter().rev() {
-                            push(&mut pending, StructuralRoot::Argument(argument), budget)?;
-                        }
-                    }
+
                     Type::Application(left, right) | Type::Function(left, right) => {
                         push(&mut pending, StructuralRoot::Type(right), budget)?;
                         push(&mut pending, StructuralRoot::Type(left), budget)?;
                     }
                     Type::EffectfulFunction(domain, codomain) => {
+                        for step in codomain.authority.steps() {
+                            budget.charge(1)?;
+                            if visit(TypeStructureNode::Scope(step.scope()), budget)? {
+                                return Ok(true);
+                            }
+                        }
+                        for (left, right) in codomain.authority.apartness() {
+                            budget.charge(2)?;
+                            if visit(TypeStructureNode::Scope(*left), budget)?
+                                || visit(TypeStructureNode::Scope(*right), budget)?
+                            {
+                                return Ok(true);
+                            }
+                        }
                         push(
                             &mut pending,
                             StructuralRoot::Row(codomain.effects()),
@@ -365,7 +508,9 @@ fn visit_structural_components<B: TypeWorkMeter>(
                         push(&mut pending, StructuralRoot::Type(domain), budget)?;
                     }
                     Type::Forall(parameters, body) => {
-                        charge_kinded_type_parameters(parameters, budget)?;
+                        if visit_binders(parameters, budget)? {
+                            return Ok(true);
+                        }
                         push(&mut pending, StructuralRoot::Type(body), budget)?;
                     }
                     Type::Bytes
@@ -489,7 +634,7 @@ impl TypeVariableId {
 }
 
 /// Elaborator-private identity of one first-order inference variable.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct InferenceVariableId(u32);
 
 impl InferenceVariableId {
@@ -586,31 +731,6 @@ impl EffectRowVariable {
     }
 }
 
-/// Defining identity of an experimental source resource assembly.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ResourceDefinitionId {
-    module: ModuleId,
-    ordinal: u32,
-}
-
-impl ResourceDefinitionId {
-    /// Constructs a module-owned declaration identity.
-    #[must_use]
-    pub const fn new(module: ModuleId, ordinal: u32) -> Self {
-        Self { module, ordinal }
-    }
-    /// Returns the defining module identity.
-    #[must_use]
-    pub const fn module(self) -> ModuleId {
-        self.module
-    }
-    /// Returns the category-local declaration ordinal.
-    #[must_use]
-    pub const fn ordinal(self) -> u32 {
-        self.ordinal
-    }
-}
-
 /// One complete owner argument in declaration order. Rows are not value types.
 pub enum KindedArgument {
     /// An ordinary value or constructor-kinded type argument.
@@ -695,17 +815,6 @@ pub struct EffectInstance {
 }
 
 impl EffectInstance {
-    pub(crate) fn from_type_arguments_with_budget<B: TypeWorkMeter>(
-        effect: EffectId,
-        arguments: Box<[Type]>,
-        budget: &mut B,
-    ) -> Result<Self, B::Error> {
-        Ok(Self::new_kinded(
-            effect,
-            type_arguments_to_kinded_with_budget(arguments, budget)?,
-        ))
-    }
-
     /// Creates one exact effect instance from its stable identity and arguments.
     #[must_use]
     pub fn new(effect: EffectId, arguments: Box<[Type]>) -> Self {
@@ -1031,6 +1140,7 @@ impl EffectRow {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn substitute_type_variables_borrowed_with_budget(
         &self,
         replacements: &HashMap<TypeVariableId, &Type>,
@@ -1593,6 +1703,7 @@ fn compare_kinded_arguments_with_budget(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn compare_types_with_charge<B: TypeWorkMeter>(
     left: &Type,
     right: &Type,
@@ -1624,6 +1735,7 @@ fn compare_structural_with_charge<B: TypeWorkMeter>(
 
     fn type_tag(ty: &Type) -> u8 {
         match ty {
+            Type::Qualified(_, _, _) => 13,
             Type::Bytes => 11,
             Type::String => 12,
             Type::Int => 0,
@@ -1634,7 +1746,6 @@ fn compare_structural_with_charge<B: TypeWorkMeter>(
             Type::Variable(_) => 5,
             Type::Inference(_) => 6,
             Type::Application(_, _) => 7,
-            Type::ResourceApply(_, _) => 10,
 
             Type::Forall(_, _) => 8,
             Type::Function(_, _) | Type::EffectfulFunction(_, _) => 9,
@@ -1645,6 +1756,7 @@ fn compare_structural_with_charge<B: TypeWorkMeter>(
         match kind {
             Kind::Type => 0,
             Kind::EffectRow => 1,
+            Kind::Scope => 3,
             Kind::Arrow(_, _) => 2,
         }
     }
@@ -1705,6 +1817,15 @@ fn compare_structural_with_charge<B: TypeWorkMeter>(
                     tags
                 } else {
                     match (left, right) {
+                        (Type::Qualified(left, lq, ls), Type::Qualified(right, rq, rs)) => {
+                            charge.charge(ls.atoms().len() + rs.atoms().len())?;
+                            let metadata = (*lq as u8).cmp(&(*rq as u8)).then_with(|| ls.cmp(rs));
+                            if metadata != Ordering::Equal {
+                                return Ok(metadata);
+                            }
+                            schedule!(Task::Types(left, right));
+                            Ordering::Equal
+                        }
                         (Type::Bytes, Type::Bytes)
                         | (Type::String, Type::String)
                         | (Type::Int, Type::Int)
@@ -1713,22 +1834,6 @@ fn compare_structural_with_charge<B: TypeWorkMeter>(
                         (Type::Nominal(left), Type::Nominal(right)) => left.cmp(right),
                         (Type::Variable(left), Type::Variable(right)) => left.cmp(right),
 
-                        (
-                            Type::ResourceApply(left_id, left),
-                            Type::ResourceApply(right_id, right),
-                        ) => {
-                            let identity = left_id.cmp(right_id);
-                            if identity != Ordering::Equal {
-                                return Ok(identity);
-                            }
-                            let lengths = left.len().cmp(&right.len());
-                            if lengths == Ordering::Equal {
-                                for (left, right) in left.iter().zip(right).rev() {
-                                    schedule!(Task::Arguments(left, right));
-                                }
-                            }
-                            lengths
-                        }
                         (Type::Inference(left), Type::Inference(right)) => {
                             left.value().cmp(&right.value())
                         }
@@ -1773,6 +1878,17 @@ fn compare_structural_with_charge<B: TypeWorkMeter>(
                         ) => {
                             let left = left.function_view().expect("matched function family");
                             let right = right.function_view().expect("matched function family");
+                            for contract in
+                                [left.authority(), right.authority()].into_iter().flatten()
+                            {
+                                charge.charge(
+                                    contract.steps().len() + 2 * contract.apartness().len(),
+                                )?;
+                            }
+                            let authority = left.authority().cmp(&right.authority());
+                            if authority != Ordering::Equal {
+                                return Ok(authority);
+                            }
                             // Compare semantic function components in the same
                             // order for every representation. The latent-row
                             // decision must wait until domain and value work.
@@ -1912,13 +2028,38 @@ impl fmt::Display for EffectRow {
 pub struct ComputationType {
     pub(crate) value: Type,
     pub(crate) effects: EffectRow,
+    pub(crate) authority: AuthorityContract,
 }
 
 impl ComputationType {
     /// Creates a computation type from its value and effect components.
     #[must_use]
-    pub const fn new(value: Type, effects: EffectRow) -> Self {
-        Self { value, effects }
+    pub fn new(value: Type, effects: EffectRow) -> Self {
+        Self {
+            value,
+            effects,
+            authority: AuthorityContract::identity(),
+        }
+    }
+
+    /// Creates a complete normally returning computation contract.
+    #[must_use]
+    pub const fn with_authority(
+        value: Type,
+        effects: EffectRow,
+        authority: AuthorityContract,
+    ) -> Self {
+        Self {
+            value,
+            effects,
+            authority,
+        }
+    }
+
+    /// The phase preconditions and normal-return phase changes.
+    #[must_use]
+    pub const fn authority(&self) -> &AuthorityContract {
+        &self.authority
     }
 
     /// Compatibility constructor for a pure computation result.
@@ -2018,6 +2159,8 @@ impl NominalTypeId {
 
 /// A structural Ash type.
 pub enum Type {
+    /// A value shape with explicit structural permissions and retained support.
+    Qualified(Box<Type>, ValueUsage, ScopeSupport),
     /// Immutable packed arbitrary bytes.
     Bytes,
     /// Immutable packed valid UTF-8.
@@ -2038,8 +2181,6 @@ pub enum Type {
     Inference(InferenceVariableId),
     /// One structural application of a type function to one type argument.
     Application(Box<Type>, Box<Type>),
-    /// One saturated row-bearing resource owner application.
-    ResourceApply(ResourceDefinitionId, Box<[KindedArgument]>),
     /// One saturated row-bearing source foreign State or checked Access application.
 
     /// A rank-1 type scheme binding variables in its monotype body.
@@ -2056,9 +2197,15 @@ pub struct FunctionTypeView<'a> {
     domain: &'a Type,
     value: &'a Type,
     effects: Option<&'a EffectRow>,
+    authority: Option<&'a AuthorityContract>,
 }
 
 impl<'a> FunctionTypeView<'a> {
+    /// The explicit phase contract, absent only for unconstrained identity.
+    #[must_use]
+    pub const fn authority(self) -> Option<&'a AuthorityContract> {
+        self.authority
+    }
     #[must_use]
     pub const fn domain(self) -> &'a Type {
         self.domain
@@ -2098,6 +2245,24 @@ impl IterativeTypeOwner {
             discard_type_iteratively(displaced);
         }
     }
+
+    pub(crate) fn replace_callable_authority(&mut self, authority: AuthorityContract) -> bool {
+        let mut shape = self
+            .0
+            .as_mut()
+            .expect("an iterative type owner remains initialized");
+        while let Type::Qualified(inner, _, _) = shape {
+            shape = inner;
+        }
+        match shape {
+            Type::EffectfulFunction(_, computation) => {
+                computation.authority = authority;
+                true
+            }
+            Type::Function(_, _) => authority.is_identity(),
+            _ => false,
+        }
+    }
 }
 
 impl std::ops::Deref for IterativeTypeOwner {
@@ -2119,19 +2284,32 @@ impl Drop for IterativeTypeOwner {
 }
 
 impl Type {
+    /// Inspects only the underlying shape; this does not grant a coercion.
+    #[must_use]
+    pub fn unqualified_shape(&self) -> &Self {
+        let mut shape = self;
+        while let Self::Qualified(inner, _, _) = shape {
+            shape = inner;
+        }
+        shape
+    }
+
     /// Borrows the semantic domain and computation codomain of a function.
     #[must_use]
     pub fn function_view(&self) -> Option<FunctionTypeView<'_>> {
-        match self {
+        match self.unqualified_shape() {
             Self::Function(domain, value) => Some(FunctionTypeView {
                 domain,
                 value,
                 effects: None,
+                authority: None,
             }),
             Self::EffectfulFunction(domain, computation) => Some(FunctionTypeView {
                 domain,
                 value: computation.value(),
                 effects: (!computation.effects().is_empty()).then_some(computation.effects()),
+                authority: (!computation.authority().is_identity())
+                    .then_some(computation.authority()),
             }),
             _ => None,
         }
@@ -2146,7 +2324,7 @@ impl Type {
     /// Creates a function and canonicalizes an empty computation row.
     #[must_use]
     pub fn function_computation(domain: Type, codomain: ComputationType) -> Self {
-        if codomain.effects.is_empty() {
+        if codomain.effects.is_empty() && codomain.authority.is_identity() {
             Self::function(domain, codomain.value)
         } else {
             Self::EffectfulFunction(Box::new(domain), Box::new(codomain))
@@ -2290,7 +2468,7 @@ pub fn discard_type_iteratively(root: Type) {
         if let Task::Visit(ty) = &task {
             let children = match ty {
                 Type::Tuple(elements) => elements.len(),
-                Type::ResourceApply(_, arguments) => argument_type_child_count(arguments),
+
                 Type::Application(_, _) => 2,
                 Type::Function(_, _) => 2,
                 Type::EffectfulFunction(_, codomain) => {
@@ -2308,7 +2486,7 @@ pub fn discard_type_iteratively(root: Type) {
                         .map(|instance| argument_type_child_count(&instance.arguments))
                         .sum::<usize>()
                 }
-                Type::Forall(_, _) => 1,
+                Type::Forall(_, _) | Type::Qualified(_, _, _) => 1,
                 Type::Bytes
                 | Type::String
                 | Type::Int
@@ -2321,9 +2499,6 @@ pub fn discard_type_iteratively(root: Type) {
             observe_type_discard_visit(children);
         }
         match task {
-            Task::Visit(Type::ResourceApply(_, arguments)) => {
-                work.push(Task::Arguments(arguments.into_vec().into_iter()));
-            }
             Task::Visit(Type::Tuple(elements)) => {
                 work.push(Task::Sequence(elements.into_vec().into_iter()));
             }
@@ -2336,7 +2511,9 @@ pub fn discard_type_iteratively(root: Type) {
                 work.push(Task::Visit(*domain));
             }
             Task::Visit(Type::EffectfulFunction(domain, codomain)) => {
-                let ComputationType { value, mut effects } = *codomain;
+                let ComputationType {
+                    value, mut effects, ..
+                } = *codomain;
                 let known = std::mem::take(&mut effects.known).into_vec().into_iter();
                 let lacks = effects
                     .tail
@@ -2350,7 +2527,9 @@ pub fn discard_type_iteratively(root: Type) {
                 work.push(Task::Visit(value));
                 work.push(Task::Visit(*domain));
             }
-            Task::Visit(Type::Forall(_, body)) => work.push(Task::Visit(*body)),
+            Task::Visit(Type::Forall(_, body) | Type::Qualified(body, _, _)) => {
+                work.push(Task::Visit(*body))
+            }
             Task::Visit(
                 Type::Bytes
                 | Type::String
@@ -2443,6 +2622,8 @@ fn write_structural_inner(
         EffectRowTail(&'a EffectRowTail, bool),
         Text(&'static str),
         Sequence(std::slice::Iter<'a, Type>),
+        Support(&'a ScopeSupport),
+        Authority(&'a AuthorityContract),
     }
 
     let initial = match root {
@@ -2454,6 +2635,19 @@ fn write_structural_inner(
     let mut work = vec![initial];
     while let Some(task) = work.pop() {
         match task {
+            Task::Support(support) => write!(formatter, "{support}")?,
+            Task::Authority(authority) => write!(formatter, "{authority}")?,
+            Task::Visit(Type::Qualified(shape, usage, support)) => {
+                work.push(Task::Support(support));
+                work.push(Task::Text(" @ "));
+                work.push(Task::Text(")"));
+                work.push(Task::Visit(shape));
+                work.push(Task::Text(match usage {
+                    ValueUsage::Linear => "linear (",
+                    ValueUsage::Affine => "affine (",
+                    ValueUsage::Unrestricted => "unrestricted (",
+                }));
+            }
             Task::Argument(KindedArgument::TypeArg(ty)) => work.push(Task::Visit(ty)),
             Task::Argument(KindedArgument::RowArg(row)) => work.push(Task::EffectRow(row)),
             Task::Arguments(mut remaining) => {
@@ -2533,12 +2727,6 @@ fn write_structural_inner(
                 work.push(Task::Sequence(elements.iter()));
                 work.push(Task::Text("("));
             }
-            Task::Visit(Type::ResourceApply(id, arguments)) => {
-                write!(formatter, "<resource:{}:{}>", id.module(), id.ordinal())?;
-                work.push(Task::Text(">"));
-                work.push(Task::Arguments(arguments.iter()));
-                work.push(Task::Text("<"));
-            }
 
             Task::Visit(Type::Nominal(identity)) => {
                 if identity.is_lexical() {
@@ -2612,6 +2800,10 @@ fn write_structural_inner(
                 }
             }
             Task::Visit(Type::EffectfulFunction(domain, codomain)) => {
+                if !codomain.authority.is_identity() {
+                    work.push(Task::Authority(&codomain.authority));
+                    work.push(Task::Text(" state "));
+                }
                 if !codomain.effects.is_empty() {
                     work.push(Task::EffectRow(&codomain.effects));
                     work.push(Task::Text(" ! "));
@@ -2731,14 +2923,14 @@ pub fn same_type(left: &Type, right: &Type) -> bool {
             | (Type::Int, Type::Int)
             | (Type::Bool, Type::Bool)
             | (Type::Unit, Type::Unit) => {}
+            (Type::Qualified(left, lq, ls), Type::Qualified(right, rq, rs))
+                if lq == rq && ls == rs =>
+            {
+                pending.push(Task::Compare(left, right));
+            }
             (Type::Nominal(left), Type::Nominal(right)) if left == right => {}
             (Type::Variable(left), Type::Variable(right)) if left == right => {}
 
-            (Type::ResourceApply(left_id, left), Type::ResourceApply(right_id, right))
-                if left_id == right_id && left.len() == right.len() =>
-            {
-                pending.push(Task::ArgumentSequence(left.iter().zip(right.iter())));
-            }
             (Type::Inference(left), Type::Inference(right)) if left == right => {}
             (
                 Type::Application(left_function, left_argument),
@@ -2766,6 +2958,9 @@ pub fn same_type(left: &Type, right: &Type) -> bool {
                 Type::EffectfulFunction(left_domain, left_codomain),
                 Type::EffectfulFunction(right_domain, right_codomain),
             ) => {
+                if left_codomain.authority != right_codomain.authority {
+                    return false;
+                }
                 pending.push(Task::CompareRows(
                     &left_codomain.effects,
                     &right_codomain.effects,
@@ -2780,7 +2975,7 @@ pub fn same_type(left: &Type, right: &Type) -> bool {
             | (
                 Type::EffectfulFunction(right_domain, right_codomain),
                 Type::Function(left_domain, left_codomain),
-            ) if right_codomain.effects.is_empty() => {
+            ) if right_codomain.effects.is_empty() && right_codomain.authority.is_identity() => {
                 pending.push(Task::Compare(left_codomain, &right_codomain.value));
                 pending.push(Task::Compare(left_domain, right_domain));
             }
@@ -2806,7 +3001,7 @@ fn same_kinded_type_parameters(
 pub(crate) fn same_kinded_type_parameters_with_budget(
     left: &[(TypeVariableId, Kind)],
     right: &[(TypeVariableId, Kind)],
-    budget: &mut TypeWorkBudget,
+    budget: &mut impl TypeWorkMeter<Error = ()>,
 ) -> Result<bool, ()> {
     same_kinded_type_parameters_with_charge(left, right, |work| budget.charge(work))
 }
@@ -2831,7 +3026,7 @@ pub(crate) fn same_kinded_type_parameters_with_charge(
 pub(crate) fn same_type_with_budget(
     left: &Type,
     right: &Type,
-    budget: &mut TypeWorkBudget,
+    budget: &mut impl TypeWorkMeter<Error = ()>,
 ) -> Result<bool, ()> {
     enum Task<'a> {
         Compare(&'a Type, &'a Type),
@@ -2849,7 +3044,7 @@ pub(crate) fn same_type_with_budget(
         pending: &mut Vec<Task<'a>>,
         left: &'a Type,
         right: &'a Type,
-        budget: &mut TypeWorkBudget,
+        budget: &mut impl TypeWorkMeter<Error = ()>,
     ) -> Result<(), ()> {
         budget.charge(1)?;
         reserve_row(pending, 1, RowReservationSite::ComparisonWork).map_err(|_| ())?;
@@ -2860,7 +3055,7 @@ pub(crate) fn same_type_with_budget(
         pending: &mut Vec<Task<'a>>,
         left: &'a EffectRow,
         right: &'a EffectRow,
-        budget: &mut TypeWorkBudget,
+        budget: &mut impl TypeWorkMeter<Error = ()>,
     ) -> Result<(), ()> {
         budget.charge(1)?;
         reserve_row(pending, 1, RowReservationSite::ComparisonWork).map_err(|_| ())?;
@@ -2871,7 +3066,7 @@ pub(crate) fn same_type_with_budget(
         pending: &mut Vec<Task<'a>>,
         left: &'a KindedArgument,
         right: &'a KindedArgument,
-        budget: &mut TypeWorkBudget,
+        budget: &mut impl TypeWorkMeter<Error = ()>,
     ) -> Result<bool, ()> {
         match (left, right) {
             (KindedArgument::TypeArg(left), KindedArgument::TypeArg(right)) => {
@@ -2966,15 +3161,16 @@ pub(crate) fn same_type_with_budget(
             | (Type::Int, Type::Int)
             | (Type::Bool, Type::Bool)
             | (Type::Unit, Type::Unit) => {}
+            (Type::Qualified(left, lq, ls), Type::Qualified(right, rq, rs)) => {
+                budget.charge(ls.atoms().len() + rs.atoms().len())?;
+                if lq != rq || ls != rs {
+                    return Ok(false);
+                }
+                push_type(&mut pending, left, right, budget)?;
+            }
             (Type::Nominal(left), Type::Nominal(right)) if left == right => {}
             (Type::Variable(left), Type::Variable(right)) if left == right => {}
 
-            (Type::ResourceApply(left_id, left), Type::ResourceApply(right_id, right))
-                if left_id == right_id && left.len() == right.len() =>
-            {
-                reserve_row(&mut pending, 1, RowReservationSite::ComparisonWork).map_err(|_| ())?;
-                pending.push(Task::ArgumentSequence(left.iter().zip(right.iter())));
-            }
             (Type::Inference(left), Type::Inference(right)) if left == right => {}
             (
                 Type::Application(left_function, left_argument),
@@ -3010,7 +3206,15 @@ pub(crate) fn same_type_with_budget(
                 Type::EffectfulFunction(left_domain, left_codomain),
                 Type::EffectfulFunction(right_domain, right_codomain),
             ) => {
-                budget.charge(1)?;
+                budget.charge(
+                    1 + left_codomain.authority.steps().len()
+                        + right_codomain.authority.steps().len()
+                        + 2 * (left_codomain.authority.apartness().len()
+                            + right_codomain.authority.apartness().len()),
+                )?;
+                if left_codomain.authority != right_codomain.authority {
+                    return Ok(false);
+                }
                 push_row(
                     &mut pending,
                     &left_codomain.effects,
@@ -3032,7 +3236,7 @@ pub(crate) fn same_type_with_budget(
             | (
                 Type::EffectfulFunction(right_domain, right_codomain),
                 Type::Function(left_domain, left_codomain),
-            ) if right_codomain.effects.is_empty() => {
+            ) if right_codomain.effects.is_empty() && right_codomain.authority.is_identity() => {
                 budget.charge(2)?;
                 push_type(&mut pending, left_codomain, &right_codomain.value, budget)?;
                 push_type(&mut pending, left_domain, right_domain, budget)?;
@@ -3044,6 +3248,9 @@ pub(crate) fn same_type_with_budget(
 }
 
 enum TypeHashTask<'a> {
+    EmptyAuthority,
+    Support(&'a ScopeSupport),
+    Authority(&'a AuthorityContract),
     Visit(&'a Type),
     Argument(&'a KindedArgument),
     Arguments(std::slice::Iter<'a, KindedArgument>),
@@ -3082,6 +3289,18 @@ fn hash_type_or_effect_row_with_reservation<'a, H: Hasher>(
     }
     while let Some(task) = work.pop() {
         match task {
+            TypeHashTask::EmptyAuthority => {
+                0_usize.hash(state);
+                0_usize.hash(state);
+            }
+            TypeHashTask::Support(support) => support.hash(state),
+            TypeHashTask::Authority(authority) => authority.hash(state),
+            TypeHashTask::Visit(Type::Qualified(shape, usage, support)) => {
+                13_u8.hash(state);
+                (*usage as u8).hash(state);
+                push!(TypeHashTask::Visit(shape));
+                push!(TypeHashTask::Support(support));
+            }
             TypeHashTask::Parameters(mut remaining) => {
                 if let Some(parameter) = remaining.next() {
                     push!(TypeHashTask::Parameters(remaining));
@@ -3095,6 +3314,7 @@ fn hash_type_or_effect_row_with_reservation<'a, H: Hasher>(
             TypeHashTask::Kind(kind) => match kind {
                 Kind::Type => 0_u8.hash(state),
                 Kind::EffectRow => 1_u8.hash(state),
+                Kind::Scope => 3_u8.hash(state),
                 Kind::Arrow(domain, codomain) => {
                     2_u8.hash(state);
                     push!(TypeHashTask::Kind(codomain));
@@ -3168,12 +3388,6 @@ fn hash_type_or_effect_row_with_reservation<'a, H: Hasher>(
                 6_u8.hash(state);
                 identity.hash(state);
             }
-            TypeHashTask::Visit(Type::ResourceApply(id, arguments)) => {
-                10_u8.hash(state);
-                id.hash(state);
-                arguments.len().hash(state);
-                push!(TypeHashTask::Arguments(arguments.iter()));
-            }
 
             TypeHashTask::Visit(Type::Application(function, argument)) => {
                 7_u8.hash(state);
@@ -3191,11 +3405,13 @@ fn hash_type_or_effect_row_with_reservation<'a, H: Hasher>(
                 10_u8.hash(state);
                 0_usize.hash(state);
                 0_u8.hash(state);
+                push!(TypeHashTask::EmptyAuthority);
                 push!(TypeHashTask::Visit(codomain));
                 push!(TypeHashTask::Visit(domain));
             }
             TypeHashTask::Visit(Type::EffectfulFunction(domain, codomain)) => {
                 9_u8.hash(state);
+                push!(TypeHashTask::Authority(&codomain.authority));
                 push!(TypeHashTask::Visit(&codomain.value));
                 push!(TypeHashTask::Visit(domain));
                 push!(TypeHashTask::EffectRow(&codomain.effects));
@@ -3205,6 +3421,7 @@ fn hash_type_or_effect_row_with_reservation<'a, H: Hasher>(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn hash_type_with_budget<H: Hasher>(
     ty: &Type,
     state: &mut H,
@@ -3214,6 +3431,10 @@ pub(crate) fn hash_type_with_budget<H: Hasher>(
         // The same complete cells as structural admission, paid before scratch retention.
         // Iterator continuations reuse their admitted container and child cells.
         let cells = match task {
+            TypeHashTask::Support(support) => support.atoms().len(),
+            TypeHashTask::Authority(authority) => {
+                authority.steps().len() + 2 * authority.apartness().len()
+            }
             TypeHashTask::Visit(Type::EffectfulFunction(_, _)) => 2,
             TypeHashTask::Visit(_)
             | TypeHashTask::Instance(_)
@@ -3221,6 +3442,7 @@ pub(crate) fn hash_type_with_budget<H: Hasher>(
             | TypeHashTask::Kind(_) => 1,
             TypeHashTask::EffectRow(row) => 1 + usize::from(row.tail.is_some()),
             TypeHashTask::Argument(_)
+            | TypeHashTask::EmptyAuthority
             | TypeHashTask::Arguments(_)
             | TypeHashTask::Instances(_)
             | TypeHashTask::Sequence(_)
@@ -3246,10 +3468,11 @@ pub(crate) fn substitute_type_variables_with<E>(
         &mut allocation_error,
     )? {
         Ok(ty) => Ok(ty),
-        Err(_) => unreachable!("ordinary type substitution cannot violate row constraints"),
+        Err(_) => Err(allocation_error()),
     }
 }
 
+#[cfg(test)]
 pub(crate) fn substitute_type_variables_borrowed_with<E>(
     ty: &Type,
     replacements: &HashMap<TypeVariableId, &Type>,
@@ -3264,7 +3487,7 @@ pub(crate) fn substitute_type_variables_borrowed_with<E>(
         &mut allocation_error,
     )? {
         Ok(ty) => Ok(ty),
-        Err(_) => unreachable!("ordinary type substitution cannot violate row constraints"),
+        Err(_) => Err(allocation_error()),
     }
 }
 
@@ -3325,32 +3548,6 @@ struct TemplateRowReplacements<'a> {
 }
 
 #[cfg(test)]
-pub(crate) fn substitute_type_for_template_with<E>(
-    ty: &Type,
-    replacements: &HashMap<TypeVariableId, Type>,
-    row_replacements: &HashMap<TypeVariableId, EffectRow>,
-    inference_rows: &HashMap<InferenceVariableId, EffectRow>,
-    renaming: &TemplateIdentityRenaming<'_>,
-    mut charge: impl FnMut(usize) -> Result<(), E>,
-    mut allocation_error: impl FnMut() -> E,
-) -> Result<Result<Type, EffectRowError>, E> {
-    substitute_structural_type_and_row_variables(
-        SubstitutionRoot::Type(ty),
-        replacements,
-        row_replacements,
-        Some(TemplateRowReplacements {
-            inference_rows,
-            renaming: Some(renaming),
-            require_generated_mapping: false,
-        }),
-        &mut charge,
-        &mut allocation_error,
-        None,
-    )
-    .map(|result| result.map(StructuralValue::into_inner))
-}
-
-#[cfg(test)]
 pub(crate) fn substitute_row_for_template_with<E>(
     row: &EffectRow,
     replacements: &HashMap<TypeVariableId, Type>,
@@ -3371,6 +3568,7 @@ pub(crate) fn substitute_row_for_template_with<E>(
         }),
         &mut charge,
         &mut allocation_error,
+        None,
         None,
     )
     .map(|result| result.map(|value| value.into_row().expect("row substitution root")))
@@ -3458,6 +3656,7 @@ fn rename_fragment_root<'a, E>(
         charge,
         allocation_error,
         None,
+        None,
     )
 }
 
@@ -3482,6 +3681,7 @@ pub(crate) fn substitute_type_and_row_variables_strict_source_with<E>(
         &mut charge,
         &mut allocation_error,
         Some(&mut invalid_source),
+        None,
     )
     .map(|result| result.map(StructuralValue::into_inner))
 }
@@ -3504,6 +3704,7 @@ pub(crate) fn substitute_kinded_argument_strict_source_with<E>(
         &mut charge,
         &mut allocation_error,
         Some(&mut invalid_source),
+        None,
     )
     .map(|result| result.map(|value| value.into_argument().expect("argument substitution root")))
 }
@@ -3614,6 +3815,7 @@ pub(crate) fn kinded_arguments_have_rigid_rows_with_budget<'a>(
         match task {
             Task::Argument(KindedArgument::TypeArg(ty)) => push(Task::Type(ty))?,
             Task::Argument(KindedArgument::RowArg(row)) => push(Task::Row(row))?,
+            Task::Type(Type::Qualified(shape, _, _)) => push(Task::Type(shape))?,
             Task::Type(Type::Application(left, right) | Type::Function(left, right)) => {
                 push(Task::Type(left))?;
                 push(Task::Type(right))?;
@@ -3628,11 +3830,7 @@ pub(crate) fn kinded_arguments_have_rigid_rows_with_budget<'a>(
                     push(Task::Type(ty))?;
                 }
             }
-            Task::Type(Type::ResourceApply(_, arguments)) => {
-                for argument in arguments {
-                    push(Task::Argument(argument))?;
-                }
-            }
+
             Task::Type(Type::Forall(_, body)) => push(Task::Type(body))?,
             Task::Row(row) => {
                 found |= matches!(
@@ -3678,10 +3876,12 @@ pub(crate) fn substitute_kinded_argument_with(
         &mut charge,
         &mut || (),
         None,
+        None,
     )
     .map(|result| result.map(|value| value.into_argument().expect("argument substitution root")))
 }
 
+#[cfg(test)]
 pub(crate) fn substitute_kinded_argument_borrowed_with(
     argument: &KindedArgument,
     replacements: &HashMap<TypeVariableId, &Type>,
@@ -3695,6 +3895,7 @@ pub(crate) fn substitute_kinded_argument_borrowed_with(
         None,
         &mut charge,
         &mut || (),
+        None,
         None,
     )
     .map(|result| result.map(|value| value.into_argument().expect("argument substitution root")))
@@ -3715,13 +3916,249 @@ fn substitute_type_and_row_variables<E, R: Borrow<Type>>(
         charge,
         allocation_error,
         None,
+        None,
     )
     .map(|result| result.map(StructuralValue::into_inner))
+}
+
+/// An authenticated caller supplies support for actual types without changing
+/// their shapes. Source alone may defer an unsolved compiler-owned projection;
+/// canonical callers derive support from their independently checked registry.
+pub(crate) type SupportSubstitution<'a> =
+    dyn FnMut(TypeVariableId, &Type) -> Result<ScopeSupport, QualificationFailure> + 'a;
+
+pub(crate) fn substitute_type_and_row_variables_with_support<E, R: Borrow<Type>>(
+    ty: &Type,
+    replacements: &HashMap<TypeVariableId, R>,
+    rows: &HashMap<TypeVariableId, EffectRow>,
+    support_substitution: &mut SupportSubstitution<'_>,
+    mut charge: impl FnMut(usize) -> Result<(), E>,
+    mut allocation_error: impl FnMut() -> E,
+) -> Result<Result<Type, EffectRowError>, E> {
+    substitute_structural_type_and_row_variables(
+        SubstitutionRoot::Type(ty),
+        replacements,
+        rows,
+        None,
+        &mut charge,
+        &mut allocation_error,
+        None,
+        Some(support_substitution),
+    )
+    .map(|result| result.map(StructuralValue::into_inner))
+}
+
+/// Source's private inference hook is also needed in requirement row/type roots.
+pub(crate) fn substitute_kinded_argument_with_support(
+    argument: &KindedArgument,
+    replacements: &HashMap<TypeVariableId, Type>,
+    rows: &HashMap<TypeVariableId, EffectRow>,
+    support_substitution: &mut SupportSubstitution<'_>,
+    mut charge: impl FnMut(usize) -> Result<(), ()>,
+) -> Result<Result<KindedArgument, EffectRowError>, ()> {
+    substitute_structural_type_and_row_variables(
+        SubstitutionRoot::Argument(argument),
+        replacements,
+        rows,
+        None,
+        &mut charge,
+        &mut || (),
+        None,
+        Some(support_substitution),
+    )
+    .map(|result| result.map(|value| value.into_argument().expect("argument substitution root")))
+}
+
+fn map_scope_metadata<R: Borrow<Type>>(
+    scope: ScopeAtom,
+    replacements: &HashMap<TypeVariableId, R>,
+    shadows: &HashMap<TypeVariableId, usize>,
+    renaming: Option<&TemplateIdentityRenaming<'_>>,
+) -> Result<ScopeAtom, EffectRowError> {
+    match scope {
+        ScopeAtom::Nominal(id) => Ok(ScopeAtom::Nominal(
+            *renaming.and_then(|r| r.nominals.get(&id)).unwrap_or(&id),
+        )),
+        ScopeAtom::Inference(_) => Ok(scope),
+        ScopeAtom::Variable(id) => {
+            if let Some(actual) = renaming.and_then(|r| r.variable(&id)) {
+                return Ok(ScopeAtom::Variable(*actual));
+            }
+            if shadows.get(&id).is_some_and(|count| *count != 0) {
+                return Ok(scope);
+            }
+            match replacements.get(&id).map(Borrow::borrow) {
+                None => Ok(scope),
+                Some(Type::Variable(actual)) => Ok(ScopeAtom::Variable(*actual)),
+                Some(Type::Nominal(actual)) => Ok(ScopeAtom::Nominal(*actual)),
+                Some(Type::Inference(actual)) => Ok(ScopeAtom::Inference(*actual)),
+                _ => Err(EffectRowError::Missing),
+            }
+        }
+    }
+}
+
+fn metadata_operation<E, T>(
+    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    allocation_error: &mut impl FnMut() -> E,
+    operation: impl FnOnce(&mut dyn FnMut(usize) -> Result<(), ()>) -> Result<T, QualificationFailure>,
+) -> Result<Result<T, EffectRowError>, E> {
+    let mut resource = None;
+    let result = operation(&mut |units| {
+        charge(units).map_err(|error| {
+            resource = Some(error);
+        })
+    });
+    match result {
+        Ok(value) => Ok(Ok(value)),
+        Err(QualificationFailure::Invalid) => Ok(Err(EffectRowError::Missing)),
+        Err(QualificationFailure::Resource) => Err(resource.unwrap_or_else(allocation_error)),
+    }
+}
+
+fn substitute_support_metadata<E, R: Borrow<Type>>(
+    support: &ScopeSupport,
+    replacements: &HashMap<TypeVariableId, R>,
+    shadows: &HashMap<TypeVariableId, usize>,
+    renaming: Option<&TemplateIdentityRenaming<'_>>,
+    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    allocation_error: &mut impl FnMut() -> E,
+    support_substitution: &mut Option<&mut SupportSubstitution<'_>>,
+) -> Result<Result<ScopeSupport, EffectRowError>, E> {
+    let mut atoms = Vec::new();
+    for atom in support.atoms() {
+        charge(1)?;
+        atoms.try_reserve(1).map_err(|_| allocation_error())?;
+        match *atom {
+            SupportAtom::Scope(scope) => {
+                match map_scope_metadata(scope, replacements, shadows, renaming) {
+                    Ok(actual) => atoms.push(SupportAtom::Scope(actual)),
+                    Err(failure) => return Ok(Err(failure)),
+                }
+            }
+            SupportAtom::TypeParameter(id) => {
+                if let Some(actual) = renaming.and_then(|r| r.variable(&id)) {
+                    atoms.push(SupportAtom::TypeParameter(*actual));
+                } else if shadows.get(&id).is_some_and(|count| *count != 0) {
+                    atoms.push(*atom);
+                } else if let Some(actual) = replacements.get(&id) {
+                    if let Some(hook) = support_substitution.as_deref_mut() {
+                        let mapped = match hook(id, actual.borrow()) {
+                            Ok(mapped) => mapped,
+                            Err(QualificationFailure::Invalid) => {
+                                return Ok(Err(EffectRowError::Missing));
+                            }
+                            Err(QualificationFailure::Resource) => return Err(allocation_error()),
+                        };
+                        charge(mapped.atoms().len())?;
+                        atoms
+                            .try_reserve(mapped.atoms().len())
+                            .map_err(|_| allocation_error())?;
+                        atoms.extend_from_slice(mapped.atoms());
+                        continue;
+                    }
+
+                    let mut pending = Vec::new();
+                    charge(1)?;
+                    pending.try_reserve(1).map_err(|_| allocation_error())?;
+                    pending.push(actual.borrow());
+                    while let Some(actual) = pending.pop() {
+                        charge(1)?;
+                        match actual {
+                            Type::Qualified(_, _, bound) => {
+                                charge(bound.atoms().len())?;
+                                atoms
+                                    .try_reserve(bound.atoms().len())
+                                    .map_err(|_| allocation_error())?;
+                                atoms.extend_from_slice(bound.atoms());
+                            }
+                            Type::Variable(actual) => {
+                                charge(1)?;
+                                atoms.try_reserve(1).map_err(|_| allocation_error())?;
+                                atoms.push(SupportAtom::TypeParameter(*actual));
+                            }
+                            Type::Tuple(fields) => {
+                                charge(fields.len())?;
+                                pending
+                                    .try_reserve(fields.len())
+                                    .map_err(|_| allocation_error())?;
+                                pending.extend(fields.iter());
+                            }
+                            Type::Unit
+                            | Type::Int
+                            | Type::Bool
+                            | Type::Bytes
+                            | Type::String
+                            | Type::Function(_, _)
+                            | Type::EffectfulFunction(_, _) => {}
+                            // Nominal transformers require authenticated declaration
+                            // facts. An unresolved projection cannot become empty.
+                            _ => return Ok(Err(EffectRowError::Missing)),
+                        }
+                    }
+                } else {
+                    atoms.push(*atom);
+                }
+            }
+            SupportAtom::Evidence(_) if renaming.is_some() => {
+                return Ok(Err(EffectRowError::Missing));
+            }
+            SupportAtom::Evidence(_) => atoms.push(*atom),
+        }
+    }
+    metadata_operation(charge, allocation_error, |charge| {
+        ScopeSupport::new_with_charge(atoms, charge).map_err(|()| QualificationFailure::Resource)
+    })
+}
+
+fn substitute_authority_metadata<E, R: Borrow<Type>>(
+    authority: &AuthorityContract,
+    replacements: &HashMap<TypeVariableId, R>,
+    shadows: &HashMap<TypeVariableId, usize>,
+    renaming: Option<&TemplateIdentityRenaming<'_>>,
+    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    allocation_error: &mut impl FnMut() -> E,
+) -> Result<Result<AuthorityContract, EffectRowError>, E> {
+    if authority.is_identity() {
+        return Ok(Ok(AuthorityContract::identity()));
+    }
+    let mut steps = Vec::new();
+    charge(authority.steps().len() + 2 * authority.apartness().len())?;
+    steps
+        .try_reserve_exact(authority.steps().len())
+        .map_err(|_| allocation_error())?;
+    for step in authority.steps() {
+        let scope = match map_scope_metadata(step.scope(), replacements, shadows, renaming) {
+            Ok(scope) => scope,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        steps.push(AuthorityStep::new(scope, step.before(), step.after()));
+    }
+    let mut apart = Vec::new();
+    apart
+        .try_reserve_exact(authority.apartness().len())
+        .map_err(|_| allocation_error())?;
+    for (left, right) in authority.apartness() {
+        let mapped = map_scope_metadata(*left, replacements, shadows, renaming).and_then(|left| {
+            map_scope_metadata(*right, replacements, shadows, renaming).map(|right| (left, right))
+        });
+        match mapped {
+            Ok(pair) => apart.push(pair),
+            Err(failure) => return Ok(Err(failure)),
+        }
+    }
+    metadata_operation(charge, allocation_error, |charge| {
+        AuthorityContract::with_apartness_with_charge(steps, apart, charge)
+    })
 }
 
 #[allow(
     clippy::type_complexity,
     reason = "the local traversal shape mirrors substitution state without a module-level alias"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one structural walk retains distinct type/row maps, renaming, error ownership and the optional authenticated support hook"
 )]
 fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
     root: SubstitutionRoot<'_>,
@@ -3731,6 +4168,7 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
     charge: &mut impl FnMut(usize) -> Result<(), E>,
     allocation_error: &mut impl FnMut() -> E,
     mut invalid_source: Option<&mut dyn FnMut() -> E>,
+    mut support_substitution: Option<&mut SupportSubstitution<'_>>,
 ) -> Result<Result<StructuralValue, EffectRowError>, E> {
     struct RowShape<'a> {
         known: Box<[(EffectId, usize)]>,
@@ -3745,7 +4183,6 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
         VisitRow(&'a EffectRow, bool),
         FinishTypeArgument,
         FinishRowArgument,
-        FinishResource(ResourceDefinitionId, usize),
 
         FinishRow(RowShape<'a>),
         Sequence(std::slice::Iter<'a, Type>, bool),
@@ -3754,7 +4191,8 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
         FinishTuple(usize),
         FinishApplication,
         FinishFunction,
-        FinishEffectfulFunction,
+        FinishEffectfulFunction(AuthorityContract),
+        FinishQualified(ValueUsage, ScopeSupport),
         FinishForall(Box<[(TypeVariableId, Kind)]>),
     }
 
@@ -3781,6 +4219,47 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
         work.try_reserve(4).map_err(|_| allocation_error())?;
         rebuilt.try_reserve(1).map_err(|_| allocation_error())?;
         match task {
+            Task::Visit(Type::Qualified(shape, usage, support), substitute) => {
+                charge(1)?;
+                if substitute {
+                    for atom in support.atoms() {
+                        charge(1)?;
+                        if matches!(atom, SupportAtom::Scope(ScopeAtom::Inference(_))) {
+                            if let Some(invalid_source) = invalid_source.as_mut() {
+                                return Err(invalid_source());
+                            }
+                            if template.is_some_and(|template| template.require_generated_mapping) {
+                                return Ok(Err(EffectRowError::Missing));
+                            }
+                        }
+                        if let SupportAtom::Scope(ScopeAtom::Variable(id))
+                        | SupportAtom::TypeParameter(id) = atom
+                            && generated_is_unmapped(*id)
+                        {
+                            return Ok(Err(EffectRowError::Missing));
+                        }
+                    }
+                }
+                let mapped = if substitute {
+                    match substitute_support_metadata(
+                        support,
+                        replacements,
+                        &active_shadows,
+                        template.as_ref().and_then(|t| t.renaming),
+                        charge,
+                        allocation_error,
+                        &mut support_substitution,
+                    )? {
+                        Ok(mapped) => mapped,
+                        Err(failure) => return Ok(Err(failure)),
+                    }
+                } else {
+                    charge(support.atoms().len())?;
+                    support.clone_precharged().map_err(|_| allocation_error())?
+                };
+                work.push(Task::FinishQualified(*usage, mapped));
+                work.push(Task::Visit(shape, substitute));
+            }
             Task::Visit(Type::Variable(identity), true) => {
                 if template
                     .and_then(|template| template.renaming)
@@ -3859,25 +4338,61 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
             Task::Visit(Type::EffectfulFunction(domain, codomain), substitute) => {
                 charge(2)?;
                 work.try_reserve(4).map_err(|_| allocation_error())?;
-                work.push(Task::FinishEffectfulFunction);
+                if substitute {
+                    for scope in codomain
+                        .authority
+                        .steps()
+                        .iter()
+                        .map(|step| step.scope())
+                        .chain(
+                            codomain
+                                .authority
+                                .apartness()
+                                .iter()
+                                .flat_map(|(left, right)| [*left, *right]),
+                        )
+                    {
+                        charge(1)?;
+                        if matches!(scope, ScopeAtom::Inference(_)) {
+                            if let Some(invalid_source) = invalid_source.as_mut() {
+                                return Err(invalid_source());
+                            }
+                            if template.is_some_and(|template| template.require_generated_mapping) {
+                                return Ok(Err(EffectRowError::Missing));
+                            }
+                        }
+                        if let ScopeAtom::Variable(id) = scope
+                            && generated_is_unmapped(id)
+                        {
+                            return Ok(Err(EffectRowError::Missing));
+                        }
+                    }
+                }
+                let authority = if substitute {
+                    match substitute_authority_metadata(
+                        &codomain.authority,
+                        replacements,
+                        &active_shadows,
+                        template.as_ref().and_then(|t| t.renaming),
+                        charge,
+                        allocation_error,
+                    )? {
+                        Ok(mapped) => mapped,
+                        Err(failure) => return Ok(Err(failure)),
+                    }
+                } else {
+                    charge(
+                        codomain.authority.steps().len() + 2 * codomain.authority.apartness().len(),
+                    )?;
+                    codomain
+                        .authority
+                        .clone_precharged()
+                        .map_err(|_| allocation_error())?
+                };
+                work.push(Task::FinishEffectfulFunction(authority));
                 work.push(Task::VisitRow(&codomain.effects, substitute));
                 work.push(Task::Visit(&codomain.value, substitute));
                 work.push(Task::Visit(domain, substitute));
-            }
-            Task::Visit(Type::ResourceApply(definition, arguments), substitute) => {
-                charge(1)?;
-                charge(arguments.len())?;
-                work.try_reserve(
-                    arguments
-                        .len()
-                        .checked_add(1)
-                        .ok_or_else(&mut *allocation_error)?,
-                )
-                .map_err(|_| allocation_error())?;
-                work.push(Task::FinishResource(*definition, arguments.len()));
-                for argument in arguments.iter().rev() {
-                    work.push(Task::VisitArgument(argument, substitute));
-                }
             }
 
             Task::VisitArgument(KindedArgument::TypeArg(ty), substitute) => {
@@ -4127,7 +4642,15 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
                     domain, codomain,
                 )));
             }
-            Task::FinishEffectfulFunction => {
+            Task::FinishQualified(usage, support) => {
+                let shape = rebuilt.pop().expect("qualified shape").into_inner();
+                rebuilt.push(StructuralValue::type_value(Type::Qualified(
+                    Box::new(shape),
+                    usage,
+                    support,
+                )));
+            }
+            Task::FinishEffectfulFunction(authority) => {
                 let row = rebuilt
                     .pop()
                     .expect("function row")
@@ -4137,7 +4660,7 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
                 let domain = rebuilt.pop().expect("function domain").into_inner();
                 rebuilt.push(StructuralValue::type_value(Type::function_computation(
                     domain,
-                    ComputationType::new(codomain, row),
+                    ComputationType::with_authority(codomain, row, authority),
                 )));
             }
             Task::FinishTypeArgument => {
@@ -4151,20 +4674,6 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
                     .into_row()
                     .expect("row shape");
                 rebuilt.push(StructuralValue::argument_value(KindedArgument::RowArg(row)));
-            }
-            Task::FinishResource(definition, count) => {
-                charge(count)?;
-                let mut arguments = Vec::new();
-                arguments
-                    .try_reserve_exact(count)
-                    .map_err(|_| allocation_error())?;
-                for value in rebuilt.drain(rebuilt.len() - count..) {
-                    arguments.push(value.into_argument_inner());
-                }
-                rebuilt.push(StructuralValue::type_value(Type::ResourceApply(
-                    definition,
-                    arguments.into_boxed_slice(),
-                )));
             }
 
             Task::FinishRow(shape) => {
@@ -4260,6 +4769,8 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
 
 /// The internal kind language used to check type constructors.
 pub enum Kind {
+    /// The kind of lexical scope names, which are not ordinary values.
+    Scope,
     /// The kind of every source-admitted value type.
     Type,
     /// The kind of computation effect rows.
@@ -4433,7 +4944,7 @@ pub(crate) fn charge_kind_with_charge<E>(
 /// Charges every Kind node below an already charged root.
 pub(crate) fn charge_kind_descendants(kind: &Kind, budget: &mut TypeWorkBudget) -> Result<(), ()> {
     match kind {
-        Kind::Type | Kind::EffectRow => Ok(()),
+        Kind::Type | Kind::EffectRow | Kind::Scope => Ok(()),
         Kind::Arrow(domain, codomain) => {
             charge_kind_nodes(domain, budget)?;
             charge_kind_nodes(codomain, budget)
@@ -4454,6 +4965,7 @@ pub(crate) fn clone_kind_with_budget(kind: &Kind, budget: &mut TypeWorkBudget) -
         match task {
             Task::Visit(Kind::Type) => rebuilt.push(Kind::Type),
             Task::Visit(Kind::EffectRow) => rebuilt.push(Kind::EffectRow),
+            Task::Visit(Kind::Scope) => rebuilt.push(Kind::Scope),
             Task::Visit(Kind::Arrow(domain, codomain)) => {
                 work.push(Task::Arrow);
                 work.push(Task::Visit(codomain));
@@ -4523,7 +5035,9 @@ pub(crate) fn same_kind_with_charge(
     while let Some((left, right)) = work.pop() {
         charge()?;
         match (left, right) {
-            (Kind::Type, Kind::Type) | (Kind::EffectRow, Kind::EffectRow) => {}
+            (Kind::Type, Kind::Type)
+            | (Kind::EffectRow, Kind::EffectRow)
+            | (Kind::Scope, Kind::Scope) => {}
             (
                 Kind::Arrow(left_domain, left_codomain),
                 Kind::Arrow(right_domain, right_codomain),
@@ -4556,6 +5070,7 @@ pub(crate) fn hash_kind_with_budget<H: Hasher>(
         match kind {
             Kind::Type => 0_u8.hash(state),
             Kind::EffectRow => 1_u8.hash(state),
+            Kind::Scope => 3_u8.hash(state),
             Kind::Arrow(domain, codomain) => {
                 2_u8.hash(state);
                 work.push(codomain);
@@ -4610,6 +5125,10 @@ fn write_kind(kind: &Kind, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 }
                 Kind::EffectRow => {
                     formatter.write_str("EffectRow")?;
+                    finished = true;
+                }
+                Kind::Scope => {
+                    formatter.write_str("Scope")?;
                     finished = true;
                 }
                 Kind::Arrow(domain, codomain) => match task.phase {
@@ -4757,139 +5276,6 @@ mod tests {
         collections::hash_map::DefaultHasher,
         hash::{Hash, Hasher},
     };
-
-    #[test]
-    fn copied_templates_freshen_local_schemes_and_solve_nested_owner_rows_once() {
-        let module = ModuleId::new(71);
-        let formal = TypeVariableId::resolved(module, 0);
-        let local = TypeVariableId::resolved(module, 1);
-        let local_row = TypeVariableId::resolved(module, 2);
-        let fresh = TypeVariableId::generated(91);
-        let fresh_row = TypeVariableId::generated(92);
-        let pending = InferenceVariableId::new(3);
-        let nominal = NominalTypeId::new(module, 0);
-        let copied_nominal = NominalTypeId::new(module, 1);
-        let effect = EffectId::new(module, 0);
-        let excluded = EffectId::new(module, 1);
-        let instance = |id, argument| EffectInstance::new(id, vec![argument].into_boxed_slice());
-        let source = IterativeTypeOwner::new(Type::Forall(
-            vec![(local, Kind::Type), (local_row, Kind::EffectRow)].into_boxed_slice(),
-            Box::new(Type::Tuple(
-                vec![
-                    Type::Variable(local),
-                    Type::Nominal(nominal),
-                    Type::ResourceApply(
-                        ResourceDefinitionId::new(module, 0),
-                        vec![
-                            KindedArgument::TypeArg(Type::Variable(formal)),
-                            KindedArgument::RowArg(EffectRow::with_tail(
-                                Box::new([]),
-                                EffectRowVariable::Inference(pending),
-                                vec![instance(excluded, Type::Variable(formal))].into_boxed_slice(),
-                            )),
-                            KindedArgument::RowArg(EffectRow::with_tail(
-                                Box::new([]),
-                                EffectRowVariable::Rigid(local_row),
-                                vec![instance(excluded, Type::Variable(local))].into_boxed_slice(),
-                            )),
-                        ]
-                        .into_boxed_slice(),
-                    ),
-                ]
-                .into_boxed_slice(),
-            )),
-        ));
-        let types = HashMap::from([(formal, Type::Nominal(nominal))]);
-        let rows = HashMap::new();
-        let solved = HashMap::from([(
-            pending,
-            EffectRow::singleton(instance(effect, Type::Variable(formal))),
-        )]);
-        let nominals = HashMap::from([(nominal, copied_nominal)]);
-        let variables = HashMap::from([(local, fresh), (local_row, fresh_row)]);
-        let renaming = TemplateIdentityRenaming {
-            nominals: &nominals,
-            variables: &variables,
-            variable_overlay: None,
-        };
-        let mut work = TypeWorkBudget::unbounded();
-        let copied = IterativeTypeOwner::new(
-            substitute_type_for_template_with(
-                &source,
-                &types,
-                &rows,
-                &solved,
-                &renaming,
-                |units| work.charge(units),
-                || (),
-            )
-            .unwrap()
-            .unwrap(),
-        );
-        let Type::Forall(parameters, body) = &*copied else {
-            panic!("scheme preserved")
-        };
-        assert_eq!(
-            parameters.as_ref(),
-            &[(fresh, Kind::Type), (fresh_row, Kind::EffectRow)]
-        );
-        let Type::Tuple(fields) = &**body else {
-            panic!("tuple preserved")
-        };
-        assert_eq!(fields[0], Type::Variable(fresh));
-        assert_eq!(fields[1], Type::Nominal(copied_nominal));
-        let Type::ResourceApply(_, arguments) = &fields[2] else {
-            panic!("owner application preserved")
-        };
-        assert_eq!(
-            arguments[0],
-            KindedArgument::TypeArg(Type::Nominal(nominal))
-        );
-        let KindedArgument::RowArg(solved_row) = &arguments[1] else {
-            panic!("row tag preserved")
-        };
-        assert_eq!(
-            solved_row.known(),
-            &[instance(effect, Type::Variable(formal))]
-        );
-        assert!(solved_row.tail().is_none());
-        let KindedArgument::RowArg(bound_row) = &arguments[2] else {
-            panic!("bound row tag preserved")
-        };
-        let tail = bound_row.tail().unwrap();
-        assert_eq!(tail.variable(), EffectRowVariable::Rigid(fresh_row));
-        assert_eq!(tail.lacks(), &[instance(excluded, Type::Variable(fresh))]);
-        let mut short = TypeWorkBudget::with_limit(work.used() - 1);
-        assert!(
-            substitute_type_for_template_with(
-                &source,
-                &types,
-                &rows,
-                &solved,
-                &renaming,
-                |units| short.charge(units),
-                || (),
-            )
-            .is_err()
-        );
-        let forbidden = HashMap::from([(
-            pending,
-            EffectRow::singleton(instance(excluded, Type::Nominal(nominal))),
-        )]);
-        assert!(
-            substitute_type_for_template_with(
-                &source,
-                &types,
-                &rows,
-                &forbidden,
-                &renaming,
-                |units| work.charge(units),
-                || (),
-            )
-            .unwrap()
-            .is_err()
-        );
-    }
 
     #[test]
     fn fragment_relocation_maps_forall_and_rows_with_exact_retry() {
@@ -5555,79 +5941,6 @@ mod tests {
             .expect("deep-disposal thread should start")
             .join()
             .expect("canonical application disposal should remain within 256 KiB");
-    }
-
-    #[test]
-    fn complete_budgeted_type_hash_preserves_rows_kinds_and_pure_function_equivalence() {
-        let module = ModuleId::new(0);
-        let variable = TypeVariableId::new(0);
-        let owner = ResourceDefinitionId::new(module, 0);
-        let effect = EffectId::new(module, 0);
-        let row = EffectRow::with_tail(
-            Box::new([EffectInstance::new_kinded(
-                effect,
-                Box::new([
-                    KindedArgument::RowArg(EffectRow::empty()),
-                    KindedArgument::TypeArg(Type::Bytes),
-                ]),
-            )]),
-            EffectRowVariable::rigid(variable),
-            Box::new([EffectInstance::new(EffectId::new(module, 1), Box::new([]))]),
-        );
-        let complete = Type::Forall(
-            Box::new([(
-                variable,
-                Kind::Arrow(Box::new(Kind::EffectRow), Box::new(Kind::Type)),
-            )]),
-            Box::new(Type::EffectfulFunction(
-                Box::new(Type::ResourceApply(
-                    owner,
-                    Box::new([
-                        KindedArgument::RowArg(row),
-                        KindedArgument::TypeArg(Type::String),
-                    ]),
-                )),
-                Box::new(ComputationType::new(Type::Int, EffectRow::empty())),
-            )),
-        );
-        let mut admission = TypeWorkBudget::unbounded();
-        charge_type_cells(&complete, &mut admission).unwrap();
-        let mut raw = DefaultHasher::new();
-        complete.hash(&mut raw);
-        for prefix in [0, 9] {
-            let mut exact = TypeWorkBudget::with_limit(prefix + admission.used());
-            exact.charge(prefix).unwrap();
-            let mut hashed = DefaultHasher::new();
-            hash_type_with_budget(&complete, &mut hashed, &mut exact).unwrap();
-            assert_eq!(exact.used(), prefix + admission.used());
-            assert_eq!(hashed.finish(), raw.finish());
-            let mut short = TypeWorkBudget::with_limit(prefix + admission.used() - 1);
-            short.charge(prefix).unwrap();
-            assert_eq!(
-                hash_type_with_budget(&complete, &mut DefaultHasher::new(), &mut short,),
-                Err(())
-            );
-        }
-        let pure = Type::function(Type::Unit, Type::Int);
-        let empty_effectful = Type::EffectfulFunction(
-            Box::new(Type::Unit),
-            Box::new(ComputationType::new(Type::Int, EffectRow::empty())),
-        );
-        assert!(
-            same_type_with_budget(&pure, &empty_effectful, &mut TypeWorkBudget::unbounded(),)
-                .unwrap()
-        );
-        let mut left = DefaultHasher::new();
-        let mut right = DefaultHasher::new();
-        hash_type_with_budget(&pure, &mut left, &mut TypeWorkBudget::unbounded()).unwrap();
-        hash_type_with_budget(
-            &empty_effectful,
-            &mut right,
-            &mut TypeWorkBudget::unbounded(),
-        )
-        .unwrap();
-        assert_eq!(left.finish(), right.finish());
-        discard_type_iteratively(complete);
     }
 
     #[test]
@@ -7054,93 +7367,6 @@ mod tests {
             .join()
             .expect("a partial row rebuild should dismantle staged arguments iteratively");
     }
-
-    #[test]
-    fn mixed_owner_structural_budget_and_partial_storage_refusal_use_small_stack() {
-        std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let module = ModuleId::new(0);
-                let resource = ResourceDefinitionId::new(module, 0);
-                let effect = EffectId::new(module, 0);
-                // Raw graph ownership evidence, not a well-kinded resource application.
-                let mut ty = Type::Unit;
-                for _ in 0..4_096 {
-                    ty = Type::ResourceApply(
-                        resource,
-                        Box::new([KindedArgument::RowArg(EffectRow::singleton(
-                            EffectInstance::new_kinded(
-                                effect,
-                                Box::new([KindedArgument::TypeArg(ty)]),
-                            ),
-                        ))]),
-                    );
-                }
-                let source = IterativeTypeOwner::new(ty);
-                let mut measured = TypeWorkBudget::unbounded();
-                assert_eq!(
-                    same_type_with_budget(&source, &source, &mut measured),
-                    Ok(true)
-                );
-                assert_eq!(
-                    same_type_with_budget(
-                        &source,
-                        &source,
-                        &mut TypeWorkBudget::with_limit(measured.used() - 1)
-                    ),
-                    Err(())
-                );
-                assert_eq!(
-                    same_type_with_budget(
-                        &source,
-                        &source,
-                        &mut TypeWorkBudget::with_limit(measured.used())
-                    ),
-                    Ok(true)
-                );
-                {
-                    let _fault =
-                        row_reservation_fault::fail(RowReservationSite::ComparisonWork, 32);
-                    assert_eq!(
-                        same_type_with_budget(&source, &source, &mut TypeWorkBudget::unbounded()),
-                        Err(())
-                    );
-                    assert_eq!(row_reservation_fault::hits(), 33);
-                }
-                {
-                    // Fail after complete inner alternating fragments were staged.
-                    let _fault =
-                        row_reservation_fault::fail(RowReservationSite::CloneArguments, 1_024);
-                    assert_eq!(
-                        clone_type_with_budget(&source, &mut TypeWorkBudget::unbounded()),
-                        Err(())
-                    );
-                    assert_eq!(row_reservation_fault::hits(), 1_025);
-                }
-                let mut copied_work = TypeWorkBudget::unbounded();
-                let copied = IterativeTypeOwner::new(
-                    clone_type_with_budget(&source, &mut copied_work).unwrap(),
-                );
-                assert_eq!(&*source, &*copied);
-                assert_eq!(
-                    clone_type_with_budget(
-                        &source,
-                        &mut TypeWorkBudget::with_limit(copied_work.used() - 1)
-                    ),
-                    Err(())
-                );
-                let _exact = IterativeTypeOwner::new(
-                    clone_type_with_budget(
-                        &source,
-                        &mut TypeWorkBudget::with_limit(copied_work.used()),
-                    )
-                    .unwrap(),
-                );
-            })
-            .expect("the mixed structural refusal thread starts")
-            .join()
-            .expect("staged mixed owners drain within the predecessor stack bound");
-    }
 }
 
 /// Checks existing rigid-tail absence authority without strengthening any row.
@@ -7253,15 +7479,14 @@ pub(crate) fn qualify_scheme_row_replacements_with_budget(
                     push(&mut pending, budget, Task::Type(element))?;
                 }
             }
+            Task::Type(Type::Qualified(shape, _, _)) => {
+                push(&mut pending, budget, Task::Type(shape))?
+            }
             Task::Type(Type::Application(left, right) | Type::Function(left, right)) => {
                 push(&mut pending, budget, Task::Type(left))?;
                 push(&mut pending, budget, Task::Type(right))?;
             }
-            Task::Type(Type::ResourceApply(_, arguments)) => {
-                for argument in arguments {
-                    push(&mut pending, budget, Task::Argument(argument))?;
-                }
-            }
+
             Task::Type(Type::EffectfulFunction(domain, codomain)) => {
                 push(&mut pending, budget, Task::Type(domain))?;
                 push(&mut pending, budget, Task::Type(&codomain.value))?;

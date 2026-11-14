@@ -16,8 +16,8 @@ use std::io::{self, Write};
 /// strings and existing fixed-size failure data; it performs no preparation.
 pub struct PreparedRuntimeMessages {
     reasons: [(&'static str, String); 20],
-    phases: [(RuntimePhase, String); 7],
-    resources: [(RuntimeResource, String); 22],
+    phases: [(RuntimePhase, String); 6],
+    resources: [(RuntimeResource, String); 14],
     cleanup: [(CleanupStatus, String); 3],
     cause: String,
     phase: String,
@@ -131,10 +131,6 @@ impl PreparedRuntimeMessages {
                     catalogue.format(&Message::runtime_phase_evaluation())?,
                 ),
                 (
-                    RuntimePhase::Cleanup,
-                    catalogue.format(&Message::runtime_phase_cleanup())?,
-                ),
-                (
                     RuntimePhase::Access,
                     catalogue.format(&Message::runtime_phase_access())?,
                 ),
@@ -165,32 +161,8 @@ impl PreparedRuntimeMessages {
                     catalogue.format(&Message::runtime_resource_environment_disposal())?,
                 ),
                 (
-                    RuntimeResource::CapturedDisposal,
-                    catalogue.format(&Message::runtime_resource_captured_disposal())?,
-                ),
-                (
                     RuntimeResource::WorkUnits,
                     catalogue.format(&Message::runtime_resource_work_units())?,
-                ),
-                (
-                    RuntimeResource::ResourceOwners,
-                    catalogue.format(&Message::runtime_resource_resource_owners())?,
-                ),
-                (
-                    RuntimeResource::CleanupOwners,
-                    catalogue.format(&Message::runtime_resource_cleanup_owners())?,
-                ),
-                (
-                    RuntimeResource::RegistrationOwners,
-                    catalogue.format(&Message::runtime_resource_registration_owners())?,
-                ),
-                (
-                    RuntimeResource::RegistrationKeys,
-                    catalogue.format(&Message::runtime_resource_registration_keys())?,
-                ),
-                (
-                    RuntimeResource::RegistrationInvocations,
-                    catalogue.format(&Message::runtime_resource_registration_invocations())?,
                 ),
                 (
                     RuntimeResource::ActivationKeys,
@@ -227,14 +199,6 @@ impl PreparedRuntimeMessages {
                 (
                     RuntimeResource::InstantiationStorage,
                     catalogue.format(&Message::runtime_resource_instantiation_storage())?,
-                ),
-                (
-                    RuntimeResource::CaptureInspection,
-                    catalogue.format(&Message::runtime_resource_capture_inspection())?,
-                ),
-                (
-                    RuntimeResource::RegistrationIdentities,
-                    catalogue.format(&Message::runtime_resource_registration_identities())?,
                 ),
             ],
             cleanup: [

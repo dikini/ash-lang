@@ -301,8 +301,6 @@ messages! {
     kind_internal_empty_interface_parameters => "kind-internal-empty-interface-parameters" {},
     /// The compiler has no canonical kind for a resolved type variable.
     kind_internal_missing_variable_kind => "kind-internal-missing-variable-kind" {},
-    /// The compiler retained a resource identity whose kind is not Type.
-    kind_internal_resource_identity_kind => "kind-internal-resource-identity-kind" {},
     /// The compiler retained a determinant position outside its complete interface application.
     kind_internal_determinant_position => "kind-internal-determinant-position" {},
     /// The compiler retained an invalid determination key in authenticated source data.
@@ -411,12 +409,6 @@ messages! {
     kind_internal_row_missing_arguments => "kind-internal-row-missing-arguments" {},
     /// The compiler retained surplus argument provenance records for an effect row.
     kind_internal_row_surplus_arguments => "kind-internal-row-surplus-arguments" {},
-    /// The compiler retained a hook argument without its source occurrence.
-    kind_internal_hook_argument_source => "kind-internal-hook-argument-source" {},
-    /// The compiler retained different numbers of hook arguments and argument provenance records.
-    kind_internal_hook_argument_provenance => "kind-internal-hook-argument-provenance" {},
-    /// The compiler has no canonical effect declaration for a hook target.
-    kind_internal_hook_missing_effect => "kind-internal-hook-missing-effect" {},
     /// The compiler retained different binder counts in the source and checked implementation head.
     kind_internal_implementation_binder_count => "kind-internal-implementation-binder-count" {},
     /// The compiler retained different binder identities in the source and checked implementation head.
@@ -584,36 +576,6 @@ messages! {
     core_validation_missing_type_requirements => "core-validation-missing-type-requirements" {},
     core_validation_missing_type_requirements_node => "core-validation-missing-type-requirements-node" { node: usize = 42 },
     core_validation_unresolved_core_row => "core-validation-unresolved-core-row" {},
-    core_validation_hook_missing_effect => "core-validation-hook-missing-effect" {},
-    core_validation_hook_missing_effect_node => "core-validation-hook-missing-effect-node" { node: usize = 42 },
-    core_validation_hook_duplicate_binders => "core-validation-hook-duplicate-binders" {},
-    core_validation_hook_duplicate_binders_node => "core-validation-hook-duplicate-binders-node" { node: usize = 42 },
-    core_validation_hook_previous_binding_shape => "core-validation-hook-previous-binding-shape" {},
-    core_validation_hook_previous_binding_shape_node => "core-validation-hook-previous-binding-shape-node" { node: usize = 42 },
-    core_validation_hook_next_binding_shape => "core-validation-hook-next-binding-shape" {},
-    core_validation_hook_next_binding_shape_node => "core-validation-hook-next-binding-shape-node" { node: usize = 42 },
-    core_validation_hook_forward_request_shape => "core-validation-hook-forward-request-shape" {},
-    core_validation_hook_forward_request_shape_node => "core-validation-hook-forward-request-shape-node" { node: usize = 42 },
-    core_validation_hook_callback_application_shape => "core-validation-hook-callback-application-shape" {},
-    core_validation_hook_callback_application_shape_node => "core-validation-hook-callback-application-shape-node" { node: usize = 42 },
-    core_validation_hook_registration_resume_shape => "core-validation-hook-registration-resume-shape" {},
-    core_validation_hook_registration_resume_shape_node => "core-validation-hook-registration-resume-shape-node" { node: usize = 42 },
-    core_validation_hook_forward_effect => "core-validation-hook-forward-effect" {},
-    core_validation_hook_forward_effect_node => "core-validation-hook-forward-effect-node" { node: usize = 42 },
-    core_validation_hook_previous_binder => "core-validation-hook-previous-binder" {},
-    core_validation_hook_previous_binder_node => "core-validation-hook-previous-binder-node" { node: usize = 42 },
-    core_validation_hook_next_binder => "core-validation-hook-next-binder" {},
-    core_validation_hook_next_binder_node => "core-validation-hook-next-binder-node" { node: usize = 42 },
-    core_validation_hook_forward_operation => "core-validation-hook-forward-operation" {},
-    core_validation_hook_forward_operation_node => "core-validation-hook-forward-operation-node" { node: usize = 42 },
-    core_validation_hook_forward_input => "core-validation-hook-forward-input" {},
-    core_validation_hook_forward_input_node => "core-validation-hook-forward-input-node" { node: usize = 42 },
-    core_validation_hook_callback_use => "core-validation-hook-callback-use" {},
-    core_validation_hook_callback_use_node => "core-validation-hook-callback-use-node" { node: usize = 42 },
-    core_validation_hook_previous_use => "core-validation-hook-previous-use" {},
-    core_validation_hook_previous_use_node => "core-validation-hook-previous-use-node" { node: usize = 42 },
-    core_validation_hook_next_use => "core-validation-hook-next-use" {},
-    core_validation_hook_next_use_node => "core-validation-hook-next-use-node" { node: usize = 42 },
     core_validation_callback_scope_missing_parent => "core-validation-callback-scope-missing-parent" {},
     core_validation_callback_scope_missing_parent_node => "core-validation-callback-scope-missing-parent-node" { node: usize = 42 },
     core_validation_callback_scope_binding_shape => "core-validation-callback-scope-binding-shape" {},
@@ -624,118 +586,6 @@ messages! {
     core_validation_callback_scope_binding_body_node => "core-validation-callback-scope-binding-body-node" { node: usize = 42 },
     core_validation_callback_scope_binding_identity => "core-validation-callback-scope-binding-identity" {},
     core_validation_callback_scope_binding_identity_node => "core-validation-callback-scope-binding-identity-node" { node: usize = 42 },
-    core_validation_cleanup_binding_origin => "core-validation-cleanup-binding-origin" {},
-    core_validation_cleanup_binding_origin_node => "core-validation-cleanup-binding-origin-node" { node: usize = 42 },
-    core_validation_cleanup_action_index => "core-validation-cleanup-action-index" {},
-    core_validation_cleanup_action_index_node => "core-validation-cleanup-action-index-node" { node: usize = 42 },
-    core_validation_cleanup_action_parent_count => "core-validation-cleanup-action-parent-count" {},
-    core_validation_cleanup_action_parent_count_node => "core-validation-cleanup-action-parent-count-node" { node: usize = 42 },
-    core_validation_registered_handler_parent_shape => "core-validation-registered-handler-parent-shape" {},
-    core_validation_registered_handler_parent_shape_node => "core-validation-registered-handler-parent-shape-node" { node: usize = 42 },
-    core_validation_registered_handler_parent_body => "core-validation-registered-handler-parent-body" {},
-    core_validation_registered_handler_parent_body_node => "core-validation-registered-handler-parent-body-node" { node: usize = 42 },
-    core_validation_hook_operation_count => "core-validation-hook-operation-count" {},
-    core_validation_hook_operation_count_node => "core-validation-hook-operation-count-node" { node: usize = 42 },
-    core_validation_hook_operation_type => "core-validation-hook-operation-type" {},
-    core_validation_hook_operation_type_node => "core-validation-hook-operation-type-node" { node: usize = 42 },
-    core_validation_hook_clause_count => "core-validation-hook-clause-count" {},
-    core_validation_hook_clause_count_node => "core-validation-hook-clause-count-node" { node: usize = 42 },
-    core_validation_hook_input_pattern => "core-validation-hook-input-pattern" {},
-    core_validation_hook_input_pattern_node => "core-validation-hook-input-pattern-node" { node: usize = 42 },
-    core_validation_hook_root_resume_shape => "core-validation-hook-root-resume-shape" {},
-    core_validation_hook_root_resume_shape_node => "core-validation-hook-root-resume-shape-node" { node: usize = 42 },
-    core_validation_hook_root_value_shape => "core-validation-hook-root-value-shape" {},
-    core_validation_hook_root_value_shape_node => "core-validation-hook-root-value-shape-node" { node: usize = 42 },
-    core_validation_hook_target_instance => "core-validation-hook-target-instance" {},
-    core_validation_hook_target_instance_node => "core-validation-hook-target-instance-node" { node: usize = 42 },
-    core_validation_hook_operation_spelling => "core-validation-hook-operation-spelling" {},
-    core_validation_hook_operation_spelling_node => "core-validation-hook-operation-spelling-node" { node: usize = 42 },
-    core_validation_hook_operation_endomorphism => "core-validation-hook-operation-endomorphism" {},
-    core_validation_hook_operation_endomorphism_node => "core-validation-hook-operation-endomorphism-node" { node: usize = 42 },
-    core_validation_hook_contract_operation => "core-validation-hook-contract-operation" {},
-    core_validation_hook_contract_operation_node => "core-validation-hook-contract-operation-node" { node: usize = 42 },
-    core_validation_hook_clause_operation => "core-validation-hook-clause-operation" {},
-    core_validation_hook_clause_operation_node => "core-validation-hook-clause-operation-node" { node: usize = 42 },
-    core_validation_hook_input_identity => "core-validation-hook-input-identity" {},
-    core_validation_hook_input_identity_node => "core-validation-hook-input-identity-node" { node: usize = 42 },
-    core_validation_hook_root_input_use => "core-validation-hook-root-input-use" {},
-    core_validation_hook_root_input_use_node => "core-validation-hook-root-input-use-node" { node: usize = 42 },
-    core_validation_hook_clause_continuation => "core-validation-hook-clause-continuation" {},
-    core_validation_hook_clause_continuation_node => "core-validation-hook-clause-continuation-node" { node: usize = 42 },
-    core_validation_hook_resume_owner => "core-validation-hook-resume-owner" {},
-    core_validation_hook_resume_owner_node => "core-validation-hook-resume-owner-node" { node: usize = 42 },
-    core_validation_hook_resume_handler => "core-validation-hook-resume-handler" {},
-    core_validation_hook_resume_handler_node => "core-validation-hook-resume-handler-node" { node: usize = 42 },
-    core_validation_hook_resume_use_state => "core-validation-hook-resume-use-state" {},
-    core_validation_hook_resume_use_state_node => "core-validation-hook-resume-use-state-node" { node: usize = 42 },
-    core_validation_hook_scope_origin => "core-validation-hook-scope-origin" {},
-    core_validation_hook_scope_origin_node => "core-validation-hook-scope-origin-node" { node: usize = 42 },
-    core_validation_hook_target_span => "core-validation-hook-target-span" {},
-    core_validation_hook_target_span_node => "core-validation-hook-target-span-node" { node: usize = 42 },
-    core_validation_hook_generated_origins => "core-validation-hook-generated-origins" {},
-    core_validation_hook_generated_origins_node => "core-validation-hook-generated-origins-node" { node: usize = 42 },
-    core_validation_cleanup_action_shape => "core-validation-cleanup-action-shape" {},
-    core_validation_cleanup_action_shape_node => "core-validation-cleanup-action-shape-node" { node: usize = 42 },
-    core_validation_cleanup_function_shape => "core-validation-cleanup-function-shape" {},
-    core_validation_cleanup_function_shape_node => "core-validation-cleanup-function-shape-node" { node: usize = 42 },
-    core_validation_cleanup_function_type => "core-validation-cleanup-function-type" {},
-    core_validation_cleanup_function_type_node => "core-validation-cleanup-function-type-node" { node: usize = 42 },
-    core_validation_cleanup_callback_identity => "core-validation-cleanup-callback-identity" {},
-    core_validation_cleanup_callback_identity_node => "core-validation-cleanup-callback-identity-node" { node: usize = 42 },
-    core_validation_cleanup_argument_shape => "core-validation-cleanup-argument-shape" {},
-    core_validation_cleanup_argument_shape_node => "core-validation-cleanup-argument-shape-node" { node: usize = 42 },
-    core_validation_cleanup_domain_type => "core-validation-cleanup-domain-type" {},
-    core_validation_cleanup_domain_type_node => "core-validation-cleanup-domain-type-node" { node: usize = 42 },
-    core_validation_cleanup_result_type => "core-validation-cleanup-result-type" {},
-    core_validation_cleanup_result_type_node => "core-validation-cleanup-result-type-node" { node: usize = 42 },
-    core_validation_cleanup_body_type => "core-validation-cleanup-body-type" {},
-    core_validation_cleanup_body_type_node => "core-validation-cleanup-body-type-node" { node: usize = 42 },
-    core_validation_cleanup_scope_effects => "core-validation-cleanup-scope-effects" {},
-    core_validation_cleanup_scope_effects_node => "core-validation-cleanup-scope-effects-node" { node: usize = 42 },
-    core_validation_cleanup_scope_origin => "core-validation-cleanup-scope-origin" {},
-    core_validation_cleanup_scope_origin_node => "core-validation-cleanup-scope-origin-node" { node: usize = 42 },
-    core_validation_cleanup_action_origin => "core-validation-cleanup-action-origin" {},
-    core_validation_cleanup_action_origin_node => "core-validation-cleanup-action-origin-node" { node: usize = 42 },
-    core_validation_registration_handler_shape => "core-validation-registration-handler-shape" {},
-    core_validation_registration_handler_shape_node => "core-validation-registration-handler-shape-node" { node: usize = 42 },
-    core_validation_registration_missing_contract => "core-validation-registration-missing-contract" {},
-    core_validation_registration_missing_contract_node => "core-validation-registration-missing-contract-node" { node: usize = 42 },
-    core_validation_registration_has_root => "core-validation-registration-has-root" {},
-    core_validation_registration_has_root_node => "core-validation-registration-has-root-node" { node: usize = 42 },
-    core_validation_registration_handler_identity => "core-validation-registration-handler-identity" {},
-    core_validation_registration_handler_identity_node => "core-validation-registration-handler-identity-node" { node: usize = 42 },
-    core_validation_registration_callback_identity => "core-validation-registration-callback-identity" {},
-    core_validation_registration_callback_identity_node => "core-validation-registration-callback-identity-node" { node: usize = 42 },
-    core_validation_registration_contract_span => "core-validation-registration-contract-span" {},
-    core_validation_registration_contract_span_node => "core-validation-registration-contract-span-node" { node: usize = 42 },
-    core_validation_registration_scope_origin => "core-validation-registration-scope-origin" {},
-    core_validation_registration_scope_origin_node => "core-validation-registration-scope-origin-node" { node: usize = 42 },
-    core_validation_registration_result_type => "core-validation-registration-result-type" {},
-    core_validation_registration_result_type_node => "core-validation-registration-result-type-node" { node: usize = 42 },
-    core_validation_registration_scope_effects => "core-validation-registration-scope-effects" {},
-    core_validation_registration_scope_effects_node => "core-validation-registration-scope-effects-node" { node: usize = 42 },
-    core_validation_duplicate_handler_identity => "core-validation-duplicate-handler-identity" {},
-    core_validation_duplicate_handler_identity_node => "core-validation-duplicate-handler-identity-node" { node: usize = 42 },
-    core_validation_handler_argument_count => "core-validation-handler-argument-count" {},
-    core_validation_handler_argument_count_node => "core-validation-handler-argument-count-node" { node: usize = 42 },
-    core_validation_handler_clause_count => "core-validation-handler-clause-count" {},
-    core_validation_handler_clause_count_node => "core-validation-handler-clause-count-node" { node: usize = 42 },
-    core_validation_duplicate_clause_continuation => "core-validation-duplicate-clause-continuation" {},
-    core_validation_duplicate_clause_continuation_node => "core-validation-duplicate-clause-continuation-node" { node: usize = 42 },
-    core_validation_handler_operation_range => "core-validation-handler-operation-range" {},
-    core_validation_handler_operation_range_node => "core-validation-handler-operation-range-node" { node: usize = 42 },
-    core_validation_handler_operation_slot => "core-validation-handler-operation-slot" {},
-    core_validation_handler_operation_slot_node => "core-validation-handler-operation-slot-node" { node: usize = 42 },
-    core_validation_duplicate_handler_operation => "core-validation-duplicate-handler-operation" {},
-    core_validation_duplicate_handler_operation_node => "core-validation-duplicate-handler-operation-node" { node: usize = 42 },
-    core_validation_handler_clause_coverage => "core-validation-handler-clause-coverage" {},
-    core_validation_handler_clause_coverage_node => "core-validation-handler-clause-coverage-node" { node: usize = 42 },
-    core_validation_handler_clause_type => "core-validation-handler-clause-type" {},
-    core_validation_handler_clause_type_node => "core-validation-handler-clause-type-node" { node: usize = 42 },
-    core_validation_handler_clause_effects => "core-validation-handler-clause-effects" {},
-    core_validation_handler_clause_effects_node => "core-validation-handler-clause-effects-node" { node: usize = 42 },
-    core_cleanup_effect_row => "core-cleanup-effect-row" {},
-    core_cleanup_effect_row_node => "core-cleanup-effect-row-node" { node: usize = 42 },
     core_validation_row_union_ambiguous => "core-validation-row-union-ambiguous" {},
     core_validation_row_union_ambiguous_node => "core-validation-row-union-ambiguous-node" { node: usize = 42 },
     core_validation_row_union_missing => "core-validation-row-union-missing" {},
@@ -750,8 +600,6 @@ messages! {
     core_validation_row_removal_infinite_node => "core-validation-row-removal-infinite-node" { node: usize = 42 },
     core_validation_pure_dialect_row => "core-validation-pure-dialect-row" {},
     core_validation_pure_dialect_row_node => "core-validation-pure-dialect-row-node" { node: usize = 42 },
-    core_validation_resource_scope_row => "core-validation-resource-scope-row" {},
-    core_validation_resource_scope_row_node => "core-validation-resource-scope-row-node" { node: usize = 42 },
     core_validation_request_argument_type => "core-validation-request-argument-type" {},
     core_validation_request_argument_type_node => "core-validation-request-argument-type-node" { node: usize = 42 },
     core_validation_request_result_type => "core-validation-request-result-type" {},
@@ -778,46 +626,10 @@ messages! {
     core_validation_missing_row_slot_node => "core-validation-missing-row-slot-node" { node: usize = 42 },
     core_validation_missing_root_row => "core-validation-missing-root-row" {},
     core_validation_missing_root_row_node => "core-validation-missing-root-row-node" { node: usize = 42 },
-    core_validation_handler_body_type => "core-validation-handler-body-type" {},
-    core_validation_handler_body_type_node => "core-validation-handler-body-type-node" { node: usize = 42 },
-    core_validation_handler_body_effects => "core-validation-handler-body-effects" {},
-    core_validation_handler_body_effects_node => "core-validation-handler-body-effects-node" { node: usize = 42 },
-    core_validation_handler_output_row => "core-validation-handler-output-row" {},
-    core_validation_handler_output_row_node => "core-validation-handler-output-row-node" { node: usize = 42 },
-    core_validation_unbound_continuation => "core-validation-unbound-continuation" {},
-    core_validation_unbound_continuation_node => "core-validation-unbound-continuation-node" { node: usize = 42 },
-    core_validation_continuation_branch_usage => "core-validation-continuation-branch-usage" {},
-    core_validation_continuation_branch_usage_node => "core-validation-continuation-branch-usage-node" { node: usize = 42 },
     core_validation_missing_clause_consumption => "core-validation-missing-clause-consumption" {},
     core_validation_missing_clause_consumption_node => "core-validation-missing-clause-consumption-node" { node: usize = 42 },
     core_validation_repeated_clause_consumption => "core-validation-repeated-clause-consumption" {},
     core_validation_repeated_clause_consumption_node => "core-validation-repeated-clause-consumption-node" { node: usize = 42 },
-    core_validation_foreign_clause_continuation => "core-validation-foreign-clause-continuation" {},
-    core_validation_foreign_clause_continuation_node => "core-validation-foreign-clause-continuation-node" { node: usize = 42 },
-    core_validation_captured_continuation => "core-validation-captured-continuation" {},
-    core_validation_captured_continuation_node => "core-validation-captured-continuation-node" { node: usize = 42 },
-    core_validation_resume_use_state => "core-validation-resume-use-state" {},
-    core_validation_resume_use_state_node => "core-validation-resume-use-state-node" { node: usize = 42 },
-    core_validation_discard_use_state => "core-validation-discard-use-state" {},
-    core_validation_discard_use_state_node => "core-validation-discard-use-state-node" { node: usize = 42 },
-    core_validation_discard_result_type => "core-validation-discard-result-type" {},
-    core_validation_discard_result_type_node => "core-validation-discard-result-type-node" { node: usize = 42 },
-    core_validation_discard_missing_contract => "core-validation-discard-missing-contract" {},
-    core_validation_discard_missing_contract_node => "core-validation-discard-missing-contract-node" { node: usize = 42 },
-    core_validation_resume_missing_contract => "core-validation-resume-missing-contract" {},
-    core_validation_resume_missing_contract_node => "core-validation-resume-missing-contract-node" { node: usize = 42 },
-    core_validation_resume_handler_shape => "core-validation-resume-handler-shape" {},
-    core_validation_resume_handler_shape_node => "core-validation-resume-handler-shape-node" { node: usize = 42 },
-    core_validation_resume_missing_clause => "core-validation-resume-missing-clause" {},
-    core_validation_resume_missing_clause_node => "core-validation-resume-missing-clause-node" { node: usize = 42 },
-    core_validation_resume_argument_type => "core-validation-resume-argument-type" {},
-    core_validation_resume_argument_type_node => "core-validation-resume-argument-type-node" { node: usize = 42 },
-    core_validation_resume_result_type => "core-validation-resume-result-type" {},
-    core_validation_resume_result_type_node => "core-validation-resume-result-type-node" { node: usize = 42 },
-    core_validation_resume_effect_row => "core-validation-resume-effect-row" {},
-    core_validation_resume_effect_row_node => "core-validation-resume-effect-row-node" { node: usize = 42 },
-    core_validation_resume_argument_effects => "core-validation-resume-argument-effects" {},
-    core_validation_resume_argument_effects_node => "core-validation-resume-argument-effects-node" { node: usize = 42 },
     core_validation_pattern_depth => "core-validation-pattern-depth" {},
     core_validation_pattern_depth_node => "core-validation-pattern-depth-node" { node: usize = 42 },
     core_validation_pattern_type_mismatch => "core-validation-pattern-type-mismatch" {},
@@ -836,8 +648,6 @@ messages! {
     core_validation_pattern_tuple_type_node => "core-validation-pattern-tuple-type-node" { node: usize = 42 },
     core_validation_pattern_tuple_arity => "core-validation-pattern-tuple-arity" {},
     core_validation_pattern_tuple_arity_node => "core-validation-pattern-tuple-arity-node" { node: usize = 42 },
-    core_validation_pattern_hidden_constructor => "core-validation-pattern-hidden-constructor" {},
-    core_validation_pattern_hidden_constructor_node => "core-validation-pattern-hidden-constructor-node" { node: usize = 42 },
     core_validation_pattern_nominal_type => "core-validation-pattern-nominal-type" {},
     core_validation_pattern_nominal_type_node => "core-validation-pattern-nominal-type-node" { node: usize = 42 },
     core_validation_pattern_unknown_constructor => "core-validation-pattern-unknown-constructor" {},
@@ -936,16 +746,6 @@ messages! {
     core_validation_duplicate_generated_type_binder_node => "core-validation-duplicate-generated-type-binder-node" { node: usize = 42 },
     core_validation_effect_abstraction_body => "core-validation-effect-abstraction-body" {},
     core_validation_effect_abstraction_body_node => "core-validation-effect-abstraction-body-node" { node: usize = 42 },
-    core_resource_escape => "core-resource-escape" {},
-    core_resource_escape_node => "core-resource-escape-node" { node: usize = 42 },
-    core_discard_unknown => "core-discard-unknown" {},
-    core_discard_unknown_node => "core-discard-unknown-node" { node: usize = 42 },
-    core_discard_clause => "core-discard-clause" {},
-    core_discard_clause_node => "core-discard-clause-node" { node: usize = 42 },
-    core_discard_cleanup => "core-discard-cleanup" {},
-    core_discard_cleanup_node => "core-discard-cleanup-node" { node: usize = 42 },
-    core_cleanup_context => "core-cleanup-context" {},
-    core_cleanup_context_node => "core-cleanup-context-node" { node: usize = 42 },
     core_validation_unknown_core_effect => "core-validation-unknown-core-effect" {},
     core_validation_unknown_core_effect_node => "core-validation-unknown-core-effect-node" { node: usize = 42 },
     core_validation_core_operation_owner => "core-validation-core-operation-owner" {},
@@ -960,10 +760,6 @@ messages! {
     core_validation_unknown_core_operation_node => "core-validation-unknown-core-operation-node" { node: usize = 42 },
     core_validation_core_operation_signature => "core-validation-core-operation-signature" {},
     core_validation_core_operation_signature_node => "core-validation-core-operation-signature-node" { node: usize = 42 },
-    core_validation_unsupported_resource_module => "core-validation-unsupported-resource-module" {},
-    core_validation_unsupported_resource_module_node => "core-validation-unsupported-resource-module-node" { node: usize = 42 },
-    core_validation_resource_provider_method_count => "core-validation-resource-provider-method-count" {},
-    core_validation_resource_provider_method_count_node => "core-validation-resource-provider-method-count-node" { node: usize = 42 },
     core_validation_conversion_unknown_owner => "core-validation-conversion-unknown-owner" {},
     core_validation_conversion_unknown_owner_node => "core-validation-conversion-unknown-owner-node" { node: usize = 42 },
     core_validation_conversion_ordinary_owner => "core-validation-conversion-ordinary-owner" {},
@@ -1013,8 +809,6 @@ messages! {
     source_offset_unlocated => "source-offset-unlocated" { offset: usize = 4, length: usize = 3 },
     source_code_point_unlocated => "source-code-point-unlocated" { offset: usize = 1 },
     source_line_state_unlocated => "source-line-state-unlocated" {  },
-    core_validation_handler => "core-validation-handler" {},
-    core_validation_handler_node => "core-validation-handler-node" { node: usize = 42 },
     elaboration_invalid_state => "elaboration-invalid-state" {},
     core_validation_node_type => "core-validation-node-type" {},
     core_validation_node_type_node => "core-validation-node-type-node" { node: usize = 42 },
@@ -1224,24 +1018,6 @@ messages! {
     recursive_function => "recursive-function" {},
     /// The application supplies a recursive argument.
     recursive_application => "recursive-application" {},
-    /// Ordinary handlers require an explicitly present exact effect instance.
-    missing_handled_effect => "missing-handled-effect" {},
-    /// Ash cannot prove that this continuation can be discarded without skipping required completion.
-    discard_unknown => "discard-unknown" {},
-    /// This discard would skip a clause that still requires completion.
-    discard_clause => "discard-clause" {},
-    /// This discard would skip a cleanup action that must complete.
-    discard_cleanup => "discard-cleanup" {},
-    /// This request or call can capture the continuation.
-    discard_request => "discard-request" {},
-    /// This clause still requires completion.
-    discard_clause_owner => "discard-clause-owner" {},
-    /// This cleanup action must complete.
-    discard_cleanup_owner => "discard-cleanup-owner" {},
-    /// The cleanup effects do not satisfy the required effect row.
-    effect_row_cleanup_requirement => "effect-row-cleanup-requirement" {},
-    /// Ash cannot determine the effect row remaining after this handler removes its exact effect instance.
-    effect_row_removal => "effect-row-removal" {},
     /// This expression combines effect rows that have no most general union.
     effect_row_union => "effect-row-union" {},
     effect_row_exclusion => "effect-row-exclusion" {},
@@ -1252,28 +1028,10 @@ messages! {
     effect_row_function_mismatch => "effect-row-function-mismatch" {},
     /// This function body requests effects outside its declared effect row.
     effect_row_function_outside_declared => "effect-row-function-outside-declared" {},
-    /// Ash cannot infer a most general effect row for this cleanup action.
-    effect_row_cleanup_inference => "effect-row-cleanup-inference" {},
-    /// This cleanup action requests effects outside its expected effect row.
-    effect_row_cleanup_outside_expected => "effect-row-cleanup-outside-expected" {},
-    /// The effects of this discard do not match the cleanup actions it owns.
-    effect_row_discard_cleanup => "effect-row-discard-cleanup" {},
-    /// An effect instance has the wrong number of type arguments.
-    handler_argument_count => "handler-argument-count" {},
-    /// An operation identity belongs to another effect declaration.
-    handler_operation_owner => "handler-operation-owner" {},
-    /// A handler has the wrong number of clauses.
-    handler_clause_count => "handler-clause-count" {},
-    /// An operation identity is outside its effect declaration.
-    handler_operation_index => "handler-operation-index" {},
-    /// A handler repeats an operation clause.
-    handler_duplicate_operation => "handler-duplicate-operation" {},
     /// All equations must consume the same positive number of patterns.
     equation_pattern_count => "equation-pattern-count" {},
     /// An equation consumes more arrows than its declared type provides.
     equation_declared_arrows => "equation-declared-arrows" {},
-    /// Hooks and registrations require one declared endomorphic publish operation.
-    hook_api => "hook-api" {},
     /// An anonymous function lacks an expected function type.
     function_needs_context => "function-needs-context" {},
     /// An unannotated binding requires its initializer to infer a type.
@@ -1288,16 +1046,10 @@ messages! {
     type_mismatch => "type-mismatch" { expected: &'a str = "Int", found: &'a str = "Bool" },
     /// An outward type or effect row retains a local nominal identity.
     local_nominal_escape => "local-nominal-escape" {},
+    /// A declared copy, drop or capture permission was violated.
+    value_usage => "value-usage" {},
     /// The scope that owns the escaping local nominal identity.
     local_nominal_scope => "local-nominal-scope" {},
-    /// An outward value, type or effect retains a resource dependency.
-    resource_escape => "resource-escape" {},
-    /// The acquisition that owns the escaping resource dependency.
-    resource_acquisition => "resource-acquisition" {},
-    /// The captured value that carries the unproved resource dependency.
-    resource_dependency_capture => "resource-dependency-capture" {},
-    /// The call that propagates the resource-dependent value.
-    resource_dependency_call => "resource-dependency-call" {},
     /// A recursive function member requires a direct anonymous function.
     recursion_initializer => "recursion-initializer" {},
     /// A recursive data member requires a constructor root.
@@ -1310,32 +1062,12 @@ messages! {
     newtype_representation_cycle => "newtype-representation-cycle" {},
     /// A declaration participating in the representation cycle.
     newtype_cycle_member => "newtype-cycle-member" {},
-    /// Discard removes an interpreter required by cleanup.
-    cleanup_context => "cleanup-context" {},
-    /// The cleanup action that requires the abandoned interpreter.
-    cleanup_required_action => "cleanup-required-action" {},
-    /// The handler removed by discard.
-    cleanup_abandoned_handler => "cleanup-abandoned-handler" {},
     /// First-order inference would construct an infinite type.
     type_infinite => "type-infinite" {},
     /// Inference cannot determine a complete type at this source location.
     type_ambiguous => "type-ambiguous" {},
     /// A recursive occurrence crosses a forcing or transporting expression.
     recursion_unguarded_use => "recursion-unguarded-use" {},
-    /// A path can finish without consuming its continuation.
-    continuation_not_consumed => "continuation-not-consumed" {},
-    /// A path consumes its continuation more than once.
-    continuation_already_consumed => "continuation-already-consumed" {},
-    /// A nested scope captures an enclosing clause's completion capability.
-    continuation_capture => "continuation-capture" {},
-    /// A retained checkpoint must accept Unit as its resume reply.
-    retain_reply => "retain-reply" {},
-    /// A retained root's completion must be resumed or stored.
-    retained_root_discard => "retained-root-discard" {},
-    /// Driving the store would overlap one of its active branches.
-    retained_driver => "retained-driver" {},
-    /// Resuming retained control would change a required interpreter.
-    retained_interpretation => "retained-interpretation" {},
     /// A pattern disagrees with the type of the value being matched.
     pattern_type_mismatch => "pattern-type-mismatch" { expected: &'a str = "Bool" },
     /// The value being matched cannot satisfy the pattern.
@@ -1350,8 +1082,6 @@ messages! {
     pattern_refutable_binding => "pattern-refutable-binding" { witness: &'a str = "false" },
     /// An uncovered value proves that a function domain pattern can fail.
     pattern_refutable_function => "pattern-refutable-function" { witness: &'a str = "false" },
-    /// An uncovered value proves that an operation clause pattern can fail.
-    pattern_refutable_handler => "pattern-refutable-handler" { witness: &'a str = "false" },
     /// A match or equation group leaves a value uncovered.
     coverage_non_exhaustive => "coverage-non-exhaustive" { witness: &'a str = "false" },
     /// A match contains no arms.
@@ -1366,16 +1096,6 @@ messages! {
     first_effect_instance => "first-effect-instance" {},
     /// An operation signature requires a pure outer arrow, with no explicit row.
     resolve_operation_shape => "resolve-operation-shape" {},
-    /// Source implementations/evidence cannot introduce builtin resource providers.
-    resolve_sealed_provider => "resolve-sealed-provider" {},
-    resolve_sealed_drive => "resolve-sealed-drive" {},
-    resolve_sealed_network => "resolve-sealed-network" {},
-    /// Acquisition requires the corresponding direct builtin import.
-    resolve_builtin_required => "resolve-builtin-required" { builtin: &'a str = "@builtin.cell" },
-    /// Resume or discard occurs outside an operation clause.
-    resolve_continuation_outside => "resolve-continuation-outside" { operation: &'a str = "resume" },
-    /// Retain cannot reach through an intervening clause to an older root.
-    resolve_retain_outside_root => "resolve-retain-outside-root" {},
     /// An interface occupies a value-type position.
     syntax_invalid_transformer => "syntax-invalid-transformer" {},
     /// A transformer explicitly rejected its input.
@@ -1386,6 +1106,8 @@ messages! {
     syntax_rejection_cause => "syntax-rejection-cause" {},
     syntax_invocation_frame => "syntax-invocation-frame" {},
     syntax_definition_frame => "syntax-definition-frame" {},
+    syntax_generator_step_origin => "syntax-generator-step-origin" {},
+    syntax_generator_step_definition => "syntax-generator-step-definition" {},
     resolve_type_kind => "resolve-type-kind" { name: &'a str = "Marker" },
     /// An interface position contains a known non-interface name.
     resolve_interface_kind => "resolve-interface-kind" { name: &'a str = "Thing" },
@@ -1468,9 +1190,12 @@ messages! {
     /// Ordinary term lookup found no binding.
     resolve_unknown_term => "resolve-unknown-term" { name: &'a str = "missing" },
     /// The selected effect declares no operation with this spelling.
-    resolve_unknown_operation => "resolve-unknown-operation" { name: &'a str = "missing" },
     /// A checked name occurrence carrying an unresolved lookup.
     unresolved_name => "unresolved-name" {},
+    /// A foreign library is missing its supported profile.
+    foreign_missing_profile => "foreign-missing-profile" {},
+    /// A foreign library contains a member outside the existing supported set.
+    foreign_unsupported_member => "foreign-unsupported-member" {},
     /// A term or operation name conflicts in its declaration scope.
     resolve_duplicate_global => "resolve-duplicate-global" { name: &'a str = "value" },
     /// Nominal types, interfaces and effects share a declaration namespace.
@@ -1600,6 +1325,13 @@ messages! {
     parse_semicolon => "parse-semicolon" {},
     /// This token is not allowed at this grammar position.
     parse_unexpected_token => "parse-unexpected-token" {},
+    parse_unknown_template_capture => "parse-unknown-template-capture" { capture: &'a str = "$name" },
+    parse_repetition_missing_driver => "parse-repetition-missing-driver" {},
+    parse_repetition_length_mismatch => "parse-repetition-length-mismatch" {},
+    parse_repetition_empty => "parse-repetition-empty" {},
+    parse_matcher_repetition_ambiguous => "parse-matcher-repetition-ambiguous" {},
+    parse_matcher_repetition_empty => "parse-matcher-repetition-empty" {},
+    parse_matcher_trailing_separator => "parse-matcher-trailing-separator" {},
     /// Parsing continues from this position.
     parse_recovery => "parse-recovery" {},
     /// Parsing resumes at this boundary.

@@ -22,13 +22,6 @@ pub syntax declaration: (make_methods) $name:ident first $first:ident second $se
     }
 }
 
-pub syntax declaration: (make_operations) $name:ident first $first:ident second $second:ident => {
-    pub effect $name {
-        $first : Unit -> Int
-        $second : Unit -> Int
-    }
-}
-
 pub syntax declaration: (make_relation) $name:ident method $method:ident => {
     pub interface $name<A, B> where A -> B {
         $method : A -> B

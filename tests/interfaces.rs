@@ -7,9 +7,8 @@ use std::{
 
 use ash::{
     core::{
-        EffectExprKind, EffectOperation, EffectOperationFamily, PureComputation, PureExprKind,
-        PureValue, ValidatedEffectProgram,
-        dialect::CoreOperationFamily,
+        EffectExprKind, EffectOperation, PureComputation, PureExprKind, PureValue,
+        ValidatedEffectProgram,
         transform::{fold_effect_literal_primitives, identity_effect_traversal},
         validate_effect_modules,
     },
@@ -25,7 +24,7 @@ use ash::{
         ResolvedTermName,
     },
     source::Origin,
-    types::{EffectInstance, EffectRow, Kind, Type},
+    types::{Kind, Type},
 };
 
 static TEMP_IDS: AtomicU64 = AtomicU64::new(0);
@@ -88,44 +87,13 @@ fn check_error(text: &str) -> TypeError {
 }
 
 fn checked_module(text: &str) -> CheckedModule {
-    checked_module_with_default_row(text).0
-}
-
-fn checked_module_with_default_row(text: &str) -> (CheckedModule, EffectRow) {
     let fixture = InterfaceFixture::create(text);
     let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
         .expect("the interface fixture should load");
-    let checked = checked_graph(&graph);
-    let defining = checked
-        .iter()
-        .find(|module| {
-            graph
-                .module(module.module())
-                .expect("every checked module retains its loaded source")
-                .source()
-                .display_path()
-                == "@compiler.region"
-        })
-        .expect("the defining compiler service remains checked");
-    let mut effects = defining
-        .effects()
-        .iter()
-        .filter(|effect| effect.spelling == "DefaultAlloc");
-    let effect = effects
-        .next()
-        .expect("the defining checked service retains DefaultAlloc");
-    assert!(
-        effects.next().is_none(),
-        "the service effect identity is unique"
-    );
-    assert_eq!(effect.id.module(), defining.module());
-    assert!(effect.parameters.is_empty());
-    let row = EffectRow::singleton(EffectInstance::new(effect.id, Box::new([])));
-    let entry = checked
+    checked_graph(&graph)
         .into_iter()
         .find(|module| module.module() == graph.entry())
-        .expect("the entry module should remain checked");
-    (entry, row)
+        .expect("the entry module should remain checked")
 }
 
 fn checked_graph(graph: &ModuleGraph) -> Vec<CheckedModule> {
@@ -227,108 +195,6 @@ fn reachable_core_nodes(
     nodes
 }
 
-fn method_occurrences(definition: &CheckedDefinition, method: MethodId) -> Vec<&EvidenceSlot> {
-    let mut expressions = Vec::new();
-    match definition.kind() {
-        ash::resolved::ResolvedDefinitionKind::Equational(global)
-        | ash::resolved::ResolvedDefinitionKind::ForeignConstant(global) => {
-            expressions.extend(global.equations.iter().map(|equation| &equation.body));
-        }
-        ash::resolved::ResolvedDefinitionKind::InlineOperational(global) => {
-            expressions.push(global.body.result.as_ref());
-            for declaration in &global.body.declarations {
-                schedule_local_expressions(declaration, &mut expressions);
-            }
-        }
-    }
-
-    let mut slots = Vec::new();
-    while let Some(expression) = expressions.pop() {
-        match &expression.kind {
-            ResolvedExprKind::Cleanup(cleanup) => {
-                expressions.push(&cleanup.action);
-                expressions.push(&cleanup.body);
-            }
-            ResolvedExprKind::Occurrence(occurrence)
-                if occurrence.term == ResolvedTermName::Method(method) =>
-            {
-                let [slot] = occurrence.evidence.as_ref() else {
-                    panic!("one method occurrence should own one interface obligation");
-                };
-                slots.push(slot);
-            }
-            ResolvedExprKind::Occurrence(_)
-            | ResolvedExprKind::String(_)
-            | ResolvedExprKind::Integer(_)
-            | ResolvedExprKind::Boolean(_)
-            | ResolvedExprKind::Unit
-            | ResolvedExprKind::Discard(_)
-            | ResolvedExprKind::Retain(_)
-            | ResolvedExprKind::Constructor(_) => {}
-            ResolvedExprKind::Tuple(elements) => expressions.extend(elements),
-            ResolvedExprKind::Apply(application) => {
-                expressions.push(application.argument.as_ref());
-                expressions.push(application.function.as_ref());
-            }
-            ResolvedExprKind::Add(binary)
-            | ResolvedExprKind::Multiply(binary)
-            | ResolvedExprKind::Equal(binary) => {
-                expressions.push(binary.right.as_ref());
-                expressions.push(binary.left.as_ref());
-            }
-            ResolvedExprKind::Block(block) => {
-                expressions.push(block.result.as_ref());
-                for declaration in &block.declarations {
-                    schedule_local_expressions(declaration, &mut expressions);
-                }
-            }
-            ResolvedExprKind::Function(function) => {
-                expressions.push(function.body.result.as_ref());
-                for declaration in &function.body.declarations {
-                    schedule_local_expressions(declaration, &mut expressions);
-                }
-            }
-            ResolvedExprKind::Match(matched) => {
-                expressions.push(matched.scrutinee.as_ref());
-                expressions.extend(matched.arms.iter().map(|arm| &arm.body));
-            }
-            ResolvedExprKind::Perform(request) => expressions.push(&request.operand),
-            ResolvedExprKind::Handle(handler) => {
-                expressions.push(&handler.body);
-                if let Some(store) = &handler.store {
-                    expressions.push(store);
-                }
-                expressions.extend(handler.clauses.iter().map(|clause| &clause.body));
-            }
-            ResolvedExprKind::Resume(resume) => expressions.push(&resume.value),
-            ResolvedExprKind::Resource(resource) => {
-                expressions.push(&resource.initializer);
-                expressions.push(&resource.body);
-            }
-            ResolvedExprKind::Store(store) => {
-                expressions.push(&store.initializer);
-                expressions.push(&store.body);
-            }
-            ResolvedExprKind::Network(network) => {
-                expressions.push(&network.initializer);
-                expressions.push(&network.body);
-            }
-            ResolvedExprKind::Region(region) => {
-                if let Some(provider) = &region.provider {
-                    expressions.push(provider);
-                }
-                expressions.push(&region.body);
-            }
-            ResolvedExprKind::RegionSelection(selection) => {
-                expressions.push(&selection.region);
-                expressions.push(&selection.body);
-            }
-        }
-    }
-    slots.reverse();
-    slots
-}
-
 fn schedule_local_expressions<'a>(
     declaration: &'a ResolvedLocalDeclaration,
     expressions: &mut Vec<&'a ResolvedExpr>,
@@ -346,15 +212,8 @@ fn schedule_local_expressions<'a>(
         ResolvedLocalDeclaration::Recursive(group) => {
             expressions.extend(group.members.iter().map(|member| &member.initializer));
         }
-        ResolvedLocalDeclaration::Newtype(_) => {}
+        ResolvedLocalDeclaration::Newtype(_) | ResolvedLocalDeclaration::Scope(_) => {}
     }
-}
-
-#[test]
-fn rejects_interface_method_without_parameter_occurrence() {
-    let error = check_error("interface Equal<A> {\nequal : (Int, Int) -> Bool\n}\n");
-
-    assert_eq!(reason(&error), "interface.method-parameter");
 }
 
 #[test]
@@ -402,7 +261,9 @@ fn ordinary_multi_parameter_relation_selects_and_evaluates() {
             | ash::resolved::ResolvedDefinitionKind::ForeignConstant(global) => {
                 global.interface.name.spelling == "main"
             }
-            ash::resolved::ResolvedDefinitionKind::InlineOperational(_) => false,
+            ash::resolved::ResolvedDefinitionKind::InlineOperational(_)
+            | ash::resolved::ResolvedDefinitionKind::ForeignCallable(_)
+            | ash::resolved::ResolvedDefinitionKind::CompilerSyntaxCallable(_) => false,
         })
         .expect("the checked main definition should remain available");
     let occurrences = method_occurrences(main, method);
@@ -431,195 +292,6 @@ fn ordinary_multi_parameter_relation_selects_and_evaluates() {
 }
 
 #[test]
-fn ordinary_multi_parameter_method_requires_every_parameter() {
-    let error = check_error(concat!(
-        "interface Pairwise<Left, Right> {\n",
-        "pairwise : Left -> Bool\n",
-        "}\n",
-    ));
-
-    assert_eq!(reason(&error), "interface.method-parameter");
-}
-
-#[test]
-fn total_determination_admits_single_composite_and_non_final_dependents() {
-    let checked = checked_module(concat!(
-        "interface Iterable<I, Item> where I -> Item {\n",
-        "next : I -> Item\n",
-        "}\n\n",
-        "interface Decode<Format, Source, Value> where (Format, Source) -> Value {\n",
-        "decode : (Format, Source) -> Value\n",
-        "}\n\n",
-        "interface Lookup<Key, Value, Context> where (Key, Context) -> Value {\n",
-        "lookup : (Key, Context) -> Value\n",
-        "}\n",
-    ));
-    let [single, composite, non_final] = checked.interface_facts() else {
-        panic!("all three total determinations should reach checked publication");
-    };
-    assert_eq!(
-        single
-            .parameters
-            .iter()
-            .map(|parameter| parameter.spelling.as_str())
-            .collect::<Vec<_>>(),
-        ["I", "Item"],
-    );
-    assert_eq!(
-        composite
-            .parameters
-            .iter()
-            .map(|parameter| parameter.spelling.as_str())
-            .collect::<Vec<_>>(),
-        ["Format", "Source", "Value"],
-    );
-    assert_eq!(
-        non_final
-            .parameters
-            .iter()
-            .map(|parameter| parameter.spelling.as_str())
-            .collect::<Vec<_>>(),
-        ["Key", "Value", "Context"],
-    );
-}
-
-#[test]
-fn rejects_non_partitioning_determination_parameters_uniformly() {
-    let cases = [
-        // Repeated determinant member.
-        "interface Bad<A, B> where (A, A) -> B {\nbad : A -> B\n}\n",
-        // Omitted interface parameter.
-        "interface Bad<A, B, C> where A -> B {\nbad : A -> B\n}\n",
-        // Determinant members do not follow declaration order.
-        "interface Bad<A, B, C> where (B, A) -> C {\nbad : (A, B) -> C\n}\n",
-        // The two sides overlap.
-        "interface Bad<A, B, C> where (A, B) -> (B, C) {\nbad : (A, B) -> C\n}\n",
-        // The written key covers the full parameter list, leaving no dependent complement.
-        "interface Bad<A, B> where (A, B) -> A {\nbad : (A, B) -> A\n}\n",
-        // Dependent members do not follow declaration order.
-        "interface Bad<A, B, C> where A -> (C, B) {\nbad : A -> (B, C)\n}\n",
-    ];
-
-    for source in cases {
-        let error = check_error(source);
-        assert_eq!(reason(&error), "interface.determination-parameter");
-    }
-}
-
-#[test]
-fn determined_methods_require_the_complete_key_only() {
-    check_valid(concat!(
-        "type Wrapper<A> = Wrapper(A)\n\n",
-        "interface Relation<Format, Value, Source> where (Format, Source) -> Value {\n",
-        "dependent_in_domain : (Format, Source, Value) -> Int\n",
-        "dependent_in_result : (Format, Source) -> Value\n",
-        "dependent_nested : (Format, Source) -> Wrapper<Value>\n",
-        "dependent_absent : (Format, Source) -> Int\n",
-        "}\n",
-    ));
-
-    let missing_composite_member = check_error(concat!(
-        "interface Relation<Format, Value, Source> where (Format, Source) -> Value {\n",
-        "bad : Format -> Value\n",
-        "}\n",
-    ));
-    assert_eq!(
-        reason(&missing_composite_member),
-        "interface.method-parameter"
-    );
-
-    let before_outer_shape = check_error(concat!(
-        "interface Relation<Format, Value, Source> where (Format, Source) -> Value {\n",
-        "bad : Format\n",
-        "}\n",
-    ));
-    assert_eq!(reason(&before_outer_shape), "interface.method-parameter");
-
-    let no_edge = check_error(concat!(
-        "interface Ordinary<Left, Right> {\n",
-        "ordinary : Left -> Int\n",
-        "}\n",
-    ));
-    assert_eq!(reason(&no_edge), "interface.method-parameter");
-}
-
-#[test]
-fn rejects_duplicate_global_requirement_before_scheme_construction() {
-    let error = check_error(
-        "interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\nsame : A -> Bool where Equal<A>, Equal<A>\nsame value = true\n",
-    );
-
-    assert_eq!(reason(&error), "constraint.duplicate-requirement");
-}
-
-#[test]
-fn rejects_interface_method_without_function_arrow() {
-    let error = check_error("interface Marker<A> {\nmarker : A\n}\n");
-
-    assert_eq!(reason(&error), "interface.method-not-function");
-}
-
-#[test]
-fn rejects_interface_method_with_only_nested_function_arrow() {
-    let error = check_error("interface Callable<A> {\ncallable : (A, Int -> Int)\n}\n");
-
-    assert_eq!(reason(&error), "interface.method-not-function");
-}
-
-#[test]
-fn rejects_invalid_parameter_before_nested_function_shape() {
-    let error = check_error("interface Callable<A> {\ncallable : (B, Int -> Int)\n}\n");
-
-    assert_eq!(reason(&error), "interface.method-parameter");
-}
-
-#[test]
-fn accepts_top_level_function_with_nested_function_domain() {
-    check_valid("interface Transform<A> {\ntransform : (A, Int -> Int) -> Int\n}\n");
-}
-
-#[test]
-fn accepts_top_level_function_with_function_valued_codomain() {
-    check_valid("interface Transform<A> {\ntransform : A -> Int -> Int\n}\n");
-}
-
-#[test]
-fn top_level_function_with_nested_function_domain_completes_the_pipeline() {
-    observe_source(
-        concat!(
-            "interface Transform<A> {\ntransform : (A, Int -> Int) -> Int\n}\n\n",
-            "impl Transform<Int> {\n",
-            "transform (value, operation) = operation value\n",
-            "}\n\n",
-            "increment : Int -> Int\n",
-            "increment value = value + 1\n\n",
-            "main : Unit -> Int\n",
-            "main () = transform((41, increment))\n",
-        ),
-        "42",
-        Type::Int,
-    );
-}
-
-#[test]
-fn absent_method_list_rejects_interface_method_local_type_variable() {
-    let error = check_error("interface Combine<A> {\ncombine : (A, B) -> A\n}\n");
-
-    assert_eq!(reason(&error), "interface.method-parameter");
-}
-
-#[test]
-fn absent_method_list_owns_mixed_type_and_row_tail_parameter_failure() {
-    let error = check_error(concat!(
-        "interface Combine<A> {\n",
-        "combine : (A, B) -> Unit ! {| B}\n",
-        "}\n",
-    ));
-
-    assert_eq!(reason(&error), "interface.method-parameter");
-}
-
-#[test]
 fn polymorphic_method_occurrence_instantiates_all_binders_once() {
     let checked = checked_module(concat!(
         "interface Pairing<I> {\n",
@@ -637,7 +309,9 @@ fn polymorphic_method_occurrence_instantiates_all_binders_once() {
             | ash::resolved::ResolvedDefinitionKind::ForeignConstant(global) => {
                 global.interface.name.spelling == "use_pairing"
             }
-            ash::resolved::ResolvedDefinitionKind::InlineOperational(_) => false,
+            ash::resolved::ResolvedDefinitionKind::InlineOperational(_)
+            | ash::resolved::ResolvedDefinitionKind::ForeignCallable(_)
+            | ash::resolved::ResolvedDefinitionKind::CompilerSyntaxCallable(_) => false,
         })
         .expect("the checked constrained global should remain available");
     let occurrences = method_occurrences(definition, method);
@@ -699,7 +373,9 @@ fn linked_polymorphic_method_evidence_evaluates() {
             | ash::resolved::ResolvedDefinitionKind::ForeignConstant(global) => {
                 global.interface.name.spelling == "map_pair"
             }
-            ash::resolved::ResolvedDefinitionKind::InlineOperational(_) => false,
+            ash::resolved::ResolvedDefinitionKind::InlineOperational(_)
+            | ash::resolved::ResolvedDefinitionKind::ForeignCallable(_)
+            | ash::resolved::ResolvedDefinitionKind::CompilerSyntaxCallable(_) => false,
         })
         .expect("the constrained consumer should check separately from its implementation");
     let occurrences = method_occurrences(map_pair, map_method.id);
@@ -903,16 +579,24 @@ fn linked_polymorphic_method_evidence_evaluates() {
 
     let mut evidence_binders = Vec::new();
     for id in &reachable {
-        let kind = &original.node(*id).expect("reachable node exists").kind;
-        if matches!(
-            kind,
-            EffectExprKind::Operation(EffectOperation::RegionClosure(_))
-        ) {
-            EffectOperationFamily::visit_operation_binders(kind, &mut |parameter| {
-                if matches!(parameter.ty(), Type::Forall(parameters, _) if parameters.len() == 2) {
-                    evidence_binders.push(parameter.id());
-                }
-            });
+        let node = original.node(*id).expect("reachable node exists");
+        let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) = &node.kind
+        else {
+            continue;
+        };
+        if matches!(function.parameter().ty(), Type::Forall(parameters, _) if parameters.len() == 2)
+        {
+            let callable = node.ty.function_view().expect("evidence remains callable");
+            let body = original
+                .node(function.body())
+                .expect("evidence body exists");
+            assert_eq!(function.parameter().ty(), callable.domain());
+            assert_eq!(&body.ty, callable.value());
+            assert!(node.effects().is_empty());
+            assert!(body.effects().is_empty());
+            assert!(callable.effects().is_none());
+            assert!(callable.authority().is_none());
+            evidence_binders.push(function.parameter().id());
         }
     }
     let [evidence_binder] = evidence_binders.as_slice() else {
@@ -985,22 +669,24 @@ fn linked_polymorphic_method_evidence_evaluates() {
         .into_iter()
         .filter(|node| evidence_nodes.contains(node))
         .collect::<Vec<_>>();
-    // Main captures the implementation during group initialization. Adapter forwarding
-    // looks it up again and applies type metadata without entering the TypeApplication.
-    // The inner source function then captures its evidence before the strict calls.
+    // Recursive template capture does not enter code. Adapter construction looks up
+    // its implementation once; each strict method call then enters the adapter's
+    // type application and implementation lookup before receiving its source value.
     assert_eq!(
         erased_evidence_trace,
         [
-            implementation_variable,
             *adapter,
             implementation_variable,
-            int_to_bool.2,
             int_to_bool.0,
             int_to_bool.1,
             int_to_bool.2,
+            adapter_type_application,
+            implementation_variable,
             bool_to_int.0,
             bool_to_int.1,
             bool_to_int.2,
+            adapter_type_application,
+            implementation_variable,
         ],
         "polymorphic evidence should preserve exact capture, forwarding, and strict application order",
     );
@@ -1041,24 +727,6 @@ fn linked_polymorphic_method_evidence_evaluates() {
 }
 
 #[test]
-fn compound_method_local_variable_keeps_interface_failure_ownership() {
-    let error = check_error(
-        "type Pair<Left, Right> = Pair(Left, Right)\n\ninterface Combine<A> {\ncombine : Pair<A, B> -> A\n}\n",
-    );
-
-    assert_eq!(reason(&error), "interface.method-parameter");
-}
-
-#[test]
-fn rejects_undetermined_global_requirement_parameter() {
-    let error = check_error(
-        "interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\nsame : A -> Bool where Equal<B>\nsame value = true\n",
-    );
-
-    assert_eq!(reason(&error), "constraint.undetermined-parameter");
-}
-
-#[test]
 fn determined_global_retains_dependent_only_binder_in_scheme_order() {
     let checked = checked_module(concat!(
         "interface Iterator<I, Item> where I -> Item {\n",
@@ -1086,67 +754,8 @@ fn determined_global_retains_dependent_only_binder_in_scheme_order() {
 }
 
 #[test]
-fn determined_global_rejects_missing_key_even_when_another_requirement_supplies_it() {
-    let error = check_error(concat!(
-        "interface First<A, B> where A -> B {\nfirst : A -> Int\n}\n",
-        "interface Second<B, C> where B -> C {\nsecond : B -> Int\n}\n\n",
-        "chain<A, B, C> : A -> C where First<A, B>, Second<B, C>\n",
-        "chain value = value\n",
-    ));
-
-    assert_eq!(reason(&error), "constraint.undetermined-parameter");
-}
-
-#[test]
-fn determined_global_requirement_pair_classifies_full_duplicate_and_key_conflict() {
-    let duplicate = check_error(concat!(
-        "interface Relation<A, B> where A -> B {\nrelate : A -> Int\n}\n\n",
-        "probe<A, B> : A -> Int where Relation<A, B>, Relation<A, B>\n",
-        "probe value = 0\n",
-    ));
-    assert_eq!(reason(&duplicate), "constraint.duplicate-requirement");
-
-    let conflict = check_error(concat!(
-        "interface Relation<A, B> where A -> B {\nrelate : A -> Int\n}\n\n",
-        "probe<A, B, C> : A -> Int where Relation<A, B>, Relation<A, C>\n",
-        "probe value = 0\n",
-    ));
-    assert_eq!(reason(&conflict), "constraint.determination-conflict");
-}
-
-#[test]
-fn explicit_requirement_only_binder_keeps_determination_failure_ownership() {
-    let error = check_error(
-        "type Pair<Left, Right> = Pair(Left, Right)\n\ninterface Equal<A> {\nequal : (A, A) -> Bool\n}\n\nsame<B : Type, A : Type> : A -> Bool where Equal<Pair<A, B>>\nsame value = true\n",
-    );
-
-    assert_eq!(reason(&error), "constraint.undetermined-parameter");
-}
-
-#[test]
-fn rejects_public_global_requirement_on_private_interface() {
-    let error = check_error(
-        "interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\npub same : A -> Bool where Equal<A>\nsame value = true\n",
-    );
-
-    assert_eq!(reason(&error), "constraint.private-interface");
-}
-
-#[test]
-fn accepts_private_global_requirement_on_private_interface() {
-    check_valid(
-        "interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\nsame : A -> Bool where Equal<A>\nsame value = true\n",
-    );
-}
-
-#[test]
-fn accepts_public_method_signature_that_retains_a_hidden_nominal_identity() {
-    check_valid("type Hidden = Hidden\n\npub interface Reveal<A> {\nreveal : A -> Hidden\n}\n");
-}
-
-#[test]
 fn checked_equational_and_operational_schemes_keep_ordered_requirements_outside_types() {
-    let (checked, default_row) = checked_module_with_default_row(concat!(
+    let checked = checked_module(concat!(
         "interface Equal<A> {\n",
         "equal : (A, A) -> Bool\n",
         "}\n",
@@ -1166,7 +775,7 @@ fn checked_equational_and_operational_schemes_keep_ordered_requirements_outside_
             .value_type()
             .function_view()
             .expect("the checked scheme remains callable");
-        assert_eq!(function.effects(), Some(&default_row));
+        assert_eq!(function.effects(), None);
         let requirement = &scheme.scheme.requirements[0];
         assert_eq!(
             requirement.id.owner(),
@@ -1187,7 +796,7 @@ fn checked_equational_and_operational_schemes_keep_ordered_requirements_outside_
 
 #[test]
 fn checked_global_scheme_retains_declared_function_kind() {
-    let (checked, default_row) = checked_module_with_default_row(concat!(
+    let checked = checked_module(concat!(
         "type Holder<F : Type -> Type> = Holder\n\n",
         "uses<F : Type -> Type> : Holder<F> -> Bool\n",
         "uses value = true\n",
@@ -1208,292 +817,11 @@ fn checked_global_scheme_retains_declared_function_kind() {
         .value_type()
         .function_view()
         .expect("the checked global should remain callable");
-    assert_eq!(function.effects(), Some(&default_row));
+    assert_eq!(function.effects(), None);
     let Type::Application(_, argument) = function.domain() else {
         panic!("the Holder application should remain canonical");
     };
     assert_eq!(argument.as_ref(), &Type::Variable(*parameter));
-}
-
-#[test]
-fn cross_module_constraint_lowers_to_method_evidence() {
-    let fixture = InterfaceFixture::create(concat!(
-        "import library as Library\n",
-        "import library (impl Equal)\n",
-        "main : Unit -> Bool\n",
-        "main () = Library.same((1, 1))\n",
-    ));
-    fs::write(
-        fixture
-            .0
-            .parent()
-            .expect("entry fixture has a parent")
-            .join("library.ash"),
-        concat!(
-            "pub interface Equal<A> {\n",
-            "equal : (A, A) -> Bool\n",
-            "}\n",
-            "pub impl Equal<Int> {\n",
-            "equal (left, right) = left == right\n",
-            "}\n",
-            "pub same : (A, A) -> Bool where Equal<A>\n",
-            "same pair = equal pair\n",
-        ),
-    )
-    .expect("the dependency fixture should be writable");
-
-    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
-        .expect("the interface fixture graph should load");
-    let checked = checked_graph(&graph);
-    let library_id = graph
-        .modules()
-        .iter()
-        .find(|module| module.source().display_path().ends_with("library.ash"))
-        .expect("the defining library source remains loaded")
-        .id();
-    let library = checked
-        .iter()
-        .find(|module| module.module() == library_id)
-        .expect("the dependency should remain checked");
-    let implementation_method = library.implementation_facts()[0].methods[0].binder;
-    let same = library
-        .schemes()
-        .iter()
-        .find(|scheme| scheme.spelling == "same")
-        .expect("the constrained dependency global should remain checked")
-        .binder;
-    let main = checked
-        .iter()
-        .find(|module| module.module() == graph.entry())
-        .expect("the entry module should remain checked")
-        .schemes()
-        .iter()
-        .find(|scheme| scheme.spelling == "main")
-        .expect("the entry main should remain checked")
-        .binder;
-    let linked = link_modules(checked, graph.entry()).expect("the checked graph should link");
-    let linked =
-        validate_interface_evidence(linked).expect("the linked evidence should authenticate");
-    let mut elaborator =
-        EffectElaborator::for_module_program(&linked).expect("the graph namespace should reserve");
-    let typed = elaborator
-        .synthesize_effect_module_program(&linked)
-        .expect("validated interface evidence should lower through ordinary Core");
-    assert_eq!(typed.ty, Type::Bool);
-    let unchecked = elaborator
-        .finish(typed.node)
-        .expect("the final Core builder should finish");
-    let sources = graph
-        .modules()
-        .iter()
-        .map(|module| module.source())
-        .collect::<Vec<_>>();
-    let module_sources = graph
-        .modules()
-        .iter()
-        .map(|module| (module.id(), module.source().id()))
-        .collect::<Vec<_>>();
-    let core = validate_effect_modules(unchecked, &sources, &module_sources)
-        .expect("ordinary Core emitted from evidence lowering should validate");
-
-    let reachable = reachable_core_nodes(&core, core.root());
-    let groups = reachable
-        .iter()
-        .filter_map(|id| {
-            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
-                group,
-            ))) = &core.node(*id)?.kind
-            else {
-                return None;
-            };
-            Some((*id, group))
-        })
-        .collect::<Vec<_>>();
-    let library_groups = groups
-        .iter()
-        .filter(|(_, group)| {
-            group
-                .members()
-                .iter()
-                .any(|member| member.binder().id() == same)
-                && group
-                    .members()
-                    .iter()
-                    .any(|member| member.binder().id() == implementation_method)
-        })
-        .collect::<Vec<_>>();
-    let [(_, library_group)] = library_groups.as_slice() else {
-        panic!("same and the original implementation method must own one defining group");
-    };
-    let same_initializer = library_group
-        .members()
-        .iter()
-        .find(|member| member.binder().id() == same)
-        .expect("the constrained global should remain a dependency group member")
-        .initializer();
-    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
-        abstraction,
-    ))) = &core
-        .node(same_initializer)
-        .expect("same initializer should exist")
-        .kind
-    else {
-        panic!("a constrained global must type-abstract before evidence binders");
-    };
-    let evidence_type = &core
-        .node(abstraction.body())
-        .expect("the quantified callable remains typed")
-        .ty;
-    let evidence_function = evidence_type
-        .function_view()
-        .expect("the first callable binds flattened evidence");
-    let source_type = evidence_function.value();
-    let source_function = source_type
-        .function_view()
-        .expect("the second callable binds the source parameter");
-    let evidence_closures = reachable_core_nodes(&core, abstraction.body())
-        .into_iter()
-        .filter(|id| {
-            let node = core.node(*id).expect("owned child remains present");
-            matches!(
-                node.kind,
-                EffectExprKind::Operation(EffectOperation::RegionClosure(_))
-            ) && &node.ty == evidence_type
-        })
-        .collect::<Vec<_>>();
-    let [evidence_closure] = evidence_closures.as_slice() else {
-        panic!("the quantified initializer must contain one exact evidence callable");
-    };
-    let mut evidence_parameters = Vec::new();
-    EffectOperationFamily::visit_operation_binders(
-        &core.node(*evidence_closure).unwrap().kind,
-        &mut |parameter| evidence_parameters.push((parameter.id(), parameter.ty().clone())),
-    );
-    let [(evidence_parameter, evidence_parameter_type)] = evidence_parameters.as_slice() else {
-        panic!("the evidence callable must bind exactly one flattened parameter");
-    };
-    assert_eq!(evidence_parameter_type, evidence_function.domain());
-    let source_closures = reachable_core_nodes(&core, *evidence_closure)
-        .into_iter()
-        .filter(|id| {
-            let node = core.node(*id).expect("owned child remains present");
-            matches!(
-                node.kind,
-                EffectExprKind::Operation(EffectOperation::RegionClosure(_))
-            ) && &node.ty == source_type
-        })
-        .collect::<Vec<_>>();
-    let [source_closure] = source_closures.as_slice() else {
-        panic!("the evidence callable must own one exact source callable");
-    };
-    let mut source_parameters = Vec::new();
-    EffectOperationFamily::visit_operation_binders(
-        &core.node(*source_closure).unwrap().kind,
-        &mut |parameter| source_parameters.push((parameter.id(), parameter.ty().clone())),
-    );
-    let [(source_parameter, source_parameter_type)] = source_parameters.as_slice() else {
-        panic!("the source callable must bind exactly one source parameter");
-    };
-    assert_ne!(evidence_parameter, source_parameter);
-    assert_eq!(source_parameter_type, source_function.domain());
-    assert!(
-        library_group
-            .members()
-            .iter()
-            .any(|member| member.binder().id() == implementation_method)
-    );
-
-    let entry_groups = groups
-        .iter()
-        .filter(|(_, group)| {
-            group
-                .members()
-                .iter()
-                .any(|member| member.binder().id() == main)
-        })
-        .collect::<Vec<_>>();
-    let [(entry_group_id, entry_group)] = entry_groups.as_slice() else {
-        panic!("main must own exactly one entry group");
-    };
-    assert_eq!(
-        library_group.body(),
-        *entry_group_id,
-        "the entry group should directly follow its defining library"
-    );
-    let main_initializer = entry_group
-        .members()
-        .iter()
-        .find(|member| member.binder().id() == main)
-        .expect("main remains an entry member")
-        .initializer();
-    let entry_source = graph
-        .module(graph.entry())
-        .expect("entry remains loaded")
-        .source();
-    let expression = "Library.same((1, 1))";
-    let start = entry_source
-        .text()
-        .find(expression)
-        .expect("entry expression remains present");
-    let expected_span = (
-        entry_source.id(),
-        u32::try_from(start).unwrap(),
-        u32::try_from(start + expression.len()).unwrap(),
-    );
-    let source_applications = reachable_core_nodes(&core, main_initializer)
-        .into_iter()
-        .filter_map(|id| {
-            let node = core.node(id)?;
-            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(
-                application,
-            ))) = &node.kind
-            else {
-                return None;
-            };
-            let span = node.origin.primary_span();
-            ((span.source(), span.range().start(), span.range().end()) == expected_span)
-                .then_some(application)
-        })
-        .collect::<Vec<_>>();
-    let [source_application] = source_applications.as_slice() else {
-        panic!(
-            "the exact main initializer must contain one source application at its original span"
-        );
-    };
-    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(
-        evidence_application,
-    ))) = &core
-        .node(source_application.function())
-        .expect("source application function should exist")
-        .kind
-    else {
-        panic!("selected evidence should be applied before the source argument");
-    };
-    assert!(matches!(
-        core.node(evidence_application.function())
-            .expect("evidence application function should exist")
-            .kind,
-        EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
-            _
-        )))
-    ));
-    let EffectExprKind::Pure(PureExprKind::Variable(evidence_method)) = core
-        .node(evidence_application.argument())
-        .expect("evidence argument should exist")
-        .kind
-    else {
-        panic!("concrete evidence should lower through its hidden implementation-method binder");
-    };
-    assert_eq!(evidence_method.binder(), implementation_method);
-    let evaluation = evaluate_effect(&core).expect("cross-module evidence should evaluate");
-    assert_eq!(evaluation.value.to_string(), "true");
-    let observation = run_path(RunConfiguration {
-        entry: fixture.0.clone(),
-        roots: ModuleRoots::empty(),
-    })
-    .expect("the cross-module program should complete the public pipeline");
-    assert_eq!(observation.value_display(), "true");
-    assert_eq!(observation.ty(), &Type::Bool);
 }
 
 #[test]
@@ -1693,75 +1021,6 @@ fn facade_selection_lowers_through_the_original_core_binder() {
 }
 
 #[test]
-fn generic_option_impl_constructs_prerequisite_evidence() {
-    observe_source(
-        concat!(
-            "type Option<A> =\nNone\n| Some(A)\n\n",
-            "interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\n",
-            "impl Equal<Int> {\n",
-            "equal (left, right) = left == right\n",
-            "}\n\n",
-            "impl Equal<Option<A>> where Equal<A> {\n",
-            "equal (None, None) = true\n",
-            "equal (Some(left), Some(right)) = equal((left, right))\n",
-            "equal pair = false\n",
-            "}\n\n",
-            "main : Unit -> Bool\n",
-            "main () = equal((Some(42), Some(42)))\n",
-        ),
-        "true",
-        Type::Bool,
-    );
-}
-
-#[test]
-fn generic_prerequisite_evidence_preserves_same_typed_method_slot_order() {
-    observe_source(
-        concat!(
-            "type Option<A> =\nNone\n| Some(A)\n\n",
-            "interface Compare<A> {\n",
-            "same : (A, A) -> Bool\n",
-            "different : (A, A) -> Bool\n",
-            "}\n\n",
-            "impl Compare<Int> {\n",
-            "same (left, right) = left == right\n",
-            "different pair = false\n",
-            "}\n\n",
-            "impl Compare<Option<A>> where Compare<A> {\n",
-            "same (Some(left), Some(right)) = same((left, right))\n",
-            "same pair = false\n",
-            "different pair = false\n",
-            "}\n\n",
-            "main : Unit -> Bool\n",
-            "main () = same((Some(42), Some(42)))\n",
-        ),
-        "true",
-        Type::Bool,
-    );
-}
-
-#[test]
-fn generic_two_prerequisite_slots_preserve_declaration_order() {
-    observe_source(
-        concat!(
-            "type Wrap<A> = Wrap(A)\n\n",
-            "interface First<A> {\nfirst : A -> Int\n}\n\n",
-            "interface Second<A> {\nsecond : A -> Int\n}\n\n",
-            "interface Combine<A> {\ncombine : A -> Int\n}\n\n",
-            "impl First<Int> {\nfirst value = 4\n}\n\n",
-            "impl Second<Int> {\nsecond value = 2\n}\n\n",
-            "impl Combine<Wrap<A>> where First<A>, Second<A> {\n",
-            "combine (Wrap(value)) = first value * 10 + second value\n",
-            "}\n\n",
-            "main : Unit -> Int\n",
-            "main () = combine(Wrap(0))\n",
-        ),
-        "42",
-        Type::Int,
-    );
-}
-
-#[test]
 fn generic_prerequisite_evidence_has_a_bounded_unspecialized_evaluation_trace() {
     let fixture = InterfaceFixture::create(concat!(
         "type Wrap<A> = Wrap(A)\n\n",
@@ -1923,6 +1182,63 @@ fn generic_prerequisite_evidence_has_a_bounded_unspecialized_evaluation_trace() 
         panic!("the prerequisite should remain an ordinary method function");
     };
     assert_eq!(prerequisite_variable.binder(), ground_method);
+    assert_eq!(type_application.arguments(), &[Type::Int]);
+    assert!(type_application.row_arguments().is_empty());
+
+    let generic_member = group
+        .members()
+        .iter()
+        .find(|member| member.binder().id() == generic_method)
+        .unwrap();
+    let generic_initializer = generic_member.initializer();
+    let generic_node = core.node(generic_initializer).unwrap();
+    assert_eq!(&generic_node.ty, generic_member.binder().ty());
+    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+        generic_abstraction,
+    ))) = &generic_node.kind
+    else {
+        panic!("the generic method must retain its unspecialized type abstraction");
+    };
+    let Type::Forall(parameters, evidence_type) = generic_member.binder().ty() else {
+        panic!("the generic method must retain its complete quantified type");
+    };
+    assert_eq!(generic_abstraction.parameters(), parameters.as_ref());
+    let evidence_function_node = generic_abstraction.body();
+    let evidence_node = core.node(evidence_function_node).unwrap();
+    assert_eq!(&evidence_node.ty, evidence_type.as_ref());
+    let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(evidence_function))) =
+        &evidence_node.kind
+    else {
+        panic!("type instantiation must materialize the common evidence function");
+    };
+    let evidence_contract = evidence_node.ty.function_view().unwrap();
+    assert_eq!(
+        evidence_function.parameter().ty(),
+        evidence_contract.domain()
+    );
+    let source_function_node = evidence_function.body();
+    let source_node = core.node(source_function_node).unwrap();
+    assert_eq!(&source_node.ty, evidence_contract.value());
+    let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(source_function))) =
+        &source_node.kind
+    else {
+        panic!("applying prerequisite evidence must materialize the source function");
+    };
+    let source_contract = source_node.ty.function_view().unwrap();
+    assert_ne!(
+        evidence_function.parameter().id(),
+        source_function.parameter().id()
+    );
+    assert_eq!(source_function.parameter().ty(), source_contract.domain());
+    let source_body = core.node(source_function.body()).unwrap();
+    assert_eq!(&source_body.ty, source_contract.value());
+    assert!(evidence_node.effects().is_empty());
+    assert!(source_node.effects().is_empty());
+    assert!(source_body.effects().is_empty());
+    assert!(evidence_contract.effects().is_none());
+    assert!(evidence_contract.authority().is_none());
+    assert!(source_contract.effects().is_none());
+    assert!(source_contract.authority().is_none());
 
     let evaluation =
         evaluate_effect(&core).expect("the unspecialized generic evidence should evaluate");
@@ -1939,14 +1255,17 @@ fn generic_prerequisite_evidence_has_a_bounded_unspecialized_evaluation_trace() 
         .position(|node| *node == source_application_node)
         .expect("evaluation should enter the source application");
     assert_eq!(
-        entered.get(source_application_index..source_application_index + 5),
+        entered.get(source_application_index..source_application_index + 8),
         Some(
             [
                 source_application_node,
                 evidence_application_node,
                 type_application_node,
                 generic_method_node,
+                evidence_function_node,
                 prerequisite_node,
+                source_function_node,
+                source_application.argument(),
             ]
             .as_slice(),
         ),
@@ -1954,6 +1273,17 @@ fn generic_prerequisite_evidence_has_a_bounded_unspecialized_evaluation_trace() 
         evaluation.trace.len(),
         evaluation.max_frame_depth,
     );
+    assert!(!entered.contains(&generic_initializer));
+    for node in [
+        evidence_function_node,
+        prerequisite_node,
+        source_function_node,
+    ] {
+        assert_eq!(
+            entered.iter().filter(|entered| **entered == node).count(),
+            1
+        );
+    }
     let prerequisite_index = entered
         .iter()
         .position(|node| *node == prerequisite_node)
@@ -1963,8 +1293,13 @@ fn generic_prerequisite_evidence_has_a_bounded_unspecialized_evaluation_trace() 
         .position(|node| *node == source_application.argument())
         .expect("evaluation should enter the source value argument");
     assert!(prerequisite_index < source_argument_index);
-    // Accepted region startup and once-created stored captures add construction work
-    // to the historical Pure profile; these remain whole Source execution bounds.
+    let source_body_index = entered
+        .iter()
+        .position(|node| *node == source_function.body())
+        .expect("the source function body executes after its argument");
+    assert!(source_argument_index < source_body_index);
+    // Callable materialization and body execution use ordinary transitions;
+    // these remain whole Source execution bounds.
     assert!(
         evaluation.trace.len() <= 120,
         "actual trace length {}, max frame depth {}",
@@ -1976,91 +1311,6 @@ fn generic_prerequisite_evidence_has_a_bounded_unspecialized_evaluation_trace() 
         "actual trace length {}, max frame depth {}",
         evaluation.trace.len(),
         evaluation.max_frame_depth
-    );
-}
-
-#[test]
-fn generic_exact_current_self_carries_abstract_prerequisite_evidence() {
-    observe_source(
-        concat!(
-            "type Option<A> =\nNone\n| Some(A)\n\n",
-            "interface Score<A> {\nscore : A -> Int\n}\n\n",
-            "impl Score<Int> {\nscore value = value\n}\n\n",
-            "impl Score<Option<A>> where Score<A> {\n",
-            "score None = 4\n",
-            "score (Some(value)) = {\n",
-            "let empty : Option<A> = None\n",
-            "score empty * 10 + score value\n",
-            "}\n",
-            "}\n\n",
-            "main : Unit -> Int\n",
-            "main () = score(Some(2))\n",
-        ),
-        "42",
-        Type::Int,
-    );
-}
-
-#[test]
-fn generic_impl_constructor_result_zonks_before_core_alpha_renaming() {
-    observe_source(
-        concat!(
-            "type Option<A> =\nNone\n| Some(A)\n\n",
-            "type Wrap<A> = Wrap(A)\n\n",
-            "interface Lift<A> {\nlift : A -> Option<A>\n}\n\n",
-            "impl Lift<Wrap<A>> {\n",
-            "lift value = Some(value)\n",
-            "}\n\n",
-            "unwrap : Option<Wrap<Int>> -> Int\n",
-            "unwrap None = 0\n",
-            "unwrap (Some(Wrap(value))) = value\n\n",
-            "main : Unit -> Int\n",
-            "main () = unwrap(lift(Wrap(42)))\n",
-        ),
-        "42",
-        Type::Int,
-    );
-}
-
-#[test]
-fn module_check_method_occurrence_retains_the_interface_function_kind() {
-    check_valid(concat!(
-        "type Option<A> =\nNone\n| Some(A)\n\n",
-        "interface Construct<F : Type -> Type> {\n",
-        "construct : Int -> F<Int>\n",
-        "}\n\n",
-        "impl Construct<Option> {\n",
-        "construct value = Some(value)\n",
-        "}\n\n",
-        "main : Unit -> Option<Int>\n",
-        "main () = construct 42\n",
-    ));
-}
-
-#[test]
-fn higher_kinded_interface_evidence_evaluates() {
-    observe_source(
-        concat!(
-            "type Option<A> =\nNone\n| Some(A)\n\n",
-            "type Wrapped<F : Type -> Type, A> = Wrapped(F<A>)\n\n",
-            "interface IntFunctor<F : Type -> Type> {\n",
-            "fromInt : Int -> F<Int>\n",
-            "}\n\n",
-            "interface Extract<A> {\nextract : A -> Int\n}\n\n",
-            "impl IntFunctor<Option> {\n",
-            "fromInt value = Some(value)\n",
-            "}\n\n",
-            "impl<F : Type -> Type, A> Extract<Wrapped<F, A>> where IntFunctor<F> {\n",
-            "extract (Wrapped(value)) = {\n",
-            "let witness : F<Int> = fromInt 0\n",
-            "42\n",
-            "}\n",
-            "}\n\n",
-            "main : Unit -> Int\n",
-            "main () = extract(Wrapped(Some(0)))\n",
-        ),
-        "42",
-        Type::Int,
     );
 }
 
@@ -2112,30 +1362,7 @@ fn higher_kinded_interface_erasure_adds_no_runtime_state_or_transition() {
                     EffectExprKind::Operation(EffectOperation::NativeInterpret(_)) => {
                         "native-interpret"
                     }
-                    EffectExprKind::Operation(EffectOperation::Cleanup(_)) => "cleanup",
-                    EffectExprKind::Operation(EffectOperation::Registration(_)) => "registration",
-                    EffectExprKind::Operation(EffectOperation::Resource(_)) => "resource",
-                    EffectExprKind::Operation(EffectOperation::Store(_)) => "store",
-                    EffectExprKind::Operation(EffectOperation::Network(_)) => "network",
-                    EffectExprKind::Operation(EffectOperation::Continue(_)) => "continue",
-                    EffectExprKind::Operation(EffectOperation::RetainedRoot(_)) => "retained-root",
-                    EffectExprKind::Operation(EffectOperation::Retain(_)) => "retain",
-                    EffectExprKind::Operation(EffectOperation::Region(_)) => "region",
-                    EffectExprKind::Operation(EffectOperation::RegionAllocate(_)) => {
-                        "region-allocate"
-                    }
-                    EffectExprKind::Operation(EffectOperation::RegionValueRequest(_)) => {
-                        "region-value-request"
-                    }
-                    EffectExprKind::Operation(EffectOperation::RegionBuffer(_)) => "region-buffer",
-                    EffectExprKind::Operation(EffectOperation::RegionTuple(_)) => "region-tuple",
-                    EffectExprKind::Operation(EffectOperation::RegionClosure(_)) => {
-                        "region-closure"
-                    }
                     EffectExprKind::Operation(EffectOperation::Request(_)) => "request",
-                    EffectExprKind::Operation(EffectOperation::Handler(_)) => "handler",
-                    EffectExprKind::Operation(EffectOperation::Resume(_)) => "resume",
-                    EffectExprKind::Operation(EffectOperation::Discard(_)) => "discard",
                 }
             })
             .collect()
@@ -2250,6 +1477,792 @@ fn higher_kinded_interface_erasure_adds_no_runtime_state_or_transition() {
     assert_eq!(
         higher_kinded_classes, first_order_classes,
         "higher-kinded evidence adds no lookup or transition beyond the same erased Core shape",
+    );
+}
+
+fn method_occurrences(definition: &CheckedDefinition, method: MethodId) -> Vec<&EvidenceSlot> {
+    let mut expressions = Vec::new();
+    match definition.kind() {
+        ash::resolved::ResolvedDefinitionKind::Equational(global)
+        | ash::resolved::ResolvedDefinitionKind::ForeignConstant(global) => {
+            expressions.extend(global.equations.iter().map(|equation| &equation.body));
+        }
+        ash::resolved::ResolvedDefinitionKind::InlineOperational(global) => {
+            expressions.push(global.body.result.as_ref());
+            for declaration in &global.body.declarations {
+                schedule_local_expressions(declaration, &mut expressions);
+            }
+        }
+        ash::resolved::ResolvedDefinitionKind::ForeignCallable(_)
+        | ash::resolved::ResolvedDefinitionKind::CompilerSyntaxCallable(_) => {}
+    }
+
+    let mut slots = Vec::new();
+    while let Some(expression) = expressions.pop() {
+        match &expression.kind {
+            ResolvedExprKind::Occurrence(occurrence)
+                if occurrence.term == ResolvedTermName::Method(method) =>
+            {
+                let [slot] = occurrence.evidence.as_ref() else {
+                    panic!("one method occurrence should own one interface obligation");
+                };
+                slots.push(slot);
+            }
+            ResolvedExprKind::Occurrence(_)
+            | ResolvedExprKind::String(_)
+            | ResolvedExprKind::Integer(_)
+            | ResolvedExprKind::Boolean(_)
+            | ResolvedExprKind::Unit
+            | ResolvedExprKind::Constructor(_) => {}
+            ResolvedExprKind::Tuple(elements) => expressions.extend(elements),
+            ResolvedExprKind::Apply(application) => {
+                expressions.push(application.argument.as_ref());
+                expressions.push(application.function.as_ref());
+            }
+            ResolvedExprKind::Add(binary)
+            | ResolvedExprKind::Multiply(binary)
+            | ResolvedExprKind::Equal(binary) => {
+                expressions.push(binary.right.as_ref());
+                expressions.push(binary.left.as_ref());
+            }
+            ResolvedExprKind::Block(block) => {
+                expressions.push(block.result.as_ref());
+                for declaration in &block.declarations {
+                    schedule_local_expressions(declaration, &mut expressions);
+                }
+            }
+            ResolvedExprKind::Function(function) => {
+                expressions.push(function.body.result.as_ref());
+                for declaration in &function.body.declarations {
+                    schedule_local_expressions(declaration, &mut expressions);
+                }
+            }
+            ResolvedExprKind::Match(matched) => {
+                expressions.push(matched.scrutinee.as_ref());
+                expressions.extend(matched.arms.iter().map(|arm| &arm.body));
+            }
+        }
+    }
+    slots.reverse();
+    slots
+}
+
+#[test]
+fn rejects_interface_method_without_parameter_occurrence() {
+    let error = check_error("interface Equal<A> {\nequal : (Int, Int) -> Bool\n}\n");
+
+    assert_eq!(reason(&error), "interface.method-parameter");
+}
+
+#[test]
+fn ordinary_multi_parameter_method_requires_every_parameter() {
+    let error = check_error(concat!(
+        "interface Pairwise<Left, Right> {\n",
+        "pairwise : Left -> Bool\n",
+        "}\n",
+    ));
+
+    assert_eq!(reason(&error), "interface.method-parameter");
+}
+
+#[test]
+fn total_determination_admits_single_composite_and_non_final_dependents() {
+    let checked = checked_module(concat!(
+        "interface Iterable<I, Item> where I -> Item {\n",
+        "next : I -> Item\n",
+        "}\n\n",
+        "interface Decode<Format, Source, Value> where (Format, Source) -> Value {\n",
+        "decode : (Format, Source) -> Value\n",
+        "}\n\n",
+        "interface Lookup<Key, Value, Context> where (Key, Context) -> Value {\n",
+        "lookup : (Key, Context) -> Value\n",
+        "}\n",
+    ));
+    let [single, composite, non_final] = checked.interface_facts() else {
+        panic!("all three total determinations should reach checked publication");
+    };
+    assert_eq!(
+        single
+            .parameters
+            .iter()
+            .map(|parameter| parameter.spelling.as_str())
+            .collect::<Vec<_>>(),
+        ["I", "Item"],
+    );
+    assert_eq!(
+        composite
+            .parameters
+            .iter()
+            .map(|parameter| parameter.spelling.as_str())
+            .collect::<Vec<_>>(),
+        ["Format", "Source", "Value"],
+    );
+    assert_eq!(
+        non_final
+            .parameters
+            .iter()
+            .map(|parameter| parameter.spelling.as_str())
+            .collect::<Vec<_>>(),
+        ["Key", "Value", "Context"],
+    );
+}
+
+#[test]
+fn rejects_non_partitioning_determination_parameters_uniformly() {
+    let cases = [
+        // Repeated determinant member.
+        "interface Bad<A, B> where (A, A) -> B {\nbad : A -> B\n}\n",
+        // Omitted interface parameter.
+        "interface Bad<A, B, C> where A -> B {\nbad : A -> B\n}\n",
+        // Determinant members do not follow declaration order.
+        "interface Bad<A, B, C> where (B, A) -> C {\nbad : (A, B) -> C\n}\n",
+        // The two sides overlap.
+        "interface Bad<A, B, C> where (A, B) -> (B, C) {\nbad : (A, B) -> C\n}\n",
+        // The written key covers the full parameter list, leaving no dependent complement.
+        "interface Bad<A, B> where (A, B) -> A {\nbad : (A, B) -> A\n}\n",
+        // Dependent members do not follow declaration order.
+        "interface Bad<A, B, C> where A -> (C, B) {\nbad : A -> (B, C)\n}\n",
+    ];
+
+    for source in cases {
+        let error = check_error(source);
+        assert_eq!(reason(&error), "interface.determination-parameter");
+    }
+}
+
+#[test]
+fn determined_methods_require_the_complete_key_only() {
+    check_valid(concat!(
+        "type Wrapper<A> = Wrapper(A)\n\n",
+        "interface Relation<Format, Value, Source> where (Format, Source) -> Value {\n",
+        "dependent_in_domain : (Format, Source, Value) -> Int\n",
+        "dependent_in_result : (Format, Source) -> Value\n",
+        "dependent_nested : (Format, Source) -> Wrapper<Value>\n",
+        "dependent_absent : (Format, Source) -> Int\n",
+        "}\n",
+    ));
+
+    let missing_composite_member = check_error(concat!(
+        "interface Relation<Format, Value, Source> where (Format, Source) -> Value {\n",
+        "bad : Format -> Value\n",
+        "}\n",
+    ));
+    assert_eq!(
+        reason(&missing_composite_member),
+        "interface.method-parameter"
+    );
+
+    let before_outer_shape = check_error(concat!(
+        "interface Relation<Format, Value, Source> where (Format, Source) -> Value {\n",
+        "bad : Format\n",
+        "}\n",
+    ));
+    assert_eq!(reason(&before_outer_shape), "interface.method-parameter");
+
+    let no_edge = check_error(concat!(
+        "interface Ordinary<Left, Right> {\n",
+        "ordinary : Left -> Int\n",
+        "}\n",
+    ));
+    assert_eq!(reason(&no_edge), "interface.method-parameter");
+}
+
+#[test]
+fn rejects_duplicate_global_requirement_before_scheme_construction() {
+    let error = check_error(
+        "interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\nsame : A -> Bool where Equal<A>, Equal<A>\nsame value = true\n",
+    );
+
+    assert_eq!(reason(&error), "constraint.duplicate-requirement");
+}
+
+#[test]
+fn rejects_interface_method_without_function_arrow() {
+    let error = check_error("interface Marker<A> {\nmarker : A\n}\n");
+
+    assert_eq!(reason(&error), "interface.method-not-function");
+}
+
+#[test]
+fn rejects_interface_method_with_only_nested_function_arrow() {
+    let error = check_error("interface Callable<A> {\ncallable : (A, Int -> Int)\n}\n");
+
+    assert_eq!(reason(&error), "interface.method-not-function");
+}
+
+#[test]
+fn rejects_invalid_parameter_before_nested_function_shape() {
+    let error = check_error("interface Callable<A> {\ncallable : (B, Int -> Int)\n}\n");
+
+    assert_eq!(reason(&error), "interface.method-parameter");
+}
+
+#[test]
+fn accepts_top_level_function_with_nested_function_domain() {
+    check_valid("interface Transform<A> {\ntransform : (A, Int -> Int) -> Int\n}\n");
+}
+
+#[test]
+fn accepts_top_level_function_with_function_valued_codomain() {
+    check_valid("interface Transform<A> {\ntransform : A -> Int -> Int\n}\n");
+}
+
+#[test]
+fn top_level_function_with_nested_function_domain_completes_the_pipeline() {
+    observe_source(
+        concat!(
+            "interface Transform<A> {\ntransform : (A, Int -> Int) -> Int\n}\n\n",
+            "impl Transform<Int> {\n",
+            "transform (value, operation) = operation value\n",
+            "}\n\n",
+            "increment : Int -> Int\n",
+            "increment value = value + 1\n\n",
+            "main : Unit -> Int\n",
+            "main () = transform((41, increment))\n",
+        ),
+        "42",
+        Type::Int,
+    );
+}
+
+#[test]
+fn absent_method_list_rejects_interface_method_local_type_variable() {
+    let error = check_error("interface Combine<A> {\ncombine : (A, B) -> A\n}\n");
+
+    assert_eq!(reason(&error), "interface.method-parameter");
+}
+
+#[test]
+fn absent_method_list_owns_mixed_type_and_row_tail_parameter_failure() {
+    let error = check_error(concat!(
+        "interface Combine<A> {\n",
+        "combine : (A, B) -> Unit ! {| B}\n",
+        "}\n",
+    ));
+
+    assert_eq!(reason(&error), "interface.method-parameter");
+}
+
+#[test]
+fn compound_method_local_variable_keeps_interface_failure_ownership() {
+    let error = check_error(
+        "type Pair<Left, Right> = Pair(Left, Right)\n\ninterface Combine<A> {\ncombine : Pair<A, B> -> A\n}\n",
+    );
+
+    assert_eq!(reason(&error), "interface.method-parameter");
+}
+
+#[test]
+fn rejects_undetermined_global_requirement_parameter() {
+    let error = check_error(
+        "interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\nsame : A -> Bool where Equal<B>\nsame value = true\n",
+    );
+
+    assert_eq!(reason(&error), "constraint.undetermined-parameter");
+}
+
+#[test]
+fn determined_global_rejects_missing_key_even_when_another_requirement_supplies_it() {
+    let error = check_error(concat!(
+        "interface First<A, B> where A -> B {\nfirst : A -> Int\n}\n",
+        "interface Second<B, C> where B -> C {\nsecond : B -> Int\n}\n\n",
+        "chain<A, B, C> : A -> C where First<A, B>, Second<B, C>\n",
+        "chain value = value\n",
+    ));
+
+    assert_eq!(reason(&error), "constraint.undetermined-parameter");
+}
+
+#[test]
+fn determined_global_requirement_pair_classifies_full_duplicate_and_key_conflict() {
+    let duplicate = check_error(concat!(
+        "interface Relation<A, B> where A -> B {\nrelate : A -> Int\n}\n\n",
+        "probe<A, B> : A -> Int where Relation<A, B>, Relation<A, B>\n",
+        "probe value = 0\n",
+    ));
+    assert_eq!(reason(&duplicate), "constraint.duplicate-requirement");
+
+    let conflict = check_error(concat!(
+        "interface Relation<A, B> where A -> B {\nrelate : A -> Int\n}\n\n",
+        "probe<A, B, C> : A -> Int where Relation<A, B>, Relation<A, C>\n",
+        "probe value = 0\n",
+    ));
+    assert_eq!(reason(&conflict), "constraint.determination-conflict");
+}
+
+#[test]
+fn explicit_requirement_only_binder_keeps_determination_failure_ownership() {
+    let error = check_error(
+        "type Pair<Left, Right> = Pair(Left, Right)\n\ninterface Equal<A> {\nequal : (A, A) -> Bool\n}\n\nsame<B : Type, A : Type> : A -> Bool where Equal<Pair<A, B>>\nsame value = true\n",
+    );
+
+    assert_eq!(reason(&error), "constraint.undetermined-parameter");
+}
+
+#[test]
+fn rejects_public_global_requirement_on_private_interface() {
+    let error = check_error(
+        "interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\npub same : A -> Bool where Equal<A>\nsame value = true\n",
+    );
+
+    assert_eq!(reason(&error), "constraint.private-interface");
+}
+
+#[test]
+fn accepts_private_global_requirement_on_private_interface() {
+    check_valid(
+        "interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\nsame : A -> Bool where Equal<A>\nsame value = true\n",
+    );
+}
+
+#[test]
+fn accepts_public_method_signature_that_retains_a_hidden_nominal_identity() {
+    check_valid("type Hidden = Hidden\n\npub interface Reveal<A> {\nreveal : A -> Hidden\n}\n");
+}
+
+#[test]
+fn cross_module_constraint_lowers_to_method_evidence() {
+    let fixture = InterfaceFixture::create(concat!(
+        "import library as Library\n",
+        "import library (impl Equal)\n",
+        "main : Unit -> Bool\n",
+        "main () = Library.same((1, 1))\n",
+    ));
+    fs::write(
+        fixture
+            .0
+            .parent()
+            .expect("entry fixture has a parent")
+            .join("library.ash"),
+        concat!(
+            "pub interface Equal<A> {\n",
+            "equal : (A, A) -> Bool\n",
+            "}\n",
+            "pub impl Equal<Int> {\n",
+            "equal (left, right) = left == right\n",
+            "}\n",
+            "pub same : (A, A) -> Bool where Equal<A>\n",
+            "same pair = equal pair\n",
+        ),
+    )
+    .expect("the dependency fixture should be writable");
+
+    let graph = load_module_graph(&fixture.0, &ModuleRoots::empty())
+        .expect("the interface fixture graph should load");
+    let checked = checked_graph(&graph);
+    let library_id = graph
+        .modules()
+        .iter()
+        .find(|module| module.source().display_path().ends_with("library.ash"))
+        .expect("the defining library source remains loaded")
+        .id();
+    let library = checked
+        .iter()
+        .find(|module| module.module() == library_id)
+        .expect("the dependency should remain checked");
+    let implementation_method = library.implementation_facts()[0].methods[0].binder;
+    let same = library
+        .schemes()
+        .iter()
+        .find(|scheme| scheme.spelling == "same")
+        .expect("the constrained dependency global should remain checked")
+        .binder;
+    let main = checked
+        .iter()
+        .find(|module| module.module() == graph.entry())
+        .expect("the entry module should remain checked")
+        .schemes()
+        .iter()
+        .find(|scheme| scheme.spelling == "main")
+        .expect("the entry main should remain checked")
+        .binder;
+    let linked = link_modules(checked, graph.entry()).expect("the checked graph should link");
+    let linked =
+        validate_interface_evidence(linked).expect("the linked evidence should authenticate");
+    let mut elaborator =
+        EffectElaborator::for_module_program(&linked).expect("the graph namespace should reserve");
+    let typed = elaborator
+        .synthesize_effect_module_program(&linked)
+        .expect("validated interface evidence should lower through ordinary Core");
+    assert_eq!(typed.ty, Type::Bool);
+    let unchecked = elaborator
+        .finish(typed.node)
+        .expect("the final Core builder should finish");
+    let sources = graph
+        .modules()
+        .iter()
+        .map(|module| module.source())
+        .collect::<Vec<_>>();
+    let module_sources = graph
+        .modules()
+        .iter()
+        .map(|module| (module.id(), module.source().id()))
+        .collect::<Vec<_>>();
+    let core = validate_effect_modules(unchecked, &sources, &module_sources)
+        .expect("ordinary Core emitted from evidence lowering should validate");
+
+    let reachable = reachable_core_nodes(&core, core.root());
+    let groups = reachable
+        .iter()
+        .filter_map(|id| {
+            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
+                group,
+            ))) = &core.node(*id)?.kind
+            else {
+                return None;
+            };
+            Some((*id, group))
+        })
+        .collect::<Vec<_>>();
+    let library_groups = groups
+        .iter()
+        .filter(|(_, group)| {
+            group
+                .members()
+                .iter()
+                .any(|member| member.binder().id() == same)
+                && group
+                    .members()
+                    .iter()
+                    .any(|member| member.binder().id() == implementation_method)
+        })
+        .collect::<Vec<_>>();
+    let [(_, library_group)] = library_groups.as_slice() else {
+        panic!("same and the original implementation method must own one defining group");
+    };
+    let same_initializer = library_group
+        .members()
+        .iter()
+        .find(|member| member.binder().id() == same)
+        .expect("the constrained global should remain a dependency group member")
+        .initializer();
+    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+        abstraction,
+    ))) = &core
+        .node(same_initializer)
+        .expect("same initializer should exist")
+        .kind
+    else {
+        panic!("a constrained global must type-abstract before evidence binders");
+    };
+    let evidence_type = &core
+        .node(abstraction.body())
+        .expect("the quantified callable remains typed")
+        .ty;
+    let evidence_function = evidence_type
+        .function_view()
+        .expect("the first callable binds flattened evidence");
+    let source_type = evidence_function.value();
+    let source_function = source_type
+        .function_view()
+        .expect("the second callable binds the source parameter");
+    let evidence_closures = reachable_core_nodes(&core, abstraction.body())
+        .into_iter()
+        .filter(|id| {
+            let node = core.node(*id).expect("owned child remains present");
+            matches!(
+                node.kind,
+                EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_)))
+            ) && &node.ty == evidence_type
+        })
+        .collect::<Vec<_>>();
+    let [evidence_closure] = evidence_closures.as_slice() else {
+        panic!("the quantified initializer must contain one exact evidence callable");
+    };
+    let evidence_node = core.node(*evidence_closure).unwrap();
+    let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(evidence_callable))) =
+        &evidence_node.kind
+    else {
+        unreachable!("the selected evidence callable is a common function");
+    };
+    let evidence_parameter = evidence_callable.parameter();
+    assert_eq!(evidence_parameter.ty(), evidence_function.domain());
+    let evidence_body = core.node(evidence_callable.body()).unwrap();
+    assert_eq!(&evidence_body.ty, source_type);
+    assert!(evidence_node.effects().is_empty());
+    assert!(evidence_body.effects().is_empty());
+    assert!(evidence_function.effects().is_none());
+    assert!(evidence_function.authority().is_none());
+    let source_closures = reachable_core_nodes(&core, *evidence_closure)
+        .into_iter()
+        .filter(|id| {
+            let node = core.node(*id).expect("owned child remains present");
+            matches!(
+                node.kind,
+                EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_)))
+            ) && &node.ty == source_type
+        })
+        .collect::<Vec<_>>();
+    let [source_closure] = source_closures.as_slice() else {
+        panic!("the evidence callable must own one exact source callable");
+    };
+    assert_eq!(evidence_callable.body(), *source_closure);
+    let source_node = core.node(*source_closure).unwrap();
+    let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(source_callable))) =
+        &source_node.kind
+    else {
+        unreachable!("the selected source callable is a common function");
+    };
+    let source_parameter = source_callable.parameter();
+    assert_ne!(evidence_parameter.id(), source_parameter.id());
+    assert_eq!(source_parameter.ty(), source_function.domain());
+    let source_body = core.node(source_callable.body()).unwrap();
+    assert_eq!(&source_body.ty, source_function.value());
+    assert!(source_node.effects().is_empty());
+    assert!(source_body.effects().is_empty());
+    assert!(source_function.effects().is_none());
+    assert!(source_function.authority().is_none());
+    assert!(
+        library_group
+            .members()
+            .iter()
+            .any(|member| member.binder().id() == implementation_method)
+    );
+
+    let entry_groups = groups
+        .iter()
+        .filter(|(_, group)| {
+            group
+                .members()
+                .iter()
+                .any(|member| member.binder().id() == main)
+        })
+        .collect::<Vec<_>>();
+    let [(entry_group_id, entry_group)] = entry_groups.as_slice() else {
+        panic!("main must own exactly one entry group");
+    };
+    assert_eq!(
+        library_group.body(),
+        *entry_group_id,
+        "the entry group should directly follow its defining library"
+    );
+    let main_initializer = entry_group
+        .members()
+        .iter()
+        .find(|member| member.binder().id() == main)
+        .expect("main remains an entry member")
+        .initializer();
+    let entry_source = graph
+        .module(graph.entry())
+        .expect("entry remains loaded")
+        .source();
+    let expression = "Library.same((1, 1))";
+    let start = entry_source
+        .text()
+        .find(expression)
+        .expect("entry expression remains present");
+    let expected_span = (
+        entry_source.id(),
+        u32::try_from(start).unwrap(),
+        u32::try_from(start + expression.len()).unwrap(),
+    );
+    let source_applications = reachable_core_nodes(&core, main_initializer)
+        .into_iter()
+        .filter_map(|id| {
+            let node = core.node(id)?;
+            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(
+                application,
+            ))) = &node.kind
+            else {
+                return None;
+            };
+            let span = node.origin.primary_span();
+            ((span.source(), span.range().start(), span.range().end()) == expected_span)
+                .then_some(application)
+        })
+        .collect::<Vec<_>>();
+    let [source_application] = source_applications.as_slice() else {
+        panic!(
+            "the exact main initializer must contain one source application at its original span"
+        );
+    };
+    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(
+        evidence_application,
+    ))) = &core
+        .node(source_application.function())
+        .expect("source application function should exist")
+        .kind
+    else {
+        panic!("selected evidence should be applied before the source argument");
+    };
+    assert!(matches!(
+        core.node(evidence_application.function())
+            .expect("evidence application function should exist")
+            .kind,
+        EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+            _
+        )))
+    ));
+    let EffectExprKind::Pure(PureExprKind::Variable(evidence_method)) = core
+        .node(evidence_application.argument())
+        .expect("evidence argument should exist")
+        .kind
+    else {
+        panic!("concrete evidence should lower through its hidden implementation-method binder");
+    };
+    assert_eq!(evidence_method.binder(), implementation_method);
+    let evaluation = evaluate_effect(&core).expect("cross-module evidence should evaluate");
+    assert_eq!(evaluation.value.to_string(), "true");
+    let observation = run_path(RunConfiguration {
+        entry: fixture.0.clone(),
+        roots: ModuleRoots::empty(),
+    })
+    .expect("the cross-module program should complete the public pipeline");
+    assert_eq!(observation.value_display(), "true");
+    assert_eq!(observation.ty(), &Type::Bool);
+}
+
+#[test]
+fn generic_option_impl_constructs_prerequisite_evidence() {
+    observe_source(
+        concat!(
+            "type Option<A> =\nNone\n| Some(A)\n\n",
+            "interface Equal<A> {\nequal : (A, A) -> Bool\n}\n\n",
+            "impl Equal<Int> {\n",
+            "equal (left, right) = left == right\n",
+            "}\n\n",
+            "impl Equal<Option<A>> where Equal<A> {\n",
+            "equal (None, None) = true\n",
+            "equal (Some(left), Some(right)) = equal((left, right))\n",
+            "equal pair = false\n",
+            "}\n\n",
+            "main : Unit -> Bool\n",
+            "main () = equal((Some(42), Some(42)))\n",
+        ),
+        "true",
+        Type::Bool,
+    );
+}
+
+#[test]
+fn generic_prerequisite_evidence_preserves_same_typed_method_slot_order() {
+    observe_source(
+        concat!(
+            "type Option<A> =\nNone\n| Some(A)\n\n",
+            "interface Compare<A> {\n",
+            "same : (A, A) -> Bool\n",
+            "different : (A, A) -> Bool\n",
+            "}\n\n",
+            "impl Compare<Int> {\n",
+            "same (left, right) = left == right\n",
+            "different pair = false\n",
+            "}\n\n",
+            "impl Compare<Option<A>> where Compare<A> {\n",
+            "same (Some(left), Some(right)) = same((left, right))\n",
+            "same pair = false\n",
+            "different pair = false\n",
+            "}\n\n",
+            "main : Unit -> Bool\n",
+            "main () = same((Some(42), Some(42)))\n",
+        ),
+        "true",
+        Type::Bool,
+    );
+}
+
+#[test]
+fn generic_two_prerequisite_slots_preserve_declaration_order() {
+    observe_source(
+        concat!(
+            "type Wrap<A> = Wrap(A)\n\n",
+            "interface First<A> {\nfirst : A -> Int\n}\n\n",
+            "interface Second<A> {\nsecond : A -> Int\n}\n\n",
+            "interface Combine<A> {\ncombine : A -> Int\n}\n\n",
+            "impl First<Int> {\nfirst value = 4\n}\n\n",
+            "impl Second<Int> {\nsecond value = 2\n}\n\n",
+            "impl Combine<Wrap<A>> where First<A>, Second<A> {\n",
+            "combine (Wrap(value)) = first value * 10 + second value\n",
+            "}\n\n",
+            "main : Unit -> Int\n",
+            "main () = combine(Wrap(0))\n",
+        ),
+        "42",
+        Type::Int,
+    );
+}
+
+#[test]
+fn generic_exact_current_self_carries_abstract_prerequisite_evidence() {
+    observe_source(
+        concat!(
+            "type Option<A> =\nNone\n| Some(A)\n\n",
+            "interface Score<A> {\nscore : A -> Int\n}\n\n",
+            "impl Score<Int> {\nscore value = value\n}\n\n",
+            "impl Score<Option<A>> where Score<A> {\n",
+            "score None = 4\n",
+            "score (Some(value)) = {\n",
+            "let empty : Option<A> = None\n",
+            "score empty * 10 + score value\n",
+            "}\n",
+            "}\n\n",
+            "main : Unit -> Int\n",
+            "main () = score(Some(2))\n",
+        ),
+        "42",
+        Type::Int,
+    );
+}
+
+#[test]
+fn generic_impl_constructor_result_zonks_before_core_alpha_renaming() {
+    observe_source(
+        concat!(
+            "type Option<A> =\nNone\n| Some(A)\n\n",
+            "type Wrap<A> = Wrap(A)\n\n",
+            "interface Lift<A> {\nlift : A -> Option<A>\n}\n\n",
+            "impl Lift<Wrap<A>> {\n",
+            "lift value = Some(value)\n",
+            "}\n\n",
+            "unwrap : Option<Wrap<Int>> -> Int\n",
+            "unwrap None = 0\n",
+            "unwrap (Some(Wrap(value))) = value\n\n",
+            "main : Unit -> Int\n",
+            "main () = unwrap(lift(Wrap(42)))\n",
+        ),
+        "42",
+        Type::Int,
+    );
+}
+
+#[test]
+fn module_check_method_occurrence_retains_the_interface_function_kind() {
+    check_valid(concat!(
+        "type Option<A> =\nNone\n| Some(A)\n\n",
+        "interface Construct<F : Type -> Type> {\n",
+        "construct : Int -> F<Int>\n",
+        "}\n\n",
+        "impl Construct<Option> {\n",
+        "construct value = Some(value)\n",
+        "}\n\n",
+        "main : Unit -> Option<Int>\n",
+        "main () = construct 42\n",
+    ));
+}
+
+#[test]
+fn higher_kinded_interface_evidence_evaluates() {
+    observe_source(
+        concat!(
+            "type Option<A> =\nNone\n| Some(A)\n\n",
+            "type Wrapped<F : Type -> Type, A> = Wrapped(F<A>)\n\n",
+            "interface IntFunctor<F : Type -> Type> {\n",
+            "fromInt : Int -> F<Int>\n",
+            "}\n\n",
+            "interface Extract<A> {\nextract : A -> Int\n}\n\n",
+            "impl IntFunctor<Option> {\n",
+            "fromInt value = Some(value)\n",
+            "}\n\n",
+            "impl<F : Type -> Type, A> Extract<Wrapped<F, A>> where IntFunctor<F> {\n",
+            "extract (Wrapped(value)) = {\n",
+            "let witness : F<Int> = fromInt 0\n",
+            "42\n",
+            "}\n",
+            "}\n\n",
+            "main : Unit -> Int\n",
+            "main () = extract(Wrapped(Some(0)))\n",
+        ),
+        "42",
+        Type::Int,
     );
 }
 

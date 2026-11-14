@@ -72,6 +72,7 @@ const STEPS: &[VerificationStep] = &[
             "--all-targets",
             "--all-features",
             "--locked",
+            "--no-fail-fast",
         ],
         rustdoc_flags: None,
     },

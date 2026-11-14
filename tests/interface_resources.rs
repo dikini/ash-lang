@@ -131,25 +131,6 @@ fn deep_public_route_fixture(depth: usize, width: usize) -> ResourceFixture {
 }
 
 #[test]
-fn one_constraint_budget_persists_from_dependency_admission_through_validation() {
-    // The public normal policy admits the unchanged graph. The companion
-    // driver unit retains the cumulative-versus-fresh-stage refusal control
-    // with explicit finite owners, without an unrelated standalone Type cap.
-    const WIDTH: usize = 4_500;
-    let fixture = ResourceFixture::create(concat!(
-        "import dependency as Dependency\n",
-        "main : Unit -> Int\n",
-        "main () = 42\n",
-    ));
-    fixture.write("dependency.ash", &public_interfaces(WIDTH));
-
-    let observation = fixture
-        .run()
-        .expect("the unchanged wide graph should fit the measured normal constraint policy");
-    assert_eq!(observation.value_display(), "42");
-}
-
-#[test]
 fn polymorphic_summary_resource_rejection_is_repeatable_and_a_fresh_run_recovers() {
     const ACCEPTED_WIDTH: usize = 1_024;
     const REJECTED_WIDTH: usize = 5_000;
@@ -188,6 +169,25 @@ fn polymorphic_summary_resource_rejection_is_repeatable_and_a_fresh_run_recovers
     let observation = accepted
         .run()
         .expect("a fresh public run should retain independent owner admission");
+    assert_eq!(observation.value_display(), "42");
+}
+
+#[test]
+fn one_constraint_budget_persists_from_dependency_admission_through_validation() {
+    // The public normal policy admits the unchanged graph. The companion
+    // driver unit retains the cumulative-versus-fresh-stage refusal control
+    // with explicit finite owners, without an unrelated standalone Type cap.
+    const WIDTH: usize = 4_500;
+    let fixture = ResourceFixture::create(concat!(
+        "import dependency as Dependency\n",
+        "main : Unit -> Int\n",
+        "main () = 42\n",
+    ));
+    fixture.write("dependency.ash", &public_interfaces(WIDTH));
+
+    let observation = fixture
+        .run()
+        .expect("the unchanged wide graph should fit the measured normal constraint policy");
     assert_eq!(observation.value_display(), "42");
 }
 

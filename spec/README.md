@@ -6,14 +6,14 @@ describes exactly the implemented language and runtime behavior.
 ## Current Ash
 
 The current dialect is `ffi-ash`. It includes the implemented foreign-call,
-generic-cell, lexical-region, retained-control and pinned-worker features below.
+qualified lexical authority, managed construction and compiler Syntax features below.
 The name identifies the current language on `main`; it adds no compiler mode or
 compatibility grammar. Earlier milestone tags retain their original contents.
 
 Ash is a rank-1 language whose programs are acyclic graphs of passive source
 modules. Each `.ash` source file defines one unnamed module containing
 imports followed by nominal data or `newtype` declarations, method-only
-interface declarations, effect declarations, anonymous implementation
+interface declarations, anonymous implementation
 declarations, foreign-library declarations, public expression-syntax
 declarations, and global function definitions. Global signatures may state
 explicit interface constraints and latent effect rows, and implementation
@@ -54,6 +54,28 @@ wrapper allocation or runtime tag. Interface evidence remains nominal: an
 implementation for the representation does not satisfy a requirement for the
 `newtype`.
 
+Module-level `linear type` and `linear newtype` declarations require one use
+of each binding on every normal syntactic path. `affine` permits omission but
+forbids repeated use. Unmodified declarations remain unrestricted. These
+[value-use rules](static-semantics.md#value-usage-permissions) preserve opaque
+permissions and check wrapper fields, patterns and captures. Their initial
+control subset admits default host construction and authenticated native
+boundaries, and excludes legacy implicit control and custom providers.
+
+Qualified values additionally record use permission and retained lexical
+support. Capture permissions combine by intersection: a linear capture requires
+linear use; affine-only restricted captures permit omission but forbid
+duplication. Callable permission is separate from
+argument permission. `scope<S> { ... }` opens a fresh constructorless lexical
+Scope, and callable `state` contracts check live-authority transitions and early
+close on normal return. Actual captures, held values and full lexical names
+remain checked across opaque interfaces. These
+checks include generic retained-support projections such as `support(A)`;
+full type occurrences independently preserve the actual type's lexical names.
+The
+[qualified-value rules](static-semantics.md#qualified-values-and-lexical-authority)
+do not establish general multi-shot control or cleanup on abnormal outcomes.
+
 A local `newtype` introduces one compile-time lexical identity for the
 following declarations and result of its block. Its representation sees the
 preceding type scope; later declarations may shadow the nominal and constructor
@@ -69,16 +91,15 @@ the evidence is available only in the following lexical remainder. Selected
 methods lower to ordinary functions, and checked closures may retain them
 after that evidence block returns without exporting the evidence itself.
 
-Ordinary construction uses lexical region storage. `region<R> r [= provider]`
-establishes one owner with a fixed ordinary allocate/release pair; omission uses
-the host-backed default. `using r { body }` selects live access for fresh
-construction without ownership transfer or relocation. Values and actual captures
-retain their residency/dependencies, and required cleanup finishes before the
-original paired release bulk-reclaims that region. Ordinary blocks/calls create
-no region. Function records are created once; fresh call-body construction uses
-the caller's selection. Ordinary source value-function arrows include the default
-allocation requirement even when their written row is empty; extra provider
-effects remain visible. Core retains these requirements and controls explicitly.
+Ordinary construction of tuples, nominals, closures, evidence, buffers and
+unbounded integers uses implementation-managed storage. Reservation and checked
+initialization precede publication. Actual fields and captures retain their
+permissions, lexical support, Names and phase dependencies; managed backing
+introduces no Scope identity or source release capability. Backing remains valid
+while the supported evaluation or observation owner retains the result, including
+after evaluation returns. Source region acquisition, allocation selection and
+the public provider API are not admitted. Ordinary function arrows and
+construction introduce no implicit allocation requirement.
 
 An interface declares one or more ordered, fixed-kinded type parameters and an
 ordered set of method signatures. It may declare one total forward
@@ -95,7 +116,7 @@ later facades may select explicitly. Body-free summaries preserve canonical
 interface parameter and determination records, complete applications, method
 schemes, and their defining identities.
 
-Ash's monomorphic kind language contains `Type`, `EffectRow`, and
+Ash's monomorphic kind language contains `Type`, `Scope`, `EffectRow`, and
 right-associative function kinds such as `Type -> Type`. Declaration parameters
 may state their kinds.
 Every omitted declaration kind annotation and every binder introduced by an
@@ -109,42 +130,22 @@ not a commitment against later bounded declaration-local kind inference. A
 type constructor or parameter may remain bare or partially applied when its
 resulting kind satisfies the context that owns the type.
 
-An effect declaration defines one module-owned API with one or more operations.
-Function computations carry rows of exact, parameterized effect identities.
-`perform` requests an operation, and an exhaustive lexical `handle` removes one
-exact instance. Each selected clause must consume its non-escaping continuation
-capability exactly once on every normally completing path. An ordinary clause
-uses `resume` or checked `discard`. Discard closes the selected capture and
-recursively owned live captures in structural order, then continues the clause
-with `Unit`. Inference proves safe closure without skipping outside or running
-completion owners. Its effect row includes invoked cleanup actions.
-
-`@builtin.retained_control` provides a scoped Store and opaque non-owning keys.
-A private handler associated with that Store may consume its selected clause
-owner by `retain` or `resume`. A later admitted consumer can continue a live key
-once; the restored branch returns to that consumer and may yield a fresh key.
-Actual captured support and interpreter identity remain checked. Store release
-requires its retained and active branch work, including cleanup, to be complete;
-an observation from Probe establishes quiescence only when the Store is selected
-and the observation remains current. Ordinary library code can choose and drain
-work without adding a scheduler primitive or a fairness or termination
-guarantee. The [static](static-semantics.md#scoped-retained-control)
-and [dynamic](dynamic-semantics.md#scoped-retained-control-execution) rules
-specify these relationships.
-
-`@builtin.network` provides a scoped pair of pinned worker executions and
-copied FIFO byte channels. Worker entries are closed named functions; their
-local Stores retain ordinary resource and completion rules. Transport End,
-worker return and backing settlement are distinct. The
-[static](static-semantics.md#pinned-worker-networks) and
-[dynamic](dynamic-semantics.md#pinned-network-execution) rules describe the
-boundary; Work/Ack and its errors are ordinary Ash code.
+Function computations carry rows of exact primitive requirements. Continuation
+protocols use ordinary functions and values whose captures determine whether
+they permit omission or repeated use. There is no implicit handler capture,
+structural discard, resource builtin or automatic cleanup form.
 
 A passive `foreign library` declares a target profile and symbols with source
 signatures and C link names. Each symbol is an ordinary effect with one `call`
 operation. Imports preserve its defining identity and perform no native work.
-Ordinary source handlers may handle these operations; generated linked hosts
-supply native interpretation for the remaining required symbol effects.
+Authenticated lexical boundaries and generated linked hosts supply synchronous
+native interpretation for their exact required symbol instances.
+A constructorless `foreign type` retains its declared permission, support and
+representation without an Ash constructor or elimination, including in its
+defining module. An optional symbol `callable` clause introduces an ordinary
+function with the library's visibility. The
+[bounded native rules](static-semantics.md#source-foreign-declarations) check
+Scope erasure and phase contracts; native behavior remains an external premise.
 
 `@builtin.foreign` supplies opaque nominal `Address` and pure `null`, `is_null`
 and `equal` functions. Address transports a C data pointer, including null,
@@ -153,11 +154,14 @@ neither allocation identity nor validity. Copying an Address creates no
 ownership, lifetime or resource dependency. There is no constructor, arithmetic,
 dereference, memory-copy or freeing primitive.
 
-Whole `Unit` arguments map to no C arguments; whole Address or Bytes arguments
-map to one pointer. Flat tuples of Address/Bytes map to pointers in source order.
-Address results map to pointers and Unit results to actual C void. Bytes is
-argument-only. Numeric slots, out-pointers, nested tuples, Unit tuple components,
-callbacks, variadics and structs by value are unsupported.
+Whole `Unit` arguments map to no C arguments. Address and admitted
+foreign-abstract Address erasures map to data pointers. Eligible Bytes arguments
+map to readonly pointers; flat argument tuples map their slots in source order.
+An Address-like result maps to one pointer, a flat pair of Address-like results
+to a fixed C pair of data pointers, and Unit to actual C void. Bytes is
+argument-only and is unsupported with Scope parameters or a nonempty phase
+contract. Numeric slots, out-pointers, nested tuples, Unit tuple components,
+callbacks, variadics and other structures passed by value are unsupported.
 
 A Bytes argument exposes its immutable backing through a readonly pointer held
 through the synchronous call. There is no hidden length, NUL terminator or
@@ -168,58 +172,15 @@ An Address result does not retain or infer that relationship.
 
 Bindings express checks, conversions, null handling and cleanup in ordinary Ash.
 The declaration assumes the native signature and behavior; the compiler does not
-verify them. Existing handlers and scoped cleanup govern ordinary completion,
-capture and checked discard. No Address-to-Bytes/String or arbitrary memory
+verify them. Ordinary consuming calls express completion. No Address-to-Bytes/String or arbitrary memory
 read/write API is supplied.
-
-`@builtin.generic_cell` supplies `Cell<R,T>` for one fixed ordinary payload type.
-Acquisition owns a mutable slot and release; access handles are non-owning.
-Reads return snapshots, writes replace the current value, and dependency checks
-reject self-retention, younger retention and resource-owner cycles. An independent
-snapshot may escape its cell; a live reader cannot. Exact source handlers retain
-ordinary precedence. The [static](static-semantics.md#generic-cell-foundation)
-and [dynamic](dynamic-semantics.md#scoped-cell-execution) rules specify this API.
-
-The legacy `resource cell<R> c = initializer { body }` acquires one scoped mutable integer
-cell through the compiler-owned `@builtin.cell` API. The scope owns release;
-handles provide reusable access while it remains live. Inferred dependencies
-prevent handles, captured access and identity-indexed operations from escaping
-their owner, including through request payloads. Copied integers may escape.
-Each execution has a fresh activation, and capture/resume moves the owned
-scope without duplication. Normal completion or owned abandonment releases it
-once.
-
-`hook H { body }` supplies the empty identity chain for an exact effect API
-with one endomorphic `publish` operation. `register H transformer { body }`
-evaluates one ordinary transformer and retains it for that scope. Publication
-uses `perform H.publish value`; outer registrations transform before inner
-ones, and callbacks run under handlers surrounding their registration. An exact
-nested root starts a separate chain. Normal return removes each registration
-once; capture/resume preserves its owner. Owned abandonment removes it without
-running its transformer or remaining publication callbacks; discard cannot
-skip required outside completion. Callback effects and stored resource
-dependencies remain checked.
-
-`cleanup action { body }` evaluates and retains one `Unit -> Unit` action.
-Normal completion invokes it, then returns the saved body value unchanged.
-Capture/resume transfers the invocation owner; copies of the callable gain no
-cleanup authority. Owned abandonment invokes actions under the surviving
-context with needed live resource handlers. Ordinary source handlers removed by
-the cut are not restored.
-Required removed interpreters reject at each action's closing position.
-An executing action and its unfinished close operation remain required
-completions and cannot be discarded. Action effects and stored dependencies
-remain checked. Ordinary typed reporting can retain ordered cleanup failures
-separately from the body outcome; constructors have no implicit failure meaning.
-Internal termination or exhaustion provides no source-cleanup guarantee.
 
 The source path selected for execution is the entry module. It declares exactly
 one local, monomorphic, unconstrained `main : Unit -> R`, where `R` is closed.
-Its computation row is closed and contains only the default allocation
-requirement and required admitted native symbol effects. After checking every
-dependency, Ash links the module groups and evaluates `main ()` inside an
-explicit host-backed root, established before module closure construction.
-That root and required native interpretation discharge the complete outward row.
+Its computation row is closed and contains only required admitted native symbol
+effects. After checking every dependency, Ash links the module groups and
+evaluates `main ()` using managed storage. Required native interpretation
+discharges the complete outward row.
 Imports, exports, aliases, and opacity are static access rules and do not remain
 as runtime operations. Interface identities, implementation identities, and
 their checking registries also erase. Selected evidence lowers to ordinary
@@ -254,16 +215,11 @@ Within a module, Ash provides global and explicit local recursion, rank-1
 polymorphism, nominal data, allocation-free module and local `newtype`, structural tuples, constructor values, typed
 patterns, exhaustive matches and equations, sequential bindings, method-only
 interfaces, explicit constraints, anonymous implementations, and pure and
-effectful expressions with single-use, non-escaping handler continuations.
+primitive calls with exact typed requirements and lexical authority.
 
-Beyond the fixed builtin providers and the bounded source-resource forms
-described above, the effect kernel adds no general provider or resource
-declarations, first-class registration tokens, arbitrary removal or priorities,
-general destructor declarations, first-class continuation values, multi-shot
-resume, worker migration, shared-Store scheduling, or dynamic loading. Scoped
-retained control and the fixed pinned-worker network are implemented as described
-above. A linked row left nonempty after generated root and native discharge is
-a source rejection rather than an unhandled-operation runtime result.
+The language supplies no automatic destructor, implicit stack capture or
+worker runtime. A linked row left nonempty after exact native discharge is a
+source rejection.
 
 ## Module examples
 

@@ -140,6 +140,7 @@ impl Encoder<'_> {
                         }
                         Input::Kind(kind) => match kind {
                             Kind::Type => scalar!(41u32),
+                            Kind::Scope => scalar!(44u32),
                             Kind::EffectRow => scalar!(42u32),
                             Kind::Arrow(domain, codomain) => {
                                 scalar!(43u32);
@@ -154,8 +155,23 @@ impl Encoder<'_> {
                             scalar!(0u32);
                         }
                         Input::Structural(StructuralInput::Type(ty)) => {
-                            if let Some(function) = ty.function_view() {
-                                scalar!(10u32);
+                            if let Some(function) = if matches!(ty, Type::Qualified(_, _, _)) {
+                                None
+                            } else {
+                                ty.function_view()
+                            } {
+                                if let Some(authority) = function.authority()
+                                    && !authority.is_identity()
+                                {
+                                    scalar!(13u32);
+                                    let words = self.authority_words(authority)?;
+                                    scalar!(index(words.len())?);
+                                    for word in words {
+                                        scalar!(word);
+                                    }
+                                } else {
+                                    scalar!(10u32);
+                                }
                                 child!(
                                     Input::Structural(StructuralInput::Type(function.domain())),
                                     depth + 1
@@ -172,6 +188,19 @@ impl Encoder<'_> {
                                 );
                             } else {
                                 match ty {
+                                    Type::Qualified(shape, usage, support) => {
+                                        scalar!(12u32);
+                                        scalar!(u32::from(super::encode_usage(*usage)));
+                                        let words = self.support_words(support)?;
+                                        scalar!(index(words.len())?);
+                                        for word in words {
+                                            scalar!(word);
+                                        }
+                                        child!(
+                                            Input::Structural(StructuralInput::Type(shape)),
+                                            depth + 1
+                                        );
+                                    }
                                     Type::Int => scalar!(0u32),
                                     Type::Bool => scalar!(1u32),
                                     Type::Unit => scalar!(2u32),
@@ -218,20 +247,6 @@ impl Encoder<'_> {
                                             Input::Structural(StructuralInput::Type(body)),
                                             depth + 1
                                         );
-                                    }
-                                    Type::ResourceApply(id, arguments) => {
-                                        scalar!(11u32);
-                                        let id = self.resource_identity(*id)?;
-                                        scalar!(id.module);
-                                        scalar!(id.local);
-                                        for argument in arguments {
-                                            child!(
-                                                Input::Structural(StructuralInput::Argument(
-                                                    argument
-                                                )),
-                                                depth + 1
-                                            );
-                                        }
                                     }
 
                                     Type::Inference(_)
