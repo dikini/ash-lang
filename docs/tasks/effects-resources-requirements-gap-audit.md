@@ -136,7 +136,7 @@ The reviewer confirmed criteria 2 and 7 at the retained local-main checkpoint.
 | 2. Explicit ordinary execution | Complete on local `main`. Fixed-mode methods, owned search, native coroutine and scoped resource exercise ordinary Source, checked imports, linking, independent Core and execution. Tests retain source-owned typing failures and provenance through revalidation. |
 | 3. Callable types and mismatch rejection | Tests cover actual arguments, returned callables, stored continuations and generic substitution. Source and Core catch wrong result support, phase and evidence. The reviewed [imported callable matrix](#imported-callable-mismatch-matrix-2026-11-21) and bounded application proof supply the criterion's evidence on the handoff branch. Root owns retaining-checkpoint verification and acceptance readback. |
 | 4. Lexical services, retained installations and backing | The coroutine passes a View as data, and the resource fixture retains a View. Scoped evidence and opaque qualified examples preserve distinct evidence, lexical Names and support. The reviewed [returned-reader witness](#returned-readers-and-independent-backing-2026-11-21) supplies the connected evidence on the handoff branch. Root owns retaining-checkpoint verification and acceptance readback. |
-| 5. Resource backing, access and escape | The native fixture allocates two mutable payloads under one owner, uses the same authority with both, and releases after ordered reads. Source rejects stale use, held operands and latent-name escape. The independent result is a null sentinel. Root owns the distinguishing delayed-read and snapshot case, access decomposition preserving the referent and original U access, and younger-backing escape through a retained reader and evidence. |
+| 5. Resource backing, access and escape | The native arena backs two mutable allocations under one owner. The reviewed [scoped access witness](#scoped-access-and-younger-backing-2026-11-21) distinguishes delayed reads and snapshots, decomposes access to the same referent while preserving the original unrestricted access, and rejects younger Scope escape through a reader or selected method. Root owns retaining-checkpoint verification and acceptance readback. |
 | 6. Completion and control | Native replay, coroutine and scoped resource observe saved-action entry before release. The pure Ticket observes typed consumption, suffix work and delegation. Affine omission performs no cleanup. Root owns the cross-case evidence for normal return, resume, admitted abandonment and unfinished work. If external non-memory disposal is required, the task owner names the resource and completion observation. |
 | 7. Reuse and retirement | Complete on local `main`. The reviewed F01–F23 map and removal dispositions identify the final cleanup and Store consumers and the retained managed-allocation, native-call and compiler-Syntax paths. The accepted gate covers the retained tree. |
 | 8. Connected verification and acceptance | The integrated checkpoint covers required transforms, independent Core, native execution, private images and its specification delta. The summary repair has reviewed focused verification. Root owns the fresh checkpoint gate, authorized integration and acceptance readback. |
@@ -223,9 +223,53 @@ the pins and reran the Source controls, with no actionable findings at
 [Verification receipt](../../target/codex-task-0065/verification/returned-reader/SHA256SUMS).
 
 Criterion 4 has reviewed evidence on the handoff branch. Root owns
-retaining-checkpoint verification and acceptance readback. Criterion 5 still
-needs the distinguishing delayed-read and snapshot case, access decomposition,
-and younger-backing escape through a reader and evidence.
+retaining-checkpoint verification and acceptance readback.
+
+## Scoped access and younger backing, 2026-11-21
+
+The access provider wraps the same opaque `View<S>` in unrestricted combined,
+read-only and write-only values. Splitting produces both restricted views.
+The client still uses the combined value to read a snapshot. The writer
+then changes that allocation, and a delayed reader created inside a younger
+scope observes the set flag through the read half. The second allocation's
+flag remains unset. The client releases the owner, then invokes the saved
+scalar closure. The C host checks the supplied owner against each actual
+referent and reports completion. The native program returns
+`(10, 11, 10, true)` after literal folding, independent Core revalidation,
+and deletion of the Ash sources and image sidecars.
+[Access provider](../../tests/fixtures/value-usage/scoped_access.ash),
+[native client](../../tests/fixtures/value-usage/scoped_access_entry.ash),
+[native oracle](../../tests/fixtures/value-usage/scoped-native-resource.c),
+[driver test](../../src/driver/scoped_resource_tests.rs).
+
+The Source controls reject setting with the read half and creating a
+reader with the write half. Both fail with `type.argument`. The lifetime
+controls change the delayed reader to retain the real younger view, and
+separately change the selected lexical method's exact application and
+backing contract to the younger Scope. Each fails with
+`type.local-nominal-escape` at the returned value, with the younger
+`scope` as related provenance, before final elaboration. The paired
+controls independently validate in Core. An enclosing-backed reader and
+selected method each cross the younger boundary. The local control checks a
+call that supplies the younger-selected method with its live owner and access.
+The selected method receives its view as an argument. The escape test checks
+the younger dependency in the selected method's contract. Its image
+preparation probe reports `RegistryMetadata`. That fixture's positive
+evidence covers Source and independent Core.
+[Selected evidence fixture](../../tests/fixtures/value-usage/scoped_access_evidence.ash),
+[Source tests](../../tests/scoped_resource_rules.rs),
+[image preparation probe](../../target/codex-task-0065/verification/scoped-access/evidence-image-probe/SHA256SUMS).
+
+The focused run passed 49 integration tests and 1,808 library tests. Rust
+formatting, Ash indentation and affected Clippy passed. The receipt records
+the input pins, commands and exit statuses. The independent reviewer
+verified the exact inputs and reran the Source controls, with no actionable
+findings at `f14a702e77d5672286a2839dd4af6b17a97be95e`.
+[Verification receipt](../../target/codex-task-0065/verification/scoped-access/SHA256SUMS).
+
+Criterion 5 has reviewed evidence on the handoff branch. Root owns
+verification at the intended retaining checkpoint and acceptance readback.
+Criterion 8 still requires the fresh integrated gate.
 
 ## Formal bridges
 

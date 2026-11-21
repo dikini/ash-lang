@@ -99,6 +99,20 @@ retained lifetimes. The independent reviewer cleared
 Criterion 4 has reviewed evidence on the handoff branch. Its checkoff awaits
 verification at the intended retaining checkpoint and acceptance readback.
 
+## Scoped access and younger backing, 2026-11-21
+
+The native case reads a snapshot through the original unrestricted access
+after splitting it, writes through the write half and observes the change
+through a delayed reader. After release, the snapshot returns its saved
+scalar. The source-removed native result is `(10, 11, 10, true)`. Source
+controls reject crossed access and younger backing exported through a
+reader or the contract of selected lexical evidence. The independent
+reviewer cleared `f14a702e77d5672286a2839dd4af6b17a97be95e`.
+[Witness, verification and review](effects-resources-requirements-gap-audit.md#scoped-access-and-younger-backing-2026-11-21).
+
+Criterion 5 has reviewed evidence on the handoff branch. Its checkoff awaits
+verification at the intended retaining checkpoint and acceptance readback.
+
 ## Dependencies
 
 The 2026-11-14 user instruction authorizes deleting all retiring legacy
