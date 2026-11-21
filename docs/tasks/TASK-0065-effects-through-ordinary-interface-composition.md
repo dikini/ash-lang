@@ -1,7 +1,7 @@
 # TASK-0065: Effects and Resources through Ordinary Interfaces
 
 - ID: `TASK-0065`
-- Status: active requirements-gap audit; bounded foundation and legacy removal integrated
+- Status: active audit with executable criteria accepted on local main and the wider proof open
 - Related: [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md),
   [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md),
   [TASK-0066](TASK-0066-effects-resources-syntax-and-dx.md),
@@ -42,11 +42,9 @@ summary-header support repair has its own reviewed evidence below.
 
 The [requirements-to-implementation audit](effects-resources-requirements-gap-audit.md)
 separates that concrete repair from proof gaps and unsupported extensions.
-Audit work continues on `codex/effects-foundation-gap-audit` in this same
-checkout, preserving the existing target cache. Root owns audit synthesis and
-acceptance; independent readers check requirements, actual consumers and the
-resulting classification. Broad acceptance boxes remain open until their full
-scope is established.
+The later [retained evidence checkpoint](#retained-integration-and-acceptance-2026-11-21)
+integrates the audit deliveries into local `main`. Whole-task acceptance
+still depends on the joint contract and wider proof scope.
 
 ## Nominal support and acceptance reconciliation, 2026-11-21
 
@@ -58,8 +56,8 @@ covers 1,806 library tests and 151 integration tests. The 3,489-test full gate
 covers the earlier retained removal checkpoint.
 
 [Original criteria 2 and 7](effects-resources-requirements-gap-audit.md#original-acceptance-criteria)
-are complete on local `main` at `0dfcfb947d2a7f71f162266cf4299f70644a13f3`.
-The audit lists the remaining evidence and owner for each open row.
+were accepted at local-main checkpoint `0dfcfb947d2a7f71f162266cf4299f70644a13f3`.
+The later retained evidence checkpoint records the new acceptance results.
 
 ## Ordinary application and early-close frame proof, 2026-11-21
 
@@ -70,9 +68,7 @@ reviewer cleared proof commit `3fbe18477804f48ddbe44a0866fe0839e2a67753`
 after the model was revised to preserve typed operand identity.
 [Proof scope, verification and review](effects-resources-requirements-gap-audit.md#formal-bridges).
 
-The original checklist disposition remains criteria 2 and 7 complete.
-Root owns the remaining connected evidence and the next fresh checkpoint
-gate. The task owner selects the wider proof acceptance scope and resolves
+The task owner selects the wider proof acceptance scope and resolves
 concrete semantic gaps before implementation.
 
 ## Imported callable mismatch matrix, 2026-11-21
@@ -83,8 +79,7 @@ Core validation and native execution cover the positive client. The independent
 reviewer cleared `a3c6728fc72daf247dada42d03da6e8107173886`.
 [Matrix, verification and review](effects-resources-requirements-gap-audit.md#imported-callable-mismatch-matrix-2026-11-21).
 
-Criterion 3 has reviewed evidence on the handoff branch. Its checkoff awaits
-verification at the intended retaining checkpoint and acceptance readback.
+The [retained checkpoint](#retained-integration-and-acceptance-2026-11-21) accepts criterion 3.
 
 ## Returned readers and independent backing, 2026-11-21
 
@@ -96,8 +91,7 @@ retained lifetimes. The independent reviewer cleared
 `a7ee117490ea0a04687e1b03dcae86fce94a6b38`.
 [Witness, verification and review](effects-resources-requirements-gap-audit.md#returned-readers-and-independent-backing-2026-11-21).
 
-Criterion 4 has reviewed evidence on the handoff branch. Its checkoff awaits
-verification at the intended retaining checkpoint and acceptance readback.
+The [retained checkpoint](#retained-integration-and-acceptance-2026-11-21) accepts criterion 4.
 
 ## Scoped access and younger backing, 2026-11-21
 
@@ -110,8 +104,7 @@ reader or the contract of selected lexical evidence. The independent
 reviewer cleared `f14a702e77d5672286a2839dd4af6b17a97be95e`.
 [Witness, verification and review](effects-resources-requirements-gap-audit.md#scoped-access-and-younger-backing-2026-11-21).
 
-Criterion 5 has reviewed evidence on the handoff branch. Its checkoff awaits
-verification at the intended retaining checkpoint and acceptance readback.
+The [retained checkpoint](#retained-integration-and-acceptance-2026-11-21) accepts criterion 5.
 
 ## Completion paths and disposal order, 2026-11-21
 
@@ -123,8 +116,19 @@ open stream at release and an attempted close before the saved action.
 The independent reviewer cleared `c3249e0279c64f69b38fdbb2fc6768889bb9dcab`.
 [Witnesses, verification and review](effects-resources-requirements-gap-audit.md#completion-paths-and-disposal-order-2026-11-21).
 
-Criterion 6 has reviewed evidence on the handoff branch. Its checkoff awaits
-verification at the intended retaining checkpoint and acceptance readback.
+The [retained checkpoint](#retained-integration-and-acceptance-2026-11-21) accepts criterion 6.
+
+## Retained integration and acceptance, 2026-11-21
+
+Local `main` merge `5c847c74406578f22166ccd6f9329d72c40dc7ea` retains the
+reviewed candidate `c4e11acd102da42b7afd7e5dab2ed93355b5506c` and its exact
+tree `b071a3595e6c267c6867e6515d9880d143caabef`. The fresh full gate executed all
+seven stages and passed 3,496 tests. Independent review confirmed the
+merge tree and receipt. [Integration and verification](effects-resources-requirements-gap-audit.md#retained-integration-and-acceptance-2026-11-21).
+
+Criteria 2 through 8 are accepted. Criterion 1 and the wider call/frame
+obligations remain open. The task owner selects the wider proof scope.
+[Formal bridges](effects-resources-requirements-gap-audit.md#formal-bridges).
 
 ## Dependencies
 
@@ -3050,19 +3054,19 @@ acceptance do not transfer; the plan records the currently unmeasured chain.
   boundary map, complete-chain estimate, owners and checkpoints are recorded.
 - [x] Explicit interface/function cases execute through one production path
   without new effect/resource sugar, with ordinary diagnostics and provenance.
-- [ ] Callable parameters, results and storage have actual ordinary types;
+- [x] Callable parameters, results and storage have actual ordinary types;
   mismatched answer, row, scope and evidence cases reject without conversion
   fallback, hidden polymorphism or reopening opaque bodies.
-- [ ] Lexical services, invocation requirements, retained installations and
+- [x] Lexical services, invocation requirements, retained installations and
   backing validity remain distinct through closures, data and imports.
-- [ ] Real many-allocation backing, restricted access, valid dependencies and
+- [x] Real many-allocation backing, restricted access, valid dependencies and
   negative escape cases establish the agreed resource contracts.
-- [ ] Memory and non-memory completion cases cover normal return, resume,
+- [x] Memory and non-memory completion cases cover normal return, resume,
   admitted abandonment, suffix work, ordering and unfinished cleanup, with
   retained restrictions and usage gaps stated accurately.
 - [x] Reuse and retirement are traced to actual consumers; crossed cleanup,
   Store and allocation obligations have explicit verified dispositions.
-- [ ] Imports, supported transforms, independent Core validation, required
+- [x] Imports, supported transforms, independent Core validation, required
   native/private-image checks, specification updates and fresh agreed full
   gates pass on the retaining candidate; integration and acceptance are recorded.
 

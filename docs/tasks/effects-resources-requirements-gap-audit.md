@@ -16,9 +16,10 @@ tests or probes. Two read-only passes compared the requirements with current
 specification, prior obligations and actual Source/Core/runtime consumers;
 the independent integration reviewer checked the retained refs and findings.
 
-The bounded sequential implementation is delivered on local `main`. The
-nominal support repair and graph fixture follow-up are retained on the local
-handoff branch. Wider acceptance still has connected evidence and proof gates.
+The bounded sequential implementation, nominal support repair, graph fixture
+and reviewed acceptance witnesses are retained on local `main`. The task
+owner still owns the wider contract and proof scope.
+[Retained integration](#retained-integration-and-acceptance-2026-11-21).
 
 ## Requirement dispositions
 
@@ -29,7 +30,7 @@ handoff branch. Wider acceptance still has connected evidence and proof gates.
 | Lexical lifetimes, support, fresh authority and early close | Delivered. Full Names differ from retained support; `Scope` activation and monotone phases govern current validity. [Opaque resource](../../tests/fixtures/value-usage/scoped_resource.ash) owns actual authority and a saved linear action. | Native freshness, isolation and release laws remain primitive assumptions. Lexical identity alone creates no owner. |
 | One-shot, discardable and multi-shot control | Delivered fixed-permission sequential contracts in [modes](../../tests/fixtures/continuation-control/modes.ash) and [owned replay](../../tests/fixtures/continuation-control/owned.ash). | A consuming use can enter, transfer or settle; it does not promise body entry. Affine omission runs no cleanup. Owned replay returns a successor; owning-stack cloning, overlap and rollback are excluded. |
 | Actual completion through opaque interfaces | Delivered explicit saved-action settlement in [resource](../../tests/fixtures/value-usage/scoped_resource.ash), [coroutine](../../tests/fixtures/generic-capture/coroutine.ash) and [non-memory Ticket](../../tests/fixtures/generic-capture/pure_coroutine.ash) cases. | Normal paths only. Termination and abnormal/cancellation completion are not established. |
-| Imports, transforms, images and real native consumers | Delivered connected [continuation](../../src/driver/continuation_control_tests.rs), [coroutine](../../src/driver/generic_capture_tests.rs) and [resource](../../src/driver/scoped_resource_tests.rs) paths, including execution after Source removal. | Typed elaboration and runtime correspondence remain open. The summary repair has focused evidence and a pending checkpoint. |
+| Imports, transforms, images and real native consumers | Delivered connected [continuation](../../src/driver/continuation_control_tests.rs), [coroutine](../../src/driver/generic_capture_tests.rs) and [resource](../../src/driver/scoped_resource_tests.rs) paths, including execution after Source removal. | Typed elaboration and runtime correspondence remain open. |
 | Minimize compiler forms and remove legacy builtins | Delivered wholesale retirement without successor resource builtins. Effect Core retains synchronous `Request` and lexical `NativeInterpret`; managed backing and compiler Syntax have explicit consumers. | Retired dynamic handler, Store, cell, cleanup, hook and worker behavior has no compatibility guarantee. |
 | Verification aligned with general types and witnesses | Source and Core check actual usage, support, Names, evidence and phase composition; [published-contract map](foundation-acceptance-and-legacy-removal-plan.md#foundation-obligation-and-witness-map) identifies producers/consumers. | General rule, inference and elaboration soundness remain open. |
 | Learn from experiments and reuse meaningful fixtures | [F01–F23 map](foundation-acceptance-and-legacy-removal-plan.md#foundation-obligation-and-witness-map), [concept catalogue](../design/effects-logic/redesign-catalogue-and-proof-plan.md#concept-reference) and existing Amb/minimax/coroutine examples retain bounded evidence. | Historical models keep their original premises; deleted test machinery is not a future dependency. |
@@ -106,10 +107,8 @@ first depth-first route through `ToB`, `ToC` and `Finish`. All ten checks pass.
 The graph uses ordinary reusable continuation calls with explicit context.
 The existing concrete-closure check demonstrates actual capture replay.
 
-The last full 3,489-test gate covers the integrated removal tree above.
-Root owns the next fresh full gate on the pinned integration candidate at the
-next checkpoint or before Main integration, whichever comes first. Main
-movement has a separate authorization and retention gate.
+The 3,489-test gate covers the original removal tree. The
+[fresh retained gate](#retained-integration-and-acceptance-2026-11-21) covers the repair and later witnesses.
 
 ### Review and retention
 
@@ -122,24 +121,25 @@ commits on `codex/effects-foundation-gap-audit`.
 | `3fdbbac12b9a6fbe5e9a917aaabadf5b6d23cab6` | Graph fixture only. The reviewer matched the pinned CLI, fixture blobs and input snapshots and confirmed the existing path/order and public `choose` contract. |
 
 [Retention readback](../../target/codex-task-0065/verification/retention.md)
-records the live pins and evidence transfer. The local review clears these
-two deliveries. Whole-task and Main acceptance remain open.
+records the focused evidence transfer. The two deliveries are included in the
+[verified local-main merge](#retained-integration-and-acceptance-2026-11-21).
 
 ## Original acceptance criteria
 
 The table follows [the original checklist](TASK-0065-effects-through-ordinary-interface-composition.md#acceptance-to-establish-on-the-replacement-path).
-The reviewer confirmed criteria 2 and 7 at the retained local-main checkpoint.
+Criteria 2 through 8 are accepted on local `main`. Criterion 1 and the wider
+call/frame proof remain open. [Acceptance record](#retained-integration-and-acceptance-2026-11-21).
 
 | Criterion | Delivered on local main and remaining gate |
 | --- | --- |
 | 1. Joint contracts and delivery plan | [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md) authorizes the bounded slices and removal. The reviewed plan maps ordinary contracts, consumers, owners and checkpoint evidence. The task owner still needs to accept the complete joint contract, proof scope and remaining delivery plan. |
 | 2. Explicit ordinary execution | Complete on local `main`. Fixed-mode methods, owned search, native coroutine and scoped resource exercise ordinary Source, checked imports, linking, independent Core and execution. Tests retain source-owned typing failures and provenance through revalidation. |
-| 3. Callable types and mismatch rejection | Tests cover actual arguments, returned callables, stored continuations and generic substitution. Source and Core catch wrong result support, phase and evidence. The reviewed [imported callable matrix](#imported-callable-mismatch-matrix-2026-11-21) and bounded application proof supply the criterion's evidence on the handoff branch. Root owns retaining-checkpoint verification and acceptance readback. |
-| 4. Lexical services, retained installations and backing | The coroutine passes a View as data, and the resource fixture retains a View. Scoped evidence and opaque qualified examples preserve distinct evidence, lexical Names and support. The reviewed [returned-reader witness](#returned-readers-and-independent-backing-2026-11-21) supplies the connected evidence on the handoff branch. Root owns retaining-checkpoint verification and acceptance readback. |
-| 5. Resource backing, access and escape | The native arena backs two mutable allocations under one owner. The reviewed [scoped access witness](#scoped-access-and-younger-backing-2026-11-21) distinguishes delayed reads and snapshots, decomposes access to the same referent while preserving the original unrestricted access, and rejects younger Scope escape through a reader or selected method. Root owns retaining-checkpoint verification and acceptance readback. |
-| 6. Completion and control | The reviewed [completion witnesses](#completion-paths-and-disposal-order-2026-11-21) cover normal return, resume, admitted abandonment, suffix work, disposal order and unfinished cleanup. The owned native fixture explicitly closes a temporary stream after its saved action and before arena release. Root owns retaining-checkpoint verification and acceptance readback. |
+| 3. Callable types and mismatch rejection | Complete on local `main`. Tests cover actual arguments, returned callables, stored continuations and generic substitution. The reviewed [imported callable matrix](#imported-callable-mismatch-matrix-2026-11-21) rejects answer type, latent row, Scope and evidence mismatches. |
+| 4. Lexical services, retained installations and backing | Complete on local `main`. The reviewed [returned-reader witness](#returned-readers-and-independent-backing-2026-11-21) distinguishes invocation-supplied services, deliberate retention and backing validity. Scoped evidence and opaque qualification preserve distinct evidence, names and support. |
+| 5. Resource backing, access and escape | Complete on local `main`. The reviewed [scoped access witness](#scoped-access-and-younger-backing-2026-11-21) distinguishes delayed read and snapshot, splits access to one of two real allocations and checks younger Scope escape through a reader or selected method. |
+| 6. Completion and control | Complete on local `main`. The reviewed [completion witnesses](#completion-paths-and-disposal-order-2026-11-21) cover normal return, resume, admitted abandonment, suffix work, disposal order and unfinished cleanup. The native oracle checks stream close before arena release. |
 | 7. Reuse and retirement | Complete on local `main`. The reviewed F01–F23 map and removal dispositions identify the final cleanup and Store consumers and the retained managed-allocation, native-call and compiler-Syntax paths. The accepted gate covers the retained tree. |
-| 8. Connected verification and acceptance | The integrated checkpoint covers required transforms, independent Core, native execution, private images and its specification delta. The summary repair has reviewed focused verification. Root owns the fresh checkpoint gate, authorized integration and acceptance readback. |
+| 8. Connected verification and acceptance | Complete on local `main`. The reviewed [retained integration](#retained-integration-and-acceptance-2026-11-21) records the exact candidate and merge, full inputs, seven fresh stages and 3,496 tests. The connected controls cover imports, supported transforms, independent Core and native/private-image execution. The candidate retains the same `spec/`. |
 
 ## Imported callable mismatch matrix, 2026-11-21
 
@@ -175,10 +175,8 @@ Ash indentation and affected Clippy checks passed. The independent reviewer
 verified the exact source and receipt pins, reran the matrix, and reported no
 actionable findings at `a3c6728fc72daf247dada42d03da6e8107173886`.
 
-The matrix and bounded application proof supply the missing evidence for
-criterion 3 on the handoff branch. Root owns verification at the intended
-retaining checkpoint and acceptance readback. Criterion 8's integrated gate
-remains open.
+Local `main` retains the accepted evidence for criterion 3.
+[Retained integration](#retained-integration-and-acceptance-2026-11-21).
 
 ## Returned readers and independent backing, 2026-11-21
 
@@ -222,8 +220,8 @@ the pins and reran the Source controls, with no actionable findings at
 `a7ee117490ea0a04687e1b03dcae86fce94a6b38`.
 [Verification receipt](../../target/codex-task-0065/verification/returned-reader/SHA256SUMS).
 
-Criterion 4 has reviewed evidence on the handoff branch. Root owns
-retaining-checkpoint verification and acceptance readback.
+Local `main` retains the accepted evidence for criterion 4.
+[Retained integration](#retained-integration-and-acceptance-2026-11-21).
 
 ## Scoped access and younger backing, 2026-11-21
 
@@ -267,9 +265,8 @@ verified the exact inputs and reran the Source controls, with no actionable
 findings at `f14a702e77d5672286a2839dd4af6b17a97be95e`.
 [Verification receipt](../../target/codex-task-0065/verification/scoped-access/SHA256SUMS).
 
-Criterion 5 has reviewed evidence on the handoff branch. Root owns
-verification at the intended retaining checkpoint and acceptance readback.
-Criterion 8 still requires the fresh integrated gate.
+Local `main` retains the accepted evidence for criterion 5.
+[Retained integration](#retained-integration-and-acceptance-2026-11-21).
 
 ## Completion paths and disposal order, 2026-11-21
 
@@ -316,9 +313,36 @@ verified the pins and reran the standalone, pure, Source and Core controls,
 with no actionable findings at `c3249e0279c64f69b38fdbb2fc6768889bb9dcab`.
 [Verification receipt](../../target/codex-task-0065/verification/completion/SHA256SUMS).
 
-Criterion 6 has reviewed evidence on the handoff branch. Root owns
-retaining-checkpoint verification and acceptance readback. Criterion 8
-still requires the fresh integrated gate.
+Local `main` retains the accepted evidence for criterion 6.
+[Retained integration](#retained-integration-and-acceptance-2026-11-21).
+
+## Retained integration and acceptance, 2026-11-21
+
+The user authorized local Main integration of the reviewed `c4e11acd102da42b7afd7e5dab2ed93355b5506c`.
+Merge `5c847c74406578f22166ccd6f9329d72c40dc7ea` has parents `0dfcfb947d2a7f71f162266cf4299f70644a13f3` and
+`c4e11acd102da42b7afd7e5dab2ed93355b5506c`. The merge and candidate share tree
+`b071a3595e6c267c6867e6515d9880d143caabef`.
+
+The prior reviewed gate's environment fingerprint differed at integration
+preflight. The [fresh full gate](../../target/codex-task-0065/verification/main-integration/run-1795241378837172328-241173.json) executed all
+seven stages and passed 3,496 tests across 124 harnesses, with zero failures
+or ignored tests. Full input snapshots taken in the same shell before and
+after merging match for all 9,822 files, Cargo configuration, environment,
+tools and the runner. Independent review confirmed the retained tree and
+the receipt. [Merge verification](../../target/codex-task-0065/verification/main-integration/merge-verification.json).
+
+The gate covers imports, supported transforms, independent Core validation,
+required native and private-image controls, and source-removed execution.
+The selected lexical evidence case reaches Source and independent Core.
+Its private image probe reports `RegistryMetadata`. The candidate has no
+`spec/` delta against the prior integrated foundation. The acceptance-only
+documentation follow-up records this result. The seven-stage receipt pins
+the merge tree.
+
+Criteria 3 through 6 and 8 are accepted at this checkpoint. Criteria 2 and 7
+were accepted at the original removal checkpoint. Criterion 1 awaits the
+task owner's acceptance of the joint contract and proof scope. The wider
+call/frame gate remains open with the obligations in [Formal bridges](#formal-bridges).
 
 ## Formal bridges
 
@@ -396,9 +420,9 @@ need an expressivity case before additional type forms are selected.
 
 ## Next work
 
-Root owns the remaining connected evidence, the next checkpoint and its
-retention readback. The task owner resolves scope when a
-required case exceeds the accepted fixed-permission sequential contracts.
+The task owner still needs to accept the joint contract and select the
+wider call/frame proof scope. The task owner resolves scope when a required
+case exceeds the accepted fixed-permission sequential contracts.
 For example, a generic close that also returns an unknown `A` would need a
 rule establishing that `A`'s support is apart from the closing Scope. The
 current coroutine returns `A` separately from the A-free settlement carrier.
