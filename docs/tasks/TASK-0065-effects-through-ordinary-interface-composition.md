@@ -36,11 +36,9 @@ paths passed. The [local acceptance record](../../target/codex-managed-construct
 retains detailed evidence. No remote was pushed; `origin/main` remains
 `368d9ca4`.
 
-This completes the bounded removal and executable integration path. It does
-not close the whole foundation task or its general soundness obligations. The
-previously recorded unique nominal summary-header support correspondence
-repair remains open; the combined checkpoint did not discharge that private
-helper consistency obligation. No executable safety bypass is demonstrated.
+This completes the bounded removal and executable integration path. The wider
+foundation and general soundness obligations remain open. The later nominal
+summary-header support repair has its own reviewed evidence below.
 
 The [requirements-to-implementation audit](effects-resources-requirements-gap-audit.md)
 separates that concrete repair from proof gaps and unsupported extensions.
@@ -49,6 +47,24 @@ checkout, preserving the existing target cache. Root owns audit synthesis and
 acceptance; independent readers check requirements, actual consumers and the
 resulting classification. Broad acceptance boxes remain open until their full
 scope is established.
+
+## Nominal support and acceptance reconciliation, 2026-11-21
+
+The [requirements audit](effects-resources-requirements-gap-audit.md#nominal-summary-support-repair-2026-11-21)
+records the reproduced support mismatch, repair, opaque import control and
+graph fixture follow-up. The independent reviewer cleared both local commits
+on `codex/effects-foundation-gap-audit`. The repair's focused verification
+covers 1,806 library tests and 151 integration tests. The 3,489-test full gate
+covers the earlier retained removal checkpoint.
+
+[Original criteria 2 and 7](effects-resources-requirements-gap-audit.md#original-acceptance-criteria)
+are complete on local `main` at `0dfcfb947d2a7f71f162266cf4299f70644a13f3`.
+The audit lists the exact missing evidence and owner for each open row. The
+[ordinary application and early-close frame proof](effects-resources-requirements-gap-audit.md#formal-bridges)
+still gates broader callable and frame acceptance. Root owns the proof handoff,
+remaining connected evidence and the next fresh checkpoint gate. The task
+owner selects the scope of wider proof acceptance and resolves any concrete
+semantic gaps before implementation.
 
 ## Dependencies
 
@@ -2972,7 +2988,7 @@ acceptance do not transfer; the plan records the currently unmeasured chain.
 
 - [ ] Joint foundation contracts and semantic delta are accepted; the reviewed
   boundary map, complete-chain estimate, owners and checkpoints are recorded.
-- [ ] Explicit interface/function cases execute through one production path
+- [x] Explicit interface/function cases execute through one production path
   without new effect/resource sugar, with ordinary diagnostics and provenance.
 - [ ] Callable parameters, results and storage have actual ordinary types;
   mismatched answer, row, scope and evidence cases reject without conversion
@@ -2984,7 +3000,7 @@ acceptance do not transfer; the plan records the currently unmeasured chain.
 - [ ] Memory and non-memory completion cases cover normal return, resume,
   admitted abandonment, suffix work, ordering and unfinished cleanup, with
   retained restrictions and usage gaps stated accurately.
-- [ ] Reuse and retirement are traced to actual consumers; crossed cleanup,
+- [x] Reuse and retirement are traced to actual consumers; crossed cleanup,
   Store and allocation obligations have explicit verified dispositions.
 - [ ] Imports, supported transforms, independent Core validation, required
   native/private-image checks, specification updates and fresh agreed full

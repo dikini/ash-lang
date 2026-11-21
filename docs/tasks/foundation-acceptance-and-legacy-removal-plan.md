@@ -208,11 +208,10 @@ isolated summary-header consistency repair or broader proof obligations.
 
 Removal, specification/tool/library reconciliation, the full gate and local-main
 integration are complete. The [requirements audit](effects-resources-requirements-gap-audit.md)
-now owns the remaining gap classification and next-step recommendation. It
-preserves the existing unique-header summary support repair as open, separates
-formal bridges from implementation restrictions, and adds no replacement test
-machinery. Product verification follows actual subsequent changes; unchanged
-removal inputs need no rerun.
+records the reviewed unique-header summary support repair, the original
+acceptance criteria and the open application/frame proof gate. The repair has
+focused evidence on the handoff branch. The full gate above covers the
+unchanged removal checkpoint.
 
 This plan replaces the earlier per-stage fixture repair, tariff reconstruction,
 Knot donor study and detailed run accounting. Historical observations remain in

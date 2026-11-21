@@ -11,15 +11,14 @@ The signed checkpoint `checkpoint/effects-foundation-2026-11-14` names commit
 `0dfcfb947d2a7f71f162266cf4299f70644a13f3` retains its exact tree
 `dc39af33332869ed8176ec42d6cf3cd07ca68a12`. Independent review confirmed that
 the [successful seven-stage gate](../../target/codex-managed-construction/legacy-removal-gate/final-gate-10.json)
-and its 3,489 passing tests cover this unchanged tree. This audit ran no builds,
+and its 3,489 passing tests cover this unchanged tree. The initial audit ran no builds,
 tests or probes. Two read-only passes compared the requirements with current
 specification, prior obligations and actual Source/Core/runtime consumers;
 the independent integration reviewer checked the retained refs and findings.
 
-The bounded sequential implementation is delivered. One previously recorded
-private summary consistency repair remains open. General soundness proofs and
-broader expressivity are separate work; neither test success nor this audit
-proves their completion.
+The bounded sequential implementation is delivered on local `main`. The
+nominal support repair and graph fixture follow-up are retained on the local
+handoff branch. Wider acceptance still has connected evidence and proof gates.
 
 ## Requirement dispositions
 
@@ -30,35 +29,117 @@ proves their completion.
 | Lexical lifetimes, support, fresh authority and early close | Delivered. Full Names differ from retained support; `Scope` activation and monotone phases govern current validity. [Opaque resource](../../tests/fixtures/value-usage/scoped_resource.ash) owns actual authority and a saved linear action. | Native freshness, isolation and release laws remain primitive assumptions. Lexical identity alone creates no owner. |
 | One-shot, discardable and multi-shot control | Delivered fixed-permission sequential contracts in [modes](../../tests/fixtures/continuation-control/modes.ash) and [owned replay](../../tests/fixtures/continuation-control/owned.ash). | A consuming use can enter, transfer or settle; it does not promise body entry. Affine omission runs no cleanup. Owned replay returns a successor; owning-stack cloning, overlap and rollback are excluded. |
 | Actual completion through opaque interfaces | Delivered explicit saved-action settlement in [resource](../../tests/fixtures/value-usage/scoped_resource.ash), [coroutine](../../tests/fixtures/generic-capture/coroutine.ash) and [non-memory Ticket](../../tests/fixtures/generic-capture/pure_coroutine.ash) cases. | Normal paths only. Termination and abnormal/cancellation completion are not established. |
-| Imports, transforms, images and real native consumers | Delivered connected [continuation](../../src/driver/continuation_control_tests.rs), [coroutine](../../src/driver/generic_capture_tests.rs) and [resource](../../src/driver/scoped_resource_tests.rs) paths, including execution after Source removal. | This is executable evidence, not a compiler/runtime simulation theorem. The isolated summary consistency gap below remains open. |
+| Imports, transforms, images and real native consumers | Delivered connected [continuation](../../src/driver/continuation_control_tests.rs), [coroutine](../../src/driver/generic_capture_tests.rs) and [resource](../../src/driver/scoped_resource_tests.rs) paths, including execution after Source removal. | Typed elaboration and runtime correspondence remain open. The summary repair has focused evidence and a pending checkpoint. |
 | Minimize compiler forms and remove legacy builtins | Delivered wholesale retirement without successor resource builtins. Effect Core retains synchronous `Request` and lexical `NativeInterpret`; managed backing and compiler Syntax have explicit consumers. | Retired dynamic handler, Store, cell, cleanup, hook and worker behavior has no compatibility guarantee. |
-| Verification aligned with general types and witnesses | Source and Core check actual usage, support, Names, evidence and phase composition; [published-contract map](foundation-acceptance-and-legacy-removal-plan.md#foundation-obligation-and-witness-map) identifies producers/consumers. | General rule/inference/elaboration soundness remains unproved. The private summary helper has a concrete consistency omission. |
+| Verification aligned with general types and witnesses | Source and Core check actual usage, support, Names, evidence and phase composition; [published-contract map](foundation-acceptance-and-legacy-removal-plan.md#foundation-obligation-and-witness-map) identifies producers/consumers. | General rule, inference and elaboration soundness remain open. |
 | Learn from experiments and reuse meaningful fixtures | [F01–F23 map](foundation-acceptance-and-legacy-removal-plan.md#foundation-obligation-and-witness-map), [concept catalogue](../design/effects-logic/redesign-catalogue-and-proof-plan.md#concept-reference) and existing Amb/minimax/coroutine examples retain bounded evidence. | Historical models keep their original premises; deleted test machinery is not a future dependency. |
 | Macro syntax and user-facing ergonomics | Separate [TASK-0066](TASK-0066-effects-resources-syntax-and-dx.md); syntax was explicitly secondary. | Ordinary contracts must stand before new surface sugar. |
 
-## Concrete implementation remainder
+## Nominal summary support repair, 2026-11-21
 
-The isolated summary reauthenticator accepts a unique nominal header's supplied
-support without checking correspondence to its canonical representation. The
-[live nominal admission](../../src/resolved.rs) compares usage/support when an
-alias repeats an already registered nominal, but inserts the first header's
-supplied facts directly. Deferred representation checks authenticate kinds and
-provenance; they do not derive that support correspondence.
+The clean handoff was `codex/effects-foundation-gap-audit` at
+`ed3b583015fb57c634571b4d0af901d4c0293958`, with local `main` at
+`0dfcfb947d2a7f71f162266cf4299f70644a13f3`. The handoff includes the labelled
+graph backtracking fixtures.
 
-[TASK-0065's existing observation](TASK-0065-effects-through-ordinary-interface-composition.md#foreign-scope-summary-repair-2026-11-13)
-records an erased-support mutation accepted by this helper and schedules its
-repair at the combined summary/linker checkpoint. That obligation was not
-discharged by legacy removal. The fields are private; separate Source/Core
-correspondence and checked-image expected facts protect executable ingress.
-There is no demonstrated Source/Core/image/runtime bypass. This finding leaves
-the bounded removal acceptance intact while preventing closure of the broader
-summary obligation.
+[Summary publication](../../src/resolved.rs) calls
+`ExportSummary::freeze_with_providers`, which collects private facts and
+runs `authenticate_with_provider_commit` before returning a summary. The
+test-only `authenticate` entry calls that same check. A unique nominal header
+previously supplied its own support. Alias checks compared duplicate facts,
+and deferred kind and provenance checks authenticated representations, leaving
+a mismatch between a unique header and that representation possible.
 
-The smallest next implementation is to derive and check the first header's
-support against its authenticated representation using existing qualification
-queries. Reuse the recorded mutation and a retained positive opaque import;
-add no observer, census, tariff model or new harness. Confirm the exact repair
-boundary before editing and run only the affected checks after a coherent fix.
+The repair derives expected support from each defining-module representation
+after its kind and provenance checks. It uses the existing transient summary
+qualification registry and cumulative type-work meter. Unsupported projections
+keep their unknown support. A derived empty template must match a present
+empty header. An inconsistent fact returns `InvalidState` and type work
+exhaustion returns `TypeResource`. Imported opaque types continue to use
+defining-module facts without access to hidden constructors or representation
+bodies. The repair checks this representation-to-header relationship. Source
+and Core foreign correspondence and checked-image expected facts continue to
+cover their own ingress boundaries.
+
+### Verification receipts
+
+The reproduction ran the existing summary test on the handoff plus the
+historical mutation. The foreign Scope fixture replaced the unique exported
+`Authority` support with `Some(empty)` and kept `F.Address @ {S}` and its
+provenance intact. The rejection assertion failed at mutation 5 with exit 101.
+The paired input snapshots match. [Command](../../target/codex-task-0065/verification/red.command),
+[patch](../../target/codex-task-0065/verification/red.patch),
+[fixture](../../tests/fixtures/value-usage/foreign_scope_summary.ash),
+[log](../../target/codex-task-0065/verification/red.log).
+
+The first run with the guard passed that mutation and the opaque image case, and
+rejected three hand-built newtype summaries that omitted established support.
+The fixture corrections supply the actual empty or Type-parameter template.
+The transparent fixture also verifies that unknown support fails against a
+known-empty representation and checks exhaustion and exact retry.
+
+The [focused receipt hashes](../../target/codex-task-0065/verification/candidate-2/SHA256SUMS)
+cover the patch, matching input snapshots, exact commands, environment and logs.
+The inputs use Rust 1.97.1, one Cargo job, the existing qualified-capture
+cache, a fresh temporary directory and tracked native fixture inputs. The
+[opaque import check](../../src/build/qualified_image_admission_tests.rs)
+evaluates to `42` through both supported transforms, independent Core
+revalidation and checked-image restoration after Source removal. The same
+focused run covers real native scoped resource, continuation and coroutine
+consumers, budget/refusal and retry checks, and transparent, opaque and
+re-exported declaration paths. [The library log](../../target/codex-task-0065/verification/candidate-2/library.log)
+and [integration log](../../target/codex-task-0065/verification/candidate-2/integrations.log)
+record the results.
+
+Formatting, affected Clippy and the CLI build passed. The run passed 1,806
+library tests and 151 tests across 13 integration targets, with zero failures
+or ignored tests in either suite. Sequential STM returned `(31, 11, 20)` and
+passed all ten checks using immutable transaction state. Both graph commands
+failed with `type.value-usage` at the bare generic closure in `search.ash`.
+That failure made the focused run exit 1 overall.
+
+The [graph fixture](../../tests/fixtures/backtracking-graph/README.md) now passes
+immutable context explicitly to a closed continuation. It preserves the
+public `choose` contract and retry order. The [fixture receipt](../../target/codex-task-0065/verification/graph/SHA256SUMS)
+pins the matching inputs, CLI, commands and outputs. The entry returned the
+first depth-first route through `ToB`, `ToC` and `Finish`. All ten checks pass.
+The graph uses ordinary reusable continuation calls with explicit context.
+The existing concrete-closure check demonstrates actual capture replay.
+
+The last full 3,489-test gate covers the integrated removal tree above.
+Root owns the next fresh full gate on the pinned integration candidate at the
+next checkpoint or before Main integration, whichever comes first. Main
+movement has a separate authorization and retention gate.
+
+### Review and retention
+
+The independent Ash reviewer reported no actionable findings on these local
+commits on `codex/effects-foundation-gap-audit`.
+
+| Reviewed commit | Evidence and verdict |
+| --- | --- |
+| `8934d815f0c545bcdbeeca3609a7c02ce2d66ae3` | Nominal summary support. The reviewer matched the reproduction and focused receipts to the exact Rust sources and checked publication, opacity, support and budget behavior. |
+| `3fdbbac12b9a6fbe5e9a917aaabadf5b6d23cab6` | Graph fixture only. The reviewer matched the pinned CLI, fixture blobs and input snapshots and confirmed the existing path/order and public `choose` contract. |
+
+[Retention readback](../../target/codex-task-0065/verification/retention.md)
+records the live pins and evidence transfer. The local review clears these
+two deliveries. Whole-task and Main acceptance remain open.
+
+## Original acceptance criteria
+
+The table follows [the original checklist](TASK-0065-effects-through-ordinary-interface-composition.md#acceptance-to-establish-on-the-replacement-path).
+The reviewer confirmed criteria 2 and 7 at the retained local-main checkpoint.
+
+| Criterion | Delivered on local main and remaining gate |
+| --- | --- |
+| 1. Joint contracts and delivery plan | [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md) authorizes the bounded slices and removal. The reviewed plan maps ordinary contracts, consumers, owners and checkpoint evidence. The task owner still needs to accept the complete joint contract, proof scope and remaining delivery plan. |
+| 2. Explicit ordinary execution | Complete on local `main`. Fixed-mode methods, owned search, native coroutine and scoped resource exercise ordinary Source, checked imports, linking, independent Core and execution. Tests retain source-owned typing failures and provenance through revalidation. |
+| 3. Callable types and mismatch rejection | Tests cover actual arguments, returned callables, stored continuations and generic substitution. Source and Core catch wrong result support, phase and evidence. Root owns the wrong-answer, latent-row, Scope and evidence mismatch matrix for the same imported protocol and the call/frame proof handoff. |
+| 4. Lexical services, retained installations and backing | The coroutine passes a View as data, and the resource fixture retains a View. Scoped evidence and opaque qualified examples preserve distinct evidence, lexical Names and support. Root owns the connected returned-reader case with two invocation services, a deliberately captured installation and independently valid enclosing backing. |
+| 5. Resource backing, access and escape | The native fixture allocates two mutable payloads under one owner, uses the same authority with both, and releases after ordered reads. Source rejects stale use, held operands and latent-name escape. The independent result is a null sentinel. Root owns the distinguishing delayed-read and snapshot case, access decomposition preserving the referent and original U access, and younger-backing escape through a retained reader and evidence. |
+| 6. Completion and control | Native replay, coroutine and scoped resource observe saved-action entry before release. The pure Ticket observes typed consumption, suffix work and delegation. Affine omission performs no cleanup. Root owns the cross-case evidence for normal return, resume, admitted abandonment and unfinished work. If external non-memory disposal is required, the task owner names the resource and completion observation. |
+| 7. Reuse and retirement | Complete on local `main`. The reviewed F01–F23 map and removal dispositions identify the final cleanup and Store consumers and the retained managed-allocation, native-call and compiler-Syntax paths. The accepted gate covers the retained tree. |
+| 8. Connected verification and acceptance | The integrated checkpoint covers required transforms, independent Core, native execution, private images and its specification delta. The summary repair has reviewed focused verification. Root owns the fresh checkpoint gate, authorized integration and acceptance readback. |
 
 ## Formal bridges
 
@@ -70,11 +151,25 @@ missing connection is ordinary application with concrete Scope contracts:
 callee evaluation, argument evaluation, body entry, substitution and held-frame
 safety across an early close.
 
-General value/Scope substitution, progress/preservation, inference soundness and
-typed elaboration/execution correspondence remain broader obligations. Reuse
-these kernels; a second set-level frame lemma or a full compiler-proof project
-is not required to repair the concrete summary omission. Foreign correctness
-requires verified native implementations or explicit assumptions.
+Reuse the two kernels for a bounded theorem over concrete Scope contracts.
+Follow [ordinary application](../../spec/dynamic-semantics.md#application).
+Evaluate the callee, protect it during argument evaluation, then enter the
+body with the actual argument and captures. Recheck live support and the
+substituted phase and apartness contracts at entry. Derive the protected frame
+from the application judgment. Prove that normal return preserves protected
+values and outside backing and completion, allows the declared transitions
+on authority the callee owns, and establishes the result and outgoing phases.
+The negative case attempts to close a Scope retained by the evaluated callee
+during argument evaluation. The contrasting case permits close with an unused
+unrestricted local when the protected frame is apart. The [Source controls](../../tests/scoped_resource_rules.rs)
+exercise both cases.
+
+This bounded bridge gates broader call and frame acceptance. Root owns the
+handoff to a proof developer. The task owner owns selection of the wider
+formal acceptance scope, including general value and Scope substitution,
+progress and preservation, inference soundness and typed elaboration/execution
+correspondence. Native freshness, isolation and release remain primitive
+assumptions pending verified implementations and native correspondence.
 
 ## Extensions requiring a concrete API
 
@@ -94,8 +189,9 @@ need an expressivity case before additional type forms are selected.
 
 ## Next work
 
-Root owns the next handoff: repair the summary-header support correspondence
-omission, with independent review and focused evidence. Keep the call/frame
-proof bridge separately visible. Revisit the original acceptance criteria after
-that repair; no optional extension or additional test infrastructure is a
-default completion dependency.
+Root owns the remaining evidence and call/frame proof handoff, followed by the
+next checkpoint and retention readback. The task owner resolves scope when a
+required case exceeds the accepted fixed-permission sequential contracts.
+For example, a generic close that also returns an unknown `A` would need a
+rule establishing that `A`'s support is apart from the closing Scope. The
+current coroutine returns `A` separately from the A-free settlement carrier.
