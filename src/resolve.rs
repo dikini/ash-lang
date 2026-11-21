@@ -16301,6 +16301,7 @@ mod tests {
                 summary.configure_first_public_nominal_as_opaque_newtype_for_test(
                     Type::Int,
                     ResolvedTypeProvenance::new(vec![ResolvedTypeProvenanceNode::Fact(span)], 0),
+                    crate::types::ScopeSupport::empty(),
                 )
             );
             summary
