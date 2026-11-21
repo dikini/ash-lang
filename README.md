@@ -5,50 +5,71 @@ lessons from historical Ash while rebuilding the language from a small,
 coherent base. Historical Ash is evidence for design work, not authority for
 this project.
 
-Ash is a rank-1 language with nominal data, interfaces, effects, lexical
-handlers and scoped resources. Programs are acyclic graphs of passive source
-modules. Each `.ash` file contains imports and declarations. Function signatures
-may state interface constraints and effect rows. The entry module supplies a
-local `main` function. Its row may contain default allocation and required native
-symbol effects; the generated root and native interpretation discharge them:
+Ash is a strict, statically typed language with rank-1 polymorphism, nominal
+data, interfaces, and checked lexical authority. Programs are acyclic graphs
+of passive `.ash` source modules. The entry module supplies a local `main`
+function. Here is a complete program.
 
 ```ash
 main : Unit -> Int
 main () = 42
 ```
 
+## Implemented on `main`
+
 The current dialect is **ffi-ash**. The [canonical specification](spec/README.md)
-defines its implemented language and runtime behavior.
-The [`ash` tool guide](docs/tools/ash.md) explains module roots, invocation,
-output and failures, including [explicit native link inputs](docs/tools/ash.md#native-link-inputs)
-and [generated-host linkage checks](docs/tools/ash.md#generated-host-linkage-checks).
+defines the language and runtime behavior. The
+[feature inventory](docs/project/implemented-features.md) links capabilities
+to their implementation evidence.
 
-Foreign libraries use source signatures and native link names on
-`x86_64-unknown-linux-gnu`. Opaque Address, readonly synchronous Bytes pointers
-and actual void returns form the supported boundary. Ordinary Ash modules own
-null checks and cleanup policy; see the [foreign rules](spec/static-semantics.md#source-foreign-declarations).
+- **Values and functions.** Arbitrary-precision `Int`, `Bool`, `Unit`, immutable
+  `Bytes`, UTF-8 `String`, tuples, nominal data, module and local `newtype`,
+  exhaustive pattern matching, lexical closures, and recursion.
+- **Modules and interfaces.** Qualified and selective imports, re-exports,
+  opaque types, higher-kinded parameters, constrained functions, explicit
+  implementation selection, method-local type parameters, relational interface
+  determination, and exact lexical method evidence through `with`.
+- **Resources and control.** Linear, affine, and unrestricted values and
+  captures. Qualified values track the lexical dependencies they retain.
+  `scope<S>` introduces a fresh scope, and callable `state` contracts check
+  live authority and early close. Ordinary functions, data, and interfaces
+  express one-shot entry, discardable continuations, and sequential replay
+  with explicit completion. Ordinary construction uses managed storage.
+  [Qualified value rules](spec/static-semantics.md#qualified-values-and-lexical-authority)
+- **Macros.** Explicitly imported hygienic expression macros, top-level
+  declaration macros, and derives for `type` and `newtype`. Templates and
+  checked Ash transformers expand into ordinary syntax before checking.
+  [Syntax expansion](spec/syntax-expansion.md)
+- **Native calls.** Effect rows track exact primitive requirements. A program
+  supplies a matching native binding for each symbol required by the entry
+  function. Synchronous C calls on `x86_64-unknown-linux-gnu`
+  support opaque addresses, eligible readonly `Bytes` arguments, flat pointer
+  tuples as arguments, and pointer, pointer-pair, or C `void` results. Ash
+  binding modules express checks and release policy in ordinary code.
+  [Foreign rules](spec/static-semantics.md#source-foreign-declarations)
+- **Tools.** The `ash` interpreter runs a source entry module. `ash build`
+  packages independently validated Core with an evaluator in a generated Rust
+  host, with explicit native link inputs. The CLI supports human, short, and
+  JSON diagnostics, including English and Bulgarian localization.
+  [`ash` tool guide](docs/tools/ash.md)
 
-The annotated `mini-ash` and `modular-ash` Git tags retain the earlier single-file
-and passive-module/interface milestones. The completed library and effect
-increments add explicit implementation selection, higher-kinded parameters,
-relational interfaces, module and local `newtype`, scoped evidence, checked
-one-shot resume/discard, cells, synchronous hooks and cleanup. ffi-ash also
-includes generic cells, lexical region storage, retained continuations,
-cooperative scheduling and two pinned workers with copied FIFO byte channels.
-Current source contains no dialect selector; the tags retain historical
-milestone states rather than selectable compiler modes.
+## Historical features and checkpoints
 
-The signed annotated `ffi-ash` tag retains the official current-dialect
-checkpoint. Its [closure report](docs/design/ffi-ash/closure.md) records the
-scope, design-branch reconciliation, execution support and verification method.
+Earlier checkpoints included implicit handlers and continuation capture, builtin
+integer and generic cells, source-selected region allocation and `DefaultAlloc`,
+Store, hooks, automatic cleanup, cooperative scheduling, and pinned workers
+with copied FIFO byte channels. These facilities were retired in the accepted
+ordinary foundation. The Work/Ack byte codec remains as ordinary source code.
+[Retirement and acceptance](docs/tasks/TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)
+· [Source libraries](libraries/README.md)
 
-The [feature inventory](docs/project/implemented-features.md) records current
-product boundaries and distinguishes historical experimental evidence from the
-specified foreign interface. The
-[design-note scope summary](docs/design/README.md#implementation-and-evidence-boundaries)
-identifies implemented slices, historical evidence and open directions.
+The `mini-ash`, `modular-ash`, `effect-ash`, and `ffi-ash` Git tags preserve
+earlier checkpoints. The name `ffi-ash` still identifies the dialect on `main`.
+The [ffi-ash closure report](docs/design/ffi-ash/closure.md) describes the tagged
+checkpoint. The [development trajectory](docs/trajectory.md) records the current
+implementation and retired work.
 
-Project artifacts answer different questions:
+## Project documentation
 
 - [design notes](docs/design/README.md) record accepted designs, alternatives and unimplemented extensions;
 - [architectural decisions](docs/decisions/README.md) record accepted non-language decisions;
@@ -60,7 +81,7 @@ Project artifacts answer different questions:
 - [tool documentation](docs/tools/README.md) describes the retained Ash
   executables.
 
-## What makes Ash different
+## Long-term direction
 
 Ash is not only a language for expressing programs. It aims to be a language for
 expressing truth about programs: values, behavior, invariants, and the laws that
