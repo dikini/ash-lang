@@ -86,6 +86,19 @@ reviewer cleared `a3c6728fc72daf247dada42d03da6e8107173886`.
 Criterion 3 has reviewed evidence on the handoff branch. Its checkoff awaits
 verification at the intended retaining checkpoint and acceptance readback.
 
+## Returned readers and independent backing, 2026-11-21
+
+One returned reader uses two supplied installations and a second reader
+retains the first installation. The installation arena closes separately
+from the enclosing backing. The source-removed native run returns
+`(11, 22, 11, true)`, and paired Source controls distinguish the two
+retained lifetimes. The independent reviewer cleared
+`a7ee117490ea0a04687e1b03dcae86fce94a6b38`.
+[Witness, verification and review](effects-resources-requirements-gap-audit.md#returned-readers-and-independent-backing-2026-11-21).
+
+Criterion 4 has reviewed evidence on the handoff branch. Its checkoff awaits
+verification at the intended retaining checkpoint and acceptance readback.
+
 ## Dependencies
 
 The 2026-11-14 user instruction authorizes deleting all retiring legacy

@@ -135,7 +135,7 @@ The reviewer confirmed criteria 2 and 7 at the retained local-main checkpoint.
 | 1. Joint contracts and delivery plan | [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md) authorizes the bounded slices and removal. The reviewed plan maps ordinary contracts, consumers, owners and checkpoint evidence. The task owner still needs to accept the complete joint contract, proof scope and remaining delivery plan. |
 | 2. Explicit ordinary execution | Complete on local `main`. Fixed-mode methods, owned search, native coroutine and scoped resource exercise ordinary Source, checked imports, linking, independent Core and execution. Tests retain source-owned typing failures and provenance through revalidation. |
 | 3. Callable types and mismatch rejection | Tests cover actual arguments, returned callables, stored continuations and generic substitution. Source and Core catch wrong result support, phase and evidence. The reviewed [imported callable matrix](#imported-callable-mismatch-matrix-2026-11-21) and bounded application proof supply the criterion's evidence on the handoff branch. Root owns retaining-checkpoint verification and acceptance readback. |
-| 4. Lexical services, retained installations and backing | The coroutine passes a View as data, and the resource fixture retains a View. Scoped evidence and opaque qualified examples preserve distinct evidence, lexical Names and support. Root owns the connected returned-reader case with two invocation services, a deliberately captured installation and independently valid enclosing backing. |
+| 4. Lexical services, retained installations and backing | The coroutine passes a View as data, and the resource fixture retains a View. Scoped evidence and opaque qualified examples preserve distinct evidence, lexical Names and support. The reviewed [returned-reader witness](#returned-readers-and-independent-backing-2026-11-21) supplies the connected evidence on the handoff branch. Root owns retaining-checkpoint verification and acceptance readback. |
 | 5. Resource backing, access and escape | The native fixture allocates two mutable payloads under one owner, uses the same authority with both, and releases after ordered reads. Source rejects stale use, held operands and latent-name escape. The independent result is a null sentinel. Root owns the distinguishing delayed-read and snapshot case, access decomposition preserving the referent and original U access, and younger-backing escape through a retained reader and evidence. |
 | 6. Completion and control | Native replay, coroutine and scoped resource observe saved-action entry before release. The pure Ticket observes typed consumption, suffix work and delegation. Affine omission performs no cleanup. Root owns the cross-case evidence for normal return, resume, admitted abandonment and unfinished work. If external non-memory disposal is required, the task owner names the resource and completion observation. |
 | 7. Reuse and retirement | Complete on local `main`. The reviewed F01–F23 map and removal dispositions identify the final cleanup and Store consumers and the retained managed-allocation, native-call and compiler-Syntax paths. The accepted gate covers the retained tree. |
@@ -179,6 +179,53 @@ The matrix and bounded application proof supply the missing evidence for
 criterion 3 on the handoff branch. Root owns verification at the intended
 retaining checkpoint and acceptance readback. Criterion 8's integrated gate
 remains open.
+
+## Returned readers and independent backing, 2026-11-21
+
+The resource fixture now has an imported reader provider over the existing
+opaque `Ready<S>` and `View<S>` types and the same native arena implementation.
+It supplies two ordinary reader factories and one shared `ReadWith`
+implementation. The client builds two opaque `Installation<I>` values over
+different allocations in the younger arena, with tags 11 and 22. Every call
+threads the service and backing owners explicitly.
+[Provider](../../tests/fixtures/value-usage/scoped_reader.ash),
+[client](../../tests/fixtures/value-usage/scoped_reader_entry.ash).
+
+| Path | Data and lifetime contract | Observation |
+| --- | --- | --- |
+| Invocation-supplied | The returned reader captures the first outer `View<S>` and has support `{S}`. Each call supplies an installation and both owners. Both calls use the same reader and backing view. | The first call returns 11 and the second returns 22. |
+| Deliberately retained | The other returned reader captures the second outer view and the first installation. Its support includes both `S` and `I`. The call supplies both owners. | The result is 11 after the invocation reader used the second installation. |
+| Independent enclosing backing | Closing the installation arena leaves the invocation reader movable while `I` is still in lexical scope. After the `I` scope exits, the client copies the outer view and releases its still-live owner. | The two arenas complete and the native program returns `(11, 22, 11, true)`. |
+
+The invocation reader's contract still names `I` for its argument, latent
+read row and phase requirements. Its value use after closing `I` checks
+retained support. Calling it still requires live authority for the installation.
+The paired Source cases reject moving the retained reader after closing
+`I`, and moving the outer view after closing `S`. Each changes the matching
+positive use and fails with `type.value-usage` before final elaboration.
+[Qualified values and lexical authority](../../spec/static-semantics.md#qualified-values-and-lexical-authority),
+[Source controls](../../tests/scoped_resource_rules.rs).
+
+The existing native oracle checks that each read uses a view owned by the
+supplied arena and that each arena has two reads of its first payload and one
+of its second before release. The integers in the result are installation tags.
+The shared driver harness folds literal arithmetic, independently revalidates
+the rebuilt Core, and runs the embedded program after deleting the Ash sources
+and generated image sidecars. The original resource result `21` still passes.
+[Native oracle](../../tests/fixtures/value-usage/scoped-native-resource.c),
+[connected driver](../../src/driver/scoped_resource_tests.rs).
+
+The focused run passed 13 integration tests and both transformed native tests.
+Rust formatting, Ash indentation and Clippy passed. The receipt pins the
+inputs, exact commands, statuses and logs. The independent reviewer verified
+the pins and reran the Source controls, with no actionable findings at
+`a7ee117490ea0a04687e1b03dcae86fce94a6b38`.
+[Verification receipt](../../target/codex-task-0065/verification/returned-reader/SHA256SUMS).
+
+Criterion 4 has reviewed evidence on the handoff branch. Root owns
+retaining-checkpoint verification and acceptance readback. Criterion 5 still
+needs the distinguishing delayed-read and snapshot case, access decomposition,
+and younger-backing escape through a reader and evidence.
 
 ## Formal bridges
 
