@@ -154,6 +154,50 @@ fn v001_fixture_prints_exactly_one_value_and_type_line() {
 }
 
 #[test]
+fn qualified_nullary_constructor_result_runs_end_to_end() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/qualified-callable-nullary-result");
+    for (fixture, expected) in [
+        ("unrestricted.ash", "No : Choice<Int>\n"),
+        ("payload.ash", "No(()) : Choice<Int>\n"),
+        ("nonparameterized.ash", "No : Choice\n"),
+        ("repro.ash", "No : Choice<Int>\n"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ash"))
+            .args(["--message-format", "human", "--locale", "en"])
+            .arg(fixtures.join(fixture))
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{fixture}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, expected.as_bytes(), "{fixture}");
+        assert!(output.stderr.is_empty(), "{fixture}");
+    }
+}
+
+#[test]
+fn qualified_nullary_constructor_result_requires_exactly_one_call() {
+    let original = include_str!("fixtures/qualified-callable-nullary-result/repro.ash");
+    for tail in ["No", "let first = run ()\n    run ()"] {
+        let source = original.replace("    run ()\n}", &format!("    {tail}\n}}"));
+        let entry = TempFile::write(source.as_bytes());
+        let output = Command::new(env!("CARGO_BIN_EXE_ash"))
+            .args(["--message-format", "json", "--locale", "en"])
+            .arg(entry.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{tail}");
+        assert!(output.stdout.is_empty(), "{tail}");
+        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(diagnostic["reason"], "type.value-usage", "{tail}");
+    }
+}
+
+#[test]
 fn false_literal_has_exact_library_and_cli_observations() {
     let source = TempFile::write(b"main : Unit -> Bool\nmain () = false\n");
     let observation = run_path(RunConfiguration {
