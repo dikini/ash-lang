@@ -75,6 +75,17 @@ Root owns the remaining connected evidence and the next fresh checkpoint
 gate. The task owner selects the wider proof acceptance scope and resolves
 concrete semantic gaps before implementation.
 
+## Imported callable mismatch matrix, 2026-11-21
+
+The same imported owned-continuation fixture now checks a stored callable
+and rejects answer-type, latent-row, Scope and evidence mismatches. Independent
+Core validation and native execution cover the positive client. The independent
+reviewer cleared `a3c6728fc72daf247dada42d03da6e8107173886`.
+[Matrix, verification and review](effects-resources-requirements-gap-audit.md#imported-callable-mismatch-matrix-2026-11-21).
+
+Criterion 3 has reviewed evidence on the handoff branch. Its checkoff awaits
+verification at the intended retaining checkpoint and acceptance readback.
+
 ## Dependencies
 
 The 2026-11-14 user instruction authorizes deleting all retiring legacy

@@ -134,12 +134,51 @@ The reviewer confirmed criteria 2 and 7 at the retained local-main checkpoint.
 | --- | --- |
 | 1. Joint contracts and delivery plan | [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md) authorizes the bounded slices and removal. The reviewed plan maps ordinary contracts, consumers, owners and checkpoint evidence. The task owner still needs to accept the complete joint contract, proof scope and remaining delivery plan. |
 | 2. Explicit ordinary execution | Complete on local `main`. Fixed-mode methods, owned search, native coroutine and scoped resource exercise ordinary Source, checked imports, linking, independent Core and execution. Tests retain source-owned typing failures and provenance through revalidation. |
-| 3. Callable types and mismatch rejection | Tests cover actual arguments, returned callables, stored continuations and generic substitution. Source and Core catch wrong result support, phase and evidence. Root owns the wrong-answer, latent-row, Scope and evidence mismatch matrix for the same imported protocol. The bounded call/frame proof is reviewed below. |
+| 3. Callable types and mismatch rejection | Tests cover actual arguments, returned callables, stored continuations and generic substitution. Source and Core catch wrong result support, phase and evidence. The reviewed [imported callable matrix](#imported-callable-mismatch-matrix-2026-11-21) and bounded application proof supply the criterion's evidence on the handoff branch. Root owns retaining-checkpoint verification and acceptance readback. |
 | 4. Lexical services, retained installations and backing | The coroutine passes a View as data, and the resource fixture retains a View. Scoped evidence and opaque qualified examples preserve distinct evidence, lexical Names and support. Root owns the connected returned-reader case with two invocation services, a deliberately captured installation and independently valid enclosing backing. |
 | 5. Resource backing, access and escape | The native fixture allocates two mutable payloads under one owner, uses the same authority with both, and releases after ordered reads. Source rejects stale use, held operands and latent-name escape. The independent result is a null sentinel. Root owns the distinguishing delayed-read and snapshot case, access decomposition preserving the referent and original U access, and younger-backing escape through a retained reader and evidence. |
 | 6. Completion and control | Native replay, coroutine and scoped resource observe saved-action entry before release. The pure Ticket observes typed consumption, suffix work and delegation. Affine omission performs no cleanup. Root owns the cross-case evidence for normal return, resume, admitted abandonment and unfinished work. If external non-memory disposal is required, the task owner names the resource and completion observation. |
 | 7. Reuse and retirement | Complete on local `main`. The reviewed F01–F23 map and removal dispositions identify the final cleanup and Store consumers and the retained managed-allocation, native-call and compiler-Syntax paths. The accepted gate covers the retained tree. |
 | 8. Connected verification and acceptance | The integrated checkpoint covers required transforms, independent Core, native execution, private images and its specification delta. The summary repair has reviewed focused verification. Root owns the fresh checkpoint gate, authorized integration and acceptance readback. |
+
+## Imported callable mismatch matrix, 2026-11-21
+
+The existing opaque owned-continuation client now stores the callable yielded
+by imported `Control.enter` at its ordinary type. It invokes that callable
+twice with transferred `Template<S>` values and settles the returned owner
+through the existing imported close method. The nested lexical Scope names a
+distinct `T` for the Scope mutation. Independent Core validation passes on the
+positive client after each supported Row Core transform. Its folded native
+executable runs after Source removal and returns
+`(231, 20, true)`. [Provider](../../tests/fixtures/continuation-control/owned.ash),
+[client](../../tests/fixtures/continuation-control/owned_entry.ash),
+[native oracle](../../src/driver/continuation_control_tests.rs).
+
+Each matrix case changes one client occurrence and retains the original
+checked provider, resource and native modules. The driver checks the client
+against the imported interface and opaque type facts. The failures occur in
+Source checking before final elaboration or independent Core validation.
+[Matrix test](../../tests/continuation_control.rs).
+
+| Mismatch | Client mutation | Required evidence |
+| --- | --- | --- |
+| Answer type | Expect `Bool` in the successor-and-answer product where `enter` returns `Int`. | `type.binding-initializer` at `enter(C.Host)` with the changed annotation as a related span. |
+| Latent row | Expect `Raw.Allocate<S>` in place of `Raw.Read<S>`. | The same initializer rejection and annotation provenance. |
+| Scope | Expect `Template<T>` in the result while the domain, row and phase contract still refer to `S`. | The same initializer rejection and annotation provenance. |
+| Wrong receiver evidence | Supply `R.Host` in place of `C.Host` while both `Complete<R.Host>` and the original `Control<C.Host>` evidence are imported. | `constraint.unsatisfied` at `enter` with the provider's exact method declaration as a related span. |
+| Unavailable evidence | Omit only `impl Control` from the targeted import. Method names and unrelated `Complete` evidence remain visible. | The same unsatisfied obligation at `enter` with provider provenance. |
+
+The [focused receipt](../../target/codex-task-0065/verification/imported-callable-matrix/SHA256SUMS)
+pins the inputs, commands, exit statuses and logs. The focused run passed
+26 integration tests and 5 continuation-control library tests. Rust formatting,
+Ash indentation and affected Clippy checks passed. The independent reviewer
+verified the exact source and receipt pins, reran the matrix, and reported no
+actionable findings at `a3c6728fc72daf247dada42d03da6e8107173886`.
+
+The matrix and bounded application proof supply the missing evidence for
+criterion 3 on the handoff branch. Root owns verification at the intended
+retaining checkpoint and acceptance readback. Criterion 8's integrated gate
+remains open.
 
 ## Formal bridges
 
