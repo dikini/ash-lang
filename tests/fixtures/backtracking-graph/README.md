@@ -17,23 +17,27 @@ represents the rest of the search after choosing an alternative:
 
 ```ash
 pub choose<A, B> : (List<A>, A -> Result<B>) -> Result<B>
-choose (Nil, next) = Miss
-choose (Cons((first, rest)), next) = match next(first) {
+choose (alternatives, next) = choose_with((alternatives, next, apply_next))
+
+choose_with<C, A, B> : (List<A>, C, (C, A) -> Result<B>) -> Result<B>
+choose_with (Nil, context, next) = Miss
+choose_with (Cons((first, rest)), context, next) = match next((context, first)) {
     Hit(answer) => Hit(answer)
-    Miss => choose((rest, next))
+    Miss => choose_with((rest, context, next))
 }
 ```
 
-When an attempt returns `Miss`, `choose` passes the next alternative to the
-same continuation. This repeated invocation is the multi-shot step. The
-continuation is passed explicitly; the example uses the ordinary reusable
-function protocol described in the [specification](../../../spec/README.md).
+`apply_next` applies the original callback to one alternative. After `Miss`,
+`choose_with` passes the next alternative with the same context to the same
+continuation. This repeated invocation uses the ordinary reusable function
+protocol described in the [specification](../../../spec/README.md).
 
-In the graph search, `next` receives one outgoing edge, searches from its
-destination, and prepends that edge to a successful suffix. Its immutable
-captured values include the goal and the vertices already visited on the
-current route. Every invocation starts from that same prefix. A failed attempt
-therefore contributes no edges or visited vertices to the next attempt.
+The graph supplies `walk_edge` as the continuation and passes its immutable
+environment explicitly. The environment contains equality, outgoing edges,
+the goal and the vertices already visited on the current route. `walk_edge`
+searches from an edge's destination and prepends that edge to a successful
+suffix. Every invocation starts from the same prefix. A failed attempt
+contributes no edges or visited vertices to the next attempt.
 
 Revisiting a vertex on the current route returns `Miss`. Reaching the goal
 returns an empty successful suffix before inspecting outgoing edges. With a
