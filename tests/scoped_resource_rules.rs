@@ -1,6 +1,6 @@
 //! Negative rules share the connected resource example's ordinary opaque types.
 use ash::{
-    driver::{PipelineFailure, RunConfiguration, compile_path},
+    driver::{FileFailure, PipelineFailure, RunConfiguration, compile_path},
     elaborate::{TypeError, TypeReason},
     module::ModuleRoots,
 };
@@ -13,6 +13,7 @@ use std::{
 const ENTRY: &str = include_str!("fixtures/value-usage/scoped_entry.ash");
 const NATIVE: &str = include_str!("fixtures/value-usage/scoped_native.ash");
 const RESOURCE: &str = include_str!("fixtures/value-usage/scoped_resource.ash");
+const ACCESS_ENTRY: &str = include_str!("fixtures/value-usage/scoped_access_entry.ash");
 const IMPORTS: &str =
     "import @builtin.foreign as F\nimport scoped_native as Raw\nimport scoped_resource as R\n";
 
@@ -220,6 +221,156 @@ fn returned_reader_distinguishes_closed_installation_from_closed_backing() {
         assert!(
             work.independent_core.is_none(),
             "{case}: before Core validation"
+        );
+    }
+}
+
+fn access_fixture() -> Fixture {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("scoped_access.ash"),
+        include_str!("fixtures/value-usage/scoped_access.ash"),
+    )
+    .unwrap();
+    fixture
+}
+
+fn access_rejection(fixture: &Fixture, entry: &str, case: &str, reason: TypeReason) -> FileFailure {
+    fixture.write_entry(entry);
+    let failure = compile_path(fixture.configuration()).expect_err(case);
+    assert!(
+        matches!(failure.pipeline_failure(), Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+            if diagnostic.reason == reason),
+        "{case}: {failure:?}",
+    );
+    let work = failure.compilation_work().unwrap();
+    assert!(work.source_checking.is_some(), "{case}: Source checking");
+    assert!(work.final_elaboration.is_none(), "{case}: before linking");
+    assert!(
+        work.independent_core.is_none(),
+        "{case}: before Core validation"
+    );
+    failure
+}
+
+#[test]
+fn decomposed_access_rejects_the_opposite_polarity() {
+    let fixture = access_fixture();
+    fixture.write_entry(ACCESS_ENTRY);
+    compile_path(fixture.configuration()).expect("each access serves its declared operation");
+    for (case, from, to) in [
+        (
+            "write through read access",
+            "A.set((owner, write_only))",
+            "A.set((owner, read_only))",
+        ),
+        (
+            "read through write access",
+            "A.delayed(read_only)",
+            "A.delayed(write_only)",
+        ),
+    ] {
+        access_rejection(
+            &fixture,
+            &replace_once(ACCESS_ENTRY, from, to),
+            case,
+            TypeReason::Argument,
+        );
+    }
+}
+
+#[test]
+fn younger_backing_cannot_escape_in_a_reader_or_its_selected_evidence() {
+    let fixture = access_fixture();
+    let reader = replace_once(
+        ACCESS_ENTRY,
+        "let reader = A.delayed(read_only)\n            reader",
+        concat!(
+            "let (young_owner, young_view) : (Raw.Authority<Y>, Raw.View<Y>) = Raw.acquire(())\n",
+            "            let (young_read, young_write) = A.split(A.access(young_view))\n",
+            "            let reader = A.delayed(read_only)\n",
+            "            let closed = Raw.release(young_owner)\n",
+            "            reader",
+        ),
+    );
+    let younger_reader = replace_once(&reader, "A.delayed(read_only)", "A.delayed(young_read)");
+    let evidence = include_str!("fixtures/value-usage/scoped_access_evidence.ash");
+    let younger_evidence = replace_once(evidence, "with ReadAt<Key, S>", "with ReadAt<Key, Y>");
+    let younger_evidence = replace_once(
+        &younger_evidence,
+        "((Key, Raw.Authority<S>, A.ReadAccess<S>) -> (Raw.Authority<S>, Int) ! {Raw.ReadFlag<S>} state {S: Live -> Live})",
+        "((Key, Raw.Authority<Y>, A.ReadAccess<Y>) -> (Raw.Authority<Y>, Int) ! {Raw.ReadFlag<Y>} state {Y: Live -> Live})",
+    );
+    let local_evidence = replace_once(
+        &younger_evidence,
+        concat!(
+            "let closed = Raw.release(young)\n",
+            "        method\n",
+            "    }\n",
+            "    let (outer, value) = chosen((Key(()), outer, outer_read))\n",
+            "    let closed = Raw.release(outer)\n",
+            "    value",
+        ),
+        concat!(
+            "let (young, value) = method((Key(()), young, young_read))\n",
+            "        let closed = Raw.release(young)\n",
+            "        value\n",
+            "    }\n",
+            "    let closed = Raw.release(outer)\n",
+            "    chosen",
+        ),
+    );
+    fixture.write_entry(&local_evidence);
+    let checked = compile_path(fixture.configuration())
+        .expect("the younger evidence can read live local backing");
+    assert!(
+        checked
+            .compilation_work()
+            .independent_core
+            .is_some_and(|work| work.completed)
+    );
+
+    for (returned, enclosing, escaped) in [
+        ("reader", reader.as_str(), younger_reader.as_str()),
+        ("method", evidence, younger_evidence.as_str()),
+    ] {
+        fixture.write_entry(enclosing);
+        let checked = compile_path(fixture.configuration())
+            .expect("the enclosing backing can cross the younger scope");
+        assert!(
+            checked
+                .compilation_work()
+                .independent_core
+                .is_some_and(|work| work.completed),
+            "{returned}: enclosing control"
+        );
+        let failure = access_rejection(&fixture, escaped, returned, TypeReason::LocalNominalEscape);
+        let Some(PipelineFailure::Typing(TypeError::Source(diagnostic))) =
+            failure.pipeline_failure()
+        else {
+            unreachable!("access_rejection checks the diagnostic")
+        };
+        let primary = diagnostic.primary.span();
+        let entry = failure
+            .sources()
+            .iter()
+            .find(|source| source.id() == primary.source())
+            .unwrap();
+        assert_eq!(entry.text(), escaped);
+        let returned_range = primary.range();
+        assert_eq!(
+            &escaped[returned_range.start() as usize..returned_range.end() as usize],
+            returned
+        );
+        let younger_start = escaped.find("scope<Y> {").unwrap() as u32;
+        assert!(
+            diagnostic.related.iter().any(|label| {
+                let span = label.span();
+                span.source() == primary.source()
+                    && span.range().start() == younger_start
+                    && span.range().end() > returned_range.end()
+            }),
+            "{failure:?}"
         );
     }
 }

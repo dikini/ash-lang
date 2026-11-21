@@ -48,7 +48,7 @@ AshScopePair ash_scope_allocate(void *authority) {
     return (AshScopePair){owner, next};
 }
 
-AshScopePair ash_scope_read(void *authority, void *view) {
+static Payload *owned_payload(void *authority, void *view) {
     Owner *owner = authority;
     assert(owner != NULL);
     Payload *payload = owner->payloads;
@@ -56,10 +56,28 @@ AshScopePair ash_scope_read(void *authority, void *view) {
         payload = payload->next;
     }
     assert(payload != NULL);
+    return payload;
+}
+
+AshScopePair ash_scope_read(void *authority, void *view) {
+    Payload *payload = owned_payload(authority, view);
     ++payload->value;
     ++payload->reads;
     /* NULL is an independent result; it contains no pointer into this owner. */
-    return (AshScopePair){owner, NULL};
+    return (AshScopePair){authority, NULL};
+}
+
+AshScopePair ash_scope_read_flag(void *authority, void *view) {
+    /* The non-NULL flag is independent of the arena and never dereferenced. */
+    static unsigned char set_marker;
+    Payload *payload = owned_payload(authority, view);
+    ++payload->reads;
+    return (AshScopePair){authority, payload->value == 1 ? &set_marker : NULL};
+}
+
+void *ash_scope_set_flag(void *authority, void *view) {
+    owned_payload(authority, view)->value = 1;
+    return authority;
 }
 
 void ash_scope_release(void *authority) {

@@ -78,6 +78,18 @@ fn returned_reader_observes_supplied_and_retained_installations_without_sources(
     );
 }
 
+#[test]
+fn scoped_access_preserves_referent_and_distinguishes_snapshot_after_close() {
+    check_transformed_scoped_program(
+        include_str!("../../tests/fixtures/value-usage/scoped_access_entry.ash"),
+        &[(
+            "scoped_access.ash",
+            include_str!("../../tests/fixtures/value-usage/scoped_access.ash"),
+        )],
+        b"(10, 11, 10, true)\n",
+    );
+}
+
 fn check_transformed_scoped_program(entry: &str, extra_sources: &[(&str, &str)], expected: &[u8]) {
     let fixture = Fixture::new();
     let sources_to_write = [
