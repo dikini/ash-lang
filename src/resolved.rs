@@ -8041,6 +8041,7 @@ impl ExportSummary {
                     provenance
                         .span()
                         .unwrap_or_else(|| nominal.origin.primary_span()),
+                    nominal.support.as_ref(),
                 ));
             }
             canonical_nominals.insert(
@@ -8151,6 +8152,7 @@ impl ExportSummary {
                     provenance
                         .span()
                         .unwrap_or_else(|| nominal.origin.primary_span()),
+                    nominal.support.as_ref(),
                 ));
             }
             canonical_nominals.insert(
@@ -8176,10 +8178,35 @@ impl ExportSummary {
 
         // Representations and operation signatures may name any retained
         // nominal. Check them after every nominal header is registered.
-        for (representation, provenance, span) in deferred_representations {
+        for (representation, provenance, span, retained_support) in deferred_representations {
             environments
                 .expect_value_type_parts(representation, provenance, span, type_work)
                 .map_err(map_summary_kind_failure)?;
+            let registry = environments
+                .qualification_registry()
+                .ok_or(ResolvedBuildFailure::InvalidState)?;
+            // Source support completion keeps unsupported projections unknown.
+            let expected_support =
+                match registry.retained_support_of_type_with_budget(representation, type_work) {
+                    Ok(support) => Some(support),
+                    Err(ResolvedQualificationFailure::Unsupported) => None,
+                    Err(ResolvedQualificationFailure::Invalid) => {
+                        return Err(ResolvedBuildFailure::InvalidState);
+                    }
+                    Err(ResolvedQualificationFailure::Resource) => {
+                        return Err(ResolvedBuildFailure::TypeResource);
+                    }
+                };
+            type_work
+                .charge(
+                    retained_support
+                        .map_or(0, |support| support.atoms().len())
+                        .saturating_add(expected_support.as_ref().map_or(0, |s| s.atoms().len())),
+                )
+                .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+            if expected_support.as_ref() != retained_support {
+                return Err(ResolvedBuildFailure::InvalidState);
+            }
         }
 
         // Operation signatures may name any retained nominal. Check their
@@ -11939,6 +11966,7 @@ impl ExportSummary {
         &mut self,
         representation: Type,
         provenance: ResolvedTypeProvenance,
+        support: ScopeSupport,
     ) -> bool {
         let Some(spelling) = self.nominal_order.first().cloned() else {
             return false;
@@ -11947,6 +11975,7 @@ impl ExportSummary {
             return false;
         };
         nominal.declaration_kind = ResolvedNominalDeclarationKind::Newtype;
+        nominal.support = Some(support);
         nominal.constructor_count = 1;
         nominal.constructors = Box::new([]);
         nominal.representation = None;
@@ -19676,7 +19705,7 @@ mod tests {
     #[test]
     fn foreign_scope_summary_still_authenticates_each_retained_fact() {
         let (resolved, checked) = foreign_scope_summary_fixture();
-        for mutation in 0..5 {
+        for mutation in 0..6 {
             let mut summary = ExportSummary::freeze(
                 &resolved,
                 &checked.schemes,
@@ -19723,6 +19752,10 @@ mod tests {
                         .get_mut(&authority)
                         .unwrap()
                         .provenance = canonical_representation_provenance_for_test()
+                }
+                5 => {
+                    summary.nominals.get_mut("Authority").unwrap().support =
+                        Some(ScopeSupport::empty());
                 }
                 _ => unreachable!(),
             }
@@ -20373,6 +20406,7 @@ mod tests {
             .get_mut("User")
             .expect("the fixture should retain its public nominal");
         nominal.declaration_kind = ResolvedNominalDeclarationKind::Newtype;
+        nominal.support = Some(ScopeSupport::empty());
         nominal.representation = Some(Type::Int);
         nominal.representation_provenance = Some(representation_provenance.clone());
         let defining = Arc::new(
@@ -20382,7 +20416,7 @@ mod tests {
                     spelling: "User".into(),
                     declaration_kind: ResolvedNominalDeclarationKind::Newtype,
                     usage: crate::types::ValueUsage::Unrestricted,
-                    support: None,
+                    support: Some(ScopeSupport::empty()),
                     constructors: Box::new([constructor]),
                     representation: Some(Type::Int),
                     representation_provenance: Some(representation_provenance),
@@ -20437,12 +20471,15 @@ mod tests {
 
     #[test]
     fn transparent_newtype_summary_fixture_authenticates_before_tampering() {
-        transparent_newtype_summary_for_test()
+        let mut summary = transparent_newtype_summary_for_test();
+        summary
             .authenticate(
                 &mut TypeWorkBudget::default(),
                 &mut crate::interface::InterfaceConstraintBudget::default(),
             )
             .expect("the authentic newtype fixture should authenticate");
+        summary.nominals.get_mut("User").unwrap().support = None;
+        exact_summary_rejection(summary);
     }
 
     #[test]
@@ -20560,6 +20597,13 @@ mod tests {
             public.configure_first_public_nominal_as_opaque_newtype_for_test(
                 Type::Variable(public_parameter.id),
                 provenance.clone(),
+                ScopeSupport::new_with_budget(
+                    [crate::types::SupportAtom::TypeParameter(
+                        public_parameter.id
+                    )],
+                    &mut TypeWorkBudget::unbounded(),
+                )
+                .unwrap(),
             )
         );
         public.nominals.get_mut("User").unwrap().parameters =
@@ -20572,7 +20616,13 @@ mod tests {
                 representation_provenance: Some(provenance.clone()),
                 declaration_kind: ResolvedNominalDeclarationKind::Newtype,
                 usage: crate::types::ValueUsage::Unrestricted,
-                support: None,
+                support: Some(
+                    ScopeSupport::new_with_budget(
+                        [crate::types::SupportAtom::TypeParameter(other_parameter.id)],
+                        &mut TypeWorkBudget::unbounded(),
+                    )
+                    .unwrap(),
+                ),
                 representation: Some(Type::Variable(other_parameter.id)),
                 id: other_owner,
                 parameter_count: 1,

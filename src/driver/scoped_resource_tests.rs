@@ -61,14 +61,43 @@ fn checked_tool(command: &mut Command) {
 #[test]
 fn transformed_resource_reauthenticates_scope_native_and_capture_metadata_and_runs_without_sources()
 {
-    let fixture = Fixture::new();
     assert_eq!(ENTRY.matches("true => 21").count(), 1);
     let entry = ENTRY.replace("true => 21", "true => 20 + 1");
-    for (name, source) in [
-        ("entry.ash", entry.as_str()),
+    check_transformed_scoped_program(&entry, &[], b"21\n");
+}
+
+#[test]
+fn returned_reader_observes_supplied_and_retained_installations_without_sources() {
+    check_transformed_scoped_program(
+        include_str!("../../tests/fixtures/value-usage/scoped_reader_entry.ash"),
+        &[(
+            "scoped_reader.ash",
+            include_str!("../../tests/fixtures/value-usage/scoped_reader.ash"),
+        )],
+        b"(11, 22, 11, true)\n",
+    );
+}
+
+#[test]
+fn scoped_access_preserves_referent_and_distinguishes_snapshot_after_close() {
+    check_transformed_scoped_program(
+        include_str!("../../tests/fixtures/value-usage/scoped_access_entry.ash"),
+        &[(
+            "scoped_access.ash",
+            include_str!("../../tests/fixtures/value-usage/scoped_access.ash"),
+        )],
+        b"(10, 11, 10, true)\n",
+    );
+}
+
+fn check_transformed_scoped_program(entry: &str, extra_sources: &[(&str, &str)], expected: &[u8]) {
+    let fixture = Fixture::new();
+    let sources_to_write = [
+        ("entry.ash", entry),
         ("scoped_native.ash", NATIVE),
         ("scoped_resource.ash", RESOURCE),
-    ] {
+    ];
+    for &(name, source) in sources_to_write.iter().chain(extra_sources) {
         fs::write(fixture.0.join(name), source).unwrap();
     }
     let mut compiled = compile_path(RunConfiguration {
@@ -137,7 +166,7 @@ fn transformed_resource_reauthenticates_scope_native_and_capture_metadata_and_ru
     );
     let quote_guards = std::sync::Arc::clone(quote_guards);
     compiled.core = CompiledCore::Effect(folded, quote_guards);
-    for name in ["entry.ash", "scoped_native.ash", "scoped_resource.ash"] {
+    for &(name, _) in sources_to_write.iter().chain(extra_sources) {
         fs::remove_file(fixture.0.join(name)).unwrap();
     }
     let c = fixture.0.join("scoped-native-resource.c");
@@ -190,5 +219,5 @@ fn transformed_resource_reauthenticates_scope_native_and_capture_metadata_and_ru
     }
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"21\n");
+    assert_eq!(output.stdout, expected);
 }

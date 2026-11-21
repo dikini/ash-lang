@@ -1,7 +1,7 @@
 # TASK-0065: Effects and Resources through Ordinary Interfaces
 
 - ID: `TASK-0065`
-- Status: active managed-construction and wholesale legacy deletion; replacement incomplete
+- Status: active requirements-gap audit; bounded foundation and legacy removal integrated
 - Related: [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md),
   [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md),
   [TASK-0066](TASK-0066-effects-resources-syntax-and-dx.md),
@@ -15,6 +15,117 @@
 > slices. The broader replacement
 > remains incomplete; this task does not define its missing semantics.
 
+## Integrated checkpoint and current audit, 2026-11-14
+
+The user authorized committing the verified candidate, creating a checkpoint,
+merging it into local `main`, and auditing the remaining requirements in this
+worktree. Commit `c3e826a15a6f36648a903e20324e2238f6d1e697` retains the removal
+candidate. The signed annotated tag
+`checkpoint/effects-foundation-2026-11-14` names that commit. Explicit merge
+`0dfcfb947d2a7f71f162266cf4299f70644a13f3` integrates it into local `main`,
+with parents `23cd7848` and `c3e826a1`.
+
+The candidate and merge share tree `dc39af33332869ed8176ec42d6cf3cd07ca68a12`.
+Independent review matched all seven successful gate input records, stage/log
+hashes and the retained tree. The [final gate](../../target/codex-managed-construction/legacy-removal-gate/final-gate-10.json)
+passed 3,489 tests across 124 targets, with no failures, ignored tests or
+warnings. Six stages executed and matching documentation was reused. The
+unchanged-tree evidence transfers to the merge; no duplicate gate ran.
+Source-removed transformed native continuation, coroutine and opaque resource
+paths passed. The [local acceptance record](../../target/codex-managed-construction/legacy-removal-gate/final-acceptance.md)
+retains detailed evidence. No remote was pushed; `origin/main` remains
+`368d9ca4`.
+
+This completes the bounded removal and executable integration path. The wider
+foundation and general soundness obligations remain open. The later nominal
+summary-header support repair has its own reviewed evidence below.
+
+The [requirements-to-implementation audit](effects-resources-requirements-gap-audit.md)
+separates that concrete repair from proof gaps and unsupported extensions.
+Audit work continues on `codex/effects-foundation-gap-audit` in this same
+checkout, preserving the existing target cache. Root owns audit synthesis and
+acceptance; independent readers check requirements, actual consumers and the
+resulting classification. Broad acceptance boxes remain open until their full
+scope is established.
+
+## Nominal support and acceptance reconciliation, 2026-11-21
+
+The [requirements audit](effects-resources-requirements-gap-audit.md#nominal-summary-support-repair-2026-11-21)
+records the reproduced support mismatch, repair, opaque import control and
+graph fixture follow-up. The independent reviewer cleared both local commits
+on `codex/effects-foundation-gap-audit`. The repair's focused verification
+covers 1,806 library tests and 151 integration tests. The 3,489-test full gate
+covers the earlier retained removal checkpoint.
+
+[Original criteria 2 and 7](effects-resources-requirements-gap-audit.md#original-acceptance-criteria)
+are complete on local `main` at `0dfcfb947d2a7f71f162266cf4299f70644a13f3`.
+The audit lists the remaining evidence and owner for each open row.
+
+## Ordinary application and early-close frame proof, 2026-11-21
+
+The bounded Lean theorem establishes that argument evaluation cannot close
+a Scope retained by the evaluated callee. It also proves typed body entry
+and normal-return frame preservation in the selected model. The independent
+reviewer cleared proof commit `3fbe18477804f48ddbe44a0866fe0839e2a67753`
+after the model was revised to preserve typed operand identity.
+[Proof scope, verification and review](effects-resources-requirements-gap-audit.md#formal-bridges).
+
+The original checklist disposition remains criteria 2 and 7 complete.
+Root owns the remaining connected evidence and the next fresh checkpoint
+gate. The task owner selects the wider proof acceptance scope and resolves
+concrete semantic gaps before implementation.
+
+## Imported callable mismatch matrix, 2026-11-21
+
+The same imported owned-continuation fixture now checks a stored callable
+and rejects answer-type, latent-row, Scope and evidence mismatches. Independent
+Core validation and native execution cover the positive client. The independent
+reviewer cleared `a3c6728fc72daf247dada42d03da6e8107173886`.
+[Matrix, verification and review](effects-resources-requirements-gap-audit.md#imported-callable-mismatch-matrix-2026-11-21).
+
+Criterion 3 has reviewed evidence on the handoff branch. Its checkoff awaits
+verification at the intended retaining checkpoint and acceptance readback.
+
+## Returned readers and independent backing, 2026-11-21
+
+One returned reader uses two supplied installations and a second reader
+retains the first installation. The installation arena closes separately
+from the enclosing backing. The source-removed native run returns
+`(11, 22, 11, true)`, and paired Source controls distinguish the two
+retained lifetimes. The independent reviewer cleared
+`a7ee117490ea0a04687e1b03dcae86fce94a6b38`.
+[Witness, verification and review](effects-resources-requirements-gap-audit.md#returned-readers-and-independent-backing-2026-11-21).
+
+Criterion 4 has reviewed evidence on the handoff branch. Its checkoff awaits
+verification at the intended retaining checkpoint and acceptance readback.
+
+## Scoped access and younger backing, 2026-11-21
+
+The native case reads a snapshot through the original unrestricted access
+after splitting it, writes through the write half and observes the change
+through a delayed reader. After release, the snapshot returns its saved
+scalar. The source-removed native result is `(10, 11, 10, true)`. Source
+controls reject crossed access and younger backing exported through a
+reader or the contract of selected lexical evidence. The independent
+reviewer cleared `f14a702e77d5672286a2839dd4af6b17a97be95e`.
+[Witness, verification and review](effects-resources-requirements-gap-audit.md#scoped-access-and-younger-backing-2026-11-21).
+
+Criterion 5 has reviewed evidence on the handoff branch. Its checkoff awaits
+verification at the intended retaining checkpoint and acceptance readback.
+
+## Completion paths and disposal order, 2026-11-21
+
+Normal return, resume, admitted abandonment and suffix work reuse the
+scoped resource, owned search and pure Ticket fixtures. The owned native
+fixture closes a real temporary stream between the saved action and arena
+release on both the replayed and pruned paths. Native controls refuse an
+open stream at release and an attempted close before the saved action.
+The independent reviewer cleared `c3249e0279c64f69b38fdbb2fc6768889bb9dcab`.
+[Witnesses, verification and review](effects-resources-requirements-gap-audit.md#completion-paths-and-disposal-order-2026-11-21).
+
+Criterion 6 has reviewed evidence on the handoff branch. Its checkoff awaits
+verification at the intended retaining checkpoint and acceptance readback.
+
 ## Dependencies
 
 The 2026-11-14 user instruction authorizes deleting all retiring legacy
@@ -23,7 +134,8 @@ machinery and dedicated tests. The independently challenged
 supersedes the pending Knot donor and historical six-case fixture repair work.
 Retain ordinary typing/managed ownership and native/compiler-host functionality;
 challenge every condition, test and run against those surviving contracts.
-This records implementation authority, not completed removal or new semantics.
+The integrated checkpoint above records completed removal; this instruction
+does not define additional semantics.
 
 Implement the [authorized initial slice](../proposals/CP-0032-row-indexed-handler-contexts.md#authorized-initial-nominal-usage-slice)
 under the [execution plan](explicit-linear-tokens-plan.md). The rest of the
@@ -2936,7 +3048,7 @@ acceptance do not transfer; the plan records the currently unmeasured chain.
 
 - [ ] Joint foundation contracts and semantic delta are accepted; the reviewed
   boundary map, complete-chain estimate, owners and checkpoints are recorded.
-- [ ] Explicit interface/function cases execute through one production path
+- [x] Explicit interface/function cases execute through one production path
   without new effect/resource sugar, with ordinary diagnostics and provenance.
 - [ ] Callable parameters, results and storage have actual ordinary types;
   mismatched answer, row, scope and evidence cases reject without conversion
@@ -2948,7 +3060,7 @@ acceptance do not transfer; the plan records the currently unmeasured chain.
 - [ ] Memory and non-memory completion cases cover normal return, resume,
   admitted abandonment, suffix work, ordering and unfinished cleanup, with
   retained restrictions and usage gaps stated accurately.
-- [ ] Reuse and retirement are traced to actual consumers; crossed cleanup,
+- [x] Reuse and retirement are traced to actual consumers; crossed cleanup,
   Store and allocation obligations have explicit verified dispositions.
 - [ ] Imports, supported transforms, independent Core validation, required
   native/private-image checks, specification updates and fresh agreed full

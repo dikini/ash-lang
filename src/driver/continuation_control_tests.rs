@@ -2,7 +2,7 @@
 use std::{
     fs,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
@@ -17,6 +17,7 @@ use crate::{
 use super::{CompiledCore, compile_path};
 
 const ENTRY: &str = include_str!("../../tests/fixtures/continuation-control/owned_entry.ash");
+const OWNED: &str = include_str!("../../tests/fixtures/continuation-control/owned.ash");
 const NATIVE: &str = include_str!("../../tests/fixtures/continuation-control/native.ash");
 const RESOURCE: &str = include_str!("../../tests/fixtures/value-usage/scoped_resource.ash");
 const C: &str = include_str!("../../tests/fixtures/value-usage/scoped-native-resource.c");
@@ -57,6 +58,36 @@ fn checked_tool(command: &mut Command) {
 
 #[test]
 fn transformed_owned_search_replays_or_settles_without_source_or_image_files() {
+    let output = run_transformed_owned_search(OWNED);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"(231, 20, true)\n");
+}
+
+#[test]
+fn native_completion_refuses_an_open_ticket_or_a_close_before_the_saved_action() {
+    const SETTLE: &str = "        let (ready, snapshot) = R.settle(R.arm((ready, action)))\n";
+    const FINISH: &str = "        let ready = R.finish_ticket(ready)\n";
+    let original = format!("{SETTLE}{FINISH}");
+    assert_eq!(OWNED.matches(&original).count(), 1);
+    let reversed = format!("{FINISH}{SETTLE}");
+    for (replacement, diagnostic) in [
+        (SETTLE, "ticket must close before arena release"),
+        (
+            reversed.as_str(),
+            "required control event missing or out of order",
+        ),
+    ] {
+        let output = run_transformed_owned_search(&OWNED.replace(&original, replacement));
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+            "{output:?}"
+        );
+    }
+}
+
+fn run_transformed_owned_search(owned: &str) -> Output {
     let fixture = Fixture::new();
     for (name, source) in [
         ("entry.ash", ENTRY),
@@ -68,10 +99,7 @@ fn transformed_owned_search_replays_or_settles_without_source_or_image_files() {
                 include_str!("../../tests/fixtures/continuation-control/resource_extension.ash")
             ),
         ),
-        (
-            "owned.ash",
-            include_str!("../../tests/fixtures/continuation-control/owned.ash"),
-        ),
+        ("owned.ash", owned),
     ] {
         fs::write(fixture.0.join(name), source).unwrap();
     }
@@ -186,6 +214,7 @@ fn transformed_owned_search_replays_or_settles_without_source_or_image_files() {
     fs::remove_file(generated_directory.join("program-image.bin")).unwrap();
     fs::remove_file(generated_directory.join("expected-facts.bin")).unwrap();
     let mut child = Command::new(built.executable())
+        .current_dir(&fixture.0)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -199,7 +228,5 @@ fn transformed_owned_search_replays_or_settles_without_source_or_image_files() {
         }
         thread::sleep(Duration::from_millis(10));
     }
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, b"(231, 20, true)\n");
+    child.wait_with_output().unwrap()
 }

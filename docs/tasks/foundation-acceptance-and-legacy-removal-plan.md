@@ -69,8 +69,9 @@ facility tests. Batch changed-behavior checks after coherent integration; no
 per-test or per-deletion gate. Preserve the scheduled summary/linker and final
 removal checkpoints, coalescing them only if one coherent final candidate
 satisfies both scopes and no dependent crosses an uncleared prerequisite.
-An unchanged final gate can also serve the pre-main gate. No commit, push or
-main movement is authorized by this planning/deletion instruction.
+An unchanged final gate can also serve the pre-main gate. The subsequent
+2026-11-14 user instruction authorized the commit, checkpoint and local-main
+merge recorded in [TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md#integrated-checkpoint-and-current-audit-2026-11-14).
 
 The independently reviewed direct-consumer boundary reuses `RequestNode` only
 for sealed synchronous primitive calls and `NativeInterpret` for exact lexical
@@ -84,17 +85,16 @@ canonical Source-authenticated Ops and exact signatures, retaining final macro
 entry and invocation-owner checks. This context is neither serialized nor a
 public permission flag. No new Core form or compatibility path is required.
 
-Current candidate: the Source control/resource forms, builtin services,
+Integrated checkpoint: the Source control/resource forms, builtin services,
 dedicated tests, libraries, Core/runtime families and private image records are
 deleted. The only Effect Core operations are synchronous `Request` and lexical
 `NativeInterpret`. Typed compiler Syntax producers, strict phase admission,
 runtime initializer-dependency selection and retained evidence projection are
-connected and independently reviewed. All-target compilation and the product
-build passed before the final ordinary-test restoration and orphan cleanup.
-Final acceptance requires the combined coherent-candidate gate. Its
-[receipt](../../target/codex-managed-construction/legacy-removal-gate/latest.json)
-and acceptance record own actual results; intermediate compilation supplies no
-runtime-regression or final-checkpoint claim.
+connected and independently reviewed. The complete [final gate](../../target/codex-managed-construction/legacy-removal-gate/final-gate-10.json)
+passed all seven stages and 3,489 tests. Commit `c3e826a1` and local-main merge
+`0dfcfb94` retain the same verified tree; independent review confirmed evidence
+transfer. The isolated summary-header correspondence obligation remains open
+as recorded in the [requirements audit](effects-resources-requirements-gap-audit.md).
 
 ## Foundation obligation and witness map
 
@@ -106,8 +106,8 @@ states the implemented bounded rules. Earlier plans' initial-slice exclusions
 are historical where later slices demonstrably replaced them.
 
 In this table, demonstrated means the named bounded behavior has retained
-evidence. It does not mean all of its generalizations or the wholesale-removal
-transition are complete. Positive and refusal cases share the linked suites.
+evidence. It does not mean all of its generalizations are complete. The bounded
+removal transition is integrated. Positive and refusal cases share the linked suites.
 
 | Obligation / facts | Producer, published witness and actual consumer | Retained evidence and remaining boundary |
 | --- | --- | --- |
@@ -121,8 +121,8 @@ transition are complete. Positive and refusal cases share the linked suites.
 | One-shot, discardable and repeated entry; F07–F08 | Fixed L/A/U callable or nominal receiver contracts are checked by ordinary calls. Consuming use may enter, transfer or settle; exact entry requires its actual method protocol. | [Control suite](../../tests/continuation_control.rs) observes `(111,121,7,131)` and rejects omitted/duplicated L state or separately owned alternatives. Omission performs no cleanup; no abstract permission-polymorphic K is inferred. |
 | Owned replay and successor/answer partition; F10–F11, F19 | Opaque linear [Template](../../tests/fixtures/continuation-control/owned.ash) retains authority, reusable code and the actual L action. Entry reconstructs the successor and an independent answer. | [Control suite](../../tests/continuation_control.rs) rejects duplicated authority/unrestored successor; [accepted native path](../../target/codex-continuation-control/verification/acceptance/final-acceptance.md) observes `(231,20,true)`. Sequential replay demonstrated; no owning-stack clone, overlapping replay or rollback. |
 | Settlement and coroutine remainders; general F20–F22 | Ordinary nonweakenable data stores an actual L action. [Coroutine methods](../../tests/fixtures/generic-capture/coroutine.ash) separate generic A from an A-free consuming settlement carrier; close invokes the action before release. | [Pure coroutine cases](../../tests/generic_capture.rs) cover replies, suffixes, delegation/interleaving and dropped/repeated remainders; [native driver](../../src/driver/generic_capture_tests.rs) observes `(151,140,160,135,true)` after transform/revalidation/source removal. Includes a non-memory Ticket; excludes automatic or abnormal cleanup. |
-| Legacy control and builtin identity behavior; F05, F09, builtin parts of F13–F22 | The original baseline had dedicated handlers, cells, Store, workers and cleanup. Their producers and consumers are deleted in the current candidate. | Explicit retirement replaces any equivalence claim. Final verification is pending; historical tests describe only their original inputs. |
-| Ordinary backing and construction; F23 | Common tuple/nominal/function nodes and authenticated intrinsics prepare actual managed storage; supported evaluation/observation ownership retains backing. Exact native pair preparation no longer depends on Host topology. | Source region/provider selection, ordinary DefaultAlloc requirements and private legacy Core records are deleted. Retained transformed/source-removed native and storage controls await the combined gate; this is not a compiler/native preservation theorem. |
+| Legacy control and builtin identity behavior; F05, F09, builtin parts of F13–F22 | The original baseline had dedicated handlers, cells, Store, workers and cleanup. Their producers and consumers are deleted in the integrated checkpoint. | Explicit retirement replaces any equivalence claim. The final gate passed; historical tests describe only their original inputs. |
+| Ordinary backing and construction; F23 | Common tuple/nominal/function nodes and authenticated intrinsics prepare actual managed storage; supported evaluation/observation ownership retains backing. Exact native pair preparation no longer depends on Host topology. | Source region/provider selection, ordinary DefaultAlloc requirements and private legacy Core records are deleted. Retained transformed/source-removed native and storage controls passed the final gate; this is not a compiler/native preservation theorem. |
 
 Published witnesses live in [types](../../src/types.rs),
 [authority contracts](../../src/types/qualification.rs), and the sealed
@@ -200,27 +200,18 @@ rules; do not rebuild tests for retiring facilities.
 | Common managed values and prepared native results | Evaluation and observation retain actual backing; structured failures preserve the original cause and host disposal status. |
 | Private image and expected original facts | Restore and independent Core validation preserve native/source authority. Removed wire tags reject without a compatibility decoder. |
 
-Independent review has cleared these interfaces at the current candidate;
-compilation and final integrated evidence remain separate obligations.
+Independent review cleared these interfaces and the final gate passed. The
+local-main merge preserves its verified tree. This does not discharge the
+isolated summary-header consistency repair or broader proof obligations.
 
 ## Remaining delivery and checkpoints
 
-1. Finish compiler and test-target stale-reference cleanup, including orphan
-   diagnostics, generated adapters and test-only counters. Delete dedicated
-   legacy tests instead of repairing them. Do not remove retained general
-   typing, native, macro, transformation or image controls.
-2. Complete specification/tool/library changes and check changed links,
-   authority boundaries and formatting. Historical catalogues preserve concepts
-   through pinned references rather than current claims about removed APIs.
-3. Run the existing complete gate on the coherent candidate. Its test stage
-   supplies the combined retained-behavior observations; do not precede it with
-   duplicate individual tests. Repair concrete failures in batches. Coalesce
-   the summary/linker and final-removal checkpoints only on the same coherent
-   candidate; refresh affected stages after changes. No dependent delivery may
-   cross an uncleared prerequisite.
-4. Record actual receipts, independent review and remaining proof boundaries in
-   TASK-0065. An unchanged final gate may also serve the pre-main gate. No
-   commit, push, merge or main movement is authorized here.
+Removal, specification/tool/library reconciliation, the full gate and local-main
+integration are complete. The [requirements audit](effects-resources-requirements-gap-audit.md)
+records the reviewed unique-header summary support repair, the original
+acceptance criteria and the reviewed bounded application/frame proof. The
+repair and proof have focused evidence on the handoff branch. The full gate
+above covers the unchanged removal checkpoint.
 
 This plan replaces the earlier per-stage fixture repair, tariff reconstruction,
 Knot donor study and detailed run accounting. Historical observations remain in
