@@ -1334,6 +1334,22 @@ pub(super) fn check<F: CoreOperationFamily>(
                         push(&mut tasks, Task::Eval(*body), work)?;
                         continue;
                     }
+                    if let Some(PureExprKind::Computation(PureComputation::TypeApplication(
+                        application,
+                    ))) = F::pure(&stored.kind)
+                        && let Some(scheme) = nodes.get(application.function().value() as usize)
+                        && matches!(scheme.ty, Type::Forall(..))
+                        && let Some(PureExprKind::Value(PureValue::Constructor(constructor))) =
+                            F::pure(&scheme.kind)
+                        && registry
+                            .constructor(constructor.constructor())
+                            .is_some_and(|fact| fact.payload.is_none())
+                    {
+                        // The scheme contributes lexical names. Only the instantiated
+                        // constructor value has support to check here, at Finish.
+                        state.require_names(&metadata.names(&scheme.ty, work)?, work)?;
+                        continue;
+                    }
                     match F::pure(&stored.kind) {
                         Some(PureExprKind::Variable(variable)) => {
                             state.move_value(variable.binder(), &stored.ty, &metadata, work)?
