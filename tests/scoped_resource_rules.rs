@@ -1,7 +1,7 @@
 //! Negative rules share the connected resource example's ordinary opaque types.
 use ash::{
     driver::{PipelineFailure, RunConfiguration, compile_path},
-    elaborate::TypeError,
+    elaborate::{TypeError, TypeReason},
     module::ModuleRoots,
 };
 use std::{
@@ -175,6 +175,55 @@ fn inner_scope_exit_preserves_a_close_of_outer_authority() {
     compile_path(fixture.configuration())
         .expect("exiting an unissued inner scope preserves the actual outer Closed phase");
 }
+
+#[test]
+fn returned_reader_distinguishes_closed_installation_from_closed_backing() {
+    const READER_ENTRY: &str = include_str!("fixtures/value-usage/scoped_reader_entry.ash");
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("scoped_reader.ash"),
+        include_str!("fixtures/value-usage/scoped_reader.ash"),
+    )
+    .unwrap();
+    fixture.write_entry(READER_ENTRY);
+    compile_path(fixture.configuration())
+        .expect("the invocation reader and backing remain movable after installation close");
+
+    for (case, source) in [
+        (
+            "retained installation was closed while backing is live",
+            replace_once(
+                READER_ENTRY,
+                "let still_movable = invoke",
+                "let still_movable = retained",
+            ),
+        ),
+        (
+            "enclosing backing was closed after the installation scope exited",
+            replace_once(
+                READER_ENTRY,
+                "let still_backed = first_view\n        let closed = R.close(backing_owner)",
+                "let closed = R.close(backing_owner)\n        let still_backed = first_view",
+            ),
+        ),
+    ] {
+        fixture.write_entry(&source);
+        let failure = compile_path(fixture.configuration()).expect_err(case);
+        assert!(
+            matches!(failure.pipeline_failure(), Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+                if diagnostic.reason == TypeReason::ValueUsage),
+            "{case}: {failure:?}",
+        );
+        let work = failure.compilation_work().unwrap();
+        assert!(work.source_checking.is_some(), "{case}: Source checking");
+        assert!(work.final_elaboration.is_none(), "{case}: before linking");
+        assert!(
+            work.independent_core.is_none(),
+            "{case}: before Core validation"
+        );
+    }
+}
+
 #[test]
 fn a_completion_capturing_pending_infers_a_linear_callable() {
     let fixture = Fixture::new();
