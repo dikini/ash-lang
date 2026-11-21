@@ -59,12 +59,21 @@ covers the earlier retained removal checkpoint.
 
 [Original criteria 2 and 7](effects-resources-requirements-gap-audit.md#original-acceptance-criteria)
 are complete on local `main` at `0dfcfb947d2a7f71f162266cf4299f70644a13f3`.
-The audit lists the exact missing evidence and owner for each open row. The
-[ordinary application and early-close frame proof](effects-resources-requirements-gap-audit.md#formal-bridges)
-still gates broader callable and frame acceptance. Root owns the proof handoff,
-remaining connected evidence and the next fresh checkpoint gate. The task
-owner selects the scope of wider proof acceptance and resolves any concrete
-semantic gaps before implementation.
+The audit lists the remaining evidence and owner for each open row.
+
+## Ordinary application and early-close frame proof, 2026-11-21
+
+The bounded Lean theorem establishes that argument evaluation cannot close
+a Scope retained by the evaluated callee. It also proves typed body entry
+and normal-return frame preservation in the selected model. The independent
+reviewer cleared proof commit `3fbe18477804f48ddbe44a0866fe0839e2a67753`
+after the model was revised to preserve typed operand identity.
+[Proof scope, verification and review](effects-resources-requirements-gap-audit.md#formal-bridges).
+
+The original checklist disposition remains criteria 2 and 7 complete.
+Root owns the remaining connected evidence and the next fresh checkpoint
+gate. The task owner selects the wider proof acceptance scope and resolves
+concrete semantic gaps before implementation.
 
 ## Dependencies
 

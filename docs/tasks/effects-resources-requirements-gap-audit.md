@@ -134,7 +134,7 @@ The reviewer confirmed criteria 2 and 7 at the retained local-main checkpoint.
 | --- | --- |
 | 1. Joint contracts and delivery plan | [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md) authorizes the bounded slices and removal. The reviewed plan maps ordinary contracts, consumers, owners and checkpoint evidence. The task owner still needs to accept the complete joint contract, proof scope and remaining delivery plan. |
 | 2. Explicit ordinary execution | Complete on local `main`. Fixed-mode methods, owned search, native coroutine and scoped resource exercise ordinary Source, checked imports, linking, independent Core and execution. Tests retain source-owned typing failures and provenance through revalidation. |
-| 3. Callable types and mismatch rejection | Tests cover actual arguments, returned callables, stored continuations and generic substitution. Source and Core catch wrong result support, phase and evidence. Root owns the wrong-answer, latent-row, Scope and evidence mismatch matrix for the same imported protocol and the call/frame proof handoff. |
+| 3. Callable types and mismatch rejection | Tests cover actual arguments, returned callables, stored continuations and generic substitution. Source and Core catch wrong result support, phase and evidence. Root owns the wrong-answer, latent-row, Scope and evidence mismatch matrix for the same imported protocol. The bounded call/frame proof is reviewed below. |
 | 4. Lexical services, retained installations and backing | The coroutine passes a View as data, and the resource fixture retains a View. Scoped evidence and opaque qualified examples preserve distinct evidence, lexical Names and support. Root owns the connected returned-reader case with two invocation services, a deliberately captured installation and independently valid enclosing backing. |
 | 5. Resource backing, access and escape | The native fixture allocates two mutable payloads under one owner, uses the same authority with both, and releases after ordered reads. Source rejects stale use, held operands and latent-name escape. The independent result is a null sentinel. Root owns the distinguishing delayed-read and snapshot case, access decomposition preserving the referent and original U access, and younger-backing escape through a retained reader and evidence. |
 | 6. Completion and control | Native replay, coroutine and scoped resource observe saved-action entry before release. The pure Ticket observes typed consumption, suffix work and delegation. Affine omission performs no cleanup. Root owns the cross-case evidence for normal return, resume, admitted abandonment and unfinished work. If external non-memory disposal is required, the task owner names the resource and completion observation. |
@@ -143,33 +143,61 @@ The reviewer confirmed criteria 2 and 7 at the retained local-main checkpoint.
 
 ## Formal bridges
 
-[GenericCaptureSubstitution](../design/effects-logic/GenericCaptureSubstitution.lean)
-proves bounded fixed-U environment/value substitution but has no invocation or
-phase-operation syntax. [QualifiedCaptureExecution](../design/effects-logic/QualifiedCaptureExecution.lean)
-proves frame and phase properties for its constructed steps. Their immediate
-missing connection is ordinary application with concrete Scope contracts:
-callee evaluation, argument evaluation, body entry, substitution and held-frame
-safety across an early close.
+The bounded application model connects fixed-U argument and capture
+substitution to qualified execution, following Ash's strict application order.
+Each operand consists of a prefix of kernel steps and a typed return form.
+Evaluation keeps the exact typed callee and argument. It projects them into
+kernel roots for support and ownership checks. Application places the
+evaluated callee's actual capture roots in the argument frame. The kernel's
+release rule rules out closing any Scope supported by that callee while the
+argument is being evaluated, before beta entry.
+[Application proof](../design/effects-logic/OrdinaryApplicationFrame.lean),
+[generic substitution kernel](../design/effects-logic/GenericCaptureSubstitution.lean),
+[qualified execution kernel](../design/effects-logic/QualifiedCaptureExecution.lean),
+[application specification](../../spec/dynamic-semantics.md#application).
 
-Reuse the two kernels for a bounded theorem over concrete Scope contracts.
-Follow [ordinary application](../../spec/dynamic-semantics.md#application).
-Evaluate the callee, protect it during argument evaluation, then enter the
-body with the actual argument and captures. Recheck live support and the
-substituted phase and apartness contracts at entry. Derive the protected frame
-from the application judgment. Prove that normal return preserves protected
-values and outside backing and completion, allows the declared transitions
-on authority the callee owns, and establishes the result and outgoing phases.
-The negative case attempts to close a Scope retained by the evaluated callee
-during argument evaluation. The contrasting case permits close with an unused
-unrestricted local when the protected frame is apart. The [Source controls](../../tests/scoped_resource_rules.rs)
-exercise both cases.
+The fixed-U body uses the actual argument and captured environment. The
+changing body consumes the authority in its argument and returns a view of
+an apart Scope. Aliasing the actual Scope identities prevents that release.
+For valid predecessors, the application theorem establishes the declared
+result type, live support and unique ownership in the tracked roots, and the
+declared phases from the actual entry world. The unchanged outside roots
+represent protected backing and required completion in this model.
 
-This bounded bridge gates broader call and frame acceptance. Root owns the
-handoff to a proof developer. The task owner owns selection of the wider
-formal acceptance scope, including general value and Scope substitution,
-progress and preservation, inference soundness and typed elaboration/execution
-correspondence. Native freshness, isolation and release remain primitive
-assumptions pending verified implementations and native correspondence.
+The examples accept an apart close during argument evaluation after weakening
+an unused unrestricted view. They also accept a same-Scope close after the
+call returns and the unused result is weakened. A same-Scope close during
+argument evaluation has no derivation. A concrete witness closes Scope 0
+and keeps a valid view of Scope 1.
+[Concrete witness](../../target/codex-task-0065/verification/application-frame-typed/concrete-valid-close.lean.txt).
+
+The proof uses explicit typed return forms and supplied kernel prefix steps
+for operand evaluation. Full admission of arbitrary type actuals, general
+value and Scope substitution, whole-language progress and preservation,
+inference soundness and typed elaboration/execution correspondence are wider
+proof obligations. Native freshness, isolation and physical release remain
+ideal primitive assumptions. The task owner selects the wider proof scope.
+
+### Verification and review
+
+The [final proof receipt](../../target/codex-task-0065/verification/application-frame-typed/receipt.json)
+records Lean 4.33.1 with warnings denied, eight modules built and 250 public
+theorems audited, including 14 new ones. The seven inherited source hashes
+match the previous proof chain. The audit found only `Classical.choice`,
+`Quot.sound` and `propext`. Three existing Ash controls passed, covering the
+held callee, unused unrestricted values and outside mandatory completion.
+[Source controls](../../tests/scoped_resource_rules.rs),
+[control commands and logs](../../target/codex-task-0065/verification/application-source-controls/).
+
+Independent review at `7e2596c157e6bca39d797f6e624ec8a5970d3afb` found
+that an erased root could stand for distinct callable code or distinct
+dormant argument types. The revised proof preserves the returned value's
+identity. Its regression rules out rebinding a dormant argument to different
+latent Scope names. Its positive examples establish validity from valid
+predecessors. On re-review, the independent reviewer
+rebuilt the exact proof at `3fbe18477804f48ddbe44a0866fe0839e2a67753`,
+verified the receipt hashes and ruled out the original witness. The reviewer
+reported no remaining findings within the bounded model.
 
 ## Extensions requiring a concrete API
 
@@ -189,8 +217,8 @@ need an expressivity case before additional type forms are selected.
 
 ## Next work
 
-Root owns the remaining evidence and call/frame proof handoff, followed by the
-next checkpoint and retention readback. The task owner resolves scope when a
+Root owns the remaining connected evidence, the next checkpoint and its
+retention readback. The task owner resolves scope when a
 required case exceeds the accepted fixed-permission sequential contracts.
 For example, a generic close that also returns an unknown `A` would need a
 rule establishing that `A`'s support is apart from the closing Scope. The
