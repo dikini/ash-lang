@@ -46,7 +46,7 @@ The preceding sequential continuation-control slice passed its
 [bounded local acceptance](../../../target/codex-continuation-control/verification/acceptance/final-acceptance.md)
 does not verify the new generic-capture delta. The current
 [contract](generic-capture-and-coroutines.md) and
-[plan](../../tasks/generic-capture-and-coroutines-plan.md) compare written and
+[plan](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans) compare written and
 inferred closures against ordinary nominal environments before selecting a
 compiler rule. Before the repair, the 16-case checkpoint shows that generic
 environment transport works while raw generic captures reject. Supported
@@ -138,7 +138,7 @@ The following sequential implementation results belong to the preceding
 accepted slice.
 
 The user authorized the [ordinary continuation-control slice](ordinary-continuation-control.md)
-under its [task-owned plan](../../tasks/continuation-control-plan.md). Existing
+under its [task-owned plan](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans). Existing
 Amb and minimax fixtures are now baseline controls; native suspended-state,
 owned replay and pruning use the same qualified contracts. The first fixture
 checkpoint exposed incomplete qualified interface equality and generic
@@ -203,7 +203,7 @@ The destination is a type-system account of effects and resources: every retaine
 
 The current built-in resource APIs remain in the implementation; removing them is separate outstanding work. Their eventual removal is a design target with no successor resource API requirement: user code should express policy with ordinary values, types, interfaces, and implementations, using only the necessary general FFI/runtime boundary. This slice does not perform that retirement.
 
-The [concept and proof catalogue](redesign-catalogue-and-proof-plan.md) indexes the earlier studies and experiments. The [selected rule record](qualified-capture-and-fresh-authority.md) and [connected implementation plan](../../tasks/qualified-capture-and-fresh-authority-plan.md) give the current bounded contract and delivery path.
+The [concept and proof catalogue](redesign-catalogue-and-proof-plan.md) indexes the earlier studies and experiments. The [selected rule record](qualified-capture-and-fresh-authority.md) and [connected implementation plan](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans) give the current bounded contract and delivery path.
 
 ## The contract model
 

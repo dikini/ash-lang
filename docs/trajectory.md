@@ -15,7 +15,7 @@ records implementation and execution support.
 | Passive pointer/void foreign declarations, Address and synchronous readonly Bytes | Accepted and implemented | [DN-0037](design/DN-0037-ash-authored-foreign-library-interfaces.md); [M1 Main integration](https://github.com/dikini/ash-lang/pull/143) |
 | Generated Rust bridges and evaluator hosts with explicit static/shared linkage | Accepted and implemented | [AD-0013](decisions/AD-0013-generated-native-bridges-and-program-builds.md); [native tests](../tests/program_build_native.rs) |
 | Ordinary managed construction, actual closure/evidence environments, recursive graphs, Bytes/String and unbounded integer backing | Implemented | [Specification](../spec/README.md); [construction tests](../tests/region_scope_runtime.rs), [managed/native storage](../tests/region_native_storage.rs) |
-| Qualified captures, fresh lexical Scope, live authority and explicit continuation protocols | Bounded foundation implemented; wholesale legacy deletion candidate awaiting verification | [TASK-0065](tasks/TASK-0065-effects-through-ordinary-interface-composition.md); [removal plan](tasks/foundation-acceptance-and-legacy-removal-plan.md) |
+| Qualified captures, fresh lexical Scope, live authority and explicit continuation protocols | Bounded foundation and legacy removal accepted on local `main` | [TASK-0065 acceptance](tasks/TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21), [TASK-0069 proof follow-up](tasks/TASK-0069-effects-foundation-proof-correspondence.md) |
 | Resource-free network data and codec | Implemented | [Source libraries](../libraries/README.md); [codec tests](../tests/network_codec.rs) |
 
 Source-native interpretation supports the complete current dialect with admitted
@@ -24,7 +24,7 @@ construction, explicit continuation protocols and the supported
 pointer/void/pair bridges. Checked Pure and Effect images have their admitted
 paths; supported generic and method-evidence metadata is retained by Effect
 images. Legacy cells, Store, workers, handlers, hooks and automatic cleanup are
-retired by the pending wholesale-removal checkpoint.
+retired by the integrated wholesale removal checkpoint.
 
 ## Not implemented
 
@@ -55,10 +55,9 @@ M2 lexical regions were completed and integrated in
 backing. [DN-0054](design/DN-0054-base-lexical-region-memory-contracts.md) and
 its finite model retain that historical scope; M2 is not pending work. Actual
 fields/captures and explicit foreign Scope facts retain their dependencies.
-Handler Store association and the current Cell, Store, control, cleanup and
-Network APIs remain. Later typed compiler-host replacement and blanket legacy
-deletion remain proposed under
-[CP-0032](proposals/CP-0032-row-indexed-handler-contexts.md#foundation-acceptance-and-wholesale-removal-checkpoint).
+The integrated [TASK-0065 checkpoint](tasks/TASK-0065-effects-through-ordinary-interface-composition.md#retained-integration-and-acceptance-2026-11-21)
+also retired the legacy Cell, Store, control, cleanup and Network APIs. Exact
+native calls and typed compiler Syntax remain supported.
 
 The earlier ffi-ash programme delivered a wider foreign policy API and copying
 SQLite, native-buffer and Arena libraries. Its

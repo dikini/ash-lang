@@ -7,9 +7,9 @@ It identifies needed forms and judgments without choosing source syntax or a
 compiler implementation.
 The [specification](../../../spec/README.md) is the authority for current Ash;
 this record indexes the original checks and their obligations. Legacy entries
-are historical after the authorized wholesale deletion; the
-[removal plan](../../tasks/foundation-acceptance-and-legacy-removal-plan.md)
-tracks the retained foundation and pending acceptance.
+are historical after the wholesale deletion. The
+[acceptance record](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)
+records the retained foundation.
 The separate [judgment and composition requirements](first-slice-judgment-requirements.md)
 describe the proposed next design boundary.
 

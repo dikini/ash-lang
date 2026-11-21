@@ -6,8 +6,8 @@ owned by [TASK-0065](../../tasks/TASK-0065-effects-through-ordinary-interface-co
 It specializes the [common judgments](common-typing-judgments.md) using the
 implemented [qualified capture and authority rules](qualified-capture-and-fresh-authority.md).
 It is transition/design authority, not current language truth or a compiler
-soundness theorem. The [execution plan](../../tasks/continuation-control-plan.md)
-owns delivery and verification.
+soundness theorem. The [archived execution plan](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans)
+records delivery and verification.
 
 ## Selected boundary
 

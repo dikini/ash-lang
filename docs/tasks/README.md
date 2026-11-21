@@ -9,10 +9,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Active tasks
 
-- [TASK-0065: Effects and Resources through Ordinary Interfaces](TASK-0065-effects-through-ordinary-interface-composition.md)
-  extends the verified local nominal-use checkpoint with qualified capture,
-  lexical support/fresh authority and a connected opaque native resource;
-  the whole replacement remains incomplete.
 - [TASK-0060: Frame Composition Work](TASK-0060-frame-composition-work.md) tracks
   the capacity repair for [issue #196](https://github.com/dikini/ash-lang/issues/196).
 - [TASK-0059: Nested Cell Validation](TASK-0059-nested-cell-validation.md) tracks
@@ -23,17 +19,18 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 ## Planned and paused deliveries
 
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
-  plans the separate follow-up over the demonstrated base. Its source syntax,
-  idempotent expansion and diagnostics do not gate TASK-0065 acceptance.
-- [TASK-0063: Effects as Interfaces](TASK-0063-effects-as-interfaces.md) is
-  paused, with its implementation and detailed evidence retained in the frozen
-  branch. Supersession awaits acceptance of the replacement contracts and plan;
-  the old delivery is not complete.
-- [TASK-0064: Retire Redundant Effects Contracts](TASK-0064-retire-redundant-effects-contracts.md)
-  is paused for scope reassessment. Replacement slices own their necessary
-  retirement work; a separate cleanup phase is not carried forward automatically.
+  plans a separate source proposal over the accepted ordinary foundation.
+- [TASK-0069: Effects and Resources Foundation Proofs](TASK-0069-effects-foundation-proof-correspondence.md)
+  tracks wider call and frame proofs, soundness, and compiler correspondence.
 
 ## Retained delivery evidence
+
+[TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)
+is complete on local `main` for the bounded foundation, with the reviewed Lean
+proof and executable evidence. Its execution plans are preserved in Git.
+[TASK-0063](TASK-0063-effects-as-interfaces.md) and
+[TASK-0064](TASK-0064-retire-redundant-effects-contracts.md) are superseded by
+the accepted replacement and retirement.
 
 The expression-macro milestone was retained at `387fdc96` and QA confirmed
 M01–M14. The completed TASK-0067 and its execution plan are preserved in Git at

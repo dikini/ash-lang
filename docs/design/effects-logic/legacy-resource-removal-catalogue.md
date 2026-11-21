@@ -2,19 +2,18 @@
 
 This informative record belongs to
 [TASK-0065](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md).
-The [foundation/removal plan](../../tasks/foundation-acceptance-and-legacy-removal-plan.md)
-owns delivery; [CP-0032](../../proposals/CP-0032-row-indexed-handler-contexts.md#foundation-acceptance-and-wholesale-removal-checkpoint)
-owns the authorized transition. Neither defines current Ash.
+The [archived removal plan](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans)
+and [CP-0032](../../proposals/CP-0032-row-indexed-handler-contexts.md#foundation-acceptance-and-wholesale-removal-checkpoint)
+record the delivery and transition. The specification defines current Ash.
 
 The tables below describe the inspected legacy baseline at
 `23cd784809422f1551ddeb91e1b4f564dc6b7dbc`, not a retained API contract.
 Historical links preserve removed rules and experiments for design comparison.
-The 2026-11-14 candidate deletes these facilities, dedicated test machinery and
-resource-dependent libraries wholesale. Compilation, independent review and the
-connected checkpoint determine acceptance; deletion is not yet accepted.
-Retain ordinary qualified values, Scope, interfaces, managed construction,
-exact native primitives and authenticated compiler macros, without a
-replacement resource builtin.
+The [accepted checkpoint](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#retained-integration-and-acceptance-2026-11-21)
+removed these facilities, dedicated test machinery and resource-dependent
+libraries. The checkpoint retained ordinary qualified values, Scope,
+interfaces, managed construction, exact native primitives and authenticated
+compiler macros.
 
 ## Public facilities to retire
 

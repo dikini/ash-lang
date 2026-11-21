@@ -1,8 +1,8 @@
 # Effects and resources: requirements-to-implementation gap audit
 
-Task-owned audit for [TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md),
-started 2026-11-14. This records implementation evidence and remaining work;
-it defines no language semantics and authorizes no extension.
+Retained audit for [TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md),
+started 2026-11-14. This records implementation evidence and proof limits.
+The [specification](../../spec/README.md) defines current Ash.
 
 ## Baseline and method
 
@@ -17,9 +17,10 @@ specification, prior obligations and actual Source/Core/runtime consumers;
 the independent integration reviewer checked the retained refs and findings.
 
 The bounded sequential implementation, nominal support repair, graph fixture
-and reviewed acceptance witnesses are retained on local `main`. The task
-owner still owns the wider contract and proof scope.
-[Retained integration](#retained-integration-and-acceptance-2026-11-21).
+and reviewed acceptance witnesses are retained on local `main`. The task owner
+accepted this scope with the existing reviewed Lean proof and moved the wider
+proof obligations to [TASK-0069](TASK-0069-effects-foundation-proof-correspondence.md).
+[Bounded scope acceptance](TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21).
 
 ## Requirement dispositions
 
@@ -32,9 +33,44 @@ owner still owns the wider contract and proof scope.
 | Actual completion through opaque interfaces | Delivered explicit saved-action settlement in [resource](../../tests/fixtures/value-usage/scoped_resource.ash), [coroutine](../../tests/fixtures/generic-capture/coroutine.ash) and [non-memory Ticket](../../tests/fixtures/generic-capture/pure_coroutine.ash) cases. | Normal paths only. Termination and abnormal/cancellation completion are not established. |
 | Imports, transforms, images and real native consumers | Delivered connected [continuation](../../src/driver/continuation_control_tests.rs), [coroutine](../../src/driver/generic_capture_tests.rs) and [resource](../../src/driver/scoped_resource_tests.rs) paths, including execution after Source removal. | Typed elaboration and runtime correspondence remain open. |
 | Minimize compiler forms and remove legacy builtins | Delivered wholesale retirement without successor resource builtins. Effect Core retains synchronous `Request` and lexical `NativeInterpret`; managed backing and compiler Syntax have explicit consumers. | Retired dynamic handler, Store, cell, cleanup, hook and worker behavior has no compatibility guarantee. |
-| Verification aligned with general types and witnesses | Source and Core check actual usage, support, Names, evidence and phase composition; [published-contract map](foundation-acceptance-and-legacy-removal-plan.md#foundation-obligation-and-witness-map) identifies producers/consumers. | General rule, inference and elaboration soundness remain open. |
-| Learn from experiments and reuse meaningful fixtures | [F01–F23 map](foundation-acceptance-and-legacy-removal-plan.md#foundation-obligation-and-witness-map), [concept catalogue](../design/effects-logic/redesign-catalogue-and-proof-plan.md#concept-reference) and existing Amb/minimax/coroutine examples retain bounded evidence. | Historical models keep their original premises; deleted test machinery is not a future dependency. |
+| Verification aligned with general types and witnesses | Source and Core check actual usage, support, Names, evidence and phase composition. The [published-contract map](#foundation-obligation-and-witness-map) identifies producers and consumers. | General rule, inference and elaboration soundness remain open. |
+| Learn from experiments and reuse meaningful fixtures | [F01–F23 map](#foundation-obligation-and-witness-map), [concept catalogue](../design/effects-logic/redesign-catalogue-and-proof-plan.md#concept-reference) and existing Amb/minimax/coroutine examples retain bounded evidence. | Historical models keep their original premises. |
 | Macro syntax and user-facing ergonomics | Separate [TASK-0066](TASK-0066-effects-resources-syntax-and-dx.md); syntax was explicitly secondary. | Ordinary contracts must stand before new surface sugar. |
+
+## Foundation obligation and witness map
+
+The [F01–F23 inventory](../design/effects-resources/first-slice-facts-and-obligations.md)
+and [common judgments](../design/effects-logic/common-typing-judgments.md#disposition-of-the-current-fact-inventory)
+are informative cross-references, not current rules. The
+[usage and qualified-value specification](../../spec/static-semantics.md#value-usage-permissions)
+states the implemented bounded rules. Earlier plans' initial-slice exclusions
+are historical where later slices demonstrably replaced them.
+
+In this table, demonstrated means the named bounded behavior has retained
+evidence. It does not mean all of its generalizations are complete. The bounded
+removal transition is integrated. Positive and refusal cases share the linked suites.
+
+| Obligation / facts | Producer, published witness and actual consumer | Retained evidence and remaining boundary |
+| --- | --- | --- |
+| Callable operations, reply/answer and requirements; F01–F04, F06 | Checked declarations publish complete constrained schemes, qualified domain/result, exact rows and evidence. Ordinary application, import instantiation and independent Core consume those contracts. | [Fixed modes](../../tests/fixtures/continuation-control/modes.ash) distinguish Bool reply, Int answer and suffix; [Core controls](../../src/core/continuation_control_tests.rs) reject forged result contracts. Demonstrated ordinary fragment; rows do not prove order or multiplicity. |
+| L/A/U capture and latent demand; F06–F08, F10 | Actual fields/evidence determine callable permission and support. `Type::Qualified` and nominal usage cross summaries; [qualified checking](../../src/core/qualified.rs) checks transfer separately from each latent invocation. | [Source cases](../../tests/qualified_capture_rules.rs) and [Core cases](../../tests/core_qualified_capture.rs) cover capture, duplication, omission and forged U bounds. Concrete captures demonstrated; general permission polymorphism and unsupported restricted recursion remain excluded. |
+| Retained support versus complete Names; F12, F14–F15 | Nominal support templates and complete callable types retain actual dependencies. Core derives Names from actual fields and code; there is no trusted Names boolean. | [Dormant-code escape](../../tests/scoped_resource_rules.rs) and [generic Core cases](../../src/core/generic_capture_tests.rs) distinguish empty support from latent Scope names. Bounded formation demonstrated; arbitrary symbolic evidence/nominal Names transformers remain unsupported. |
+| Lexical identity, fresh activation; general F13, F18 | Constructorless Scope, authenticated ordered formals and scope-site inventory are consumed by substitution, lexical exit and runtime fresh activation. | [Registry controls](../../src/core/validate/qualified_registry_tests.rs) reject forged scope sites; [resource rules](../../tests/scoped_resource_rules.rs) reject reissue. Identity freshness implemented; native allocation freshness is a separate assumption. |
+| Live authority and substitution; F13–F15 | Checked bodies or authenticated primitive assumptions produce `ComputationType.authority`, with steps and apartness. Calls, branches and scope exit consume the actual substituted contract. | [Resource rules](../../tests/scoped_resource_rules.rs) cover divergent branch phases and outer close through inner exit; [Core contract cases](../../src/core/validate/qualified_contract_tests.rs) reject unsupported written endpoints. Bounded monotone phases demonstrated; distinct formals never prove apartness. |
+| Early close and held frames; F11, F14–F15, F20–F21 | Ordinary consuming calls change phases. General usage checking protects evaluated operands, callee backing and outside linear completion before executable metadata is issued. | [Paired Source controls](../../tests/scoped_resource_rules.rs) distinguish inert unused U values from held/outside obligations; [native resource driver](../../src/driver/scoped_resource_tests.rs) validates transformed/source-removed execution to `21`. Normal-path behavior demonstrated; full frame/runtime correspondence unproved. |
+| Fixed-U generic capture; F06, F12, F15 | Inference retains `support(A)` and a full free A occurrence; publication settles private inference debts. Invocation derives actual capture/argument validity without changing stored chi. | [Generic Source cases](../../tests/generic_capture.rs) and [Core cases](../../src/core/generic_capture_tests.rs) check live Views, stale support, carrier loss, substitution and budget refusal. Demonstrated fixed-U fragment; L/A actuals remain inadmissible through an unrestricted Type formal. |
+| One-shot, discardable and repeated entry; F07–F08 | Fixed L/A/U callable or nominal receiver contracts are checked by ordinary calls. Consuming use may enter, transfer or settle; exact entry requires its actual method protocol. | [Control suite](../../tests/continuation_control.rs) observes `(111,121,7,131)` and rejects omitted/duplicated L state or separately owned alternatives. Omission performs no cleanup; no abstract permission-polymorphic K is inferred. |
+| Owned replay and successor/answer partition; F10–F11, F19 | Opaque linear [Template](../../tests/fixtures/continuation-control/owned.ash) retains authority, reusable code and the actual L action. Entry reconstructs the successor and an independent answer. | [Control suite](../../tests/continuation_control.rs) rejects duplicated authority/unrestored successor; [accepted native path](../../target/codex-continuation-control/verification/acceptance/final-acceptance.md) observes `(231,20,true)`. Sequential replay demonstrated; no owning-stack clone, overlapping replay or rollback. |
+| Settlement and coroutine remainders; general F20–F22 | Ordinary nonweakenable data stores an actual L action. [Coroutine methods](../../tests/fixtures/generic-capture/coroutine.ash) separate generic A from an A-free consuming settlement carrier; close invokes the action before release. | [Pure coroutine cases](../../tests/generic_capture.rs) cover replies, suffixes, delegation/interleaving and dropped/repeated remainders; [native driver](../../src/driver/generic_capture_tests.rs) observes `(151,140,160,135,true)` after transform/revalidation/source removal. Includes a non-memory Ticket; excludes automatic or abnormal cleanup. |
+| Legacy control and builtin identity behavior; F05, F09, builtin parts of F13–F22 | The original baseline had dedicated handlers, cells, Store, workers and cleanup. Their producers and consumers are deleted in the integrated checkpoint. | Explicit retirement replaces any equivalence claim. The final gate passed; historical tests describe only their original inputs. |
+| Ordinary backing and construction; F23 | Common tuple/nominal/function nodes and authenticated intrinsics prepare actual managed storage; supported evaluation/observation ownership retains backing. Exact native pair preparation no longer depends on Host topology. | Source region/provider selection, ordinary DefaultAlloc requirements and private legacy Core records are deleted. Retained transformed/source-removed native and storage controls passed the final gate; this is not a compiler/native preservation theorem. |
+
+Published witnesses live in [types](../../src/types.rs),
+[authority contracts](../../src/types/qualification.rs), and the sealed
+`ExportedGlobal`/`ExportedType`/`ExportSummary` records in
+[resolved metadata](../../src/resolved.rs). They are not user-asserted
+certificates. Imports consume authenticated schemes; linked Core checks actual
+nodes, fields, evidence, names, sequencing and contracts independently.
 
 ## Nominal summary support repair, 2026-11-21
 
@@ -127,12 +163,13 @@ records the focused evidence transfer. The two deliveries are included in the
 ## Original acceptance criteria
 
 The table follows [the original checklist](TASK-0065-effects-through-ordinary-interface-composition.md#acceptance-to-establish-on-the-replacement-path).
-Criteria 2 through 8 are accepted on local `main`. Criterion 1 and the wider
-call/frame proof remain open. [Acceptance record](#retained-integration-and-acceptance-2026-11-21).
+All eight criteria are accepted on local `main` for the bounded scope.
+[Scope acceptance](TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)
+and [retained integration](#retained-integration-and-acceptance-2026-11-21).
 
 | Criterion | Delivered on local main and remaining gate |
 | --- | --- |
-| 1. Joint contracts and delivery plan | [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md) authorizes the bounded slices and removal. The reviewed plan maps ordinary contracts, consumers, owners and checkpoint evidence. The task owner still needs to accept the complete joint contract, proof scope and remaining delivery plan. |
+| 1. Joint contracts and delivery plan | The task owner accepted the bounded joint contract, semantic delta, delivery plan, and reviewed application/frame proof. The [boundary map](#foundation-obligation-and-witness-map) and [archived plans](TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans) preserve consumers, owners, estimates, and checkpoints. |
 | 2. Explicit ordinary execution | Complete on local `main`. Fixed-mode methods, owned search, native coroutine and scoped resource exercise ordinary Source, checked imports, linking, independent Core and execution. Tests retain source-owned typing failures and provenance through revalidation. |
 | 3. Callable types and mismatch rejection | Complete on local `main`. Tests cover actual arguments, returned callables, stored continuations and generic substitution. The reviewed [imported callable matrix](#imported-callable-mismatch-matrix-2026-11-21) rejects answer type, latent row, Scope and evidence mismatches. |
 | 4. Lexical services, retained installations and backing | Complete on local `main`. The reviewed [returned-reader witness](#returned-readers-and-independent-backing-2026-11-21) distinguishes invocation-supplied services, deliberate retention and backing validity. Scoped evidence and opaque qualification preserve distinct evidence, names and support. |
@@ -339,10 +376,10 @@ Its private image probe reports `RegistryMetadata`. The candidate has no
 documentation follow-up records this result. The seven-stage receipt pins
 the merge tree.
 
-Criteria 3 through 6 and 8 are accepted at this checkpoint. Criteria 2 and 7
-were accepted at the original removal checkpoint. Criterion 1 awaits the
-task owner's acceptance of the joint contract and proof scope. The wider
-call/frame gate remains open with the obligations in [Formal bridges](#formal-bridges).
+This checkpoint accepted criteria 3 through 6 and 8. The original removal
+checkpoint accepted criteria 2 and 7. The later
+[owner decision](TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)
+accepted criterion 1.
 
 ## Formal bridges
 
@@ -378,8 +415,9 @@ The proof uses explicit typed return forms and supplied kernel prefix steps
 for operand evaluation. Full admission of arbitrary type actuals, general
 value and Scope substitution, whole-language progress and preservation,
 inference soundness and typed elaboration/execution correspondence are wider
-proof obligations. Native freshness, isolation and physical release remain
-ideal primitive assumptions. The task owner selects the wider proof scope.
+proof obligations tracked in [TASK-0069](TASK-0069-effects-foundation-proof-correspondence.md).
+Native freshness, isolation and physical release remain ideal primitive
+assumptions.
 
 ### Verification and review
 
@@ -418,11 +456,9 @@ settles before close. Qualified impl heads require matching/coherence rules
 because distinct heads can coincide after substitution. These restrictions
 need an expressivity case before additional type forms are selected.
 
-## Next work
+## Follow-up work
 
-The task owner still needs to accept the joint contract and select the
-wider call/frame proof scope. The task owner resolves scope when a required
-case exceeds the accepted fixed-permission sequential contracts.
-For example, a generic close that also returns an unknown `A` would need a
-rule establishing that `A`'s support is apart from the closing Scope. The
-current coroutine returns `A` separately from the A-free settlement carrier.
+[TASK-0069](TASK-0069-effects-foundation-proof-correspondence.md) tracks wider
+call and frame proofs, soundness, and compiler correspondence. The task owner
+selects and authorizes future proof slices. Cases requiring new semantic rules
+return to design and proposal work.

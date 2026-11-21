@@ -1,28 +1,24 @@
 # TASK-0063: Effects as Interfaces
 
 - ID: `TASK-0063`
-- Status: paused; replacement planned
+- Status: superseded by the accepted TASK-0065 foundation
 - Related: [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md),
   [syntax and DX follow-up](../design/effects-resources/effect-interface-elaboration-proposal.md),
   [TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md),
   [TASK-0064](TASK-0064-retire-redundant-effects-contracts.md).
 
-> This task records the current hold. It does not define Ash semantics or
-> authorize resuming the frozen implementation.
+> This task records the disposition of the frozen delivery. The specification
+> defines current Ash.
 
 ## Dependencies
 
 The user paused the delivery on 2026-11-05 following withdrawal of the
 fixed-result worker/`Comp` requirement. CP-0032 now follows the joint effects
-and resource foundation in DN-0063; syntax sugar and DX have a separate
-follow-up. The ordinary interface/function contracts and replacement delivery
-plan remain to be settled.
-
-[TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md) plans a
-replacement from the production baseline with selective reuse. Once that
-replacement's governing contracts and delivery plan are accepted, record this
-task as superseded. Do not mark it complete or transfer its partial criteria
-as completed replacement criteria.
+and resource foundation in DN-0063. The owner accepted the bounded replacement
+contracts and delivery plan in
+[TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21).
+That decision supersedes this task. Its partial criteria remain historical
+evidence at their original scope.
 
 ## Work
 
@@ -54,9 +50,9 @@ this delivery. Earlier bounded results retain only their recorded scope.
 
 ## Verification
 
-Verify this record's links, status and relationship to the revised proposals.
-Keep the frozen source pin and evidence retrievable. Product verification
-remains paused; the replacement requires fresh evidence for its own contracts.
+The frozen source pin and evidence remain retrievable. The
+[replacement integration](TASK-0065-effects-through-ordinary-interface-composition.md#retained-integration-and-acceptance-2026-11-21)
+records the fresh evidence for the accepted contracts.
 
 ## Discoveries
 
@@ -67,6 +63,5 @@ path.
 
 ## Deviations
 
-The worker-based delivery direction is withdrawn. Supersession is pending
-acceptance of the replacement contracts and plan. This is a hold and a planning
-transition, not a completed implementation or permission to discard work.
+The worker-based delivery direction is withdrawn. The frozen branch retains
+its implementation and evidence for historical inspection.

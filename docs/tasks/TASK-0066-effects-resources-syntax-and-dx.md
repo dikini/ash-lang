@@ -1,7 +1,7 @@
 # TASK-0066: Effects and Resources Syntax Sugar and DX
 
 - ID: `TASK-0066`
-- Status: planned; blocked by foundation contracts and separate source proposal
+- Status: planned, pending a separate source proposal
 - Related: [TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md),
   [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md),
   [syntax and DX design](../design/effects-resources/effect-interface-elaboration-proposal.md),
@@ -13,17 +13,14 @@
 
 ## Dependencies
 
-Consume the common effects/resource foundation from DN-0063 and CP-0032,
-implemented under TASK-0065. It must expose demonstrated ordinary callable,
-interface, lexical service, dependency and completion contracts. Source sugar
-cannot establish missing foundation guarantees or introduce compiler-only
-authority to make an otherwise invalid ordinary expression pass.
+Build on the [accepted bounded foundation](TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21).
+It exposes ordinary callable, interface, lexical service, dependency and
+completion contracts. Source sugar must expand to valid ordinary expressions
+under those contracts.
 
 Before implementation, accept a separate source change proposal covering exact
 syntax, expansions, semantic delta, compatibility/migration and DX evidence.
-No new proposal ID is allocated merely as a placeholder. This task may prepare
-that design while the base is developed, but production sugar must target its
-accepted, verified operations. Base acceptance does not wait for this task.
+Production sugar must target the accepted, verified ordinary operations.
 
 Future macros are a comparison, not an assumed dependency. Accepted,
 unimplemented [CP-0033](../proposals/CP-0033-hygienic-expression-syntax.md) covers

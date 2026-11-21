@@ -21,11 +21,11 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
 - [CP-0031: Remove the Legacy Integer Cell](CP-0031-remove-legacy-integer-cell.md)
 - [CP-0032: Effects and Resources through Typed Interfaces](CP-0032-row-indexed-handler-contexts.md)
-  follows the shared DN-0063 design: an explicit interface/function foundation
-  for effects and lexical resources. Nominal usage and the connected qualified
-  capture/fresh-authority extension are authorized; the whole replacement
-  remains incomplete. [Syntax sugar and DX](../design/effects-resources/effect-interface-elaboration-proposal.md)
-  are a separate follow-up, not base acceptance requirements.
+  preserves the integrated transition and the wider design proposals.
+  [TASK-0065](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)
+  records acceptance of the bounded ordinary foundation and legacy removal.
+  [TASK-0069](../tasks/TASK-0069-effects-foundation-proof-correspondence.md)
+  tracks the deferred proof obligations.
 
 ## Accepted changes
 

@@ -806,7 +806,7 @@ does not close the gap.
    audit and invalidation/authentication path remain to be completed.
 4. The user subsequently requested token evaluation and step 4 implementation
    on 2026-11-12. The [initial nominal-usage slice](../../proposals/CP-0032-row-indexed-handler-contexts.md#authorized-initial-nominal-usage-slice)
-   and [execution plan](../../tasks/explicit-linear-tokens-plan.md) bound that
+   and [execution plan](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans) bound that
    work. It begins with ordinary nominal states and rejects restricted closure
    capture and unsupported control combinations. This does not establish the
    remaining scope, outcome or full-calculus proof bridges above.

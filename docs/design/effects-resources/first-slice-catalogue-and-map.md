@@ -30,11 +30,11 @@ of the current semantic design.
 
 This catalogue records the original before state. The 2026-11-14 wholesale
 removal instruction supersedes CP-0031's proposed integer-to-generic-cell
-migration. Both builtin cell families and the legacy control/resource machinery
-are being deleted without replacement. The
-[active removal plan](../../tasks/foundation-acceptance-and-legacy-removal-plan.md)
-records the retained ordinary foundation and pending acceptance. Historical
-links below preserve design evidence; they do not define current rules.
+migration. The accepted transition removed both builtin cell families and the
+legacy control/resource machinery without replacement. The
+[acceptance record](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)
+records the retained ordinary foundation. Historical links below preserve
+design evidence. The specification defines current rules.
 
 ## Rule catalogue
 

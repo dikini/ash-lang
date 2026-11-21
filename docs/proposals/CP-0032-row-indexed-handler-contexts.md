@@ -1,16 +1,18 @@
 # CP-0032: Effects and Resources through Typed Interfaces
 
 - ID: `CP-0032`
-- Status: bounded foundation and wholesale legacy removal authorized; implementation and general proofs incomplete
+- Status: bounded transition accepted and integrated; wider extensions proposed
 - Related: [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md),
   [DN-0061](../design/DN-0061-effects-and-resources-first-slice.md),
   [DN-0059](../design/DN-0059-compositional-contracts-and-evidence.md),
   [TASK-0065](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md).
 
-> This is the joint effects/resource foundation proposal following DN-0063.
-> The bounded nominal-usage, qualified-capture/fresh-authority, sequential-control, generic-capture and managed-construction slices below
-> and wholesale legacy removal are authorized for implementation. The whole foundation remains incomplete.
-> This is transition authority, not current Ash or resumption of the frozen delivery.
+> [TASK-0065](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)
+> records acceptance of the integrated foundation and wholesale legacy removal.
+> The sections below preserve the transition and its wider design proposals.
+> [TASK-0069](../tasks/TASK-0069-effects-foundation-proof-correspondence.md)
+> tracks deferred proof obligations. The [specification](../../spec/README.md)
+> defines current Ash.
 
 ## Revision scope
 
@@ -123,7 +125,7 @@ The user's subsequent 2026-11-12 instruction authorizes completing qualified
 capture, lexical support and fresh authority, followed by a connected resource
 example with early close and actual completion through an opaque interface.
 The [design contract](../design/effects-logic/qualified-capture-and-fresh-authority.md)
-and [task-owned plan](../tasks/qualified-capture-and-fresh-authority-plan.md)
+and [task-owned plan](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans)
 bound this extension. This authorization does not accept the entire replacement
 or waive its remaining proof and retirement requirements.
 
@@ -216,7 +218,7 @@ No new worker, resource family or recursive Core expression form is authorized.
 On 2026-11-13 the user authorized the fixture-driven completion plan for normal,
 sequential ordinary continuation control. The
 [implementation contract](../design/effects-logic/ordinary-continuation-control.md)
-and [task-owned plan](../tasks/continuation-control-plan.md) bound this slice.
+and [task-owned plan](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans) bound this slice.
 Reuse the existing Amb depth-first/breadth-first search, minimax and native
 scoped-resource fixtures. Preserve their independent expected results.
 
@@ -278,7 +280,7 @@ integration remain outside this bounded slice.
 On 2026-11-13 the user authorized the next generic captured-support milestone
 and ordinary coroutine fixtures built around effects as explicit continuations.
 The [design/experiment contract](../design/effects-logic/generic-capture-and-coroutines.md)
-and [task-owned plan](../tasks/generic-capture-and-coroutines-plan.md) bound
+and [task-owned plan](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans) bound
 this slice. First compare written and inferred closures with nominal
 environments and closed method code. A bare arrow's justified empty-support
 refusal is not evidence that a new quantifier or Core form is necessary.
@@ -675,18 +677,17 @@ validity nor the proposed capability annotations. See its
 The 2026-11-13 instruction selects the next design/planning checkpoint: reconcile
 the retained bounded foundation, specify the wholesale-removal delta and prepare
 one connected implementation plan. It does not declare the broader foundation
-implemented. The [task-owned plan](../tasks/foundation-acceptance-and-legacy-removal-plan.md)
+implemented. The [task-owned plan](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans)
 maps rules, published witnesses, consumers and evidence at `a25d8653`, and records
 the remaining implementation and proof obligations. The specification remains
 current authority; the removal contract below describes transition semantics.
 
 On 2026-11-14 the user authorized deleting all retiring legacy machinery and
-its dedicated tests rather than rebuilding their fixtures. Preserve retained
-ordinary typing, managed construction, native calls and compiler macros. Move
-the last native/compiler-host consumers before deleting shared implicit-control
-machinery. This authorizes the retirement below, not new control semantics or a
-replacement resource builtin. The connected plan records the deletion order
-and minimal verification; implementation and acceptance remain incomplete.
+its dedicated tests. The migration preserved ordinary typing, managed
+construction, native calls and compiler macros. The connected plan records the
+deletion order and verification. The
+[retained integration](../tasks/effects-resources-requirements-gap-audit.md#retained-integration-and-acceptance-2026-11-21)
+records the implemented and independently reviewed result.
 
 ### Retained foundation and proof boundary
 
@@ -723,7 +724,7 @@ whose semantics are deliberately retired.
 
 The subsequent 2026-11-13 instruction to continue authorizes implementing this
 ordinary construction contract under the
-[connected plan](../tasks/foundation-acceptance-and-legacy-removal-plan.md#managed-construction-implementation-agreement).
+[connected plan](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans).
 It includes removal of Source region/using and custom-provider selection in the
 same slice. It does not authorize a parallel storage profile, replacement
 resource builtin or silent extension of the remaining control rules. The rest

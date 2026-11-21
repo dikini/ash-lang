@@ -3,9 +3,9 @@
 This is the design/experiment contract for the 2026-11-13 user-authorized
 generic-capture milestone under [CP-0032](../../proposals/CP-0032-row-indexed-handler-contexts.md)
 and [TASK-0065](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md).
-The [execution plan](../../tasks/generic-capture-and-coroutines-plan.md) owns
-delivery. This note does not define current Ash or assume that a new type form
-is necessary. The preceding [ordinary-control milestone](ordinary-continuation-control.md)
+The [archived execution plan](../../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#archived-execution-plans)
+records delivery. This note evaluates when a new type form is necessary.
+The preceding [ordinary-control milestone](ordinary-continuation-control.md)
 has a separate [accepted local receipt](../../../target/codex-continuation-control/verification/acceptance/final-acceptance.md).
 
 ## Question and alternatives

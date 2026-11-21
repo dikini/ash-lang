@@ -1,19 +1,56 @@
 # TASK-0065: Effects and Resources through Ordinary Interfaces
 
 - ID: `TASK-0065`
-- Status: active audit with executable criteria accepted on local main and the wider proof open
+- Status: complete for the bounded foundation on local `main`
 - Related: [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md),
   [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md),
   [TASK-0066](TASK-0066-effects-resources-syntax-and-dx.md),
   [TASK-0063](TASK-0063-effects-as-interfaces.md),
   [TASK-0064](TASK-0064-retire-redundant-effects-contracts.md),
+  [TASK-0069](TASK-0069-effects-foundation-proof-correspondence.md),
   [AD-0006](../decisions/AD-0006-front-end-semantic-boundaries.md),
   [AD-0007](../decisions/AD-0007-typed-core-dialects.md).
 
-> The user authorized token evaluation and step 4 implementation on 2026-11-12.
-> CP-0032 bounds the initial nominal-usage and qualified capture/fresh authority
-> slices. The broader replacement
-> remains incomplete; this task does not define its missing semantics.
+> This record documents the accepted delivery. The
+> [specification](../../spec/README.md) defines current Ash.
+
+## Bounded scope acceptance, 2026-11-21
+
+The task owner accepted the joint contract and semantic delta for the delivered
+fixed-permission, sequential, normal-return effects and resource foundation,
+including wholesale legacy retirement. The owner accepted the reviewed boundary
+map, recorded delivery plan and checkpoints, and the existing bounded Lean proof
+as the proof evidence for closure. The retained executable evidence satisfies
+criteria 2 through 8. This decision satisfies criterion 1 and closes TASK-0065.
+
+[OrdinaryApplicationFrame.lean](../design/effects-logic/OrdinaryApplicationFrame.lean)
+at reviewed commit `3fbe18477804f48ddbe44a0866fe0839e2a67753` covers fixed-U
+closures and one concrete Scope-changing body. It assumes typed operand returns
+and supplied execution kernel steps. The held callee prevents an early close of
+its retained Scope during argument evaluation. Body entry uses the actual typed
+argument and captures. Normal return preserves the result type, live support,
+unique ownership, and the outside frame, and establishes the declared phases
+from body entry. [Proof scope and review](effects-resources-requirements-gap-audit.md#formal-bridges).
+
+[TASK-0069](TASK-0069-effects-foundation-proof-correspondence.md) tracks the wider
+proof obligations. Native freshness, isolation, and physical release remain
+primitive assumptions. New language extensions require their own design and
+authorization.
+
+### Archived execution plans
+
+The completed delivery plans and their estimates, owners and checkpoints are
+preserved in the pre-closure `main` snapshot. The
+[foundation obligation and witness map](effects-resources-requirements-gap-audit.md#foundation-obligation-and-witness-map)
+remains available alongside the acceptance evidence.
+
+```sh
+git show 2a7e1046:docs/tasks/explicit-linear-tokens-plan.md
+git show 2a7e1046:docs/tasks/qualified-capture-and-fresh-authority-plan.md
+git show 2a7e1046:docs/tasks/continuation-control-plan.md
+git show 2a7e1046:docs/tasks/generic-capture-and-coroutines-plan.md
+git show 2a7e1046:docs/tasks/foundation-acceptance-and-legacy-removal-plan.md
+```
 
 ## Integrated checkpoint and current audit, 2026-11-14
 
@@ -43,8 +80,8 @@ summary-header support repair has its own reviewed evidence below.
 The [requirements-to-implementation audit](effects-resources-requirements-gap-audit.md)
 separates that concrete repair from proof gaps and unsupported extensions.
 The later [retained evidence checkpoint](#retained-integration-and-acceptance-2026-11-21)
-integrates the audit deliveries into local `main`. Whole-task acceptance
-still depends on the joint contract and wider proof scope.
+integrates the audit deliveries into local `main`. The
+[scope acceptance](#bounded-scope-acceptance-2026-11-21) closes the bounded task.
 
 ## Nominal support and acceptance reconciliation, 2026-11-21
 
@@ -68,8 +105,8 @@ reviewer cleared proof commit `3fbe18477804f48ddbe44a0866fe0839e2a67753`
 after the model was revised to preserve typed operand identity.
 [Proof scope, verification and review](effects-resources-requirements-gap-audit.md#formal-bridges).
 
-The task owner selects the wider proof acceptance scope and resolves
-concrete semantic gaps before implementation.
+[TASK-0069](TASK-0069-effects-foundation-proof-correspondence.md) tracks proof
+work beyond this model.
 
 ## Imported callable mismatch matrix, 2026-11-21
 
@@ -126,15 +163,18 @@ tree `b071a3595e6c267c6867e6515d9880d143caabef`. The fresh full gate executed al
 seven stages and passed 3,496 tests. Independent review confirmed the
 merge tree and receipt. [Integration and verification](effects-resources-requirements-gap-audit.md#retained-integration-and-acceptance-2026-11-21).
 
-Criteria 2 through 8 are accepted. Criterion 1 and the wider call/frame
-obligations remain open. The task owner selects the wider proof scope.
-[Formal bridges](effects-resources-requirements-gap-audit.md#formal-bridges).
+This checkpoint accepted criteria 2 through 8. The separate
+[owner decision](#bounded-scope-acceptance-2026-11-21) accepted criterion 1.
 
 ## Dependencies
 
+The following sections preserve the original assignments and delivery evidence.
+The [bounded scope acceptance](#bounded-scope-acceptance-2026-11-21) records the
+current disposition of the task.
+
 The 2026-11-14 user instruction authorizes deleting all retiring legacy
 machinery and dedicated tests. The independently challenged
-[delete-first priority](foundation-acceptance-and-legacy-removal-plan.md#delete-first-priority-2026-11-14)
+[delete-first priority](#archived-execution-plans)
 supersedes the pending Knot donor and historical six-case fixture repair work.
 Retain ordinary typing/managed ownership and native/compiler-host functionality;
 challenge every condition, test and run against those surviving contracts.
@@ -142,7 +182,7 @@ The integrated checkpoint above records completed removal; this instruction
 does not define additional semantics.
 
 Implement the [authorized initial slice](../proposals/CP-0032-row-indexed-handler-contexts.md#authorized-initial-nominal-usage-slice)
-under the [execution plan](explicit-linear-tokens-plan.md). The rest of the
+under the [execution plan](#archived-execution-plans). The rest of the
 shared foundation transition still requires complete contracts in CP-0032.
 Specify ordinary callable/interface contracts, lexical service
 selection, retained dependencies, backing validity and completion. Select the
@@ -152,7 +192,7 @@ to the shared design and proposal, not local implementation decisions.
 
 The user's subsequent instruction authorizes the
 [qualified capture/fresh authority extension](../proposals/CP-0032-row-indexed-handler-contexts.md#authorized-qualified-capture-and-fresh-authority-slice)
-under its [connected execution plan](qualified-capture-and-fresh-authority-plan.md).
+under its [connected execution plan](#archived-execution-plans).
 The [design contract](../design/effects-logic/qualified-capture-and-fresh-authority.md)
 records actual capture, lexical support, fresh authority, native assumptions
 and actual completion. It replaces the initial slice's capture rejection only
@@ -181,7 +221,7 @@ launch the remaining foundation without its concrete contracts.
 
 The 2026-11-13 instruction authorizes the
 [sequential continuation-control slice](../proposals/CP-0032-row-indexed-handler-contexts.md#authorized-sequential-continuation-control-slice)
-under its [execution plan](continuation-control-plan.md) and
+under its [execution plan](#archived-execution-plans) and
 [implementation contract](../design/effects-logic/ordinary-continuation-control.md).
 Reuse existing Amb/minimax/native examples to discriminate missing rules.
 Start with fixed-permission ordinary interfaces and record unsupported abstract
@@ -189,7 +229,7 @@ receiver contracts; no broader quantification is silently admitted.
 
 The following instruction authorizes the
 [generic-capture/coroutine slice](../proposals/CP-0032-row-indexed-handler-contexts.md#authorized-generic-capture-and-coroutine-slice)
-under its [plan](generic-capture-and-coroutines-plan.md) and
+under its [plan](#archived-execution-plans) and
 [design/experiment contract](../design/effects-logic/generic-capture-and-coroutines.md).
 Compare actual inference and ordinary environment representations before adding
 type forms. Coroutine fixtures provide sequencing, usage, lexical-support and
@@ -282,7 +322,7 @@ broader task, commit the branch or authorize main movement.
 
 The user authorized continuation from the reviewed plan. The
 [bounded CP-0032 slice](../proposals/CP-0032-row-indexed-handler-contexts.md#authorized-managed-construction-slice)
-and [implementation agreement](foundation-acceptance-and-legacy-removal-plan.md#managed-construction-implementation-agreement)
+and [implementation agreement](#archived-execution-plans)
 now govern the first production delivery. The same independent reviewer cleared
 the boundary before code: common Core reuse, universal ordinary-construction
 semantics, paid/fallible storage preparation, actual capture/evidence and quote
@@ -1712,7 +1752,7 @@ setup as removal of their guarantees.
 After the retained foreign Scope repair at `a25d8653`, the user authorized the
 foundation acceptance/legacy-removal checkpoint. Root owns the
 [proposed semantic delta](../proposals/CP-0032-row-indexed-handler-contexts.md#foundation-acceptance-and-wholesale-removal-checkpoint)
-and [connected plan](foundation-acceptance-and-legacy-removal-plan.md).
+and [connected plan](#archived-execution-plans).
 This is a planning delivery; it does not remove product forms or accept the
 whole foundation. Current specification and the previous bounded acceptance
 receipts retain their scope.
@@ -1994,7 +2034,7 @@ fixtures around ordinary effect interfaces and explicit continuations. Root
 owns governing docs, the legacy-removal inventory and acceptance; the same
 developer remains sole product writer/Cargo operator, the proof author owns a
 disjoint selected extension and the same reviewer remains independent. The
-[plan](generic-capture-and-coroutines-plan.md) records the connected delivery
+[plan](#archived-execution-plans) records the connected delivery
 and fresh-gate checkpoint. There is no commit, publication or merge permission.
 
 The first checkpoint compares written bare closures, inferred closures and
@@ -2228,7 +2268,7 @@ The user authorized the continuation-control completion route. Root owns
 governing artifacts and acceptance; `verification_writer` owns product and all
 Cargo, `continuation_proofs` owns the disjoint Lean work, and
 `verification_reviewer` remains independent. The
-[plan](continuation-control-plan.md) records shared interfaces, checkpoints,
+[plan](#archived-execution-plans) records shared interfaces, checkpoints,
 verification and exclusions. Its first checkpoint is the actual fixture/gap
 table before new compiler rules. No publication or integration is authorized.
 
@@ -3034,7 +3074,7 @@ resolve the base's missing type or operational rules.
 
 TASK-0063 remains frozen at `38692c7b9fdf8d4c20ecdaa9810d42b047c804e5`.
 The user subsequently authorized token evaluation and implementation on
-2026-11-12. The [initial execution plan](explicit-linear-tokens-plan.md) records
+2026-11-12. The [initial execution plan](#archived-execution-plans) records
 the actual source/Core/import/image boundary, owners and checkpoint. Work starts
 on `codex/explicit-linear-tokens` from main
 `23cd784809422f1551ddeb91e1b4f564dc6b7dbc`, preserving existing design changes.
@@ -3050,8 +3090,9 @@ acceptance do not transfer; the plan records the currently unmeasured chain.
 
 ### Acceptance to establish on the replacement path
 
-- [ ] Joint foundation contracts and semantic delta are accepted; the reviewed
+- [x] Joint foundation contracts and semantic delta are accepted; the reviewed
   boundary map, complete-chain estimate, owners and checkpoints are recorded.
+  [Bounded scope acceptance](#bounded-scope-acceptance-2026-11-21).
 - [x] Explicit interface/function cases execute through one production path
   without new effect/resource sugar, with ordinary diagnostics and provenance.
 - [x] Callable parameters, results and storage have actual ordinary types;
