@@ -3,11 +3,13 @@
 use ash::{
     driver::{PipelineFailure, RunConfiguration, compile_path, execute},
     elaborate::{TypeError, TypeReason},
+    interface::InterfaceReason,
     module::ModuleRoots,
+    source::Span,
 };
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -77,6 +79,110 @@ fn owned_fixture() -> Fixture {
 fn owned_successor_replay_and_yielded_search_pruning_check_through_opaque_methods() {
     let fixture = owned_fixture();
     compile_path(fixture.configuration()).unwrap();
+}
+
+#[test]
+fn imported_owned_replay_rejects_callable_and_evidence_mismatches() {
+    const ENTRY: &str = include_str!("fixtures/continuation-control/owned_entry.ash");
+    const SIGNATURE: &str =
+        "(C.Template<S>, Bool) -> (C.Template<S>, Int) ! {Raw.Read<S>} state {S: Live -> Live}";
+    let fixture = owned_fixture();
+    compile_path(fixture.configuration()).expect("the stored imported callable should check");
+
+    let reject = |case: &str, from: &str, to: &str| {
+        assert_eq!(ENTRY.matches(from).count(), 1, "{case}: mutation target");
+        fixture.write("entry.ash", &ENTRY.replacen(from, to, 1));
+        let failure = compile_path(fixture.configuration()).expect_err(case);
+        let work = failure.compilation_work().unwrap();
+        assert!(work.source_checking.is_some(), "{case}: {failure:?}");
+        assert!(work.final_elaboration.is_none(), "{case}: before linking");
+        assert!(
+            work.independent_core.is_none(),
+            "{case}: before Core validation"
+        );
+        failure
+    };
+    let label_matches = |failure: &ash::driver::FileFailure, span: Span, file, text: &str| {
+        let source = failure
+            .sources()
+            .iter()
+            .find(|source| source.id() == span.source())
+            .unwrap();
+        let range = span.range();
+        Path::new(source.display_path()).ends_with(file)
+            && &source.text()[range.start() as usize..range.end() as usize] == text
+    };
+
+    for (case, from, to) in [
+        (
+            "answer",
+            "-> (C.Template<S>, Int)",
+            "-> (C.Template<S>, Bool)",
+        ),
+        ("latent row", "Raw.Read<S>", "Raw.Allocate<S>"),
+        (
+            "Scope",
+            "-> (C.Template<S>, Int)",
+            "-> (C.Template<T>, Int)",
+        ),
+    ] {
+        let annotation = SIGNATURE.replacen(from, to, 1);
+        assert_ne!(
+            annotation, SIGNATURE,
+            "{case}: expected a changed annotation"
+        );
+        let failure = reject(case, SIGNATURE, &annotation);
+        let Some(PipelineFailure::Typing(TypeError::Source(diagnostic))) =
+            failure.pipeline_failure()
+        else {
+            panic!("{case}: {failure:?}");
+        };
+        assert_eq!(diagnostic.reason, TypeReason::BindingInitializer, "{case}");
+        assert!(
+            label_matches(
+                &failure,
+                diagnostic.primary.span(),
+                "entry.ash",
+                "enter(C.Host)"
+            ),
+            "{case}: {failure:?}"
+        );
+        assert!(
+            diagnostic.related.iter().any(|label| label_matches(
+                &failure,
+                label.span(),
+                "entry.ash",
+                &annotation
+            )),
+            "{case}: {failure:?}"
+        );
+    }
+
+    // Complete<R.Host> is visible in both probes. Only Control supplies enter.
+    for (case, from, to) in [
+        ("wrong receiver evidence", "enter(C.Host)", "enter(R.Host)"),
+        (
+            "missing Control evidence",
+            "enter, close, impl Control",
+            "enter, close",
+        ),
+    ] {
+        let failure = reject(case, from, to);
+        let Some(PipelineFailure::Typing(TypeError::Interface(diagnostic))) =
+            failure.pipeline_failure()
+        else {
+            panic!("{case}: {failure:?}");
+        };
+        assert_eq!(diagnostic.reason, InterfaceReason::Unsatisfied, "{case}");
+        assert!(
+            label_matches(&failure, diagnostic.primary.span(), "entry.ash", "enter"),
+            "{case}: {failure:?}"
+        );
+        assert!(diagnostic.related.iter().any(|label| label_matches(
+            &failure, label.span(), "owned.ash",
+            "enter<S: Scope> : H -> ((Template<S>, Bool) -> (Template<S>, Int) ! {Raw.Read<S>} state {S: Live -> Live})",
+        )), "{case}: {failure:?}");
+    }
 }
 
 fn rejects_owned_typing(fixture: &Fixture, label: &str) {
