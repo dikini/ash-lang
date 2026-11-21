@@ -224,14 +224,14 @@ fn owned_continuations_cannot_be_omitted_duplicated_or_split_into_independent_al
         (
             "split run and close",
             r#"bad<S: Scope> : C.Template<S> -> (
-    linear (Unit -> F.Address ! {Raw.Read<S>, Raw.Release<S>} state {S: Live -> Closed}) @ {S},
-    linear (Unit -> F.Address ! {Raw.Read<S>, Raw.Release<S>} state {S: Live -> Closed}) @ {S}
+    linear (Unit -> F.Address ! {Raw.Read<S>, Raw.FinishTicket<S>, Raw.Release<S>} state {S: Live -> Closed}) @ {S},
+    linear (Unit -> F.Address ! {Raw.Read<S>, Raw.FinishTicket<S>, Raw.Release<S>} state {S: Live -> Closed}) @ {S}
 ) state {S: Live -> Live}
 bad saved = {
-    let run : linear (Unit -> F.Address ! {Raw.Read<S>, Raw.Release<S>} state {S: Live -> Closed}) @ {S} = fn(()) {
+    let run : linear (Unit -> F.Address ! {Raw.Read<S>, Raw.FinishTicket<S>, Raw.Release<S>} state {S: Live -> Closed}) @ {S} = fn(()) {
         close(C.Host)(saved)
     }
-    let stop : linear (Unit -> F.Address ! {Raw.Read<S>, Raw.Release<S>} state {S: Live -> Closed}) @ {S} = fn(()) {
+    let stop : linear (Unit -> F.Address ! {Raw.Read<S>, Raw.FinishTicket<S>, Raw.Release<S>} state {S: Live -> Closed}) @ {S} = fn(()) {
         close(C.Host)(saved)
     }
     (run, stop)
@@ -308,7 +308,7 @@ fn close_preserves_supported_answers_and_outside_mandatory_work() {
     let safe = r#"safe<S: Scope> : (
     C.Template<S>,
     linear (Unit -> Unit state {S: Live -> Live}) @ {S}
-) -> F.Address ! {Raw.Read<S>, Raw.Release<S>} state {S: Live -> Closed}
+) -> F.Address ! {Raw.Read<S>, Raw.FinishTicket<S>, Raw.Release<S>} state {S: Live -> Closed}
 safe (saved, outside) = {
     let completed = outside(())
     close(C.Host)(saved)
@@ -322,7 +322,7 @@ safe (saved, outside) = {
     );
     fixture.write("entry.ash", &owned_entry_with(&bad));
     rejects_owned_typing(&fixture, "close crosses outside mandatory support");
-    let safe_view = r#"observe<S: Scope> : (C.Template<S>, R.View<S>) -> F.Address ! {Raw.Read<S>, Raw.Release<S>} state {S: Live -> Closed}
+    let safe_view = r#"observe<S: Scope> : (C.Template<S>, R.View<S>) -> F.Address ! {Raw.Read<S>, Raw.FinishTicket<S>, Raw.Release<S>} state {S: Live -> Closed}
 observe (saved, view) = {
     let inert = view
     close(C.Host)(saved)

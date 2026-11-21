@@ -7,6 +7,7 @@ AshScopePair ash_control_acquire(void);
 AshScopePair ash_control_allocate(void *authority);
 AshScopePair ash_control_read(void *authority, void *view);
 void *ash_control_yield(void *authority);
+void *ash_control_finish_ticket(void *authority);
 void ash_control_release(void *authority);
 void *ash_control_completed(void);
 

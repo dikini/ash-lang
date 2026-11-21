@@ -14,7 +14,7 @@ search seen = match seen == 20 {
     false => Continue(true)
 }
 
-run<S: Scope> : (C.Template<S>, Search) -> (Int, F.Address) ! {Raw.Read<S>, Raw.Release<S>} state {S: Live -> Closed}
+run<S: Scope> : (C.Template<S>, Search) -> (Int, F.Address) ! {Raw.Read<S>, Raw.FinishTicket<S>, Raw.Release<S>} state {S: Live -> Closed}
 run (saved, decision) = match decision {
     Continue(reply) => {
         let replay = scope<T> {

@@ -26,6 +26,7 @@ int main(int argc, char **argv) {
             AshScopePair completed = ash_control_read(authority, view);
             assert(completed.first == authority && completed.second == NULL);
         }
+        authority = ash_control_finish_ticket(authority);
         ash_control_release(authority);
         if (generation == 1 && stale_read) {
             (void)ash_control_read(authority, acquired.second);

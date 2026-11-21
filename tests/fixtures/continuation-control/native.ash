@@ -21,6 +21,10 @@ pub foreign library ContinuationNative {
         name "ash_control_yield"
         callable yielded
     }
+    symbol FinishTicket<S: Scope> : Authority<S> -> Authority<S> state {S: Live -> Live} {
+        name "ash_control_finish_ticket"
+        callable finish_ticket
+    }
     symbol Release<S: Scope> : Authority<S> -> Unit state {S: Live -> Closed} {
         name "ash_control_release"
         callable release

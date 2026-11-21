@@ -1,7 +1,6 @@
 import @builtin.foreign as F
 import scoped_native as Raw
 import scoped_resource as R
-import scoped_resource (complete, impl Complete)
 
 pub opaque linear type Template<S: Scope> = Template((
     R.Ready<S>,
@@ -12,7 +11,7 @@ pub opaque linear type Template<S: Scope> = Template((
 pub type Host = Host
 pub interface Control<H> {
     enter<S: Scope> : H -> ((Template<S>, Bool) -> (Template<S>, Int) ! {Raw.Read<S>} state {S: Live -> Live})
-    close<S: Scope> : H -> (Template<S> -> F.Address ! {Raw.Read<S>, Raw.Release<S>} state {S: Live -> Closed})
+    close<S: Scope> : H -> (Template<S> -> F.Address ! {Raw.Read<S>, Raw.FinishTicket<S>, Raw.Release<S>} state {S: Live -> Closed})
 }
 
 pub impl Control<Host> {
@@ -55,10 +54,13 @@ replay (saved, reply) = match saved {
     }
 }
 
-pub settle<S: Scope> : Template<S> -> F.Address ! {Raw.Read<S>, Raw.Release<S>} state {S: Live -> Closed}
+pub settle<S: Scope> : Template<S> -> F.Address ! {Raw.Read<S>, Raw.FinishTicket<S>, Raw.Release<S>} state {S: Live -> Closed}
 settle saved = match saved {
     Template(fields) => {
         let (ready, code, action) = fields
-        complete(R.Host)(R.arm((ready, action)))
+        let (ready, snapshot) = R.settle(R.arm((ready, action)))
+        let ready = R.finish_ticket(ready)
+        let closed = R.close(ready)
+        snapshot
     }
 }
