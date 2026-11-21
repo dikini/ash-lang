@@ -113,6 +113,19 @@ reviewer cleared `f14a702e77d5672286a2839dd4af6b17a97be95e`.
 Criterion 5 has reviewed evidence on the handoff branch. Its checkoff awaits
 verification at the intended retaining checkpoint and acceptance readback.
 
+## Completion paths and disposal order, 2026-11-21
+
+Normal return, resume, admitted abandonment and suffix work reuse the
+scoped resource, owned search and pure Ticket fixtures. The owned native
+fixture closes a real temporary stream between the saved action and arena
+release on both the replayed and pruned paths. Native controls refuse an
+open stream at release and an attempted close before the saved action.
+The independent reviewer cleared `c3249e0279c64f69b38fdbb2fc6768889bb9dcab`.
+[Witnesses, verification and review](effects-resources-requirements-gap-audit.md#completion-paths-and-disposal-order-2026-11-21).
+
+Criterion 6 has reviewed evidence on the handoff branch. Its checkoff awaits
+verification at the intended retaining checkpoint and acceptance readback.
+
 ## Dependencies
 
 The 2026-11-14 user instruction authorizes deleting all retiring legacy

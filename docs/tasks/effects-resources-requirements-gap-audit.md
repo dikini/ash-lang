@@ -137,7 +137,7 @@ The reviewer confirmed criteria 2 and 7 at the retained local-main checkpoint.
 | 3. Callable types and mismatch rejection | Tests cover actual arguments, returned callables, stored continuations and generic substitution. Source and Core catch wrong result support, phase and evidence. The reviewed [imported callable matrix](#imported-callable-mismatch-matrix-2026-11-21) and bounded application proof supply the criterion's evidence on the handoff branch. Root owns retaining-checkpoint verification and acceptance readback. |
 | 4. Lexical services, retained installations and backing | The coroutine passes a View as data, and the resource fixture retains a View. Scoped evidence and opaque qualified examples preserve distinct evidence, lexical Names and support. The reviewed [returned-reader witness](#returned-readers-and-independent-backing-2026-11-21) supplies the connected evidence on the handoff branch. Root owns retaining-checkpoint verification and acceptance readback. |
 | 5. Resource backing, access and escape | The native arena backs two mutable allocations under one owner. The reviewed [scoped access witness](#scoped-access-and-younger-backing-2026-11-21) distinguishes delayed reads and snapshots, decomposes access to the same referent while preserving the original unrestricted access, and rejects younger Scope escape through a reader or selected method. Root owns retaining-checkpoint verification and acceptance readback. |
-| 6. Completion and control | Native replay, coroutine and scoped resource observe saved-action entry before release. The pure Ticket observes typed consumption, suffix work and delegation. Affine omission performs no cleanup. Root owns the cross-case evidence for normal return, resume, admitted abandonment and unfinished work. If external non-memory disposal is required, the task owner names the resource and completion observation. |
+| 6. Completion and control | The reviewed [completion witnesses](#completion-paths-and-disposal-order-2026-11-21) cover normal return, resume, admitted abandonment, suffix work, disposal order and unfinished cleanup. The owned native fixture explicitly closes a temporary stream after its saved action and before arena release. Root owns retaining-checkpoint verification and acceptance readback. |
 | 7. Reuse and retirement | Complete on local `main`. The reviewed F01–F23 map and removal dispositions identify the final cleanup and Store consumers and the retained managed-allocation, native-call and compiler-Syntax paths. The accepted gate covers the retained tree. |
 | 8. Connected verification and acceptance | The integrated checkpoint covers required transforms, independent Core, native execution, private images and its specification delta. The summary repair has reviewed focused verification. Root owns the fresh checkpoint gate, authorized integration and acceptance readback. |
 
@@ -270,6 +270,55 @@ findings at `f14a702e77d5672286a2839dd4af6b17a97be95e`.
 Criterion 5 has reviewed evidence on the handoff branch. Root owns
 verification at the intended retaining checkpoint and acceptance readback.
 Criterion 8 still requires the fresh integrated gate.
+
+## Completion paths and disposal order, 2026-11-21
+
+The scoped resource, pure Ticket and owned search fixtures exercise ordinary
+completion with the same usage and phase rules. The owned search host now
+opens and writes a C temporary stream for each arena owner. The imported
+`Control.close` operation invokes the saved action with the real authority,
+calls `FinishTicket` to close the stream, then releases the arena. The C
+oracle checks the success of `fclose` and the event order for each owner.
+The transformed program returns `(231, 20, true)` after removing the Ash
+sources and generated image sidecars.
+[Owned provider](../../tests/fixtures/continuation-control/owned.ash),
+[native contract](../../tests/fixtures/continuation-control/native.ash),
+[C oracle](../../tests/fixtures/continuation-control/continuation-native-resource.c),
+[transformed driver](../../src/driver/continuation_control_tests.rs).
+
+| Obligation | Observation |
+| --- | --- |
+| Normal return | The ordinary scoped client calls its saved completion before releasing the owner and returns `21`. Its C host checks both allocations' read counts before release. |
+| Resume and suffix work | The owned search resumes twice. The two imported method suffixes add `100` to callback answers of `11` and `20`, giving `231`. The pure Ticket fixture also checks that the closure built by `Suspend.emit` appends its `99` marker after its `next` call returns and tests delegation and interleaving. |
+| Admitted abandonment | The owned search prunes the second yielded branch and returns `20`. The oracle admits its executed prefix, saved action, stream close and arena release, with zero replay reads after the yield. The fixed-permission fixture's affine omission returns `7` through the branch that skips the optional call. |
+| Cleanup order | Each owned path reads the second allocation in the saved action, closes its actual temporary stream and releases its arena, in that order. The existing nested coroutine oracle also checks child settlement and release before the parent's final resume and release. |
+| Unfinished cleanup | Omitting only `R.finish_ticket` leaves the declared row and authority flow intact. The saved action runs, and the native oracle refuses the attempted release with an open stream. Moving the close before the saved action triggers the event-order check before `fclose` runs. Both mutations independently validate after the transform, run without source or image sidecars, and produce no successful result. Source separately rejects dropping the mandatory yielded remainder or the pure Ticket's restricted capture with `type.value-usage`. |
+
+[Scoped client](../../tests/fixtures/value-usage/scoped_entry.ash),
+[pure Ticket](../../tests/fixtures/generic-capture/pure_coroutine.ash),
+[fixed-permission client](../../tests/fixtures/continuation-control/modes_entry.ash),
+[nested coroutine oracle](../../tests/fixtures/generic-capture/coroutine-native-resource.c),
+[Source controls](../../tests/continuation_control.rs),
+[pure controls](../../tests/generic_capture.rs).
+
+The stream lives behind the fixture's authenticated native authority. The
+normal-return usage and phase judgments govern the transfer of actual values
+and live backing. The native oracle establishes physical disposal for these
+executions. Affine omission skips the optional body. Abnormal termination
+and cancellation remain outside the normal-return contract.
+[Usage and lexical authority](../../spec/static-semantics.md#qualified-values-and-lexical-authority),
+[native execution](../../spec/dynamic-semantics.md#native-symbol-execution).
+
+The focused receipt records the input pins, commands, statuses and logs.
+Rust formatting, Ash indentation, the standalone C host, 48 integration
+tests, 1,809 library tests and Clippy passed. The independent reviewer
+verified the pins and reran the standalone, pure, Source and Core controls,
+with no actionable findings at `c3249e0279c64f69b38fdbb2fc6768889bb9dcab`.
+[Verification receipt](../../target/codex-task-0065/verification/completion/SHA256SUMS).
+
+Criterion 6 has reviewed evidence on the handoff branch. Root owns
+retaining-checkpoint verification and acceptance readback. Criterion 8
+still requires the fresh integrated gate.
 
 ## Formal bridges
 
