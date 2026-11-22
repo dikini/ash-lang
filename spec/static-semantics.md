@@ -1214,6 +1214,44 @@ main : Unit -> Int
 main () = true + 1
 ```
 
+## Machine scalars
+
+The signed and unsigned machine integers are distinct types at the width
+indicated by their names. `ISize` and `USize` use 64 bits on the admitted
+GNU/Linux x86-64 profile. `F32` and `F64` carry IEEE binary32 and binary64
+encodings. `CChar`, `CLongLong`, and `CULongLong` respectively carry signed
+8-bit, signed 64-bit, and unsigned 64-bit values on that profile.
+
+Construction and widening are explicit. For example, `i32_from_int` takes
+`Int` and returns `I32Conversion`, whose alternatives are
+`I32Converted(I32)` and `I32OutOfRange`. `i32_to_int` takes `I32` and returns
+`Int`. The other integer families use their corresponding names and result
+types. The C-specific stems are `c_char`, `c_long_long`, and `c_ulong_long`.
+Floats use `f32_from_bits`, `f64_from_bits`, `f32_to_bits`, and
+`f64_to_bits`; the numeric representation argument or result is an `Int`.
+Ash adds no machine literal syntax or implicit conversion.
+
+For `I32`, `U32`, `I64`, `U64`, `CLongLong`, and `CULongLong`, the
+canonical module supplies `add`, `sub`, `mul`, `div`, and `rem` functions
+prefixed by the type's conversion-function stem. They take two operands of
+the same type and return the type's arithmetic result. For example,
+`i32_div : (I32, I32) -> I32Arithmetic` has the alternatives
+`I32Value(I32)`, `I32ZeroDivisor`, and `I32Unrepresentable`. Comparison
+functions `eq`, `ne`, `lt`, `le`, `gt`, and `ge` use the same operand
+types and return `I32`. The named scalar functions have empty effect rows.
+
+### Direct checked I32 calls
+
+The canonical module exports the sealed, parameterless `I32Failure` effect
+and the functions `i32_checked_add`, `i32_checked_sub`, `i32_checked_mul`,
+`i32_checked_div`, and `i32_checked_rem`. Each has type
+`(I32, I32) -> I32 ! {I32Failure}`. These calls require an enclosing
+computation that admits the effect.
+
+`i32_handle : (Unit -> I32 ! {I32Failure}) -> I32Arithmetic` accepts a
+thunk with a closed failure row and returns an ordinary arithmetic
+outcome. Other requirements cannot be passed through this boundary.
+
 ## Source foreign declarations
 
 A `foreign library` is passive. It has exactly one profile,
@@ -1236,28 +1274,38 @@ The native mapping is fixed by the whole source domain and result. An
 Address-like slot is the canonical Address or a saturated foreign-abstract
 nominal whose authenticated representation erases directly to it; the nominal's
 native indices must all be Scope parameters with kind-correct Scope actuals.
-Other primitive representations or alias chains do not supply this ABI:
+Other primitive representations or alias chains do not supply the pointer
+ABI. A scalar slot must have a canonical machine scalar type.
 
 | Source position | C mapping |
 | --- | --- |
 | Whole `Unit` domain | No arguments. |
 | Whole Address-like domain | One data pointer, preserving null, under its authenticated erasure. |
 | Whole `Bytes` domain, for an unscoped symbol | One readonly data pointer. |
-| Flat tuple of Address-like/eligible Bytes slots | One pointer per component in source order. |
+| Machine scalar domain, for an unscoped symbol | One scalar by value. |
+| Flat tuple of admitted slots | One argument per component in source order. |
 | Address-like result | Data pointer, preserving null, under its authenticated erasure. |
 | Flat pair of Address-like results | Fixed C pair of two data pointers in source order. |
+| Machine scalar result, for an unscoped symbol | One scalar by value. |
 | `Unit` result | Actual C void; no native result is read. |
 
-Bytes results, numeric slots, String inputs, out-pointers, Unit tuple components,
-nested tuples, variadics, callbacks and other structs by value are unsupported. An
-ordinary same-shaped nominal does not become Address. There is no implicit
+Bytes results, mathematical `Int` slots, String inputs, out-pointers, Unit tuple
+components, nested tuples, variadics, callbacks and other structs by value are
+unsupported. An ordinary same-shaped nominal does not become Address.
+There is no implicit
 length, encoding, NUL, scalar conversion or ABI output storage.
 
-Bytes arguments are admitted only when the symbol has no Scope parameters and
-an empty phase contract. A symbol with Scope parameters or any phase
-precondition/change rejects Bytes until managed borrowing and nonretention have
-separate rules. Flattening a source tuple into pointer arguments does not pass
-its managed tuple representation to C.
+Bytes arguments and scalar slots are admitted only when the symbol has no
+Scope parameters and an empty phase contract. Flattening a source tuple
+into arguments does not pass its managed representation to C.
+
+On this profile the signed and unsigned fixed-width pairs use the C
+`intN_t` and `uintN_t` types. The 32-bit pair corresponds to `int` and
+`unsigned int`. The 64-bit pair corresponds to `long` and `unsigned long`.
+`CLongLong` and `CULongLong` correspond to the distinct types
+`long long` and `unsigned long long`. `CChar` corresponds to plain `char`.
+`ISize` and `USize` use pointer-width signed and unsigned integer ABI
+slots. `F32` and `F64` correspond to C `float` and `double`.
 
 Bytes retains its ordinary immutable managed semantics. Its backing is held
 through the synchronous native call. Empty Bytes supplies no readable byte and

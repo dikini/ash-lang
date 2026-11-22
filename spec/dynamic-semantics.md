@@ -16,12 +16,13 @@ work, including ordered operands, native binding boundaries and pending
 recursive construction. Primitive calls return to that same continuation; no
 operation captures or transfers a caller remainder.
 
-Runtime values are arbitrary-precision integers, Booleans, unit, immutable
-byte sequences, validated UTF-8 strings, lexical
-functions, canonical builtin functions, internal lexical polymorphic functions,
-payload-constructor functions, opaque data-pointer Address values, or heap locations. A function
-template is code metadata. Evaluating an ordinary Function expression retains
-its actual lexical captures. Recursive bindings retain validated templates,
+Runtime values include arbitrary-precision integers, machine scalars, Booleans,
+unit, immutable byte sequences, validated UTF-8 strings, lexical functions,
+canonical builtin functions, internal lexical polymorphic functions,
+payload-constructor functions, opaque data-pointer Address values, and heap
+locations. A function template is code metadata. Evaluating an ordinary
+Function expression retains its actual lexical captures. Recursive bindings
+retain validated templates,
 data identities and their definition snapshot; callable lookup may materialize
 the certified reachable capture projection without entering a member body.
 Both dialects use managed environment storage for actual captures. A closed
@@ -564,6 +565,30 @@ canonical `@builtin.integer` functions. `add` and `mul` operate on mathematical
 integers and cannot overflow. `equal` returns `true` exactly when both operands
 denote the same integer. A backed arithmetic result uses managed construction.
 
+## Machine scalar operations
+
+Explicit integer construction succeeds for a representable mathematical
+value. Widening that scalar yields the original mathematical value.
+Floating bit construction accepts integers in the unsigned range at the
+format's width and retains their bits. Bit extraction yields that unsigned
+integer, including the sign bit of zero or the payload of a NaN.
+
+Signed addition, subtraction, and multiplication return an exact
+representable value or the unrepresentable alternative. Unsigned addition,
+subtraction, and multiplication reduce modulo the width of the result.
+Integer division truncates toward zero. Remainder equals the difference
+between the dividend and the product of the quotient and divisor. Division
+and remainder both select the zero-divisor alternative when the divisor
+is zero, and the unrepresentable alternative when the quotient cannot
+be represented. Each integer comparison yields the C `int` value one when
+its relation holds and zero otherwise.
+
+Checked I32 calls use the same integer checks and return the scalar on
+success. `i32_handle` establishes a boundary before it calls its thunk.
+The first failing call abandons the remaining evaluation inside the
+nearest such boundary and returns its arithmetic failure alternative.
+Ordinary completion returns `I32Value` with the thunk's result.
+
 ## Byte and string execution
 
 Canonical byte/string callables evaluate the function and argument once by the
@@ -671,14 +696,16 @@ alone do not authenticate a replacement binding.
 
 `marshal(heap, domain, operand_value) = arguments, keepalive` is metanotation
 for the supported source-to-C mapping, not a source operation or a new memory
-interface. For whole Unit and `()`, the pointer vector and `keepalive` are empty.
+interface. For whole Unit and `()`, the argument vector and `keepalive` are empty.
 For an admitted Address-like slot and its opaque pointer value `a_p`, they are
 `[p]` and empty. Foreign-abstract slots use only their authenticated native
 erasure; this supplies no Ash representation conversion. For eligible whole
-Bytes and `bytes`, they are `[backing(bytes)]` and `[bytes]`. For a flat tuple of
-admitted slots, `tuple_fields` supplies its fields and these pointer vectors and
-retained Bytes values concatenate in source order. Symbols with Scope parameters
-or a nonempty phase contract cannot marshal Bytes. `backing(bytes)` denotes its
+Bytes and `bytes`, they are `[backing(bytes)]` and `[bytes]`. An admitted
+scalar slot passes its value in the corresponding C scalar type. For a flat
+tuple of admitted slots, `tuple_fields` supplies its fields and these
+argument vectors and retained Bytes values concatenate in source order.
+Symbols with Scope parameters or a nonempty phase contract cannot marshal
+Bytes or machine scalar slots. `backing(bytes)` denotes its
 existing readonly backing pointer; retaining that Bytes value keeps this backing alive.
 No length, terminator, encoding conversion, copying or mutable view is added.
 Empty Bytes promises no readable byte, and its pointer does not encode emptiness.
@@ -696,6 +723,9 @@ publication afterward is infallible. The result-erasure premises
 below consult the exact admitted symbol signature and formal Scope map.
 `publish_prepared_pair` denotes the existing tuple initialization/publication
 steps using that prepared storage; it adds no source operation or Core form.
+An admitted scalar reply returns the value with its declared Ash scalar
+identity. Its integer representation or floating encoding is preserved as
+transported by the C ABI. A scalar reply uses no managed pair storage.
 These rules consume only the request frame and return to the same continuation,
 including every crossed and selected boundary. They create no clause owner, captured continuation, resume or discard capability.
 
@@ -713,6 +743,21 @@ family native-request-steps:
     callback(arguments) returns data pointer p while keepalive is retained
     ===>
     CONFIG(heap, environment_value, operand_value, REQUEST(instance, operation, request_instantiation) :: continuation) -> CONFIG(heap, environment_value, a_p, continuation)
+
+  E-Native-Scalar-Return :=
+    requested = instantiate(instance, request_instantiation)
+    continuation = prefix ++ NATIVE(interpretations, boundary_environment) :: outer
+    no boundary in prefix accepts requested
+    entry(interpretations, operation) = symbol, handled
+    instantiate(handled, instantiation(boundary_environment)) = requested
+    linked_binding(symbol) = callback
+    marshal(heap, domain(symbol), operand_value) = arguments, keepalive
+    result_erasure(symbol) = machine scalar k
+    callback(arguments) returns scalar s of kind k while keepalive is retained
+    frame = REQUEST(instance, operation, request_instantiation)
+    before = CONFIG(heap, env, operand_value, frame :: continuation)
+    ===>
+    before -> CONFIG(heap, env, s, continuation)
 
   E-Native-Pair-Return :=
     requested = instantiate(instance, request_instantiation)
@@ -760,8 +805,9 @@ managed Bytes. Retained or returned backing pointers require the binding module
 to keep the original Bytes alive for every later native use; producing `a_p`
 does not capture or infer this relation.
 
-No arbitrary memory read/write, Address-to-Bytes/String conversion, numeric ABI,
-out-pointer storage or compiler-managed foreign lifecycle is supplied. Explicit ordinary consuming calls govern resource completion.
+No arbitrary memory read/write, Address-to-Bytes/String conversion,
+out-pointer storage or compiler-managed foreign lifecycle is supplied.
+Explicit ordinary consuming calls govern resource completion.
 
 ## Observation
 

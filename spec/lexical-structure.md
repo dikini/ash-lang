@@ -48,8 +48,9 @@ member, or an effect from one of its operations. It does not begin a
 floating-point literal. `!` introduces a latent effect row on a computation
 result. Angle brackets delimit parameter lists on nominal, global, and
 implementation declarations, method parameter lists, named type applications,
-and interface declarations and applications. They also delimit type parameter
-lists and named primitive requirement applications. Every written
+and interface declarations and applications. Angle brackets delimit nonempty
+ordered parameter and argument lists on interfaces. They also delimit type
+parameter lists and named primitive requirement applications. Every written
 angle-bracketed parameter or argument list is nonempty.
 
 The longest token wins where one spelling prefixes another. `!!!` is a

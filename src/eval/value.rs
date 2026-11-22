@@ -253,6 +253,7 @@ impl ObservedValue {
                     Value::String(value) => output.push_str(&format!("{value:?}")),
 
                     Value::SmallInteger(value) => output.push_str(&value.to_string()),
+                    Value::MachineScalar(value) => output.push_str(&value.to_string()),
                     Value::PackedInteger { digits, negative } => {
                         let bytes = self
                             .heap
@@ -496,6 +497,8 @@ pub enum Value {
 
     /// A private genuinely inline mathematical integer representation.
     SmallInteger(i128),
+    /// An unboxed fixed-width scalar.
+    MachineScalar(crate::machine_scalar::Scalar),
     /// Sign and existing region-owned digit backing; aliases never copy digits.
     PackedInteger { digits: Location, negative: bool },
     /// Pure/no-region compatibility representation.
@@ -546,6 +549,7 @@ impl fmt::Display for Value {
             Self::String(value) => write!(formatter, "{value:?}"),
 
             Self::SmallInteger(value) => value.fmt(formatter),
+            Self::MachineScalar(value) => value.fmt(formatter),
             Self::PackedInteger { .. } => formatter.write_str("<region-integer>"),
             Self::Integer(value) => value.fmt(formatter),
             Self::Boolean(value) => value.fmt(formatter),

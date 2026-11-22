@@ -331,7 +331,7 @@ profile and symbol link names use the quoted-string lexical form. Each symbol
 has a source function signature closed under its explicit Scope parameters and
 a `name` clause. A library has no type parameters; a symbol may bind Scope
 parameters and optionally publish one lowercase `callable` name. [Static semantics](static-semantics.md#source-foreign-declarations)
-defines the supported pointer/Bytes/void mapping. Effect arguments elsewhere
+defines the supported C mapping. Effect arguments elsewhere
 retain their written order and the kinds required by their declarations.
 
 A relative module path contains one or more lowercase path segments. An

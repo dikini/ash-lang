@@ -38,6 +38,7 @@ retained evidence, rather than reporting a new test run.
 | Ordinary managed construction of tuples, nominals, closure and evidence environments, recursive graphs, Bytes, String and unbounded integer backing. Actual fields and captures retain their dependencies; supported evaluation/observation ownership keeps result backing valid after evaluation. | [Static semantics](../../spec/static-semantics.md), [execution](../../spec/dynamic-semantics.md), [lowering](../../spec/elaboration.md). | [Construction runtime](../../tests/region_scope_runtime.rs), [managed/native storage](../../tests/region_native_storage.rs), [packed values](../../tests/packed_core.rs). |
 | Canonical byte codec for Work/Ack frames, without a worker runtime or application completion guarantee. | [Codec](../../libraries/network_codec.ash). | [Codec cases](../../tests/network_codec.rs). |
 | Unbounded base-256 integer split with managed quotient, pair and result-envelope backing. | [Integer API](../../spec/name-resolution.md#compiler-owned-integer-module), [execution](../../spec/dynamic-semantics.md#primitive-operations). | [Integer split](../../tests/integer_split.rs), [managed storage stages](../../tests/region_native_storage.rs). |
+| Canonical fixed-width scalars, explicit conversions, named integer operations, an aborting checked I32 expression boundary, and by-value C scalar slots on GNU/Linux x86-64. | [Machine scalars](../../spec/static-semantics.md#machine-scalars). | [Machine numerics](../../tests/machine_numerics.rs). |
 | Passive foreign symbols and canonical opaque Address with pure null/equality, readonly synchronous Bytes pointers, actual C void and flat Address-pair replies with prepared managed result storage. Each symbol has an exact primitive requirement and synchronous native binding. Module-authored checks and cleanup supply policy. Raw Address adds no ownership, memory-access or resource escape authority. | [Foreign declarations](../../spec/static-semantics.md#source-foreign-declarations), [execution](../../spec/dynamic-semantics.md#native-symbol-execution). | [Slim FFI](../../tests/ffi_slim.rs), [source admission](../../tests/foreign_source_admission.rs), [native host cases](../../tests/program_build_native.rs). |
 
 ## Compiler and execution tools
@@ -53,7 +54,7 @@ semantics.
 | Explicit evaluator machine with ordered frames and owned completion state, bounded work, fallible allocation and iterative disposal. | [AD-0008](../decisions/AD-0008-explicit-evaluator-machine.md), [dynamic semantics](../../spec/dynamic-semantics.md). | [Machine](../../src/eval/machine.rs), [runtime diagnostics](../../tests/runtime_diagnostics.rs), [effect milestone review](../design/effect-ash/milestone-closure-evidence.md). |
 | CLI execution of one entry module with named roots and value/type output. No stdin program or implicit native host build. | [`ash` tool guide](../tools/ash.md). | [CLI](../../tests/cli.rs), [module CLI](../../tests/module_cli.rs), [public driver](../../src/driver.rs). |
 | Structured diagnostics, causal source labels, human/short/JSON presentation and English/Bulgarian localization. | [AD-0010](../decisions/AD-0010-human-diagnostic-presentation-and-localization.md), [diagnostic options](../tools/ash.md#diagnostic-formats-and-locales). | [Presentation](../../tests/diagnostic_presentation.rs), [JSON](../../tests/diagnostic_json.rs), [catalogues](../../tests/diagnostic_catalogues.rs). |
-| Generated whole-program Rust hosts with typed pointer/void bridges, explicit static/shared inputs and runtime reconstruction of trusted compiler-validated Core. No stable Core wire format or implicit native compilation during ordinary run. | [AD-0013](../decisions/AD-0013-generated-native-bridges-and-program-builds.md), [build guide](../tools/ash.md#building-an-executable). | [Native hosts](../../tests/program_build_native.rs), [program builds](../../tests/program_build.rs), [normal preparation](../../tests/foreign_native_program_preparation.rs). |
+| Generated whole-program Rust hosts with typed bridges, explicit static/shared inputs and runtime reconstruction of trusted compiler-validated Core. No stable Core wire format or implicit native compilation during ordinary run. | [AD-0013](../decisions/AD-0013-generated-native-bridges-and-program-builds.md), [build guide](../tools/ash.md#building-an-executable). | [Native hosts](../../tests/program_build_native.rs), [program builds](../../tests/program_build.rs), [normal preparation](../../tests/foreign_native_program_preparation.rs). |
 | Cumulative input-derived compiler, rewrite, preparation and startup work allowances, paid sizing, overflow/exhaustion checks and separate depth limits. An allowance is no universal complexity or native correctness guarantee. | [AD-0013 gas policy](../decisions/AD-0013-generated-native-bridges-and-program-builds.md#native-preparation-and-startup-gas), [failure/work rules](../../spec/static-semantics.md#failure-ownership-and-constraint-resources). | [Work reporting](../../tests/compiler_work_reporting.rs), [preparation regressions](../../tests/foreign_native_program_preparation.rs). |
 | Root Cargo workspace containing the compiler and verification tooling. Native calls reside in explicitly generated linked hosts. | [Dependency policy](dependencies.md), [generated builds](../decisions/AD-0013-generated-native-bridges-and-program-builds.md). | [Workspace](../../Cargo.toml), [bridge generation](../../src/build/bridge.rs), [verification tool](../../xtask/src/main.rs). |
 
@@ -87,7 +88,7 @@ storage or compiler-managed foreign resource lifecycle is claimed.
 | Execution path | Supported features | Current limitation |
 | --- | --- | --- |
 | Source interpreter | Ordinary managed values, typed continuations and exact native calls | Native calls need admitted host callbacks; the ordinary CLI does not build native bindings implicitly. |
-| Generated executable host | Ordinary managed values, typed continuations and supported pointer/void/pair native bridges | Native bindings must match the original admitted signatures. |
+| Generated host | Values and typed C calls | Exact admitted signatures. |
 
 Legacy effects, implicit handlers, cells, allocation providers, cleanup, Store,
 hooks and pinned workers are retired. The lexical-region finite model remains
@@ -101,7 +102,8 @@ General source borrowing, usage/lifetime-based automatic placement, region
 ownership transfer and moving collection,
 general cancellation and automatic checkpoint insertion are not implemented.
 Neither are full SQLite bindings, richer ABI mappings, protected or isolated
-foreign execution, Float, filesystem and serialization APIs, a native Ash
+foreign execution, floating-point environment operations, filesystem and
+serialization APIs, a native Ash
 backend, source proof terms, general associated projections, existential
 packaging or first-class polymorphic source values.
 

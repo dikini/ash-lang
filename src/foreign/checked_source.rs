@@ -1,6 +1,7 @@
-//! Ordinary checked source signatures mapped to data-pointer C calls.
+//! Ordinary checked source signatures mapped to fixed C prototypes.
 use super::source_contract::{PreparedForeignLibrary, PreparedForeignSymbol};
 use crate::{
+    machine_scalar::ScalarKind,
     module::ModuleId,
     resolved::{
         ResolvedEffectDeclaration, ResolvedNominalDeclarationKind, ResolvedQualificationFailure,
@@ -34,11 +35,13 @@ impl NativeLibraryId {
 pub enum NativeArgument {
     Address,
     Bytes,
+    Scalar(ScalarKind),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeResult {
     Address,
     PointerPair,
+    Scalar(ScalarKind),
     Void,
 }
 
@@ -263,6 +266,12 @@ fn argument(
             return Err(failure(ForeignAdmissionReason::InvalidSignature, span));
         }
         return Ok(NativeArgument::Address);
+    }
+    if let Some(kind) = ScalarKind::from_nominal(*owner) {
+        if !actuals.is_empty() || registry.nominal_kind(*owner).is_none() {
+            return Err(failure(ForeignAdmissionReason::InvalidSignature, span));
+        }
+        return Ok(NativeArgument::Scalar(kind));
     }
     let nominal = registry
         .nominal(*owner)
@@ -496,7 +505,7 @@ pub(crate) fn bind_foreign_symbol(
         // The legacy byte-slice ABI borrows for one unscoped call. Scope-aware
         // native contracts admit only pointer components until managed borrowing
         // and nonretention are separately specified.
-        if scoped && argument == NativeArgument::Bytes {
+        if scoped && argument != NativeArgument::Address {
             return Err(failure(
                 ForeignAdmissionReason::UnsupportedRepresentation,
                 span,
@@ -514,10 +523,11 @@ pub(crate) fn bind_foreign_symbol(
             }
             NativeResult::PointerPair
         }
-        other if argument(other, context, work, span)? == NativeArgument::Address => {
-            NativeResult::Address
-        }
-        _ => return Err(failure(ForeignAdmissionReason::InvalidSignature, span)),
+        other => match argument(other, context, work, span)? {
+            NativeArgument::Address => NativeResult::Address,
+            NativeArgument::Scalar(kind) if !scoped => NativeResult::Scalar(kind),
+            _ => return Err(failure(ForeignAdmissionReason::InvalidSignature, span)),
+        },
     };
     let source_signature = IterativeTypeOwner::new(
         clone_type_with_budget(&operation.annotation.ty, work)

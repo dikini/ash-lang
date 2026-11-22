@@ -15,7 +15,7 @@ a program from standard input.
 The program-build path generates a Rust host containing private checked Core,
 the existing evaluator and typed native bridges on Linux x86-64 GNU. Foreign
 calls support Address/Bytes pointer arguments, Address or flat Address-pair
-results and Unit as C void:
+results, Unit as C void, and by-value machine scalars.
 
 ```text
 ash build --output ./program [--target TARGET] [--cargo-target-dir PATH] \
@@ -165,13 +165,14 @@ and `equal`. Pointer equality proves neither allocation identity nor validity.
 Address has no constructor, integer conversion, arithmetic, dereference or
 automatic release. It carries no ownership or resource escape authority.
 
-Whole Unit means zero C arguments. Whole Address or Bytes means one pointer;
-a flat tuple of Address/Bytes supplies pointers in source order. Address results
+Whole Unit means zero C arguments. Whole Address or Bytes means one pointer.
+An unscoped signature may pass a canonical machine scalar by value or return
+one scalar. A flat tuple supplies its arguments in source order. Address results
 preserve pointers including null; Unit results use actual C void. A flat
 `(Address, Address)` result uses the supported two-pointer ABI. Its actual
 managed fields and heap slot are prepared before C; after a successful call,
 publication is infallible. Exact symbol bindings, ABI and explicit Scope checks
-still apply. Bytes is argument-only. Numeric inputs/results, String inputs,
+still apply. Bytes is argument-only. Mathematical `Int` slots, String inputs,
 Unit tuple slots, nested tuples, out-pointers, callbacks, variadics and structs by value are unsupported.
 
 Bytes supplies a readonly pointer whose backing is held through the synchronous
@@ -210,9 +211,8 @@ The required SQLite canary links the runtime library directly and calls
 functions. It checks non-null and repeated pointer equality without a C wrapper,
 header dependency, numeric shim or text dereference. This is not full SQLite
 coverage: interpreting the returned text needs an unsupported memory-read or
-Address conversion, while `sqlite3_open` and `sqlite3_prepare_v2` require numeric
-results and out-pointers; preparation also requires a numeric input. These are
-explicit future gaps, not additional supported ABI forms.
+Address conversion. Both `sqlite3_open` and `sqlite3_prepare_v2` require
+out-pointers, which remain outside the supported signature forms.
 
 Use the normal workspace verification gate for connected source, Core, images,
 bridges and examples. Native-origin artifacts use the existing validation and
@@ -270,9 +270,10 @@ distinct. The executable canonicalizes configured roots and loaded sources,
 rejects targets outside their owning roots, and loads each canonical source
 once.
 
-`builtin` cannot be configured as a root: `--root builtin=path` reports
-`invocation.reserved-root`. Its fixed public modules are Bytes, String, integer,
-foreign and compiler Syntax; other paths report `module.unknown-builtin`.
+`builtin` cannot be configured as a root. `--root builtin=path` reports
+`invocation.reserved-root`. Its fixed public modules are `bytes`, `string`,
+`integer`, `machine`, `foreign`, and `compiler.syntax`. Other paths report
+`module.unknown-builtin`.
 Aliases, targeted imports and re-exports preserve defining identity.
 
 `ash` is reserved for the shipped `@ash.prelude`. By default the tool selects

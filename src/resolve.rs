@@ -1970,7 +1970,10 @@ fn resolve_module_names_with_budget<'a>(
                 "builtin source-candidate traversal exceeded its type-work budget",
             )
         })?;
-        if !owner.is_builtin_foreign() && !owner.is_builtin_compiler_syntax() {
+        if !owner.is_builtin_foreign()
+            && !owner.is_builtin_compiler_syntax()
+            && !owner.is_builtin_machine()
+        {
             return Ok(());
         }
         type_work
@@ -1984,6 +1987,8 @@ fn resolve_module_names_with_budget<'a>(
             })?;
         let canonical = if owner.is_builtin_compiler_syntax() {
             crate::module::compiler_syntax_builtin_source_text()
+        } else if owner.is_builtin_machine() {
+            crate::module::machine_builtin_source_text()
         } else {
             crate::module::foreign_builtin_source_text()
         };
@@ -2189,6 +2194,16 @@ fn resolve_module_names_with_budget<'a>(
             &prepared_foreign,
             &mut resolver.type_work,
         )?;
+        if module.is_builtin_machine() {
+            resolver.type_work.charge(1).map_err(|()| {
+                error(
+                    ResolveReason::TypeResourceExhausted,
+                    surface.span,
+                    "checked machine declaration order exceeded its budget",
+                )
+            })?;
+            declaration_order.push(crate::resolved::ResolvedDeclarationIndex::Effect(0));
+        }
         if module.is_builtin_compiler_syntax() {
             let count = declarations.definitions.len().saturating_add(1);
             resolver.type_work.charge(count).map_err(|()| {
@@ -10266,8 +10281,27 @@ impl Resolver<'_, '_> {
         surface: &SurfaceModule,
         loaded: DeclarationEffectOwner<'_>,
     ) -> Result<ResolvedDeclarations, ResolveError> {
+        let checked_span = if self.module.is_builtin_machine() {
+            match &loaded {
+                DeclarationEffectOwner::Admitted { loaded, .. } => Some(
+                    crate::machine_scalar::checked_effect::source_span(loaded.source()).map_err(
+                        |_| {
+                            error(
+                                ResolveReason::InternalState,
+                                surface.span,
+                                "checked machine source span is invalid",
+                            )
+                        },
+                    )?,
+                ),
+                #[cfg(test)]
+                DeclarationEffectOwner::Synthetic => None,
+            }
+        } else {
+            None
+        };
         let PreparedDeclarationSetup {
-            registry,
+            mut registry,
             constructor_payload_provenance,
             mut effects,
             mut global_type_parameters,
@@ -10275,6 +10309,23 @@ impl Resolver<'_, '_> {
             pending_implementations,
             mut foreign_callables,
         } = self.prepare_declaration_setup(surface, loaded)?;
+        if let Some(span) = checked_span {
+            let resource = || {
+                error(
+                    ResolveReason::TypeResourceExhausted,
+                    span,
+                    "checked machine effect declaration exceeded its budget",
+                )
+            };
+            self.type_work.charge(16).map_err(|()| resource())?;
+            let effect = crate::machine_scalar::checked_effect::declaration(self.module, span);
+            self.effect_names.insert(effect.spelling.clone(), effect.id);
+            self.local_effect_headers.push((0, span));
+            registry = registry
+                .with_effects_with_budget(vec![effect.clone()], &mut self.type_work)
+                .map_err(|_| resource())?;
+            effects.0.push(effect);
+        }
         let surface_definitions = &surface.definitions;
 
         let mut definitions =

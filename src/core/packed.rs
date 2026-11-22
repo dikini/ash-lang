@@ -3,6 +3,7 @@
 use super::primitive::Primitive;
 
 use crate::{
+    machine_scalar::{MachineOperation, ScalarKind},
     module::ModuleId,
     types::{ConstructorId, Type},
 };
@@ -73,6 +74,8 @@ pub enum Intrinsic {
     StringByteLength,
     /// Compares string contents.
     StringEqual,
+    /// Operates on a canonical fixed-width scalar.
+    Machine(ScalarKind, MachineOperation),
 }
 
 /// Inspectable callable data retaining its compiler-owned module authority.
@@ -143,6 +146,9 @@ impl IntrinsicNode {
                 Type::Tuple(Box::new([Type::String, Type::String])),
                 Type::Bool,
             ),
+            Intrinsic::Machine(kind, operation) => {
+                return operation.function_type(kind, self.module);
+            }
         };
         Type::Function(Box::new(input), Box::new(output))
     }
@@ -154,6 +160,9 @@ impl IntrinsicNode {
 
             Intrinsic::IntegerSplit256 { .. } | Intrinsic::IntegerArithmetic(_) => {
                 self.module.is_builtin_integer()
+            }
+            Intrinsic::Machine(kind, operation) => {
+                self.module.is_builtin_machine() && operation.valid_for(kind)
             }
             Intrinsic::BytesEmpty
             | Intrinsic::BytesAppendByte { .. }

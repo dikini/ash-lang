@@ -1,9 +1,16 @@
-//! Raw data-pointer transport for generated typed calls. No ownership policy.
+//! Raw transport for generated typed C calls.
 use std::{error::Error, fmt};
 
-/// One C data-pointer argument. The caller separately retains any managed backing.
+pub use crate::machine_scalar::Scalar;
+
+/// One argument admitted by a checked native signature.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NativeArgument(pub *mut core::ffi::c_void);
+pub enum NativeArgument {
+    /// A C data pointer. The caller retains any managed backing.
+    Pointer(*mut core::ffi::c_void),
+    /// An inline scalar passed by value.
+    Scalar(Scalar),
+}
 /// A flat C struct with two data pointers, returned in declaration order.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -16,6 +23,8 @@ pub struct NativePointerPair {
 pub enum NativeReply {
     Address(*mut core::ffi::c_void),
     PointerPair(NativePointerPair),
+    /// An inline scalar returned by value.
+    Scalar(Scalar),
     Void,
 }
 /// The generated callback was supplied an incompatible argument vector.

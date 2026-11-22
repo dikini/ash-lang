@@ -319,6 +319,11 @@ enum NodeTag {
         module: u32,
         operation: u8,
     },
+    MachineIntrinsic {
+        module: u32,
+        kind: u8,
+        operation: u8,
+    },
     AddressIntrinsic {
         module: u32,
         operation: u8,
@@ -817,6 +822,8 @@ fn encode_program<'work, F: crate::core::dialect::CoreOperationFamily>(
                     ModuleRoleRecord::BuiltinBytes
                 } else if module.is_builtin_integer() {
                     ModuleRoleRecord::BuiltinInteger
+                } else if module.is_builtin_machine() {
+                    ModuleRoleRecord::BuiltinMachine
                 } else {
                     ModuleRoleRecord::Ordinary
                 },
@@ -1379,7 +1386,17 @@ impl Encoder<'_> {
                         Intrinsic::AddressEqual => Some(2),
                         _ => None,
                     };
-                    if let Some(operation) = address {
+                    if let Intrinsic::Machine(kind, operation) = value.operation() {
+                        if !value.authentic_module() {
+                            return Err(ImageFailure::InvalidRecord);
+                        }
+                        let (kind, operation) = operation.encode(kind);
+                        NodeTag::MachineIntrinsic {
+                            module: self.module(value.module())?,
+                            kind,
+                            operation,
+                        }
+                    } else if let Some(operation) = address {
                         if !value.module().is_builtin_foreign() {
                             return Err(ImageFailure::InvalidRecord);
                         }
@@ -2231,6 +2248,16 @@ impl Wire for NodeTag {
                 negative.write(writer)?;
                 bytes.write(writer)
             }
+            Self::MachineIntrinsic {
+                module,
+                kind,
+                operation,
+            } => {
+                44u8.write(writer)?;
+                module.write(writer)?;
+                kind.write(writer)?;
+                operation.write(writer)
+            }
             Self::AddressIntrinsic { module, operation } => {
                 29u8.write(writer)?;
                 module.write(writer)?;
@@ -2364,6 +2391,11 @@ impl Wire for NodeTag {
             },
             26 => Self::StringIntrinsic {
                 module: Wire::read(reader)?,
+                operation: Wire::read(reader)?,
+            },
+            44 => Self::MachineIntrinsic {
+                module: Wire::read(reader)?,
+                kind: Wire::read(reader)?,
                 operation: Wire::read(reader)?,
             },
             29 => Self::AddressIntrinsic {
@@ -2756,6 +2788,7 @@ impl PureImage {
         let mut seen_string = false;
         let mut seen_bytes = false;
         let mut seen_integer = false;
+        let mut seen_machine = false;
         let mut seen_compiler_syntax = false;
         for record in &self.sources {
             charge(decoder.work, 1)?;
@@ -2791,6 +2824,15 @@ impl PureImage {
                         return Err(ImageFailure::InvalidRecord);
                     }
                     crate::module::ImageModuleRole::BuiltinInteger
+                }
+                ModuleRoleRecord::BuiltinMachine => {
+                    charge(decoder.work, source.text().len())?;
+                    if std::mem::replace(&mut seen_machine, true)
+                        || source.text() != crate::module::machine_builtin_source_text()
+                    {
+                        return Err(ImageFailure::InvalidRecord);
+                    }
+                    crate::module::ImageModuleRole::BuiltinMachine
                 }
                 ModuleRoleRecord::BuiltinForeign => {
                     if std::mem::replace(&mut seen_common, true) {
@@ -3317,6 +3359,27 @@ impl Decoder<'_> {
                 };
                 builder.with_caller_type_work(self.work, |builder| {
                     builder.intrinsic(operation, module, ty.into_inner(), origin.take())
+                })
+            }
+            NodeTag::MachineIntrinsic {
+                module,
+                kind,
+                operation,
+            } => {
+                let module = *get(&self.modules, module)?;
+                if !module.is_builtin_machine() {
+                    return Err(ImageFailure::InvalidRecord);
+                }
+                let (kind, operation) =
+                    crate::machine_scalar::MachineOperation::decode(kind, operation)
+                        .ok_or(ImageFailure::InvalidRecord)?;
+                builder.with_caller_type_work(self.work, |builder| {
+                    builder.intrinsic(
+                        crate::core::packed::Intrinsic::Machine(kind, operation),
+                        module,
+                        ty.into_inner(),
+                        origin.take(),
+                    )
                 })
             }
             NodeTag::AddressIntrinsic { module, operation } => {
@@ -6943,6 +7006,7 @@ enum ModuleRoleRecord {
     BuiltinString,
     BuiltinBytes,
     BuiltinInteger,
+    BuiltinMachine,
     BuiltinCompilerSyntax,
 }
 
@@ -7187,6 +7251,7 @@ impl Wire for ModuleRoleRecord {
             Self::BuiltinBytes => 4,
             Self::BuiltinInteger => 10,
             Self::BuiltinCompilerSyntax => 11,
+            Self::BuiltinMachine => 12,
         }
         .write(writer)
     }
@@ -7198,6 +7263,7 @@ impl Wire for ModuleRoleRecord {
             4 => Ok(Self::BuiltinBytes),
             10 => Ok(Self::BuiltinInteger),
             11 => Ok(Self::BuiltinCompilerSyntax),
+            12 => Ok(Self::BuiltinMachine),
             _ => Err(ImageFailure::InvalidEncoding),
         }
     }
@@ -10377,6 +10443,7 @@ impl PureImage {
         let mut seen_string = false;
         let mut seen_bytes = false;
         let mut seen_integer = false;
+        let mut seen_machine = false;
         let mut seen_compiler_syntax = false;
         for record in &self.sources {
             charge(decoder.work, 1)?;
@@ -10412,6 +10479,15 @@ impl PureImage {
                         return Err(ImageFailure::InvalidRecord);
                     }
                     crate::module::ImageModuleRole::BuiltinInteger
+                }
+                ModuleRoleRecord::BuiltinMachine => {
+                    charge(decoder.work, source.text().len())?;
+                    if std::mem::replace(&mut seen_machine, true)
+                        || source.text() != crate::module::machine_builtin_source_text()
+                    {
+                        return Err(ImageFailure::InvalidRecord);
+                    }
+                    crate::module::ImageModuleRole::BuiltinMachine
                 }
                 ModuleRoleRecord::BuiltinForeign => {
                     if std::mem::replace(&mut seen_common, true) {

@@ -41,13 +41,64 @@ headers, unversioned `.so` symlink or C wrapper. The runtime must be available i
 the system loader search path. The fixture additionally requires `cc`/`ar`, and
 generated hosts require the matching Rust toolchain and cached dependencies.
 
-This is not a full SQLite binding. [Open](https://www.sqlite.org/c3ref/open.html)
-and [prepare](https://www.sqlite.org/c3ref/prepare.html) require unsupported C
-numeric results and output-pointer slots; prepare also needs a numeric input. Numeric
-representation, output storage and foreign text readback remain future gaps,
-not implicit conversions or new compiler resource policy. Supported foreign
-arguments are Unit, Address, Bytes and flat tuples of pointer arguments;
-results are Unit (C void), Address (C pointer), or the admitted flat pointer pair.
+[Open](https://www.sqlite.org/c3ref/open.html) and
+[prepare](https://www.sqlite.org/c3ref/prepare.html) also require output-pointer
+slots. Output-pointer storage and foreign text readback remain open.
+
+## Machine numerics
+
+Import `@builtin.machine` for explicit scalar conversions and access to
+scalar primitives. [machine_integer.ash](machine_integer.ash) supplies
+checked arithmetic interfaces, a continuation boundary, and C integer
+comparison interfaces. Load it through an ordinary source root.
+The [checked arithmetic example](../tests/fixtures/machine-numerics/checked.ash)
+uses one failure continuation for a nested arithmetic expression.
+
+Set the `cabi` root to this repository's `libraries/cabi/linux-x64` directory
+to import [`@cabi.scalar`](cabi/linux-x64/scalar.ash) and
+[`@cabi.libm`](cabi/linux-x64/libm.ash). `C.Long` and `C.LongLong` have
+distinct nominal types on Linux x86-64 even though both carry 64 bits.
+Link the system math library as a native input when using `libm` callables.
+
+### Direct checked I32
+
+Import the named operations and the `checked` syntax from
+[machine_checked.ash](machine_checked.ash). With those imports and an
+`on_error : Integer.ArithmeticError -> E` in scope, write:
+
+```ash
+let result = add(add(a, b), div(add(c, d), e)) !!! on_error
+```
+
+The result is `CheckedResult<I32, E>`. The first failure skips later
+operations and calls `on_error` once. Successes inside the expression
+have type `I32`. See the [complete example](../tests/fixtures/machine-numerics/direct_checked.ash)
+for imports and an enclosing handler.
+
+### Floating-point status on Linux x86-64
+
+Import [`@cabi.float_status`](cabi/linux-x64/float_status.ash) for
+`binary32`, `binary64`, `sin32`, and `sin64`. The binary functions accept
+`Add`, `Sub`, `Mul`, `Div`, or `Atan2`. Match `Value(value, flags)`
+and use `raised(flags, flag)` to query `Invalid`, `DivideByZero`,
+`Overflow`, `Underflow`, or `Inexact`. A failed environment operation
+returns `StatusUnavailable`.
+
+From the repository root, compile the adapter with Clang's strict
+floating-point mode:
+
+```sh
+clang -std=c11 -O2 -ffp-model=strict -fno-builtin -c libraries/cabi/linux-x64/float_status.c -o /tmp/ash_float_status.o
+ar rcs /tmp/libash_float_status.a /tmp/ash_float_status.o
+```
+
+Use `--native-static /tmp/libash_float_status.a` and
+`--native-shared "$(cc -print-file-name=libm.so.6)"` when building.
+Each call inherits the current rounding and masks traps during capture.
+The adapter restores the saved environment and `errno` before returning.
+The Ash wrapper reads the captured flags immediately through a second
+synchronous native call. The [linked test](../tests/machine_numerics.rs)
+uses Clang to exercise this path.
 
 `network_types.ash` defines the ordinary identities, parents and outgoing
 messages used by the codec and intended for the network ledger.

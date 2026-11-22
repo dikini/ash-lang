@@ -162,7 +162,9 @@ map to readonly pointers; flat argument tuples map their slots in source order.
 An Address-like result maps to one pointer, a flat pair of Address-like results
 to a fixed C pair of data pointers, and Unit to actual C void. Bytes is
 argument-only and is unsupported with Scope parameters or a nonempty phase
-contract. Numeric slots, out-pointers, nested tuples, Unit tuple components,
+contract. Unscoped fixed prototypes can take or return canonical machine
+scalars by value, including mixed pointer and scalar argument lists.
+Mathematical `Int` slots, out-pointers, nested tuples, Unit tuple components,
 callbacks, variadics and other structures passed by value are unsupported.
 
 A Bytes argument exposes its immutable backing through a readonly pointer held

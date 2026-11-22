@@ -134,14 +134,14 @@ fn emitted_fixture() -> &'static EmittedFixture {
     })
 }
 fn one_callback(arguments: &[NativeArgument]) -> Result<NativeReply, NativeCallError> {
-    let [NativeArgument(address)] = arguments else {
+    let [NativeArgument::Pointer(address)] = arguments else {
         return Err(NativeCallError);
     };
     CALLBACKS.set(CALLBACKS.get() + 1);
     Ok(NativeReply::Address(*address))
 }
 fn two_callback(arguments: &[NativeArgument]) -> Result<NativeReply, NativeCallError> {
-    let [NativeArgument(address)] = arguments else {
+    let [NativeArgument::Pointer(address)] = arguments else {
         return Err(NativeCallError);
     };
     CALLBACKS.set(CALLBACKS.get() + 1);

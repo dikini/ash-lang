@@ -1,0 +1,306 @@
+//! Product-path checks for machine scalars and their C mappings.
+
+use ash::{
+    driver::{PipelineFailure, RunConfiguration, compile_path, run_path},
+    module::ModuleRoots,
+};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new(source: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "ash-machine-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("entry.ash"), source).unwrap();
+        Self(directory)
+    }
+
+    fn configuration(&self) -> RunConfiguration {
+        RunConfiguration {
+            entry: self.0.join("entry.ash"),
+            roots: ModuleRoots::empty(),
+        }
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn i32_is_an_inline_value_and_construction_checks_its_range() {
+    let fixture = Fixture::new(
+        r"import @builtin.machine as M
+main : Unit -> (M.I32, M.I32Conversion)
+main () = match M.i32_from_int 2147483647 {
+    M.I32Converted(word) => (word, M.i32_from_int 2147483648)
+    M.I32OutOfRange => main ()
+}
+",
+    );
+    let observation = run_path(fixture.configuration()).unwrap();
+    assert_eq!(observation.value_display(), "(2147483647, I32OutOfRange)");
+
+    let inline = Fixture::new(
+        r"import @builtin.machine as M
+main : Unit -> M.I32
+main () = match M.i32_from_int 2147483647 {
+    M.I32Converted(word) => word
+    M.I32OutOfRange => main ()
+}
+",
+    );
+    let observed = run_path(inline.configuration()).unwrap();
+    assert!(matches!(
+        observed.value(),
+        ash::eval::Value::MachineScalar(ash::foreign::source_runtime::Scalar::I32(2147483647))
+    ));
+}
+
+#[test]
+fn c_scalar_calls_have_fixed_types() {
+    let fixture = Fixture::new(
+        r#"import @cabi.scalar as C
+pub foreign library Fixture {
+    profile "x86_64-unknown-linux-gnu"
+    symbol Echo : C.Long -> C.Long { name "echo_long" callable echo }
+}
+probe : C.LongLong -> C.Long ! {Echo}
+probe value = echo value
+main : Unit -> Int
+main () = 1
+"#,
+    );
+    let mut config = fixture.configuration();
+    config.roots =
+        ModuleRoots::new([("cabi", project_root().join("libraries/cabi/linux-x64"))]).unwrap();
+    let error = compile_path(config).unwrap_err();
+    assert!(matches!(
+        error.pipeline_failure(),
+        Some(PipelineFailure::Typing(_))
+    ));
+}
+
+fn project_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+#[test]
+fn checked_library_routes_the_first_failure_to_one_boundary() {
+    let fixture = Fixture::new(include_str!("fixtures/machine-numerics/checked.ash"));
+    let mut config = fixture.configuration();
+    config.roots = ModuleRoots::new([("lib", project_root().join("libraries"))]).unwrap();
+    let result = run_path(config).unwrap();
+    assert_eq!(
+        result.value_display(),
+        "(Value(20), Failed(Unrepresentable), Failed(Unrepresentable), Failed(ZeroDivisor), Failed(Unrepresentable), I32Unrepresentable)"
+    );
+}
+
+#[test]
+fn unsigned_arithmetic_wraps_and_comparison_returns_a_c_int() {
+    let fixture = Fixture::new(
+        r"import @builtin.machine as M
+import @lib.machine_integer (lt, impl CRelational)
+main : Unit -> (M.U32Arithmetic, M.U32Arithmetic, M.I32)
+main () = match (M.u32_from_int 4294967295, M.u32_from_int 2) {
+    (M.U32Converted(max), M.U32Converted(two)) => (M.u32_add(max, two), M.u32_mul(max, max), lt(two, max))
+    _ => main ()
+}
+",
+    );
+    let mut config = fixture.configuration();
+    config.roots = ModuleRoots::new([("lib", project_root().join("libraries"))]).unwrap();
+    let result = run_path(config).unwrap();
+    assert_eq!(result.value_display(), "(U32Value(1), U32Value(1), 1)");
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+fn linked_scalar_calls_and_libm_match_the_c_reference() {
+    use ash::build::{BuildConfiguration, NativeLinkInput, build_prepared, prepare_program};
+    use std::process::Command;
+
+    let fixture = Fixture::new(include_str!("fixtures/machine-numerics/scalars.ash"));
+    let c = fixture.0.join("scalars.c");
+    let object = fixture.0.join("scalars.o");
+    let archive = fixture.0.join("libfixture.a");
+    let reference = fixture.0.join("reference");
+    fs::write(&c, include_str!("fixtures/machine-numerics/scalars.c")).unwrap();
+    succeeds(
+        Command::new("cc")
+            .args(["-std=c11", "-c"])
+            .arg(&c)
+            .arg("-o")
+            .arg(&object),
+    );
+    succeeds(Command::new("ar").arg("crs").arg(&archive).arg(&object));
+    succeeds(
+        Command::new("cc")
+            .args(["-std=c11", "-fno-builtin", "-DREFERENCE"])
+            .arg(&c)
+            .arg("-lm")
+            .arg("-o")
+            .arg(&reference),
+    );
+    let golden = succeeds(&mut Command::new(&reference));
+    let mut config = fixture.configuration();
+    config.roots =
+        ModuleRoots::new([("cabi", project_root().join("libraries/cabi/linux-x64"))]).unwrap();
+    let compiled = compile_path(config).unwrap();
+    let mut config = BuildConfiguration::new(fixture.0.join("program"));
+    config.native_inputs = vec![
+        NativeLinkInput::StaticArchive(archive),
+        NativeLinkInput::SharedLibrary(system_libm()),
+    ];
+    config.cargo_target_directory = Some(native_host_cache());
+    let prepared = prepare_program(&compiled, config).unwrap();
+    assert!(
+        prepared
+            .generated_rust()
+            .contains("fn native(a0: i32, a1: f64, a2: f32) -> i32;")
+    );
+    let built = build_prepared(prepared).unwrap_or_else(|error| {
+        let log = error
+            .build_log()
+            .and_then(|path| fs::read_to_string(path).ok());
+        panic!("{error}: {log:?}");
+    });
+    fs::remove_file(fixture.0.join("entry.ash")).unwrap();
+    assert_eq!(succeeds(&mut Command::new(built.executable())), golden);
+}
+
+#[test]
+fn direct_checked_calls_propagate_one_typed_failure_to_the_boundary() {
+    let fixture = Fixture::new(include_str!("fixtures/machine-numerics/direct_checked.ash"));
+    let mut config = fixture.configuration();
+    config.roots = ModuleRoots::new([("lib", project_root().join("libraries"))]).unwrap();
+    let result = run_path(config).unwrap();
+    assert_eq!(
+        result.value_display(),
+        "(Ok(20), Err(20), Err(20), Err(10), Ok(11))"
+    );
+}
+
+#[test]
+fn checked_scalar_requires_its_effect_to_be_admitted() {
+    let fixture = Fixture::new(include_str!(
+        "fixtures/machine-numerics/reject_unhandled_checked.ash"
+    ));
+    let mut config = fixture.configuration();
+    config.roots = ModuleRoots::new([("lib", project_root().join("libraries"))]).unwrap();
+    let error = compile_path(config).unwrap_err();
+    assert!(
+        matches!(error.pipeline_failure(), Some(PipelineFailure::Typing(_))),
+        "{error:?}"
+    );
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+fn float_status_reports_each_operation_and_restores_the_c_environment() {
+    use ash::build::{BuildConfiguration, NativeLinkInput, build_prepared, prepare_program};
+    use std::process::Command;
+
+    let fixture = Fixture::new(include_str!("fixtures/machine-numerics/float_status.ash"));
+    let root = project_root().join("libraries/cabi/linux-x64");
+    let environment = project_root().join("tests/fixtures/machine-numerics/float_environment.c");
+    let adapter = root.join("float_status.c");
+    let objects = [fixture.0.join("adapter.o"), fixture.0.join("environment.o")];
+    for (source, object) in [adapter, environment].iter().zip(&objects) {
+        succeeds(
+            Command::new("clang")
+                .args(["-std=c11", "-O2", "-ffp-model=strict", "-fno-builtin", "-c"])
+                .arg(source)
+                .arg("-o")
+                .arg(object),
+        );
+    }
+    let archive = fixture.0.join("libstatus.a");
+    succeeds(Command::new("ar").arg("crs").arg(&archive).args(objects));
+    let mut config = fixture.configuration();
+    config.roots = ModuleRoots::new([("cabi", root)]).unwrap();
+    let compiled = compile_path(config).unwrap();
+    let mut config = BuildConfiguration::new(fixture.0.join("program"));
+    config.native_inputs = vec![
+        NativeLinkInput::StaticArchive(archive),
+        NativeLinkInput::SharedLibrary(system_libm()),
+    ];
+    config.cargo_target_directory = Some(native_host_cache());
+    let prepared = prepare_program(&compiled, config).unwrap();
+    let built = build_prepared(prepared).unwrap_or_else(|error| {
+        let log = error
+            .build_log()
+            .and_then(|path| fs::read_to_string(path).ok());
+        panic!("{error}: {log:?}");
+    });
+    let output = succeeds(&mut Command::new(built.executable()));
+    assert_eq!(
+        std::str::from_utf8(&output).unwrap().trim(),
+        concat!(
+            "((9218868437227405312, false, true, false, false, false), true, ",
+            "(9218868437227405312, false, false, true, false, true), ",
+            "(1, false, false, false, true, true), ",
+            "(4607182418800017409, false, false, false, false, true), ",
+            "(2147483648, false), 1)"
+        )
+    );
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+fn succeeds(command: &mut std::process::Command) -> Vec<u8> {
+    let result = command.output().unwrap();
+    assert!(result.status.success(), "{command:?}: {result:?}");
+    result.stdout
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+fn system_libm() -> PathBuf {
+    let library = succeeds(std::process::Command::new("cc").arg("-print-file-name=libm.so.6"));
+    let library = PathBuf::from(std::str::from_utf8(&library).unwrap().trim());
+    assert!(library.is_absolute() && library.is_file(), "{library:?}");
+    library
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+fn native_host_cache() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| project_root().join("target"), PathBuf::from)
+        .join("ffi-native-hosts")
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+fn direct_checked_boundary_runs_in_a_restored_program() {
+    use ash::build::{BuildConfiguration, build_prepared, prepare_program};
+    use std::process::Command;
+
+    let fixture = Fixture::new(include_str!("fixtures/machine-numerics/direct_checked.ash"));
+    let mut config = fixture.configuration();
+    config.roots = ModuleRoots::new([("lib", project_root().join("libraries"))]).unwrap();
+    let compiled = compile_path(config).unwrap();
+    let mut config = BuildConfiguration::new(fixture.0.join("program"));
+    config.cargo_target_directory = Some(native_host_cache());
+    let prepared = prepare_program(&compiled, config).unwrap();
+    let built = build_prepared(prepared).unwrap_or_else(|error| {
+        let log = error
+            .build_log()
+            .and_then(|path| fs::read_to_string(path).ok());
+        panic!("{error}: {log:?}");
+    });
+    let output = succeeds(&mut Command::new(built.executable()));
+    assert_eq!(
+        std::str::from_utf8(&output).unwrap().trim(),
+        "(Ok(20), Err(20), Err(20), Err(10), Ok(11))"
+    );
+}

@@ -671,6 +671,9 @@ enum Frame {
         body: NodeId,
         environment: Environment,
     },
+    CheckedArithmetic {
+        module: crate::module::ModuleId,
+    },
     NativeInterpretBoundary {
         node: NodeId,
         environment: Environment,
@@ -1182,6 +1185,13 @@ impl<'runtime> Machine<'runtime> {
                 self.apply(Transition::direct(Control::Return(value)));
             }
 
+            Frame::CheckedArithmetic { module } => {
+                let Value::MachineScalar(value @ crate::machine_scalar::Scalar::I32(_)) = value
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                self.return_checked_arithmetic(module, 0, Some(value))?;
+            }
             Frame::Request {
                 node,
                 instantiation,
@@ -1193,6 +1203,21 @@ impl<'runtime> Machine<'runtime> {
             Frame::ApplyArgument {
                 function: Value::Intrinsic(intrinsic),
             } => {
+                if let crate::core::packed::Intrinsic::Machine(kind, operation) =
+                    intrinsic.operation()
+                {
+                    if operation == crate::machine_scalar::MachineOperation::Handle {
+                        return self.enter_checked_arithmetic(intrinsic.module(), value);
+                    }
+                    if let Some(kernel) = operation.abortive_operation() {
+                        return self.apply_checked_arithmetic(
+                            intrinsic.module(),
+                            kind,
+                            kernel,
+                            value,
+                        );
+                    }
+                }
                 let result = apply_intrinsic(
                     intrinsic,
                     value,
@@ -1208,6 +1233,69 @@ impl<'runtime> Machine<'runtime> {
                 self.apply(transition);
             }
         }
+        Ok(())
+    }
+
+    fn enter_checked_arithmetic(
+        &mut self,
+        module: crate::module::ModuleId,
+        thunk: Value,
+    ) -> Result<(), RuntimeFailure> {
+        let transition = return_application_argument(thunk, Value::Unit, &mut self.heap)?;
+        charge_runtime_work(&mut self.instantiation_work, 1, RuntimePhase::Evaluation)?;
+        reserve_control(&mut self.frames, 1, RuntimeResource::FrameStorage, false)?;
+        self.apply(Transition::suspend(
+            transition.control,
+            Frame::CheckedArithmetic { module },
+        ));
+        Ok(())
+    }
+
+    fn apply_checked_arithmetic(
+        &mut self,
+        module: crate::module::ModuleId,
+        kind: crate::machine_scalar::ScalarKind,
+        kernel: crate::machine_scalar::MachineOperation,
+        argument: Value,
+    ) -> Result<(), RuntimeFailure> {
+        let (left, right) =
+            machine_operands(kind, &argument, &self.heap, &mut self.instantiation_work)?;
+        let (tag, result) = crate::machine_scalar::integer_operation(kernel, left, right);
+        if let Some(value) = result {
+            self.apply(Transition::direct(Control::Return(Value::MachineScalar(
+                value,
+            ))));
+            return Ok(());
+        }
+        while let Some(frame) = self.frames.last() {
+            charge_runtime_work(&mut self.instantiation_work, 1, RuntimePhase::Evaluation)?;
+            let found =
+                matches!(frame, Frame::CheckedArithmetic { module: owner } if *owner == module);
+            self.frames.pop();
+            disposal::check()?;
+            if found {
+                return self.return_checked_arithmetic(module, tag, None);
+            }
+        }
+        Err(RuntimeFailure::InvalidControlState)
+    }
+
+    fn return_checked_arithmetic(
+        &mut self,
+        module: crate::module::ModuleId,
+        tag: u32,
+        result: Option<crate::machine_scalar::Scalar>,
+    ) -> Result<(), RuntimeFailure> {
+        use crate::machine_scalar::{MachineOperation, ScalarKind};
+        let value = machine_outcome(
+            module,
+            ScalarKind::I32,
+            MachineOperation::Handle,
+            tag,
+            result,
+            &mut self.heap,
+        )?;
+        self.apply(Transition::direct(Control::Return(value)));
         Ok(())
     }
 
@@ -1416,19 +1504,24 @@ impl<'runtime> Machine<'runtime> {
             )?;
         }
         for (shape, value) in shapes.iter().zip(&retained) {
-            let pointer = match (shape, value) {
-                (Shape::Address, Value::Address(pointer)) => pointer.as_ptr(),
+            let argument = match (shape, value) {
+                (Shape::Address, Value::Address(pointer)) => {
+                    NativeArgument::Pointer(pointer.as_ptr())
+                }
                 (Shape::Bytes, bytes) => {
                     let (bytes, string) =
                         borrowed_bytes(bytes, &self.heap, &mut self.instantiation_work)?;
                     if string {
                         return Err(RuntimeFailure::ForeignBinding);
                     }
-                    bytes.as_ptr().cast_mut().cast()
+                    NativeArgument::Pointer(bytes.as_ptr().cast_mut().cast())
+                }
+                (Shape::Scalar(kind), Value::MachineScalar(value)) if value.kind() == *kind => {
+                    NativeArgument::Scalar(*value)
                 }
                 _ => return Err(RuntimeFailure::ForeignBinding),
             };
-            arguments.push(NativeArgument(pointer));
+            arguments.push(argument);
         }
         let bindings = self.source_bindings.ok_or(RuntimeFailure::ForeignBinding)?;
         if !bindings.contains_checked_symbol(symbol) {
@@ -1445,6 +1538,9 @@ impl<'runtime> Machine<'runtime> {
                 Value::Address(super::value::Address::new(pointer))
             }
             (NativeResult::Void, NativeReply::Void) => Value::Unit,
+            (NativeResult::Scalar(kind), NativeReply::Scalar(value)) if value.kind() == kind => {
+                Value::MachineScalar(value)
+            }
             (NativeResult::PointerPair, NativeReply::PointerPair(pair)) => {
                 self.publish_native_pair_reply(pair_reply.expect("prepared native pair"), pair)
             }
@@ -2443,6 +2539,88 @@ fn read_integer(
     }
 }
 
+fn apply_machine_scalar(
+    module: crate::module::ModuleId,
+    kind: crate::machine_scalar::ScalarKind,
+    operation: crate::machine_scalar::MachineOperation,
+    argument: Value,
+    heap: &mut Vec<HeapCell>,
+    work: &mut TypeWorkBudget,
+) -> Result<Value, RuntimeFailure> {
+    use crate::machine_scalar::{MachineOperation as Op, Scalar};
+
+    let (tag, result) = match (operation, argument) {
+        (Op::Construct, value) => {
+            let integer = match value {
+                Value::SmallInteger(value) => Some(value),
+                value => read_integer(&value, heap, work)?.to_i128(),
+            };
+            let scalar = integer.and_then(|value| Scalar::from_int(kind, value));
+            (u32::from(scalar.is_none()), scalar)
+        }
+        (Op::Inspect, Value::MachineScalar(value)) if value.kind() == kind => {
+            return Ok(Value::SmallInteger(value.to_int()));
+        }
+        (operation, argument @ Value::Location(_)) if operation != Op::Inspect => {
+            let (left, right) = machine_operands(kind, &argument, heap, work)?;
+            if operation.checked() {
+                crate::machine_scalar::integer_operation(operation, left, right)
+            } else {
+                let (a, b) = (left.to_int(), right.to_int());
+                let comparison = match operation {
+                    Op::Eq => a == b,
+                    Op::Ne => a != b,
+                    Op::Lt => a < b,
+                    Op::Le => a <= b,
+                    Op::Gt => a > b,
+                    Op::Ge => a >= b,
+                    _ => return Err(RuntimeFailure::InvalidControlState),
+                };
+                return Ok(Value::MachineScalar(Scalar::I32(i32::from(comparison))));
+            }
+        }
+        _ => return Err(RuntimeFailure::InvalidControlState),
+    };
+    machine_outcome(module, kind, operation, tag, result, heap)
+}
+
+fn machine_operands(
+    kind: crate::machine_scalar::ScalarKind,
+    argument: &Value,
+    heap: &[HeapCell],
+    work: &mut TypeWorkBudget,
+) -> Result<(crate::machine_scalar::Scalar, crate::machine_scalar::Scalar), RuntimeFailure> {
+    let Value::Location(location) = argument else {
+        return Err(RuntimeFailure::InvalidControlState);
+    };
+    let location = packed_tuple_location(heap, *location, work)?;
+    match heap.get(location).and_then(HeapCell::tuple_fields) {
+        Some([Value::MachineScalar(left), Value::MachineScalar(right)])
+            if left.kind() == kind && right.kind() == kind =>
+        {
+            Ok((*left, *right))
+        }
+        _ => Err(RuntimeFailure::InvalidControlState),
+    }
+}
+
+fn machine_outcome(
+    module: crate::module::ModuleId,
+    kind: crate::machine_scalar::ScalarKind,
+    operation: crate::machine_scalar::MachineOperation,
+    tag: u32,
+    result: Option<crate::machine_scalar::Scalar>,
+    heap: &mut Vec<HeapCell>,
+) -> Result<Value, RuntimeFailure> {
+    let constructor = operation
+        .result_constructor(kind, module, tag)
+        .ok_or(RuntimeFailure::InvalidControlState)?;
+    Ok(Value::Location(allocate_heap(
+        heap,
+        HeapCell::Constructor(constructor, result.map(Value::MachineScalar)),
+    )?))
+}
+
 fn apply_intrinsic(
     intrinsic: crate::core::packed::IntrinsicNode,
     argument: Value,
@@ -2455,6 +2633,9 @@ fn apply_intrinsic(
         return Err(RuntimeFailure::InvalidControlState);
     }
     let result = match (operation, argument) {
+        (Intrinsic::Machine(kind, operation), argument) => {
+            return apply_machine_scalar(intrinsic.module(), kind, operation, argument, heap, work);
+        }
         (Intrinsic::IntegerSplit256 { parts, negative }, value) => {
             let integer = read_integer(&value, heap, work)?;
             split_integer(&integer, parts, negative, heap, work)?

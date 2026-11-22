@@ -32,6 +32,7 @@ pub mod integer;
 pub mod interface;
 pub mod kind;
 pub mod lexer;
+pub mod machine_scalar;
 pub mod message;
 pub mod module;
 pub mod parser;

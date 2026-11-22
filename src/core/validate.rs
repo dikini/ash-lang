@@ -6916,6 +6916,24 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
         source: SourceId,
         parameter_owners: &RegistryParameterOwners,
     ) -> Result<(), ValidationError> {
+        if let Some(kind) = crate::machine_scalar::ScalarKind::from_nominal(nominal.id) {
+            self.charge_type_work(2)?;
+            let hidden = ConstructorId::new(nominal.id, 0);
+            let registry = &self.program.registry;
+            if nominal.declaration_kind != ResolvedNominalDeclarationKind::Data
+                || nominal.spelling != kind.variant()
+                || nominal.usage != crate::types::ValueUsage::Unrestricted
+                || nominal.constructors.as_ref() != [hidden]
+                || !registry
+                    .nominal_parameters(nominal.id)
+                    .is_some_and(<[_]>::is_empty)
+                || !registry.constructor(hidden).is_some_and(|constructor| {
+                    constructor.owner == nominal.id && constructor.payload.is_none()
+                })
+            {
+                return Err(ValidationError::new(ValidationReason::Registry, None));
+            }
+        }
         match nominal.declaration_kind {
             ResolvedNominalDeclarationKind::Scope => {
                 if !nominal.id.is_lexical()
@@ -7085,6 +7103,27 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 });
             if expected_source != Some(effect.origin.primary_span().source()) {
                 return Err(ValidationError::new(ValidationReason::Registry, None));
+            }
+            if module.is_builtin_machine() {
+                let source = expected_source
+                    .and_then(|source| self.sources.get(&source))
+                    .ok_or_else(|| ValidationError::new(ValidationReason::Registry, None))?;
+                let mut work = TypeWorkBudget::with_limit(
+                    self.type_work_limit.saturating_sub(self.type_work.get()),
+                );
+                let authenticated = crate::machine_scalar::checked_effect::authenticate(
+                    module, source, effect, &mut work,
+                );
+                self.charge_type_work(work.used())?;
+                match authenticated {
+                    Ok(true) => {}
+                    Err(crate::resolved::ResolvedBuildFailure::TypeResource) => {
+                        return Err(ValidationError::new(ValidationReason::Resource, None));
+                    }
+                    Ok(false) | Err(_) => {
+                        return Err(ValidationError::new(ValidationReason::Registry, None));
+                    }
+                }
             }
             // Linked registries retain dependency-ordered module groups, not
             // the total order of module namespaces. Declaration order remains
@@ -9656,6 +9695,16 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             Intrinsic::StringFromUtf8 { decoded, invalid } => {
                 Some((decoded, invalid, Type::String, 0))
             }
+            Intrinsic::Machine(kind, operation) => operation
+                .result_owner(kind, intrinsic.module())
+                .map(|owner| {
+                    (
+                        ConstructorId::new(owner, 0),
+                        ConstructorId::new(owner, 1),
+                        kind.nominal(intrinsic.module()),
+                        owner.declaration(),
+                    )
+                }),
             _ => None,
         };
         if let Some((success, invalid, payload, local)) = result {
@@ -9668,6 +9717,11 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 .registry
                 .nominal(owner)
                 .ok_or_else(|| ValidationError::new(ValidationReason::Registry, Some(id)))?;
+            let checked_machine = matches!(
+                intrinsic.operation(),
+                Intrinsic::Machine(_, op) if op.checked() || op == crate::machine_scalar::MachineOperation::Handle
+            );
+            let third = checked_machine.then(|| ConstructorId::new(owner, 2));
             if nominal.declaration_kind != crate::resolved::ResolvedNominalDeclarationKind::Data
                 || !self
                     .program
@@ -9675,17 +9729,22 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     .nominal_parameters(owner)
                     .is_some_and(<[_]>::is_empty)
                 || nominal.representation.is_some()
-                || nominal.constructors.as_ref() != [success, invalid]
+                || !nominal
+                    .constructors
+                    .iter()
+                    .copied()
+                    .eq([success, invalid].into_iter().chain(third))
             {
                 return Err(ValidationError::new(ValidationReason::Registry, Some(id)));
             }
-            for (constructor, expected_payload) in [(success, Some(payload)), (invalid, None)] {
+            for (index, &constructor) in nominal.constructors.iter().enumerate() {
+                let expected_payload = (index == 0).then_some(&payload);
                 let fact = self
                     .program
                     .registry
                     .constructor(constructor)
                     .ok_or_else(|| ValidationError::new(ValidationReason::Registry, Some(id)))?;
-                let payload_matches = match (&fact.payload, &expected_payload) {
+                let payload_matches = match (&fact.payload, expected_payload) {
                     (Some(actual), Some(expected)) => self.same_type_charged(actual, expected)?,
                     (None, None) => true,
                     _ => false,
@@ -9750,7 +9809,13 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 return Ok(());
             }
             PureValue::Constructor(constructor) => {
-                let Some(info) = self.program.registry.constructor(constructor.constructor())
+                let Some(info) = self
+                    .program
+                    .registry
+                    .constructor(constructor.constructor())
+                    .filter(|info| {
+                        crate::machine_scalar::ScalarKind::from_nominal(info.owner).is_none()
+                    })
                 else {
                     return Err(ValidationError::new(ValidationReason::Registry, Some(id)));
                 };
@@ -10707,7 +10772,15 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                             Some(node),
                         ));
                     };
-                    let Some(info) = self.program.registry.constructor(*constructor) else {
+                    let Some(info) =
+                        self.program
+                            .registry
+                            .constructor(*constructor)
+                            .filter(|info| {
+                                crate::machine_scalar::ScalarKind::from_nominal(info.owner)
+                                    .is_none()
+                            })
+                    else {
                         return Err(ValidationError::with_cause(
                             ValidationCause::PatternUnknownConstructor,
                             Some(node),
@@ -15422,6 +15495,43 @@ mod tests {
             drop(directory);
             result
         }
+    }
+
+    #[test]
+    fn checked_machine_effect_requires_the_canonical_header() {
+        let mut fixture = LinkedCoreValidationFixture::compile(
+            "",
+            "import @builtin.machine as M
+main : Unit -> M.I32Arithmetic
+main () = M.i32_handle (fn(_) {
+    M.i32_checked_add(machine_one (), machine_one ())
+})
+machine_one : Unit -> M.I32
+machine_one () = match M.i32_from_int 1 {
+    M.I32Converted(value) => value
+    _ => machine_one ()
+}
+",
+            &[],
+        );
+        let mut effects = fixture.program.registry.effects().to_vec();
+        let machine = effects
+            .iter_mut()
+            .find(|effect| effect.id.module().is_builtin_machine())
+            .unwrap();
+        machine.spelling = "ForgedFailure".to_owned();
+        fixture.program.registry = Arc::new(
+            fixture
+                .program
+                .registry
+                .as_ref()
+                .clone()
+                .replace_effects_for_core_test(effects),
+        );
+        assert_eq!(
+            fixture.validate().unwrap_err().reason(),
+            ValidationReason::Registry
+        );
     }
 
     fn method_evidence_validation_fixture() -> LinkedCoreValidationFixture {
@@ -26775,6 +26885,58 @@ mod tests {
         let retry = attempt(CORE_VALIDATION_TYPE_WORK_LIMIT - exact_work);
         assert!(retry.result.is_ok());
         assert_eq!(retry.type_work, CORE_VALIDATION_TYPE_WORK_LIMIT);
+    }
+
+    #[test]
+    fn independent_validation_rejects_materializing_a_machine_scalar_as_data() {
+        let file = SourceFile::new(
+            "@builtin.machine",
+            crate::module::machine_builtin_source_text(),
+        )
+        .unwrap();
+        let module = crate::module::restore_image_module(
+            &file,
+            crate::module::ImageModuleRole::BuiltinMachine,
+            &mut TypeWorkBudget::unbounded(),
+        )
+        .unwrap();
+        let ty = crate::machine_scalar::ScalarKind::I8.nominal(module);
+        let Type::Nominal(owner) = ty else {
+            unreachable!()
+        };
+        let constructor = ConstructorId::new(owner, 0);
+        let node_origin = origin(&file);
+        let registry = crate::resolved::ResolvedRegistry::new(
+            vec![ResolvedNominalType {
+                declaration_kind: ResolvedNominalDeclarationKind::Data,
+                usage: crate::types::ValueUsage::Unrestricted,
+                support: None,
+                representation: None,
+                representation_provenance: None,
+                id: owner,
+                spelling: "I8".into(),
+                constructors: Box::new([constructor]),
+                origin: node_origin.clone(),
+            }],
+            vec![ResolvedConstructor {
+                id: constructor,
+                owner,
+                spelling: "HiddenI8".into(),
+                payload: None,
+                origin: node_origin.clone(),
+            }],
+        )
+        .with_type_parameters(vec![(owner, Vec::new())]);
+        let mut builder = CoreBuilder::with_registry(Arc::new(registry));
+        let root = builder.constructor(constructor, ty, node_origin).unwrap();
+        let error = validate_modules(
+            builder.finish(root).unwrap(),
+            &[&file],
+            &[(module, file.id())],
+        )
+        .unwrap_err();
+        assert_eq!(error.reason(), ValidationReason::Registry);
+        assert_eq!(error.node(), Some(root));
     }
 
     #[test]

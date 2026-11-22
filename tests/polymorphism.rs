@@ -1204,6 +1204,7 @@ fn runtime_value_class(value: &Value) -> &'static str {
         Value::String(_) => "string",
         Value::Intrinsic(_) => "intrinsic",
         Value::Integer(_) | Value::SmallInteger(_) | Value::PackedInteger { .. } => "integer",
+        Value::MachineScalar(_) => "machine-scalar",
         Value::Boolean(_) => "boolean",
         Value::Unit => "unit",
         Value::Function(_) => "function",

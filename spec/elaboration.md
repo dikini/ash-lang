@@ -160,9 +160,9 @@ Compilation retains this boundary without executable bindings. Separately
 supplied callback entries are checked against original symbols; a generated host
 sets up the associations established by compilation. Neither is a complete-binding
 preflight. A selected native call requires its exact
-matching entry when invoked. Bridge generation derives typed
-pointer arguments, Address results and actual void results from the supported
-source mapping. Bytes backing is retained through synchronous invocation. These
+matching entry when invoked. Bridge generation derives typed pointer and scalar
+arguments, Address and scalar results, and actual void results from the
+supported source mapping. Bytes backing is retained through invocation. These
 operations grant no memory-access, ownership or lifetime authority.
 
 Resolution has already replaced source type spellings with stable nominal and

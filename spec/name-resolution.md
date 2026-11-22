@@ -123,6 +123,16 @@ conversion. Complete and targeted imports, aliases and public re-exports preserv
 the original nominal and function identities. A same-spelled ordinary declaration
 does not select builtin execution or become the canonical ABI Address type.
 
+### Compiler-owned machine scalar module
+
+`@builtin.machine` is a passive canonical module. Its opaque types include
+`I8`, `U8`, `I16`, `U16`, `I32`, `U32`, `I64`, `U64`, `ISize`, `USize`,
+`F32`, and `F64`. It also owns `CChar`, `CLongLong`, and `CULongLong`, which
+carry separate C type identities on the admitted profile. Imports and
+re-exports preserve identity. The standard prelude imports none of these
+types or operations implicitly. [Machine scalar operations](static-semantics.md#machine-scalars)
+describes their types.
+
 ### Compiler-owned syntax module
 
 `@builtin.compiler.syntax` is a canonical passive module containing the opaque

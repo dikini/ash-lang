@@ -13638,6 +13638,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             return Ok(None);
         };
 
+        if module.is_builtin_machine() {
+            let (kind, operation) =
+                crate::machine_scalar::MachineOperation::from_name(&name.spelling)
+                    .ok_or_else(invalid_state)?;
+            return Ok(Some(Intrinsic::Machine(kind, operation)));
+        }
         if module.is_builtin_foreign() {
             return Ok(Some(match name.spelling.as_str() {
                 "null" => Intrinsic::AddressNull,

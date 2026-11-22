@@ -195,6 +195,17 @@ impl AdmittedEffectCoordinates {
         if !self.matches_source(module, source) {
             return Err(registry_error());
         }
+        if module.is_builtin_machine() {
+            return if crate::machine_scalar::checked_effect::authenticate(
+                module, source, effect, work,
+            )
+            .map_err(compiler_syntax_failure)?
+            {
+                Ok(())
+            } else {
+                Err(registry_error())
+            };
+        }
         if module.is_builtin_compiler_syntax() {
             return if crate::compiler_syntax::authenticate_header(module, source, effect, work)
                 .map_err(compiler_syntax_failure)?
@@ -1277,6 +1288,17 @@ impl DeclarationCoordinates {
         work: &mut TypeWorkBudget,
     ) -> Result<(), ValidationError> {
         charge(work, 1)?;
+        if module.is_builtin_machine() {
+            return if crate::machine_scalar::checked_effect::authenticate(
+                module, source, effect, work,
+            )
+            .map_err(compiler_syntax_failure)?
+            {
+                Ok(())
+            } else {
+                Err(registry_error())
+            };
+        }
         if module.is_builtin_compiler_syntax() {
             return if crate::compiler_syntax::authenticate_header(module, source, effect, work)
                 .map_err(compiler_syntax_failure)?

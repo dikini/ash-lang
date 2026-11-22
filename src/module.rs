@@ -45,6 +45,11 @@ const PRELUDE_PATH: &str = "@ash.prelude";
 const PRELUDE_SOURCE: &str = include_str!("prelude.ash");
 
 const COMPILER_SYNTAX_SOURCE: &str = include_str!("compiler_syntax.ash");
+const MACHINE_SOURCE: &str = include_str!("machine_scalar.ash");
+
+pub(crate) const fn machine_builtin_source_text() -> &'static str {
+    MACHINE_SOURCE
+}
 
 const INTEGER_SOURCE: &str = concat!(
     "pub type SplitResult = Parts((Int, Int))\n| Negative\n",
@@ -211,6 +216,7 @@ enum ModuleIdNamespace {
     BuiltinBytes,
     BuiltinString,
     BuiltinInteger,
+    BuiltinMachine,
     BuiltinForeign,
     BuiltinCompilerSyntax,
     DirectCoreSource,
@@ -260,6 +266,9 @@ impl ModuleId {
     pub(crate) const fn is_builtin_integer(self) -> bool {
         matches!(self.namespace, ModuleIdNamespace::BuiltinInteger)
     }
+    pub(crate) const fn is_builtin_machine(self) -> bool {
+        matches!(self.namespace, ModuleIdNamespace::BuiltinMachine)
+    }
     pub(crate) const fn is_builtin_string(self) -> bool {
         matches!(self.namespace, ModuleIdNamespace::BuiltinString)
     }
@@ -303,6 +312,9 @@ impl fmt::Display for ModuleId {
         match self.namespace {
             ModuleIdNamespace::BuiltinInteger => {
                 write!(formatter, "builtin.integer:{}:{}", self.graph, self.value)
+            }
+            ModuleIdNamespace::BuiltinMachine => {
+                write!(formatter, "builtin.machine:{}:{}", self.graph, self.value)
             }
             ModuleIdNamespace::BuiltinBytes => {
                 write!(formatter, "builtin.bytes:{}:{}", self.graph, self.value)
@@ -2269,6 +2281,7 @@ fn discover_graph_with_budget(
         }];
         let mut dependency_order = Vec::new();
         let mut builtin_integer = None;
+        let mut builtin_machine = None;
         let mut builtin_bytes = None;
         let mut builtin_string = None;
         let mut builtin_foreign = None;
@@ -2362,7 +2375,7 @@ fn discover_graph_with_budget(
                     [segment]
                         if matches!(
                             segment.text.as_str(),
-                            "bytes" | "string" | "integer" | "foreign"
+                            "bytes" | "string" | "integer" | "foreign" | "machine"
                         ) =>
                     {
                         segment.text.as_str()
@@ -2380,6 +2393,8 @@ fn discover_graph_with_budget(
                     &mut builtin_compiler_syntax
                 } else if name == "integer" {
                     &mut builtin_integer
+                } else if name == "machine" {
+                    &mut builtin_machine
                 } else if name == "bytes" {
                     &mut builtin_bytes
                 } else if name == "string" {
@@ -2589,6 +2604,11 @@ fn admit_builtin_packed(
             "@builtin.integer",
             INTEGER_SOURCE,
             ModuleIdNamespace::BuiltinInteger,
+        ),
+        "machine" => (
+            "@builtin.machine",
+            MACHINE_SOURCE,
+            ModuleIdNamespace::BuiltinMachine,
         ),
         "compiler.syntax" => (
             "@builtin.compiler.syntax",
@@ -4031,6 +4051,7 @@ pub(crate) enum ImageModuleRole {
     BuiltinString,
     BuiltinBytes,
     BuiltinInteger,
+    BuiltinMachine,
     BuiltinCompilerSyntax,
 }
 
@@ -4052,6 +4073,7 @@ pub(crate) fn restore_image_module(
         ImageModuleRole::BuiltinString => ModuleIdNamespace::BuiltinString,
         ImageModuleRole::BuiltinBytes => ModuleIdNamespace::BuiltinBytes,
         ImageModuleRole::BuiltinInteger => ModuleIdNamespace::BuiltinInteger,
+        ImageModuleRole::BuiltinMachine => ModuleIdNamespace::BuiltinMachine,
         ImageModuleRole::BuiltinCompilerSyntax => ModuleIdNamespace::BuiltinCompilerSyntax,
     };
     work.charge(1).map_err(|()| ImageModuleFailure::Resource)?;
