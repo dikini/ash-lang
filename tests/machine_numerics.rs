@@ -407,3 +407,44 @@ main () = 1.5 !!! 2.5
     let result = run_path(fixture.configuration()).unwrap();
     assert_eq!(result.value_display(), "(1.5, 2.5)");
 }
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+fn division_notation_uses_div_and_returns_the_float_status() {
+    let output = run_float_status_fixture(
+        include_str!("fixtures/machine-numerics/float_division_notation.ash"),
+        None,
+    );
+    assert_eq!(
+        output.trim(),
+        "(Calculated(0.1, true, false), Calculated(0.1, true, false), Calculated(inf, false, true), Calculated(0.5, false, false))"
+    );
+}
+
+#[test]
+fn float_division_notation_has_no_default_width_or_mixed_width_cast() {
+    let header = r"import @builtin.machine as M
+import @cabi.float_status as F
+import @cabi.float_status (syntax division, impl Div)
+main : Unit -> Unit ! {F.Compute32, F.Compute64, F.ReadStatus}
+main () = {
+";
+    for (body, reason) in [
+        ("    let _ = 1.0 / 10.0", "type.float-literal-width"),
+        (
+            "    let one : M.F32 = 1.0\n    let quotient : F.Outcome<M.F64> = one / 10.0",
+            "type.argument",
+        ),
+    ] {
+        let fixture = Fixture::new(&format!("{header}{body}\n    ()\n}}\n"));
+        let mut config = fixture.configuration();
+        config.roots =
+            ModuleRoots::new([("cabi", project_root().join("libraries/cabi/linux-x64"))]).unwrap();
+        let error = compile_path(config).unwrap_err();
+        assert!(
+            matches!(error.pipeline_failure(), Some(PipelineFailure::Typing(_))),
+            "{error:?}"
+        );
+        assert_eq!(error.reason_code(), reason);
+    }
+}

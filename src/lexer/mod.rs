@@ -431,6 +431,7 @@ pub(crate) fn lex_with_budget(
             b':' => single(&mut offset, TokenKind::Colon),
             b'+' => single(&mut offset, TokenKind::Plus),
             b'*' => single(&mut offset, TokenKind::Star),
+            b'/' => single(&mut offset, TokenKind::Slash),
             b',' => single(&mut offset, TokenKind::Comma),
             b'<' => single(&mut offset, TokenKind::Less),
             b'>' => single(&mut offset, TokenKind::Greater),

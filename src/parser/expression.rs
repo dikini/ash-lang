@@ -418,7 +418,7 @@ mod tests {
             syntax: &[],
             syntax_source: None,
             syntax_selections: None,
-            allow_unissued_loose_infix: false,
+            allow_unissued_macro_infix: false,
             syntax_spellings: None,
             macro_nodes: None,
             diagnostic_spans: None,

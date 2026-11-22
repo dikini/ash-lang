@@ -47,7 +47,7 @@ exponent, or width suffix. Its floating-point width is selected during
 [type checking](static-semantics.md#machine-scalars).
 
 The remaining punctuation admitted by Ash is `(`, `)`, `{`, `}`, `<`, `>`,
-`@`, `.`, `:`, `=`, `==`, `+`, `*`, `->`, `=>`, `!`, `!!!`, `|`, `|>`, `$`,
+`@`, `.`, `:`, `=`, `==`, `+`, `*`, `/`, `->`, `=>`, `!`, `!!!`, `|`, `|>`, `$`,
 and comma. `@` introduces a named module root or a finite type-support bound.
 A period separates module-path segments, a module alias from a qualified
 member, or an effect from one of its operations. In a floating-point
@@ -97,7 +97,7 @@ requested kind.
 | `Import`, `As`, `Pub`, `Opaque`, `Interface`, `Impl`, `Where` | `import`, `as`, `pub`, `opaque`, `interface`, `impl`, `where` |
 | `IntType`, `BytesType`, `StringType`, `BoolType`, `UnitType` | `Int`, `Bytes`, `String`, `Bool`, `Unit` |
 | `At`, `Dot`, `Colon`, `Equal`, `EqualEqual` | `@`, `.`, `:`, `=`, `==` |
-| `Plus`, `Star`, `Arrow`, `FatArrow` | `+`, `*`, `->`, `=>` |
+| `Plus`, `Star`, `Slash`, `Arrow`, `FatArrow` | `+`, `*`, `/`, `->`, `=>` |
 | `Pipe`, `Bang`, `Comma`, `Less`, `Greater` | `\|`, `!`, `,`, `<`, `>` |
 | `TripleBang`, `PipeForward` | `!!!`, `\|>` |
 | `LineEnd` | LF or CRLF |

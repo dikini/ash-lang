@@ -15537,13 +15537,17 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     argument,
                     recursive_call,
                     quote_site,
+                    expected_result,
                 } => {
+                    let expected_result =
+                        expected_result.map(|(ty, kind)| (ProvenancedTypeOwner::new(ty), kind));
                     let function = values.pop().ok_or_else(invalid_state)?;
                     self.schedule_application_argument(
                         (whole_span, function_span),
                         argument,
                         recursive_call,
                         quote_site,
+                        expected_result,
                         function.into_inner(),
                         &mut tasks,
                     )?;
@@ -15928,18 +15932,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         }
         let restrict_value = matches!(synthesized.ty, Type::Qualified(_, _, _))
             || matches!(expected.ty, Type::Qualified(_, _, _));
-        let unified = if restrict_value
-            && !matches!(synthesized.ty, Type::Inference(_))
-            && !matches!(expected.ty, Type::Inference(_))
-        {
-            self.unify(
-                synthesized.ty.unqualified_shape(),
-                expected.ty.unqualified_shape(),
-            )
-        } else {
-            self.unify(&synthesized.ty, &expected.ty)
-        };
-        match unified {
+        match self.unify_checking_types(&synthesized.ty, &expected.ty) {
             Ok(()) => {}
             Err(UnificationFailure::RowExclusion) => {
                 return Err(row_exclusion_error(span, expected.provenance.span())
@@ -16640,27 +16633,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 });
             }
             ResolvedExprKind::Apply(application) => {
-                let quote_site = self.quote_site_for(&application.function)?;
-                let recursive_call = matches!(
-                    &application.function.kind,
-                    ResolvedExprKind::Occurrence(occurrence)
-                        if occurrence.global_binder().is_some_and(|binder|
-                            self.monomorphic_recursive.contains(&binder))
-                );
-                tasks.push(ElaborationTask::AfterApplicationFunction {
-                    whole_span: current.span,
-                    function_span: application.function.span,
-                    argument: &application.argument,
-                    recursive_call,
-                    quote_site,
-                });
-                tasks.push(ElaborationTask::Synthesize {
-                    expression: &application.function,
-                    cause: Some(SynthesisCause::Application {
-                        whole_span: current.span,
-                        argument_span: application.argument.span,
-                    }),
-                });
+                self.schedule_application(application, current.span, None, tasks)?;
             }
             ResolvedExprKind::Block(block) => {
                 schedule_block(
@@ -16724,7 +16697,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     span: expression.span,
                 });
                 for (element, ty) in elements.iter().zip(types).rev() {
-                    if !checks_literal_in_tuple(element, ty) {
+                    if !checks_literal_in_tuple(element, ty, &mut self.type_work)? {
                         tasks.push(ElaborationTask::Synthesize {
                             expression: element,
                             cause: None,
@@ -16742,6 +16715,28 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                             provenance,
                         },
                         kind: kind.clone(),
+                    });
+                }
+            }
+            ResolvedExprKind::Apply(application) => {
+                let expected = ProvenancedTypeOwner::new(expected);
+                if application_has_direct_float_literal(&application.argument, &mut self.type_work)?
+                {
+                    self.schedule_application(
+                        application,
+                        expression.span,
+                        Some((expected.into_inner(), kind)),
+                        tasks,
+                    )?;
+                } else {
+                    tasks.push(ElaborationTask::FinishCheck {
+                        span: expression.span,
+                        expected: expected.into_inner(),
+                        kind,
+                    });
+                    tasks.push(ElaborationTask::Synthesize {
+                        expression,
+                        cause: None,
                     });
                 }
             }
@@ -17568,12 +17563,48 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         ))
     }
 
+    fn schedule_application<'a>(
+        &mut self,
+        application: &'a crate::resolved::ResolvedApplicationExpr,
+        span: Span,
+        expected_result: Option<(ProvenancedType, CheckKind)>,
+        tasks: &mut ElaborationTaskBuffer<'a>,
+    ) -> Result<(), TypeError> {
+        let expected_result =
+            expected_result.map(|(ty, kind)| (ProvenancedTypeOwner::new(ty), kind));
+        let quote_site = self.quote_site_for(&application.function)?;
+        let recursive_call = matches!(
+            &application.function.kind,
+            ResolvedExprKind::Occurrence(occurrence)
+                if occurrence.global_binder().is_some_and(|binder|
+                    self.monomorphic_recursive.contains(&binder))
+        );
+        tasks.push(ElaborationTask::AfterApplicationFunction {
+            whole_span: span,
+            function_span: application.function.span,
+            argument: &application.argument,
+            recursive_call,
+            quote_site,
+            expected_result: expected_result.map(|(ty, kind)| (ty.into_inner(), kind)),
+        });
+        tasks.push(ElaborationTask::Synthesize {
+            expression: &application.function,
+            cause: Some(SynthesisCause::Application {
+                whole_span: span,
+                argument_span: application.argument.span,
+            }),
+        });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn schedule_application_argument<'a>(
         &mut self,
         spans: (Span, Span),
         argument: &'a ResolvedExpr,
         recursive_call: bool,
         quote_site: Option<usize>,
+        expected_result: Option<(ProvenancedTypeOwner, CheckKind)>,
         function: TypedNode,
         tasks: &mut ElaborationTaskBuffer<'a>,
     ) -> Result<(), TypeError> {
@@ -17615,11 +17646,21 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             let zonked = self.zonk(&exposed)?;
             function_ty.replace(zonked);
         }
-        if function_ty.function_view().is_none() {
+        let Some(view) = function_ty.function_view() else {
             return Err(
                 not_applicable(function_span, whole_span, &function_ty, &self.registry)
                     .with_diagnostic_location(function.diagnostic.as_deref()),
             );
+        };
+        if let Some((expected, kind)) = expected_result {
+            self.constrain_application_result(view.value(), &expected, &kind, whole_span)?;
+            let constrained = self.zonk(&function_ty)?;
+            function_ty.replace(constrained);
+            tasks.push(ElaborationTask::FinishCheck {
+                span: whole_span,
+                expected: expected.into_inner(),
+                kind,
+            });
         }
         let provenance = if function.provenance.aligns(&function_ty) {
             function.provenance.clone()
@@ -17668,6 +17709,59 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             },
         });
         Ok(())
+    }
+
+    fn unify_checking_types(
+        &mut self,
+        found: &Type,
+        expected: &Type,
+    ) -> Result<(), UnificationFailure> {
+        if matches!(found, Type::Inference(_)) || matches!(expected, Type::Inference(_)) {
+            self.unify(found, expected)
+        } else {
+            self.unify(found.unqualified_shape(), expected.unqualified_shape())
+        }
+    }
+
+    fn constrain_application_result(
+        &mut self,
+        found: &Type,
+        expected: &ProvenancedType,
+        kind: &CheckKind,
+        span: Span,
+    ) -> Result<(), TypeError> {
+        match self.unify_checking_types(found, &expected.ty) {
+            Ok(()) => Ok(()),
+            Err(UnificationFailure::Mismatch) => {
+                let expected_ty = IterativeTypeOwner::new(self.zonk(&expected.ty)?);
+                let found = IterativeTypeOwner::new(self.zonk(found)?);
+                Err(check_mismatch(
+                    kind.clone(),
+                    span,
+                    expected_ty.into_inner(),
+                    found.into_inner(),
+                    expected.provenance.span(),
+                    expected.provenance.diagnostic_location().as_deref(),
+                    &self.registry,
+                ))
+            }
+            Err(UnificationFailure::RowExclusion) => {
+                Err(row_exclusion_error(span, expected.provenance.span()))
+            }
+            Err(UnificationFailure::Infinite) => Err(inference_failure(
+                TypeReason::InfiniteType,
+                span,
+                "this application would require an infinite result type",
+            )),
+            Err(UnificationFailure::Kind { context, span }) => {
+                Err(TypeError::Internal(ElaborationFailure::Kind {
+                    context,
+                    span,
+                }))
+            }
+            Err(UnificationFailure::Resource) => Err(type_resource()),
+            Err(UnificationFailure::Invariant) => Err(invalid_state()),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -24596,6 +24690,7 @@ enum ElaborationTask<'a> {
         argument: &'a ResolvedExpr,
         recursive_call: bool,
         quote_site: Option<usize>,
+        expected_result: Option<(ProvenancedType, CheckKind)>,
     },
 
     FinishApplication {
@@ -26225,7 +26320,6 @@ fn discard_elaboration_task(task: ElaborationTask<'_>) {
         ElaborationTask::RetainLocalNewtype(_)
         | ElaborationTask::Synthesize { .. }
         | ElaborationTask::FinishDiagnostic { .. }
-        | ElaborationTask::AfterApplicationFunction { .. }
         | ElaborationTask::AfterLeft { .. }
         | ElaborationTask::CheckRecursiveMember(_)
         | ElaborationTask::BeginRecursiveGroup(_)
@@ -26273,7 +26367,11 @@ fn discard_elaboration_task(task: ElaborationTask<'_>) {
             discard_typed_node(function);
             discard_provenanced_type(codomain);
         }
-        ElaborationTask::AfterMatchScrutinee { expected, .. } => {
+        ElaborationTask::AfterApplicationFunction {
+            expected_result: expected,
+            ..
+        }
+        | ElaborationTask::AfterMatchScrutinee { expected, .. } => {
             if let Some((expected, _)) = expected {
                 discard_provenanced_type(expected);
             }
@@ -27285,20 +27383,63 @@ fn equation_arity_error(cause: EquationArityCause, span: Span) -> TypeError {
 
 // Tuple checking forwards context to literal-bearing expression forms.
 // Ordinary fields use the existing synthesis path.
-fn checks_literal_in_tuple(expression: &ResolvedExpr, expected: &Type) -> bool {
-    match &expression.kind {
-        ResolvedExprKind::FloatLiteral(_) => true,
-        ResolvedExprKind::Tuple(_) => matches!(expected.unqualified_shape(), Type::Tuple(_)),
-        ResolvedExprKind::Block(_) | ResolvedExprKind::Match(_) => {
-            match expected.unqualified_shape() {
-                Type::Tuple(_) => true,
-                Type::Nominal(id) => crate::machine_scalar::ScalarKind::from_nominal(*id)
-                    .is_some_and(crate::machine_scalar::ScalarKind::float),
-                _ => false,
+fn checks_literal_in_tuple(
+    expression: &ResolvedExpr,
+    expected: &Type,
+    work: &mut TypeWorkBudget,
+) -> Result<bool, TypeError> {
+    let shape = expected.unqualified_shape();
+    let contextual_body = matches!(shape, Type::Tuple(_))
+        || matches!(shape, Type::Nominal(id)
+            if crate::machine_scalar::ScalarKind::from_nominal(*id)
+                .is_some_and(crate::machine_scalar::ScalarKind::float));
+
+    let mut candidate = Some(expression);
+    let mut pending = Vec::new();
+    while let Some(expression) = candidate.take().or_else(|| pending.pop()) {
+        match &expression.kind {
+            ResolvedExprKind::FloatLiteral(_) => return Ok(true),
+            ResolvedExprKind::Apply(application)
+                if application_has_direct_float_literal(&application.argument, work)? =>
+            {
+                return Ok(true);
             }
+            ResolvedExprKind::Tuple(_) if matches!(shape, Type::Tuple(_)) => return Ok(true),
+            ResolvedExprKind::Block(_) | ResolvedExprKind::Match(_) if contextual_body => {
+                return Ok(true);
+            }
+            ResolvedExprKind::Block(block) => {
+                work.charge(1).map_err(|()| type_resource())?;
+                candidate = Some(&block.result);
+            }
+            ResolvedExprKind::Match(matched) => {
+                work.charge(matched.arms.len())
+                    .map_err(|()| type_resource())?;
+                pending
+                    .try_reserve(matched.arms.len())
+                    .map_err(|_| type_resource())?;
+                pending.extend(matched.arms.iter().rev().map(|arm| &arm.body));
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+fn application_has_direct_float_literal(
+    argument: &ResolvedExpr,
+    work: &mut TypeWorkBudget,
+) -> Result<bool, TypeError> {
+    Ok(match &argument.kind {
+        ResolvedExprKind::FloatLiteral(_) => true,
+        ResolvedExprKind::Tuple(elements) => {
+            work.charge(elements.len()).map_err(|()| type_resource())?;
+            elements
+                .iter()
+                .any(|element| matches!(element.kind, ResolvedExprKind::FloatLiteral(_)))
         }
         _ => false,
-    }
+    })
 }
 
 fn float_literal_width_error(expression: &ResolvedExpr) -> TypeError {

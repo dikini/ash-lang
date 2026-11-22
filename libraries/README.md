@@ -87,6 +87,20 @@ returns `StatusUnavailable`. For example, `binary32(Div, 1.0, 10.0)` and
 widths. Both divisions raise `Inexact` in the
 [linked example](../tests/fixtures/machine-numerics/float_literals.ash).
 
+Import `@cabi.float_status (syntax division, impl Div)` to use `/`.
+With the float status module imported as `F` and the machine module as
+`M`, annotate the outcome to select the width:
+
+```ash
+let single : F.Outcome<M.F32> = 1.0 / 10.0
+let double : F.Outcome<M.F64> = 1.0 / 10.0
+```
+
+The notation calls the selected `Div<A>` method. The enclosing
+computation admits `{F.Compute32, F.Compute64, F.ReadStatus}`.
+The [division example](../tests/fixtures/machine-numerics/float_division_notation.ash)
+matches each outcome and queries the status flags.
+
 From the repository root, compile the adapter with Clang's strict
 floating-point mode:
 

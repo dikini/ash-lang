@@ -277,3 +277,21 @@ expand input = {
         "parse.missing-operator-syntax"
     );
 }
+
+#[test]
+fn slash_is_import_selected_and_groups_at_the_multiplicative_tier() {
+    let tree = Tree::new();
+    tree.write(
+        "slash",
+        "pub syntax infix (slash) $left:expr / $right:expr => {\n    $left * 10 + $right\n}\n",
+    );
+    let body = "main : Unit -> (Int, Int, Int)\nmain () = (1 / 2 / 3, 1 + 2 / 3, 2 * 3 / 4)\n";
+    let result = tree
+        .run(&format!("import slash (syntax slash)\n{body}"))
+        .unwrap();
+    assert_eq!(result.value_display(), "(123, 24, 64)");
+    assert_eq!(
+        tree.run(body).unwrap_err().reason_code(),
+        "parse.missing-operator-syntax"
+    );
+}

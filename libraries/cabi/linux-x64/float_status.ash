@@ -21,6 +21,14 @@ pub type Flags = Flags(C.UnsignedInt)
 pub type Outcome<A> = Value(A, Flags)
     | StatusUnavailable
 
+pub interface Div<A> {
+    divide : (A, A) -> Outcome<A> ! {Compute32, Compute64, ReadStatus}
+}
+
+pub syntax infix (division) $left:expr / $right:expr => {
+    divide($left, $right)
+}
+
 pub type BinaryOp = Add
     | Sub
     | Mul
@@ -39,6 +47,14 @@ binary32 (op, left, right) = call32(opcode op, left, right)
 
 pub binary64 : (BinaryOp, C.Double, C.Double) -> Outcome<C.Double> ! {Compute64, ReadStatus}
 binary64 (op, left, right) = call64(opcode op, left, right)
+
+pub impl Div<C.Float> {
+    divide (left, right) = binary32(Div, left, right)
+}
+
+pub impl Div<C.Double> {
+    divide (left, right) = binary64(Div, left, right)
+}
 
 pub sin32 : C.Float -> Outcome<C.Float> ! {Compute32, ReadStatus}
 sin32 value = call32(5, value, value)

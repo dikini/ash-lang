@@ -77,6 +77,7 @@ pub type TokenKind = Wildcard
     | TripleBang
     | PipeForward
     | FloatLiteral
+    | Slash
 pub type TokenResult = MadeToken(Token)
     | InvalidToken
 pub type ParseResult = Parsed(ExpressionFragment)

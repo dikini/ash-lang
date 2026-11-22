@@ -1746,7 +1746,7 @@ fn parse_macro_tree_with_expression_scratch(
         syntax: &[],
         syntax_source: Some(source),
         syntax_selections: Some(&syntax_selections),
-        allow_unissued_loose_infix: matches!(
+        allow_unissued_macro_infix: matches!(
             position,
             MacroOutputPosition::ExpressionTemplateAdmission
                 | MacroOutputPosition::DeclarationTemplateAdmission
@@ -2197,7 +2197,7 @@ pub(crate) fn parse_module_header(
             syntax: &[],
             syntax_source: None,
             syntax_selections: None,
-            allow_unissued_loose_infix: false,
+            allow_unissued_macro_infix: false,
             syntax_spellings: None,
             macro_nodes: None,
             diagnostic_spans: None,
@@ -2278,7 +2278,7 @@ pub(crate) fn finish_module_from_checkpoint_with_syntax(
         syntax,
         syntax_source: source,
         syntax_selections: None,
-        allow_unissued_loose_infix: false,
+        allow_unissued_macro_infix: false,
         syntax_spellings: None,
         macro_nodes: None,
         diagnostic_spans: None,
@@ -2437,7 +2437,7 @@ pub(crate) struct Parser<'tokens> {
     syntax_source: Option<&'tokens SourceFile>,
     syntax_selections:
         Option<&'tokens std::collections::HashMap<usize, crate::syntax::SelectedSyntax>>,
-    allow_unissued_loose_infix: bool,
+    allow_unissued_macro_infix: bool,
     syntax_spellings: Option<&'tokens std::collections::HashMap<usize, std::sync::Arc<str>>>,
     macro_nodes: Option<&'tokens std::collections::HashMap<usize, crate::syntax::MacroOutputNode>>,
     diagnostic_spans: Option<&'tokens std::collections::HashMap<usize, Span>>,
@@ -2509,7 +2509,7 @@ impl Parser<'_> {
             }
             // Template admission checks grouping with placeholders. At use,
             // extracted punctuation from a named matcher has no infix binding.
-            return if (operator.is_loose() && !self.allow_unissued_loose_infix)
+            return if (operator.requires_syntax() && !self.allow_unissued_macro_infix)
                 || matches!(
                     self.macro_nodes.and_then(|nodes| nodes.get(&self.position)),
                     Some(crate::syntax::MacroOutputNode::Token(
@@ -3017,6 +3017,7 @@ fn retained_token(kind: &TokenKind) -> FoundToken {
         TokenKind::EqualEqual => FoundToken::Spelling("=="),
         TokenKind::Plus => FoundToken::Spelling("+"),
         TokenKind::Star => FoundToken::Spelling("*"),
+        TokenKind::Slash => FoundToken::Spelling("/"),
         TokenKind::Arrow => FoundToken::Spelling("->"),
         TokenKind::FatArrow => FoundToken::Spelling("=>"),
         TokenKind::Pipe => FoundToken::Spelling("|"),

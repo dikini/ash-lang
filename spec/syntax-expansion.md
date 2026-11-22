@@ -34,7 +34,7 @@ spelling. A literal `!!!` or `|>` matches one token. Write separated punctuation
 in both the matcher and the invocation when matching separate tokens.
 Groups, logical line ends, `$`, and `=>` are not matcher literals.
 
-An infix declaration gives a public selection name to one of `+`, `*`, `==`,
+An infix declaration gives a public selection name to one of `+`, `*`, `/`, `==`,
 `!!!`, or `|>`. It declares two distinct `expr` captures, one on each side.
 This declaration pairs its two operands.
 
@@ -48,7 +48,7 @@ pub syntax infix (pair) $left:expr !!! $right:expr => {
 associativity. The selector alias syntax leaves the operator spelling fixed.
 Distinct bindings for one infix spelling conflict at their imports before
 body parsing, including when the spelling goes unused. The prelude selects
-its standard operators. Select `!!!` and `|>` explicitly.
+its standard operators. Select `/`, `!!!`, and `|>` explicitly.
 
 An import such as `import forms (syntax if as choose)` activates the selected
 module's own public export under `choose`. A complete module import does not

@@ -102,6 +102,8 @@ pub enum TokenKind {
     Plus,
     /// `*`.
     Star,
+    /// `/`.
+    Slash,
     /// Operator punctuation retained with a compiler-issued syntax context.
     #[doc(hidden)]
     ContextualInfix(InfixOperator, usize),
@@ -139,6 +141,8 @@ pub enum InfixOperator {
     Add,
     /// `*`.
     Multiply,
+    /// `/`.
+    Divide,
     /// `==`.
     Equal,
     /// `!!!`.
@@ -152,6 +156,7 @@ impl InfixOperator {
         match kind {
             TokenKind::Plus => Some(Self::Add),
             TokenKind::Star => Some(Self::Multiply),
+            TokenKind::Slash => Some(Self::Divide),
             TokenKind::EqualEqual => Some(Self::Equal),
             TokenKind::TripleBang => Some(Self::TripleBang),
             TokenKind::PipeForward => Some(Self::PipeForward),
@@ -163,6 +168,7 @@ impl InfixOperator {
         match spelling {
             "+" => Some(Self::Add),
             "*" => Some(Self::Multiply),
+            "/" => Some(Self::Divide),
             "==" => Some(Self::Equal),
             "!!!" => Some(Self::TripleBang),
             "|>" => Some(Self::PipeForward),
@@ -170,14 +176,15 @@ impl InfixOperator {
         }
     }
 
-    pub(crate) const fn is_loose(self) -> bool {
-        matches!(self, Self::TripleBang | Self::PipeForward)
+    pub(crate) const fn requires_syntax(self) -> bool {
+        matches!(self, Self::Divide | Self::TripleBang | Self::PipeForward)
     }
 
     pub(crate) const fn token(self) -> TokenKind {
         match self {
             Self::Add => TokenKind::Plus,
             Self::Multiply => TokenKind::Star,
+            Self::Divide => TokenKind::Slash,
             Self::Equal => TokenKind::EqualEqual,
             Self::TripleBang => TokenKind::TripleBang,
             Self::PipeForward => TokenKind::PipeForward,
@@ -188,6 +195,7 @@ impl InfixOperator {
         match self {
             Self::Add => "+",
             Self::Multiply => "*",
+            Self::Divide => "/",
             Self::Equal => "==",
             Self::TripleBang => "!!!",
             Self::PipeForward => "|>",

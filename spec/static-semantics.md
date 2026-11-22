@@ -1241,6 +1241,14 @@ without a concrete floating-point width is a type error. For instance,
 `let one : M.F32 = 1.0` checks when `M` names `@builtin.machine`, while
 `let one = 1.0` has no width.
 
+When checking an application whose argument is a floating-point literal
+or a tuple with a direct floating-point literal element, the expected
+result constrains the callee's result before argument checking. The
+callee's domain then supplies the literal types. For example, if
+`divide : (A, A) -> Outcome<A>`, checking `divide(1.0, 10.0)` against
+`Outcome<F64>` gives both literals type `F64`. Interface evidence
+selection uses the resulting argument types.
+
 The compiler rounds the decimal directly to the selected format using
 round-to-nearest, ties-to-even. Results may be subnormal or positive zero.
 A result that rounds to infinity is a type error.

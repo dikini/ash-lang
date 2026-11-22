@@ -652,21 +652,20 @@ fn eof_directly_after_a_token_uses_the_source_end() {
 }
 
 #[test]
-fn minus_and_slash_remain_unknown_characters() {
+fn slash_is_an_operator_and_minus_remains_unknown() {
     let source = SourceFile::new("operators.ash", "- /").unwrap();
     let lexed = lex(&source).unwrap();
-    assert_eq!(lexed.diagnostics.len(), 2);
-    for (diagnostic, spelling, start) in [
-        (&lexed.diagnostics[0], "-", 0),
-        (&lexed.diagnostics[1], "/", 2),
-    ] {
-        assert_eq!(diagnostic.reason, LexReason::UnknownCharacter);
-        assert_eq!(diagnostic.found.as_deref(), Some(spelling));
-        assert_eq!(diagnostic.primary.span().range().start(), start);
-        assert_eq!(diagnostic.primary.span().range().end(), start + 1);
-    }
-    assert_eq!(lexed.tokens.len(), 1);
-    assert_range(&lexed.tokens[0], 3, 3);
+    assert_eq!(lexed.diagnostics.len(), 1);
+    let diagnostic = &lexed.diagnostics[0];
+    assert_eq!(diagnostic.reason, LexReason::UnknownCharacter);
+    assert_eq!(diagnostic.found.as_deref(), Some("-"));
+    assert_eq!(diagnostic.primary.span().range().start(), 0);
+    assert_eq!(diagnostic.primary.span().range().end(), 1);
+
+    assert_eq!(lexed.tokens.len(), 2);
+    assert_eq!(lexed.tokens[0].kind, TokenKind::Slash);
+    assert_range(&lexed.tokens[0], 2, 3);
+    assert_range(&lexed.tokens[1], 3, 3);
 }
 
 #[test]

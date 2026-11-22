@@ -59,7 +59,7 @@ syntax_declaration ::=
   | "pub" "syntax" "derive" ":" "(" identifier ")"
       [ "$" identifier ":" "ident" ]
       "=>" ( declaration_template_block | "using" identifier ) ;
-infix_symbol ::= "+" | "*" | "==" | "!!!" | "|>" ;
+infix_symbol ::= "+" | "*" | "/" | "==" | "!!!" | "|>" ;
 matcher_item ::= matcher_literal | "$" identifier ":" ( "expr" | "ident" ) ;
 declaration_capture_name ::= identifier | upper_identifier | reserved_word ;
 declaration_matcher_item ::=
@@ -214,7 +214,7 @@ equality_expression ::= additive_expression [ "==" additive_expression ] ;
 additive_expression ::=
   multiplicative_expression { "+" multiplicative_expression } ;
 multiplicative_expression ::=
-  application_expression { "*" application_expression } ;
+  application_expression { ( "*" | "/" ) application_expression } ;
 application_expression ::= primary_expression { primary_expression } ;
 primary_expression ::=
   integer
@@ -516,8 +516,8 @@ main () = {
 ## Precedence and associativity
 
 From tightest to loosest, the expression levels are juxtaposed application,
-`*`, `+`, `==`, and a shared tier for `!!!` and `|>`. Application, `*`, and
-`+` associate to the left. Equality and the shared tier are non-associative.
+a shared tier for `*` and `/`, `+`, `==`, and a shared tier for `!!!` and
+`|>`. Application, the multiplicative tier, and `+` associate to the left. Equality and the shared tier are non-associative.
 Chaining two operators at the same non-associative tier requires parentheses,
 including when the operators have different spellings. For example,
 `a !!! (b |> f)` supplies `a` and the inner invocation to `!!!`. An infix

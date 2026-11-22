@@ -889,7 +889,7 @@ fn validate_shallow_shape(
             shape.node(NodeKind::SyntaxArgument)?;
             shape.token_matching(|kind| {
                 crate::lexer::InfixOperator::from_token(kind)
-                    .is_some_and(crate::lexer::InfixOperator::is_loose)
+                    .is_some_and(crate::lexer::InfixOperator::requires_syntax)
             })?;
             shape.node(NodeKind::SyntaxArgument)?;
         }

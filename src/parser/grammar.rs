@@ -64,6 +64,7 @@ pub(super) enum OperatorToken {
     EqualEqual,
     Plus,
     Star,
+    Slash,
     #[cfg(test)]
     MockSemicolon,
 }
@@ -78,6 +79,7 @@ impl OperatorToken {
             ) | (Self::EqualEqual, TokenKind::EqualEqual)
                 | (Self::Plus, TokenKind::Plus)
                 | (Self::Star, TokenKind::Star)
+                | (Self::Slash, TokenKind::Slash)
         );
         #[cfg(test)]
         {
@@ -184,6 +186,12 @@ const CURRENT_ASH_DIALECT: ParserDialect = ParserDialect {
                 precedence: 30,
                 associativity: Associativity::Left,
                 result: NodeKind::MultiplicativeExpression,
+            },
+            InfixDescriptor {
+                token: OperatorToken::Slash,
+                precedence: 30,
+                associativity: Associativity::Left,
+                result: NodeKind::UnresolvedInfixExpression,
             },
         ],
         application: ApplicationDescriptor {
@@ -4179,7 +4187,7 @@ mod tests {
                 syntax: &[],
                 syntax_source: Some(source),
                 syntax_selections: None,
-                allow_unissued_loose_infix: false,
+                allow_unissued_macro_infix: false,
                 syntax_spellings: None,
                 macro_nodes: None,
                 diagnostic_spans: None,
@@ -4367,6 +4375,12 @@ mod tests {
                     precedence: 30,
                     associativity: Associativity::Left,
                     result: NodeKind::MultiplicativeExpression,
+                },
+                InfixDescriptor {
+                    token: OperatorToken::Slash,
+                    precedence: 30,
+                    associativity: Associativity::Left,
+                    result: NodeKind::UnresolvedInfixExpression,
                 },
             ]
         );
