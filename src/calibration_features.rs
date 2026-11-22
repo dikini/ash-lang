@@ -289,6 +289,7 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                         features.literal_string_bytes += value.len();
                     }
                     SurfaceExprKind::Integer(_)
+                    | SurfaceExprKind::FloatLiteral(_)
                     | SurfaceExprKind::Boolean(_)
                     | SurfaceExprKind::Unit
                     | SurfaceExprKind::Name(_)

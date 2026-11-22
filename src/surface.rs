@@ -480,6 +480,8 @@ pub enum SurfaceExprKind {
     },
     /// An arbitrary-precision integer literal.
     Integer(Integer),
+    /// The source digits of a contextually typed decimal fraction.
+    FloatLiteral(String),
     /// An experimental decoded UTF-8 string literal.
     String(String),
     /// A Boolean literal.

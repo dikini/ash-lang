@@ -16,6 +16,29 @@ fn token_kinds(source: &SourceFile) -> Vec<TokenKind> {
 }
 
 #[test]
+fn decimal_fractions_are_single_tokens_and_keep_their_spelling() {
+    let source = SourceFile::new("floats.ash", "0.050 10.0 1 . 0 M.F64").unwrap();
+    assert_eq!(
+        token_kinds(&source),
+        [
+            TokenKind::FloatLiteral("0.050".into()),
+            TokenKind::FloatLiteral("10.0".into()),
+            TokenKind::Integer(Integer::from_i64(1)),
+            TokenKind::Dot,
+            TokenKind::Integer(Integer::from_i64(0)),
+            TokenKind::UpperIdentifier("M".into()),
+            TokenKind::Dot,
+            TokenKind::UpperIdentifier("F64".into()),
+            TokenKind::EndOfFile,
+        ]
+    );
+    let invalid = SourceFile::new("leading-zero.ash", "01.0").unwrap();
+    let lexed = lex(&invalid).unwrap();
+    assert_eq!(lexed.diagnostics.len(), 1);
+    assert_eq!(lexed.diagnostics[0].reason, LexReason::InvalidFloatLiteral);
+}
+
+#[test]
 fn syntax_is_a_keyword_and_dollar_is_a_token() {
     let source = SourceFile::new(
         "syntax-punctuation.ash",

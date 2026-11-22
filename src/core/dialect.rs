@@ -1469,6 +1469,7 @@ impl PureExprKind {
         match self {
             Self::Value(value) => match value {
                 PureValue::Integer(node) => fixed_child_count(node.children()),
+                PureValue::Float(_) => 0,
                 PureValue::Boolean(node) => fixed_child_count(node.children()),
                 PureValue::Unit(node) => fixed_child_count(node.children()),
                 PureValue::Function(node) => fixed_child_count(node.children()),
@@ -1496,6 +1497,7 @@ impl PureExprKind {
         match self {
             Self::Value(value) => match value {
                 PureValue::Integer(node) => fixed_child_at(node.children(), index),
+                PureValue::Float(_) => None,
                 PureValue::Boolean(node) => fixed_child_at(node.children(), index),
                 PureValue::Unit(node) => fixed_child_at(node.children(), index),
                 PureValue::Function(node) => fixed_child_at(node.children(), index),
@@ -1549,6 +1551,8 @@ pub enum PureValue {
     Intrinsic(super::packed::IntrinsicNode),
     /// An arbitrary-precision integer.
     Integer(IntegerNode),
+    /// A floating-point literal at its checked machine width.
+    Float(super::packed::FloatNode),
     /// A Boolean value.
     Boolean(BooleanNode),
     /// The unit value.
@@ -3502,6 +3506,22 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
         )
     }
 
+    pub(crate) fn float(
+        &mut self,
+        scalar: crate::machine_scalar::Scalar,
+        module: ModuleId,
+        ty: Type,
+        origin: Origin,
+    ) -> Result<NodeId, BuildError> {
+        self.push(
+            ty,
+            origin,
+            PureExprKind::Value(PureValue::Float(super::packed::FloatNode::new(
+                scalar, module,
+            ))),
+        )
+    }
+
     /// Adds a raw string payload with an unchecked annotation and encoding.
     pub fn string(
         &mut self,
@@ -4424,6 +4444,7 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
                 }
                 PureExprKind::Value(
                     PureValue::Integer(_)
+                    | PureValue::Float(_)
                     | PureValue::String(_)
                     | PureValue::Intrinsic(_)
                     | PureValue::Boolean(_)
@@ -4794,6 +4815,7 @@ pub(super) fn discard_pure_expr_kind_metadata(kind: PureExprKind) {
         }
         PureExprKind::Value(
             PureValue::Integer(_)
+            | PureValue::Float(_)
             | PureValue::String(_)
             | PureValue::Intrinsic(_)
             | PureValue::Boolean(_)

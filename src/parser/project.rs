@@ -1418,6 +1418,7 @@ fn validate_shallow_shape(
                     matches!(
                         kind,
                         TokenKind::Integer(_)
+                            | TokenKind::FloatLiteral(_)
                             | TokenKind::StringLiteral(_)
                             | TokenKind::True
                             | TokenKind::False
@@ -6081,7 +6082,9 @@ fn charge_composed_projection_with_expression(
                         && let Some(token) = tokens.get(*index)
                         && matches!(
                             token.kind,
-                            TokenKind::Integer(_) | TokenKind::StringLiteral(_)
+                            TokenKind::Integer(_)
+                                | TokenKind::FloatLiteral(_)
+                                | TokenKind::StringLiteral(_)
                         )
                     {
                         // project_primitive clones the decoded literal payload.
@@ -7581,7 +7584,9 @@ fn charge_declaration_contents_at_depth(
                                 usize::try_from(value.magnitude_byte_length())
                                     .unwrap_or(usize::MAX),
                             )?,
-                            TokenKind::StringLiteral(value) => budget.charge_units(value.len())?,
+                            TokenKind::StringLiteral(value) | TokenKind::FloatLiteral(value) => {
+                                budget.charge_units(value.len())?
+                            }
                             _ => {}
                         }
                         let range = token.span.range();
@@ -11417,6 +11422,7 @@ fn project_primitive(
     let token = only_direct_token(node, tokens)?;
     let kind = match &token.kind {
         TokenKind::Integer(value) => SurfaceExprKind::Integer(value.clone()),
+        TokenKind::FloatLiteral(value) => SurfaceExprKind::FloatLiteral(value.clone()),
         TokenKind::StringLiteral(value) => SurfaceExprKind::String(value.clone()),
         TokenKind::True => SurfaceExprKind::Boolean(true),
         TokenKind::False => SurfaceExprKind::Boolean(false),
@@ -17034,6 +17040,7 @@ mod tests {
             SurfaceExprKind::TemplateSplice(_) => "splice",
             SurfaceExprKind::SyntaxInvocation { .. } => "syntax",
             SurfaceExprKind::Integer(_) => "integer",
+            SurfaceExprKind::FloatLiteral(_) => "float",
             SurfaceExprKind::String(_) => "string",
             SurfaceExprKind::Boolean(_) => "boolean",
             SurfaceExprKind::Unit => "unit",

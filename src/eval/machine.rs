@@ -1838,6 +1838,9 @@ fn dispatch_entry(
             Transition::direct(Control::Return(Value::Intrinsic(*intrinsic)))
         }
         PureExprKind::Value(PureValue::Integer(integer)) => enter_integer(integer, heap, work)?,
+        PureExprKind::Value(PureValue::Float(literal)) => {
+            Transition::direct(Control::Return(Value::MachineScalar(literal.scalar())))
+        }
         PureExprKind::Value(PureValue::Boolean(boolean)) => enter_boolean(*boolean),
         PureExprKind::Value(PureValue::Unit(unit)) => enter_unit(*unit),
         PureExprKind::Value(PureValue::Function(function)) => enter_function(

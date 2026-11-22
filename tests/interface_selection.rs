@@ -485,6 +485,7 @@ fn occurrences_in_expressions(
             }
             ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
+            | ResolvedExprKind::FloatLiteral(_)
             | ResolvedExprKind::Boolean(_)
             | ResolvedExprKind::Unit
             | ResolvedExprKind::Constructor(_) => {}

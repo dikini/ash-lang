@@ -78,6 +78,45 @@ pub enum Intrinsic {
     Machine(ScalarKind, MachineOperation),
 }
 
+/// A decimal literal already rounded to its canonical machine format.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FloatNode {
+    scalar: crate::machine_scalar::Scalar,
+    module: ModuleId,
+}
+
+impl FloatNode {
+    pub(crate) const fn new(scalar: crate::machine_scalar::Scalar, module: ModuleId) -> Self {
+        Self { scalar, module }
+    }
+
+    /// Returns the already rounded scalar bits.
+    #[must_use]
+    pub const fn scalar(self) -> crate::machine_scalar::Scalar {
+        self.scalar
+    }
+
+    /// Returns the module owning the literal's scalar type.
+    #[must_use]
+    pub const fn module(self) -> ModuleId {
+        self.module
+    }
+
+    /// Returns the canonical scalar type when the payload and owner agree.
+    #[must_use]
+    pub fn nominal_type(self) -> Option<crate::types::NominalTypeId> {
+        let kind = self.scalar.kind();
+        if let Type::Nominal(id) = kind.nominal(self.module)
+            && self.module.is_builtin_machine()
+            && kind.float()
+        {
+            Some(id)
+        } else {
+            None
+        }
+    }
+}
+
 /// Inspectable callable data retaining its compiler-owned module authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IntrinsicNode {

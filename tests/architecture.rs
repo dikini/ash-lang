@@ -1415,6 +1415,7 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::ElaborationTask.FinishMatchArm.row", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::ElaborationTask.FinishRecursiveGroup.group", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
     kind_site!("src/elaborate.rs::ElaborationTask.Synthesize.expression", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
+    kind_site!("src/elaborate.rs::ElaborationTask.FinishTuple.elements", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
     kind_site!("src/elaborate.rs::ElaborationTaskBuffer.0", FieldMixedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTreeAndTransientWork),
     kind_site!("src/elaborate.rs::CoreElaborator.base_context", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CoreElaborator.current_implementation_method", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
@@ -9170,6 +9171,7 @@ enum ShadowValue {
     String(ash::core::packed::StringNode),
     Intrinsic(ash::core::packed::IntrinsicNode),
     Integer(IntegerNode),
+    Float(ash::core::packed::FloatNode),
     Boolean(BooleanNode),
     Unit(UnitNode),
     Function(FunctionNode),
@@ -9195,6 +9197,7 @@ fn assemble_shadow(expression: &TypedExpr) -> ShadowTypedExpr {
             PureValue::String(node) => ShadowValue::String(node.clone()),
             PureValue::Intrinsic(node) => ShadowValue::Intrinsic(*node),
             PureValue::Integer(node) => ShadowValue::Integer(node.clone()),
+            PureValue::Float(node) => ShadowValue::Float(*node),
             PureValue::Boolean(node) => ShadowValue::Boolean(*node),
             PureValue::Unit(node) => ShadowValue::Unit(*node),
             PureValue::Function(node) => ShadowValue::Function(node.clone()),
@@ -9267,6 +9270,9 @@ fn validate_shadow_value(ty: &Type, value: &ShadowValue, facts: &ShadowFacts<'_>
             *ty == Type::String && std::str::from_utf8(node.bytes()).is_ok()
         }
         ShadowValue::Intrinsic(node) => *ty == node.expected_type(),
+        ShadowValue::Float(node) => node
+            .nominal_type()
+            .is_some_and(|id| *ty == Type::Nominal(id)),
         ShadowValue::Integer(node) => {
             let _ = node.value();
             *ty == Type::Int
@@ -9377,6 +9383,7 @@ fn traverse_shadow(expression: &ShadowTypedExpr) -> Vec<NodeId> {
             ShadowValue::String(_)
             | ShadowValue::Intrinsic(_)
             | ShadowValue::Integer(_)
+            | ShadowValue::Float(_)
             | ShadowValue::Boolean(_)
             | ShadowValue::Unit(_)
             | ShadowValue::Constructor(_) => Vec::new(),
@@ -9417,6 +9424,7 @@ fn transform_shadow(expression: &ShadowTypedExpr) -> ShadowTransformPlan {
             ShadowValue::String(_)
             | ShadowValue::Intrinsic(_)
             | ShadowValue::Integer(_)
+            | ShadowValue::Float(_)
             | ShadowValue::Boolean(_)
             | ShadowValue::Unit(_)
             | ShadowValue::Constructor(_) => ShadowTransformPlan::Preserve(Vec::new()),
@@ -9470,6 +9478,7 @@ fn consume_shadow(expression: &ShadowTypedExpr) -> &'static str {
             ShadowValue::String(_) => "string",
             ShadowValue::Intrinsic(_) => "intrinsic",
             ShadowValue::Integer(_) => "integer",
+            ShadowValue::Float(_) => "float",
             ShadowValue::Boolean(_) => "boolean",
             ShadowValue::Unit(_) => "unit",
             ShadowValue::Function(_) => "function",

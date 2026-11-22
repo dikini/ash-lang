@@ -7,6 +7,7 @@ lex-unicode-identifier = Ash identifiers use only ASCII letters, digits and unde
 lex-comment = Ash does not support comments.
 lex-negative-literal = Ash does not support negative integer literals.
 lex-invalid-integer-literal = An integer literal must be 0 or a sequence of ASCII digits without a leading zero.
+lex-invalid-float-literal = The integer part of a floating-point literal cannot have a leading zero.
 lex-invalid-identifier = An Ash identifier must start with an ASCII letter or underscore and continue with ASCII letters, digits or underscores.
 lex-unknown-character = This character cannot begin an Ash token.
 parse-expected =
@@ -41,6 +42,7 @@ parse-found =
         [identifier] An identifier occurs here.
         [uppercase-identifier] An uppercase identifier occurs here.
         [string-literal] A string literal occurs here.
+        [float-literal] A floating-point literal occurs here.
         [integer] An integer literal occurs here.
         [line-end] A logical line ends here.
         [end-of-file] The input ends here.
@@ -213,6 +215,8 @@ newtype-representation-cycle = These newtype representations form a recursive cy
 newtype-cycle-member = This declaration participates in the representation cycle.
 type-infinite = This expression would require an infinite type: a type would have to contain itself.
 type-ambiguous = Ash cannot determine a complete type for this expression.
+type-float-literal-width = A floating-point literal requires an expected F32 or F64 type.
+type-float-literal-range = This floating-point literal rounds to infinity at the selected width.
 recursion-unguarded-use = This recursive value cannot be passed through this expression during initialization.
 pattern-type-mismatch = This pattern cannot match a value of type `{ $expected }`.
 pattern-match-value = This value cannot be matched by the pattern.

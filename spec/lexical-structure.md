@@ -40,12 +40,18 @@ more decimal digits. Its value is the corresponding mathematical non-negative
 integer. There is no fixed-width overflow. A leading zero in a multi-digit
 integer is invalid. A leading `-` is not part of an integer literal.
 
+A floating-point literal joins an integer literal, a decimal point, and
+one or more ASCII digits with no intervening whitespace. For example,
+`0.5` and `10.0` are floating-point tokens. The spelling has no sign,
+exponent, or width suffix. Its floating-point width is selected during
+[type checking](static-semantics.md#machine-scalars).
+
 The remaining punctuation admitted by Ash is `(`, `)`, `{`, `}`, `<`, `>`,
 `@`, `.`, `:`, `=`, `==`, `+`, `*`, `->`, `=>`, `!`, `!!!`, `|`, `|>`, `$`,
 and comma. `@` introduces a named module root or a finite type-support bound.
 A period separates module-path segments, a module alias from a qualified
-member, or an effect from one of its operations. It does not begin a
-floating-point literal. `!` introduces a latent effect row on a computation
+member, or an effect from one of its operations. In a floating-point
+literal the decimal point separates its two digit sequences. `!` introduces a latent effect row on a computation
 result. Angle brackets delimit parameter lists on nominal, global, and
 implementation declarations, method parameter lists, named type applications,
 and interface declarations and applications. Angle brackets delimit nonempty
@@ -68,14 +74,15 @@ unescaped ASCII control characters and a missing closing quote reject. These
 declaration strings specify profile and native-symbol data. An ordinary string
 literal has type `String` and contains its decoded UTF-8 text, including escaped
 NUL. There is no implicit String-to-native-pointer conversion. Ash has no
-comments, character literals, Unicode identifiers,
-floating-point literals, or negative integer expressions.
+comments, character literals, Unicode identifiers, or negative
+integer expressions.
 
 ### Public token kinds
 
 The canonical syntax interface exposes the following `TokenKind` constructors.
-The spelling of a fixed token must be exactly the spelling shown. An integer
-or string constructor accepts exactly one valid literal of that category.
+The spelling of a fixed token must be exactly the spelling shown. Integer,
+floating-point, and string constructors accept exactly one valid literal of
+their respective category.
 `LineEnd` accepts LF or CRLF. A token construction rejects leading or trailing
 whitespace and any spelling that does not form exactly one token of the
 requested kind.
@@ -83,6 +90,7 @@ requested kind.
 | Constructor | Spelling or category |
 | --- | --- |
 | `Wildcard`, `IntegerLiteral`, `StringLiteral` | `_`, an integer literal, a string literal |
+| `FloatLiteral` | A floating-point literal |
 | `True`, `False` | `true`, `false` |
 | `Fn`, `Let`, `Rec`, `And`, `Type`, `Newtype`, `Match` | `fn`, `let`, `rec`, `and`, `type`, `newtype`, `match` |
 | `With`, `Using` | `with`, `using` |

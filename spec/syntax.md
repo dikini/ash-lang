@@ -218,6 +218,7 @@ multiplicative_expression ::=
 application_expression ::= primary_expression { primary_expression } ;
 primary_expression ::=
   integer
+  | float_literal
   | string_literal
   | boolean
   | unit

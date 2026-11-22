@@ -9,6 +9,7 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Active tasks
 
+- [TASK-0074: Contextual floating-point literals](TASK-0074-contextual-float-literals.md)
 - [TASK-0073: Checked I32 expressions and floating-point status](TASK-0073-checked-i32-expressions.md)
 - [TASK-0072: C machine scalars](TASK-0072-c-machine-scalars.md)
 - [TASK-0071: Operand-first expression macros](TASK-0071-operand-first-expression-macros.md)

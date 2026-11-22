@@ -82,7 +82,10 @@ Import [`@cabi.float_status`](cabi/linux-x64/float_status.ash) for
 `Add`, `Sub`, `Mul`, `Div`, or `Atan2`. Match `Value(value, flags)`
 and use `raised(flags, flag)` to query `Invalid`, `DivideByZero`,
 `Overflow`, `Underflow`, or `Inexact`. A failed environment operation
-returns `StatusUnavailable`.
+returns `StatusUnavailable`. For example, `binary32(Div, 1.0, 10.0)` and
+`binary64(Div, 1.0, 10.0)` use their parameter types to select the literal
+widths. Both divisions raise `Inexact` in the
+[linked example](../tests/fixtures/machine-numerics/float_literals.ash).
 
 From the repository root, compile the adapter with Clang's strict
 floating-point mode:

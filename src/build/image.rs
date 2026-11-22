@@ -319,6 +319,11 @@ enum NodeTag {
         module: u32,
         operation: u8,
     },
+    Float {
+        module: u32,
+        wide: bool,
+        bits: u64,
+    },
     MachineIntrinsic {
         module: u32,
         kind: u8,
@@ -1294,6 +1299,16 @@ impl Encoder<'_> {
     fn encode_node(&mut self, kind: &PureExprKind) -> Result<NodeTag, ImageFailure> {
         Ok(match kind {
             PureExprKind::Value(value) => match value {
+                PureValue::Float(value) => {
+                    use crate::machine_scalar::Scalar;
+                    let module = self.module(value.module())?;
+                    let (wide, bits) = match value.scalar() {
+                        Scalar::F32(bits) => (false, u64::from(bits)),
+                        Scalar::F64(bits) => (true, bits),
+                        _ => return Err(ImageFailure::InvalidRecord),
+                    };
+                    NodeTag::Float { module, wide, bits }
+                }
                 PureValue::Integer(value) => {
                     if let Some(value) = value.value().to_i64() {
                         NodeTag::Integer(value)
@@ -2248,6 +2263,12 @@ impl Wire for NodeTag {
                 negative.write(writer)?;
                 bytes.write(writer)
             }
+            Self::Float { module, wide, bits } => {
+                45u8.write(writer)?;
+                module.write(writer)?;
+                wide.write(writer)?;
+                bits.write(writer)
+            }
             Self::MachineIntrinsic {
                 module,
                 kind,
@@ -2392,6 +2413,11 @@ impl Wire for NodeTag {
             26 => Self::StringIntrinsic {
                 module: Wire::read(reader)?,
                 operation: Wire::read(reader)?,
+            },
+            45 => Self::Float {
+                module: Wire::read(reader)?,
+                wide: Wire::read(reader)?,
+                bits: Wire::read(reader)?,
             },
             44 => Self::MachineIntrinsic {
                 module: Wire::read(reader)?,
@@ -3359,6 +3385,21 @@ impl Decoder<'_> {
                 };
                 builder.with_caller_type_work(self.work, |builder| {
                     builder.intrinsic(operation, module, ty.into_inner(), origin.take())
+                })
+            }
+            NodeTag::Float { module, wide, bits } => {
+                use crate::machine_scalar::Scalar;
+                let module = *get(&self.modules, module)?;
+                let value = if wide {
+                    Scalar::F64(bits)
+                } else {
+                    Scalar::F32(u32::try_from(bits).map_err(|_| ImageFailure::InvalidRecord)?)
+                };
+                if !module.is_builtin_machine() || *ty != value.kind().nominal(module) {
+                    return Err(ImageFailure::InvalidRecord);
+                }
+                builder.with_caller_type_work(self.work, |builder| {
+                    builder.float(value, module, ty.into_inner(), origin.take())
                 })
             }
             NodeTag::MachineIntrinsic {

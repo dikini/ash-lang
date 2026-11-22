@@ -209,22 +209,58 @@ fn checked_scalar_requires_its_effect_to_be_admitted() {
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
 #[test]
 fn float_status_reports_each_operation_and_restores_the_c_environment() {
+    let environment = project_root().join("tests/fixtures/machine-numerics/float_environment.c");
+    let output = run_float_status_fixture(
+        include_str!("fixtures/machine-numerics/float_status.ash"),
+        Some(&environment),
+    );
+    assert_eq!(
+        output.trim(),
+        concat!(
+            "((9218868437227405312, false, true, false, false, false), true, ",
+            "(9218868437227405312, false, false, true, false, true), ",
+            "(1, false, false, false, true, true), ",
+            "(4607182418800017409, false, false, false, false, true), ",
+            "(2147483648, false), 1)"
+        )
+    );
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+fn restored_float_literal_division_uses_each_expected_width() {
+    let output = run_float_status_fixture(
+        include_str!("fixtures/machine-numerics/float_literals.ash"),
+        None,
+    );
+    assert_eq!(
+        output.trim(),
+        "(Calculated(0.1, true), Calculated(0.1, true))"
+    );
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+fn run_float_status_fixture(source: &str, extra_source: Option<&std::path::Path>) -> String {
     use ash::build::{BuildConfiguration, NativeLinkInput, build_prepared, prepare_program};
     use std::process::Command;
 
-    let fixture = Fixture::new(include_str!("fixtures/machine-numerics/float_status.ash"));
+    let fixture = Fixture::new(source);
     let root = project_root().join("libraries/cabi/linux-x64");
-    let environment = project_root().join("tests/fixtures/machine-numerics/float_environment.c");
     let adapter = root.join("float_status.c");
-    let objects = [fixture.0.join("adapter.o"), fixture.0.join("environment.o")];
-    for (source, object) in [adapter, environment].iter().zip(&objects) {
+    let mut objects = Vec::new();
+    for (index, source) in std::iter::once(adapter.as_path())
+        .chain(extra_source)
+        .enumerate()
+    {
+        let object = fixture.0.join(format!("native-{index}.o"));
         succeeds(
             Command::new("clang")
                 .args(["-std=c11", "-O2", "-ffp-model=strict", "-fno-builtin", "-c"])
                 .arg(source)
                 .arg("-o")
-                .arg(object),
+                .arg(&object),
         );
+        objects.push(object);
     }
     let archive = fixture.0.join("libstatus.a");
     succeeds(Command::new("ar").arg("crs").arg(&archive).args(objects));
@@ -244,17 +280,7 @@ fn float_status_reports_each_operation_and_restores_the_c_environment() {
             .and_then(|path| fs::read_to_string(path).ok());
         panic!("{error}: {log:?}");
     });
-    let output = succeeds(&mut Command::new(built.executable()));
-    assert_eq!(
-        std::str::from_utf8(&output).unwrap().trim(),
-        concat!(
-            "((9218868437227405312, false, true, false, false, false), true, ",
-            "(9218868437227405312, false, false, true, false, true), ",
-            "(1, false, false, false, true, true), ",
-            "(4607182418800017409, false, false, false, false, true), ",
-            "(2147483648, false), 1)"
-        )
-    );
+    String::from_utf8(succeeds(&mut Command::new(built.executable()))).unwrap()
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
@@ -303,4 +329,81 @@ fn direct_checked_boundary_runs_in_a_restored_program() {
         std::str::from_utf8(&output).unwrap().trim(),
         "(Ok(20), Err(20), Err(20), Err(10), Ok(11))"
     );
+}
+
+#[test]
+fn float_literal_width_comes_from_the_expected_type() {
+    let fixture = Fixture::new(
+        r"import @builtin.machine as M
+main : Unit -> (Int, Int)
+main () = {
+    let single : M.F32 = 1.00000005960464477539062500000000000000000001
+    let double : M.F64 = 1.00000000000000011102230246251565404236316680908203125
+    (M.f32_to_bits single, M.f64_to_bits double)
+}
+",
+    );
+    let observation = run_path(fixture.configuration()).unwrap();
+    assert_eq!(
+        observation.value_display(),
+        "(1065353217, 4607182418800017408)"
+    );
+}
+
+#[test]
+fn an_unannotated_float_binding_has_no_default_width() {
+    let fixture = Fixture::new(
+        r"import @builtin.machine as M
+main : Unit -> Int
+main () = {
+    let one = 1.0
+    M.f64_to_bits one
+}
+",
+    );
+    let error = compile_path(fixture.configuration()).unwrap_err();
+    assert!(
+        matches!(
+            error.pipeline_failure(),
+            Some(PipelineFailure::Typing(ash::elaborate::TypeError::Source(diagnostic)))
+                if diagnostic.reason == ash::elaborate::TypeReason::FloatLiteralWidth
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn float_literals_and_values_require_the_declared_types() {
+    for source in [
+        "main : Unit -> Int\nmain () = 1.0\n",
+        "import @builtin.machine as M\nmain : Unit -> M.F64\nmain () = {\n    let one : M.F32 = 1.0\n    one\n}\n",
+        "import @builtin.machine as M\nmain : Unit -> M.F32\nmain () = 1000000000000000000000000000000000000000.0\n",
+    ] {
+        let error = compile_path(Fixture::new(source).configuration()).unwrap_err();
+        assert!(
+            matches!(error.pipeline_failure(), Some(PipelineFailure::Typing(_))),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn float_macro_operands_keep_the_caller_widths() {
+    let fixture = Fixture::new(
+        r"import @builtin.machine as M
+import pair (syntax pair)
+main : Unit -> (M.F32, M.F64)
+main () = 1.5 !!! 2.5
+",
+    );
+    fs::write(
+        fixture.0.join("pair.ash"),
+        r"pub syntax infix (pair) $left:expr !!! $right:expr => {
+    ($left, $right)
+}
+",
+    )
+    .unwrap();
+    let result = run_path(fixture.configuration()).unwrap();
+    assert_eq!(result.value_display(), "(1.5, 2.5)");
 }

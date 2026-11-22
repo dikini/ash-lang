@@ -483,6 +483,8 @@ pub enum FoundToken {
     Integer,
     /// An experimental string literal; the payload remains in the token.
     StringLiteral,
+    /// A decimal floating-point literal.
+    FloatLiteral,
     /// Fixed punctuation, keyword or builtin type spelling.
     Spelling(&'static str),
     /// A logical line boundary.
@@ -499,6 +501,7 @@ impl FoundToken {
             Self::UpperIdentifier => "uppercase-identifier",
             Self::Integer => "integer",
             Self::StringLiteral => "string-literal",
+            Self::FloatLiteral => "float-literal",
             Self::Spelling(spelling) => spelling,
             Self::LineEnd => "line-end",
             Self::EndOfFile => "end-of-file",
@@ -2979,6 +2982,7 @@ fn retained_token(kind: &TokenKind) -> FoundToken {
         TokenKind::Wildcard => FoundToken::Spelling("_"),
         TokenKind::Integer(_) => FoundToken::Integer,
         TokenKind::StringLiteral(_) => FoundToken::StringLiteral,
+        TokenKind::FloatLiteral(_) => FoundToken::FloatLiteral,
         TokenKind::True => FoundToken::Spelling("true"),
         TokenKind::False => FoundToken::Spelling("false"),
         TokenKind::Fn => FoundToken::Spelling("fn"),
@@ -3037,6 +3041,7 @@ fn token_name(kind: &TokenKind) -> &'static str {
         FoundToken::UpperIdentifier => "uppercase identifier",
         FoundToken::Integer => "integer",
         FoundToken::StringLiteral => "string literal",
+        FoundToken::FloatLiteral => "floating-point literal",
         FoundToken::Spelling(spelling) => spelling,
         FoundToken::LineEnd => "line end",
         FoundToken::EndOfFile => "end of input",

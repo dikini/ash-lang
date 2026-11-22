@@ -8,6 +8,7 @@ lex-unicode-identifier = Имената в Ash използват само ASCII
 lex-comment = Ash не поддържа коментари.
 lex-negative-literal = Ash не поддържа отрицателни целочислени литерали.
 lex-invalid-integer-literal = Целочисленият литерал трябва да е 0 или поредица от ASCII цифри без водеща нула.
+lex-invalid-float-literal = Цялата част на литерала с плаваща запетая не може да има водеща нула.
 lex-invalid-identifier = Името в Ash трябва да започва с ASCII буква или долна черта и да продължава с ASCII букви, цифри или долни черти.
 lex-unknown-character = Този символ не може да започва лексикална единица в Ash.
 parse-expected =
@@ -42,6 +43,7 @@ parse-found =
         [identifier] Тук има име.
         [uppercase-identifier] Тук има име с начална главна буква.
         [string-literal] Тук има низов литерал.
+        [float-literal] Тук има литерал с плаваща запетая.
         [integer] Тук има целочислен литерал.
         [line-end] Тук свършва логически ред.
         [end-of-file] Входът свършва тук.
@@ -214,6 +216,8 @@ newtype-representation-cycle = Тези представяния на `newtype` 
 newtype-cycle-member = Тази декларация участва в цикъла на представянията.
 type-infinite = Този израз би изисквал безкраен тип: типът би трябвало да съдържа самия себе си.
 type-ambiguous = Ash не може да определи напълно типа на този израз.
+type-float-literal-width = Литералът с плаваща запетая изисква очакван тип F32 или F64.
+type-float-literal-range = Литералът с плаваща запетая се закръгля до безкрайност при избраната ширина.
 recursion-unguarded-use = Тази рекурсивна стойност не може да бъде предадена през този израз по време на инициализацията.
 pattern-type-mismatch = Този шаблон не може да съпостави стойност от тип `{ $expected }`.
 pattern-match-value = Тази стойност не може да бъде съпоставена с шаблона.

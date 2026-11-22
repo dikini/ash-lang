@@ -1067,6 +1067,8 @@ messages! {
     type_infinite => "type-infinite" {},
     /// Inference cannot determine a complete type at this source location.
     type_ambiguous => "type-ambiguous" {},
+    type_float_literal_width => "type-float-literal-width" {},
+    type_float_literal_range => "type-float-literal-range" {},
     /// A recursive occurrence crosses a forcing or transporting expression.
     recursion_unguarded_use => "recursion-unguarded-use" {},
     /// A pattern disagrees with the type of the value being matched.
@@ -1362,6 +1364,7 @@ messages! {
     lex_negative_literal => "lex-negative-literal" {},
     /// An invalid decimal spelling.
     lex_invalid_integer_literal => "lex-invalid-integer-literal" {},
+    lex_invalid_float_literal => "lex-invalid-float-literal" {},
     /// An invalid identifier spelling.
     lex_invalid_identifier => "lex-invalid-identifier" {},
     /// An unsupported string escape.

@@ -18829,6 +18829,7 @@ pub(crate) fn lexical_method_capture_occurrences<'a>(
 
             ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
+            | ResolvedExprKind::FloatLiteral(_)
             | ResolvedExprKind::Boolean(_)
             | ResolvedExprKind::Unit
             | ResolvedExprKind::Constructor(_) => {}
@@ -18894,6 +18895,8 @@ pub enum ResolvedExprKind {
     String(String),
     /// An arbitrary-precision integer literal.
     Integer(Integer),
+    /// The source digits of a contextually typed decimal fraction.
+    FloatLiteral(String),
     /// A Boolean literal.
     Boolean(bool),
     /// The unit value.
@@ -19175,6 +19178,7 @@ fn discard_resolved_body_work(
         match expression.kind {
             ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
+            | ResolvedExprKind::FloatLiteral(_)
             | ResolvedExprKind::Boolean(_)
             | ResolvedExprKind::Unit => {}
             ResolvedExprKind::Occurrence(occurrence) => {

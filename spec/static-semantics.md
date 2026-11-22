@@ -708,7 +708,10 @@ solutions are applied.
 
 ## Tuples and constructors
 
-Tuple elements synthesize from left to right. A constructor declaration under
+Tuple elements elaborate from left to right. When a tuple checks against a
+tuple type of the same arity, contextual floating-point literals receive
+the corresponding element types. Other elements synthesize their types.
+A constructor declaration under
 `Owner<A_1, ..., A_n>` contributes a scheme quantified over those declaration
 parameters and their declared kinds. The payload and fully applied owner both
 have kind `Type`; a data constructor has this checked rank-1 term scheme rather
@@ -1229,7 +1232,18 @@ Construction and widening are explicit. For example, `i32_from_int` takes
 types. The C-specific stems are `c_char`, `c_long_long`, and `c_ulong_long`.
 Floats use `f32_from_bits`, `f64_from_bits`, `f32_to_bits`, and
 `f64_to_bits`; the numeric representation argument or result is an `Int`.
-Ash adds no machine literal syntax or implicit conversion.
+Ash provides no implicit numeric conversions.
+
+A floating-point literal checks against an expected canonical `F32` or
+`F64`. A type annotation or a function parameter can supply the expected
+type, including the expected type of a tuple element. A literal
+without a concrete floating-point width is a type error. For instance,
+`let one : M.F32 = 1.0` checks when `M` names `@builtin.machine`, while
+`let one = 1.0` has no width.
+
+The compiler rounds the decimal directly to the selected format using
+round-to-nearest, ties-to-even. Results may be subnormal or positive zero.
+A result that rounds to infinity is a type error.
 
 For `I32`, `U32`, `I64`, `U64`, `CLongLong`, and `CULongLong`, the
 canonical module supplies `add`, `sub`, `mul`, `div`, and `rem` functions

@@ -28,6 +28,8 @@ pub enum LexReason {
     NegativeLiteral,
     /// A digit sequence does not match the accepted decimal grammar.
     InvalidIntegerLiteral,
+    /// A decimal fraction has a leading zero in its integer part.
+    InvalidFloatLiteral,
     /// An ASCII word does not match a reserved word or identifier grammar.
     InvalidIdentifier,
     /// An experimental string contains an unsupported escape.
@@ -51,6 +53,7 @@ impl LexReason {
             Self::Comment => Message::lex_comment(),
             Self::NegativeLiteral => Message::lex_negative_literal(),
             Self::InvalidIntegerLiteral => Message::lex_invalid_integer_literal(),
+            Self::InvalidFloatLiteral => Message::lex_invalid_float_literal(),
             Self::InvalidIdentifier => Message::lex_invalid_identifier(),
             Self::InvalidStringEscape => Message::lex_invalid_string_escape(),
             Self::UnterminatedString => Message::lex_unterminated_string(),
@@ -67,6 +70,7 @@ impl LexReason {
             Self::Comment => "comments are not available in Ash",
             Self::NegativeLiteral => "negative integer literals are not available in Ash",
             Self::InvalidIntegerLiteral => "integer literal does not match the decimal grammar",
+            Self::InvalidFloatLiteral => "floating-point literal has a leading zero",
             Self::InvalidIdentifier => "word is not an ASCII identifier or reserved word",
             Self::InvalidStringEscape => "string escape is not supported",
             Self::UnterminatedString => "string has no closing double quote",
@@ -82,7 +86,9 @@ impl LexReason {
                 Some("an ASCII identifier matching [a-z_][a-zA-Z0-9_]*")
             }
             Self::NegativeLiteral => Some("a nonnegative decimal integer"),
-            Self::InvalidIntegerLiteral => Some("0 or a nonzero digit followed by ASCII digits"),
+            Self::InvalidIntegerLiteral | Self::InvalidFloatLiteral => {
+                Some("0 or a nonzero digit followed by ASCII digits")
+            }
             Self::InvalidStringEscape => {
                 Some("a quote, backslash, n, r, t, or 0 after the backslash")
             }
@@ -102,6 +108,7 @@ impl fmt::Display for LexReason {
             Self::Comment => "lex.comment",
             Self::NegativeLiteral => "lex.negative-literal",
             Self::InvalidIntegerLiteral => "lex.invalid-integer-literal",
+            Self::InvalidFloatLiteral => "lex.invalid-float-literal",
             Self::InvalidIdentifier => "lex.invalid-identifier",
             Self::InvalidStringEscape => "lex.invalid-string-escape",
             Self::UnterminatedString => "lex.unterminated-string",
@@ -377,19 +384,42 @@ pub(crate) fn lex_with_budget(
                 while offset < bytes.len() && bytes[offset].is_ascii_digit() {
                     offset += 1;
                 }
-                let literal = &text[start..offset];
-                let Ok(integer) = Integer::parse_decimal(literal) else {
-                    record_diagnostic(
-                        source,
-                        &mut diagnostics,
-                        LexReason::InvalidIntegerLiteral,
-                        start,
-                        offset,
-                        literal,
-                    )?;
-                    continue;
-                };
-                TokenKind::Integer(integer)
+                if bytes.get(offset) == Some(&b'.')
+                    && bytes.get(offset + 1).is_some_and(u8::is_ascii_digit)
+                {
+                    let leading_zero = bytes[start] == b'0' && offset > start + 1;
+                    offset += 2;
+                    while offset < bytes.len() && bytes[offset].is_ascii_digit() {
+                        offset += 1;
+                    }
+                    let literal = &text[start..offset];
+                    if leading_zero {
+                        record_diagnostic(
+                            source,
+                            &mut diagnostics,
+                            LexReason::InvalidFloatLiteral,
+                            start,
+                            offset,
+                            literal,
+                        )?;
+                        continue;
+                    }
+                    TokenKind::FloatLiteral(literal.to_owned())
+                } else {
+                    let literal = &text[start..offset];
+                    let Ok(integer) = Integer::parse_decimal(literal) else {
+                        record_diagnostic(
+                            source,
+                            &mut diagnostics,
+                            LexReason::InvalidIntegerLiteral,
+                            start,
+                            offset,
+                            literal,
+                        )?;
+                        continue;
+                    };
+                    TokenKind::Integer(integer)
+                }
             }
             b'(' => single(&mut offset, TokenKind::LeftParen),
             b')' => single(&mut offset, TokenKind::RightParen),

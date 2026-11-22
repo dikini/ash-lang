@@ -163,6 +163,7 @@ fn parse_primary(parser: &mut Parser<'_>, forms: &[PrimaryForm]) -> CompletedExp
         }
         Some(
             PrimaryForm::Integer
+            | PrimaryForm::Float
             | PrimaryForm::String
             | PrimaryForm::Boolean
             | PrimaryForm::Identifier
@@ -278,6 +279,7 @@ fn primary_form(parser: &Parser<'_>, forms: &[PrimaryForm]) -> Option<PrimaryFor
         .copied()
         .find(|form| match (form, parser.current()) {
             (PrimaryForm::Integer, Some(TokenKind::Integer(_)))
+            | (PrimaryForm::Float, Some(TokenKind::FloatLiteral(_)))
             | (PrimaryForm::String, Some(TokenKind::StringLiteral(_)))
             | (PrimaryForm::Boolean, Some(TokenKind::True | TokenKind::False))
             | (PrimaryForm::Identifier, Some(TokenKind::Identifier(_)))

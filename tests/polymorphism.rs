@@ -1166,6 +1166,7 @@ fn runtime_class(program: &ValidatedEffectProgram, event: &TraceEvent) -> &'stat
             PureExprKind::Value(ash::core::PureValue::String(_)) => "string",
             PureExprKind::Value(ash::core::PureValue::Intrinsic(_)) => "intrinsic",
             PureExprKind::Value(ash::core::PureValue::Integer(_)) => "integer",
+            PureExprKind::Value(ash::core::PureValue::Float(_)) => "float",
             PureExprKind::Value(ash::core::PureValue::Boolean(_)) => "boolean",
             PureExprKind::Value(ash::core::PureValue::Unit(_)) => "unit",
             PureExprKind::Value(ash::core::PureValue::Function(_)) => "function",

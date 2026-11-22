@@ -14245,6 +14245,20 @@ impl Resolver<'_, '_> {
                 kind: ResolvedExprKind::String(value.clone()),
                 span: expression.span,
             }),
+            SurfaceExprKind::FloatLiteral(value) => {
+                self.type_work.charge(value.len()).map_err(|()| {
+                    error(
+                        ResolveReason::TypeResourceExhausted,
+                        expression.span,
+                        "floating-point literal storage exceeds the type-work budget",
+                    )
+                })?;
+                expressions.push(ResolvedExpr {
+                    diagnostic: None,
+                    kind: ResolvedExprKind::FloatLiteral(value.clone()),
+                    span: expression.span,
+                });
+            }
             SurfaceExprKind::Integer(value) => expressions.push(ResolvedExpr {
                 diagnostic: None,
                 kind: ResolvedExprKind::Integer(value.clone()),

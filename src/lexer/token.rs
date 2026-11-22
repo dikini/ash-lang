@@ -26,6 +26,8 @@ pub enum TokenKind {
     Wildcard,
     /// An arbitrary-precision decimal integer literal.
     Integer(Integer),
+    /// A decimal fraction whose width is supplied during type checking.
+    FloatLiteral(String),
     /// An experimental UTF-8 string literal with decoded escapes.
     StringLiteral(String),
     /// The `true` reserved word.

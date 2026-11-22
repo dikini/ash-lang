@@ -3620,6 +3620,7 @@ fn validate_pending_expressions<'a, 'body>(
             }
             ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
+            | ResolvedExprKind::FloatLiteral(_)
             | ResolvedExprKind::Boolean(_)
             | ResolvedExprKind::Unit
             | ResolvedExprKind::Constructor(_) => {}

@@ -2968,6 +2968,7 @@ fn token_kind_name(kind: &TokenKind) -> Option<&'static str> {
     Some(match kind {
         TokenKind::Wildcard => "Wildcard",
         TokenKind::Integer(_) => "IntegerLiteral",
+        TokenKind::FloatLiteral(_) => "FloatLiteral",
         TokenKind::StringLiteral(_) => "StringLiteral",
         TokenKind::True => "True",
         TokenKind::False => "False",
@@ -8153,7 +8154,7 @@ mod tests {
             let token = host.single_token(&spelling).unwrap().unwrap();
             assert!(matches!(
                 token,
-                TokenKind::StringLiteral(_) | TokenKind::Integer(_)
+                TokenKind::StringLiteral(_) | TokenKind::Integer(_) | TokenKind::FloatLiteral(_)
             ));
             assert_eq!(hooks::SCALAR_LEX_STARTS.get(), 1);
             drop(host);
@@ -8956,6 +8957,7 @@ mod tests {
             | LexReason::Comment
             | LexReason::NegativeLiteral
             | LexReason::InvalidIntegerLiteral
+            | LexReason::InvalidFloatLiteral
             | LexReason::InvalidIdentifier => 2,
             LexReason::ByteOrderMark | LexReason::InvalidStringCharacter => 3,
             LexReason::InvalidStringEscape => 4,
@@ -10311,6 +10313,7 @@ mod tests {
             ("Dollar", "$"),
             ("TripleBang", "!!!"),
             ("PipeForward", "|>"),
+            ("FloatLiteral", "0.5"),
         ];
         let source = crate::source::SourceFile::new(
             "@builtin.compiler.syntax",

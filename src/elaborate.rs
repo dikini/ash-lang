@@ -124,6 +124,10 @@ pub enum TypeReason {
     InfiniteType,
     /// Inference left a result type undetermined.
     AmbiguousType,
+    /// A decimal literal lacks a concrete expected floating-point width.
+    FloatLiteralWidth,
+    /// A decimal literal rounds to infinity at its selected width.
+    FloatLiteralRange,
     /// A recursive use requires distinct instantiations.
     PolymorphicRecursion,
     /// A module newtype representation reaches itself through newtype declarations.
@@ -377,6 +381,8 @@ impl TypeReason {
 
             Self::InfiniteType => (Message::type_infinite(), "infinite_type", None),
             Self::AmbiguousType => (Message::type_ambiguous(), "ambiguous_type", None),
+            Self::FloatLiteralWidth => (Message::type_float_literal_width(), "float_literal", None),
+            Self::FloatLiteralRange => (Message::type_float_literal_range(), "float_literal", None),
             Self::UnguardedRecursiveUse => {
                 (Message::recursion_unguarded_use(), "recursive_use", None)
             }
@@ -557,6 +563,8 @@ impl fmt::Display for TypeReason {
             Self::RedundantCase => formatter.write_str("coverage.redundant-case"),
             Self::InfiniteType => formatter.write_str("type.infinite"),
             Self::AmbiguousType => formatter.write_str("type.ambiguous"),
+            Self::FloatLiteralWidth => formatter.write_str("type.float-literal-width"),
+            Self::FloatLiteralRange => formatter.write_str("type.float-literal-range"),
             Self::PolymorphicRecursion => formatter.write_str("type.polymorphic-recursion"),
             Self::NewtypeRecursiveRepresentation => {
                 formatter.write_str("newtype.recursive-representation")
@@ -15507,6 +15515,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         expected,
                         kind,
                         &mut tasks,
+                        &mut values,
                         &declarations,
                     )?;
                 }
@@ -16347,6 +16356,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     provenance: TypeProvenance::atom(Some(current.span)),
                 });
             }
+            ResolvedExprKind::FloatLiteral(_) => return Err(float_literal_width_error(current)),
             ResolvedExprKind::Integer(value) => {
                 let node =
                     self.builder
@@ -16607,8 +16617,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 });
             }
             ResolvedExprKind::Tuple(elements) => {
-                let tuple = self.elaborate_tuple(elements, current.span, context)?;
-                values.push(tuple);
+                tasks.push(ElaborationTask::FinishTuple {
+                    elements,
+                    span: current.span,
+                });
+                for expression in elements.iter().rev() {
+                    tasks.push(ElaborationTask::Synthesize {
+                        expression,
+                        cause: None,
+                    });
+                }
             }
             ResolvedExprKind::Match(match_expression) => {
                 tasks.push(ElaborationTask::AfterMatchScrutinee {
@@ -16674,9 +16692,59 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         expected: ProvenancedType,
         kind: CheckKind,
         tasks: &mut ElaborationTaskBuffer<'a>,
+        values: &mut TypedNodeBuffer,
         declarations: &ElaboratedDeclarationBuffer,
     ) -> Result<(), TypeError> {
         match &expression.kind {
+            ResolvedExprKind::FloatLiteral(spelling) => {
+                let expected = ProvenancedTypeOwner::new(expected);
+                values.push(self.check_float_literal(expression, spelling, &expected.ty)?);
+                tasks.push(ElaborationTask::FinishCheck {
+                    span: expression.span,
+                    expected: expected.into_inner(),
+                    kind,
+                });
+            }
+            ResolvedExprKind::Tuple(elements) if matches!(expected.ty.unqualified_shape(), Type::Tuple(types) if elements.len() == types.len()) =>
+            {
+                let expected = ProvenancedTypeOwner::new(expected);
+                let Type::Tuple(types) = expected.ty.unqualified_shape() else {
+                    return Err(invalid_state());
+                };
+                tasks.push(ElaborationTask::FinishCheck {
+                    span: expression.span,
+                    expected: ProvenancedType {
+                        ty: self.clone_type(&expected.ty)?,
+                        provenance: expected.provenance.clone(),
+                    },
+                    kind: kind.clone(),
+                });
+                tasks.push(ElaborationTask::FinishTuple {
+                    elements,
+                    span: expression.span,
+                });
+                for (element, ty) in elements.iter().zip(types).rev() {
+                    if !checks_literal_in_tuple(element, ty) {
+                        tasks.push(ElaborationTask::Synthesize {
+                            expression: element,
+                            cause: None,
+                        });
+                        continue;
+                    }
+                    let provenance = match expected.provenance.span() {
+                        Some(span) => self.at_span_provenance(ty, span)?,
+                        None => self.unknown_provenance(ty)?,
+                    };
+                    tasks.push(ElaborationTask::Check {
+                        expression: element,
+                        expected: ProvenancedType {
+                            ty: self.clone_type(ty)?,
+                            provenance,
+                        },
+                        kind: kind.clone(),
+                    });
+                }
+            }
             ResolvedExprKind::Function(function) => {
                 let expected = ProvenancedTypeOwner::new(expected);
                 let expected_provenance = expected.provenance.clone();
@@ -16774,6 +16842,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             ElaborationTask::Synthesize { .. } => return Err(invalid_state()),
             ElaborationTask::FinishDiagnostic { .. } => return Err(invalid_state()),
             ElaborationTask::Check { .. } => return Err(invalid_state()),
+            ElaborationTask::FinishTuple { elements, span } => {
+                let tuple = self.finish_tuple(elements, span, values)?;
+                values.push(tuple);
+            }
             ElaborationTask::CheckBlock { .. } => return Err(invalid_state()),
             ElaborationTask::FinishCheck { .. } => return Err(invalid_state()),
             ElaborationTask::CheckFunction { .. } => {
@@ -17680,29 +17752,76 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         })
     }
 
-    fn elaborate_tuple(
+    fn check_float_literal(
+        &mut self,
+        expression: &ResolvedExpr,
+        spelling: &str,
+        expected: &Type,
+    ) -> Result<TypedNode, TypeError> {
+        use crate::machine_scalar::{Scalar, ScalarKind};
+        let expected = IterativeTypeOwner::new(self.zonk(expected)?);
+        let Type::Nominal(id) = expected.unqualified_shape() else {
+            return Err(float_literal_width_error(expression));
+        };
+        let id = *id;
+        self.type_work
+            .charge(spelling.len())
+            .map_err(|()| type_resource())?;
+        let value = match ScalarKind::from_nominal(id) {
+            Some(ScalarKind::F32) => {
+                let value: f32 = spelling.parse().map_err(|_| invalid_state())?;
+                value.is_finite().then(|| Scalar::F32(value.to_bits()))
+            }
+            Some(ScalarKind::F64) => {
+                let value: f64 = spelling.parse().map_err(|_| invalid_state())?;
+                value.is_finite().then(|| Scalar::F64(value.to_bits()))
+            }
+            _ => return Err(float_literal_width_error(expression)),
+        }
+        .ok_or_else(|| {
+            case_error(
+                TypeReason::FloatLiteralRange,
+                expression.span,
+                "this literal rounds to infinity at the selected width",
+                None,
+            )
+            .with_diagnostic_location(expression.diagnostic.as_deref())
+        })?;
+        let ty = Type::Nominal(id);
+        let node = self.builder.float(
+            value,
+            id.module(),
+            ty.clone(),
+            Origin::Source(expression.span),
+        )?;
+        Ok(TypedNode {
+            diagnostic: expression.diagnostic.clone(),
+            node,
+            ty,
+            effects: EffectRow::empty(),
+            provenance: TypeProvenance::atom(Some(expression.span)),
+        })
+    }
+
+    fn finish_tuple(
         &mut self,
         elements: &[ResolvedExpr],
         span: Span,
-        context: &mut TypeContext,
+        values: &mut TypedNodeBuffer,
     ) -> Result<TypedNode, TypeError> {
-        if elements.len() < 2 {
+        if elements.len() < 2 || values.len() < elements.len() {
             return Err(invalid_state());
         }
         let mut nodes = Vec::with_capacity(elements.len());
         let mut types = OwnedTypeBuffer(Vec::with_capacity(elements.len()));
         let mut effects = EffectRow::empty();
+        let mut components = values.split_off(values.len() - elements.len());
+        components.reverse();
         for element in elements {
-            let typed = self.elaborate_expression_with_context(
-                ElaborationTask::Synthesize {
-                    expression: element,
-                    cause: None,
-                },
-                context,
-            )?;
+            let mut typed = components.pop().ok_or_else(invalid_state)?;
             effects = self.union_effects(&effects, &typed.effects, element.span)?;
             nodes.push(typed.node);
-            types.push(typed.ty);
+            types.push(typed.take_type().into_inner());
         }
         self.type_work
             .charge(1)
@@ -24413,6 +24532,10 @@ enum EquationTask<'a> {
 }
 
 enum ElaborationTask<'a> {
+    FinishTuple {
+        elements: &'a [ResolvedExpr],
+        span: Span,
+    },
     FinishFunction {
         has_ambient_rows: bool,
         direct_binder: Option<BinderId>,
@@ -26107,7 +26230,8 @@ fn discard_elaboration_task(task: ElaborationTask<'_>) {
         | ElaborationTask::CheckRecursiveMember(_)
         | ElaborationTask::BeginRecursiveGroup(_)
         | ElaborationTask::FinishRecursiveGroup { .. }
-        | ElaborationTask::FinishBlock { .. } => {}
+        | ElaborationTask::FinishBlock { .. }
+        | ElaborationTask::FinishTuple { .. } => {}
         ElaborationTask::Check { expected, .. }
         | ElaborationTask::CheckBlock { expected, .. }
         | ElaborationTask::FinishCheck { expected, .. } => {
@@ -27159,6 +27283,34 @@ fn equation_arity_error(cause: EquationArityCause, span: Span) -> TypeError {
     }))
 }
 
+// Tuple checking forwards context to literal-bearing expression forms.
+// Ordinary fields use the existing synthesis path.
+fn checks_literal_in_tuple(expression: &ResolvedExpr, expected: &Type) -> bool {
+    match &expression.kind {
+        ResolvedExprKind::FloatLiteral(_) => true,
+        ResolvedExprKind::Tuple(_) => matches!(expected.unqualified_shape(), Type::Tuple(_)),
+        ResolvedExprKind::Block(_) | ResolvedExprKind::Match(_) => {
+            match expected.unqualified_shape() {
+                Type::Tuple(_) => true,
+                Type::Nominal(id) => crate::machine_scalar::ScalarKind::from_nominal(*id)
+                    .is_some_and(crate::machine_scalar::ScalarKind::float),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn float_literal_width_error(expression: &ResolvedExpr) -> TypeError {
+    case_error(
+        TypeReason::FloatLiteralWidth,
+        expression.span,
+        "this literal needs an expected F32 or F64 type",
+        None,
+    )
+    .with_diagnostic_location(expression.diagnostic.as_deref())
+}
+
 fn case_error(
     reason: TypeReason,
     span: Span,
@@ -27372,6 +27524,7 @@ fn contains_recursive_occurrence(expression: &ResolvedExpr, recursive: &HashSet<
 
             ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
+            | ResolvedExprKind::FloatLiteral(_)
             | ResolvedExprKind::Boolean(_)
             | ResolvedExprKind::Unit
             | ResolvedExprKind::Constructor(_)
@@ -30303,6 +30456,7 @@ fn effect_expression_work_contains_syntax(
             }
             ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
+            | ResolvedExprKind::FloatLiteral(_)
             | ResolvedExprKind::Boolean(_)
             | ResolvedExprKind::Unit
             | ResolvedExprKind::Occurrence(_)
@@ -30421,6 +30575,7 @@ fn collect_expression_binders(binders: &mut Vec<BinderId>, mut expressions: Vec<
 
             ResolvedExprKind::String(_)
             | ResolvedExprKind::Integer(_)
+            | ResolvedExprKind::FloatLiteral(_)
             | ResolvedExprKind::Boolean(_)
             | ResolvedExprKind::Unit
             | ResolvedExprKind::Occurrence(_)

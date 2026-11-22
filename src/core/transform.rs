@@ -925,6 +925,7 @@ fn rebuild_with_mapped_nodes<F: TransformFamily>(
             Some(
                 PureExprKind::Value(
                     PureValue::Integer(_)
+                    | PureValue::Float(_)
                     | PureValue::String(_)
                     | PureValue::Intrinsic(_)
                     | PureValue::Boolean(_)
@@ -1100,6 +1101,12 @@ fn rebuild_pure_node<F: TransformFamily>(
             let operation = copy_intrinsic(builder, node.operation())?;
             builder
                 .intrinsic(operation, node.module(), ty, origin)
+                .map_err(TransformError::from)
+        }
+        PureExprKind::Value(PureValue::Float(node)) => {
+            let ty = copy_type(builder, expression.ty())?;
+            builder
+                .float(node.scalar(), node.module(), ty, origin)
                 .map_err(TransformError::from)
         }
         PureExprKind::Value(PureValue::Integer(node)) => {

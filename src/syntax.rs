@@ -1122,7 +1122,7 @@ fn charge_owned_syntax(
                             )?;
                         }
                     }
-                    SurfaceExprKind::String(value) => {
+                    SurfaceExprKind::String(value) | SurfaceExprKind::FloatLiteral(value) => {
                         if matches!(work, TypeWork::Copy { .. }) {
                             budget.charge_units(value.len())?;
                         }
@@ -2144,6 +2144,7 @@ pub(crate) fn charge_type_token_copy(
     match kind {
         TokenKind::Identifier(text)
         | TokenKind::UpperIdentifier(text)
+        | TokenKind::FloatLiteral(text)
         | TokenKind::StringLiteral(text) => budget.charge_units(text.len()),
         TokenKind::Integer(value) => budget
             .charge_units(usize::try_from(value.magnitude_byte_length()).unwrap_or(usize::MAX)),
@@ -3473,9 +3474,10 @@ pub(crate) fn generator_adapter_definition(
                     _ => return Err(MacroParseFailure::Invalid),
                 }
             }
-            SurfaceExprKind::Integer(_) | SurfaceExprKind::Boolean(_) | SurfaceExprKind::Unit => {
-                Some(&generator.seed)
-            }
+            SurfaceExprKind::Integer(_)
+            | SurfaceExprKind::FloatLiteral(_)
+            | SurfaceExprKind::Boolean(_)
+            | SurfaceExprKind::Unit => Some(&generator.seed),
             _ => None,
         };
         let seed = if let Some(candidate) = candidate {
@@ -3572,6 +3574,7 @@ pub(crate) fn generator_adapter_definition(
                         )?
                     }
                     SurfaceExprKind::Integer(_)
+                    | SurfaceExprKind::FloatLiteral(_)
                     | SurfaceExprKind::Boolean(_)
                     | SurfaceExprKind::Unit => {
                         if charge_new_expression_copy(&generator.seed, 0, false, budget)

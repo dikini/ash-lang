@@ -572,6 +572,8 @@ value. Widening that scalar yields the original mathematical value.
 Floating bit construction accepts integers in the unsigned range at the
 format's width and retains their bits. Bit extraction yields that unsigned
 integer, including the sign bit of zero or the payload of a NaN.
+A floating-point literal evaluates to its already rounded scalar bits with
+an empty effect row. This evaluation raises no floating-point status flags.
 
 Signed addition, subtraction, and multiplication return an exact
 representable value or the unrepresentable alternative. Unsigned addition,

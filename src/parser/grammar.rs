@@ -28,6 +28,7 @@ pub(super) enum ExpressionPrefixForm {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PrimaryForm {
     Integer,
+    Float,
     String,
     Boolean,
     Identifier,
@@ -150,6 +151,7 @@ const CURRENT_ASH_DIALECT: ParserDialect = ParserDialect {
     expression: ExpressionDialect {
         primary_forms: &[
             PrimaryForm::Integer,
+            PrimaryForm::Float,
             PrimaryForm::String,
             PrimaryForm::Boolean,
             PrimaryForm::Identifier,
@@ -809,6 +811,7 @@ fn capture_can_start_with(
             TokenKind::Identifier(_)
                 | TokenKind::UpperIdentifier(_)
                 | TokenKind::Integer(_)
+                | TokenKind::FloatLiteral(_)
                 | TokenKind::StringLiteral(_)
                 | TokenKind::True
                 | TokenKind::False
@@ -897,7 +900,7 @@ fn matcher_starts_overlap(
     // extended child is still refused by the unbudgeted source projector.
     !matches!(
         parser.tokens[left].kind,
-        TokenKind::Integer(_) | TokenKind::StringLiteral(_)
+        TokenKind::Integer(_) | TokenKind::FloatLiteral(_) | TokenKind::StringLiteral(_)
     )
 }
 

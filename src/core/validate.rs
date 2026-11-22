@@ -9371,6 +9371,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 Some(
                     PureExprKind::Value(
                         PureValue::Integer(_)
+                        | PureValue::Float(_)
                         | PureValue::String(_)
                         | PureValue::Intrinsic(_)
                         | PureValue::Boolean(_)
@@ -9775,6 +9776,12 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 self.validate_intrinsic_identity(*intrinsic, id)?;
                 intrinsic.expected_type()
             }
+            PureValue::Float(literal) => Type::Nominal(
+                literal
+                    .nominal_type()
+                    .filter(|id| self.program.registry.nominal(*id).is_some())
+                    .ok_or_else(|| ValidationError::new(ValidationReason::Registry, Some(id)))?,
+            ),
             PureValue::Integer(integer) => {
                 if integer.value().to_i128().is_none() {
                     self.charge_type_work(
@@ -11136,6 +11143,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         Some(
                             PureExprKind::Value(
                                 PureValue::Integer(_)
+                                | PureValue::Float(_)
                                 | PureValue::String(_)
                                 | PureValue::Boolean(_)
                                 | PureValue::Unit(_)
@@ -11675,6 +11683,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                         ))) => self.requirements_for(&requirements, operation.function())?,
                         Some(PureExprKind::Value(
                             PureValue::Integer(_)
+                            | PureValue::Float(_)
                             | PureValue::String(_)
                             | PureValue::Intrinsic(_)
                             | PureValue::Boolean(_)
@@ -12879,6 +12888,7 @@ impl<'program, 'source> Validator<'program, 'source, super::effect::EffectOperat
             PureExprKind::Value(PureValue::Function(_))
             | PureExprKind::Value(
                 PureValue::Integer(_)
+                | PureValue::Float(_)
                 | PureValue::String(_)
                 | PureValue::Intrinsic(_)
                 | PureValue::Boolean(_)
@@ -19975,6 +19985,7 @@ machine_one () = match M.i32_from_int 1 {
                 }
                 EffectExprKind::Pure(PureExprKind::Value(
                     PureValue::Integer(_)
+                    | PureValue::Float(_)
                     | PureValue::String(_)
                     | PureValue::Intrinsic(_)
                     | PureValue::Boolean(_)
@@ -22913,6 +22924,7 @@ machine_one () = match M.i32_from_int 1 {
                 .any(|argument| type_mentions(argument, sought)),
             EffectExprKind::Pure(PureExprKind::Value(
                 PureValue::Integer(_)
+                | PureValue::Float(_)
                 | PureValue::String(_)
                 | PureValue::Intrinsic(_)
                 | PureValue::Boolean(_)
@@ -23101,6 +23113,7 @@ machine_one () = match M.i32_from_int 1 {
             }
             EffectExprKind::Pure(PureExprKind::Value(
                 PureValue::Integer(_)
+                | PureValue::Float(_)
                 | PureValue::String(_)
                 | PureValue::Intrinsic(_)
                 | PureValue::Boolean(_)

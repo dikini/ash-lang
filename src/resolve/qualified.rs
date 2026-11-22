@@ -494,6 +494,7 @@ impl Resolver<'_, '_> {
                     }
                     ResolvedExprKind::String(_)
                     | ResolvedExprKind::Integer(_)
+                    | ResolvedExprKind::FloatLiteral(_)
                     | ResolvedExprKind::Boolean(_)
                     | ResolvedExprKind::Unit
                     | ResolvedExprKind::Occurrence(_)

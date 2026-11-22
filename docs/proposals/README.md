@@ -29,6 +29,7 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
 ## Accepted changes
 
+- [CP-0039: Contextual floating-point literals](CP-0039-contextual-float-literals.md)
 - [CP-0038: Checked I32 expressions](CP-0038-checked-i32-expressions.md)
 - [CP-0037: C machine scalars](CP-0037-c-machine-scalars.md)
 - [CP-0036: Operand-first expression macros](CP-0036-operand-first-expression-macros.md)
