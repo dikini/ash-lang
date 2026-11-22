@@ -3008,6 +3008,8 @@ fn token_kind_name(kind: &TokenKind) -> Option<&'static str> {
         TokenKind::FatArrow => "FatArrow",
         TokenKind::Pipe => "Pipe",
         TokenKind::Bang => "Bang",
+        TokenKind::TripleBang => "TripleBang",
+        TokenKind::PipeForward => "PipeForward",
         TokenKind::Comma => "Comma",
         TokenKind::Less => "Less",
         TokenKind::Greater => "Greater",
@@ -10307,6 +10309,8 @@ mod tests {
             ("LineEnd", "\n"),
             ("SyntaxKeyword", "syntax"),
             ("Dollar", "$"),
+            ("TripleBang", "!!!"),
+            ("PipeForward", "|>"),
         ];
         let source = crate::source::SourceFile::new(
             "@builtin.compiler.syntax",

@@ -9,6 +9,7 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Active tasks
 
+- [TASK-0071: Operand-first expression macros](TASK-0071-operand-first-expression-macros.md)
 - [TASK-0070: Standard library prelude](TASK-0070-standard-library-prelude.md)
 
 - [TASK-0060: Frame Composition Work](TASK-0060-frame-composition-work.md) tracks

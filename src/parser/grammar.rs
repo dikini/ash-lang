@@ -59,6 +59,7 @@ pub(super) enum PatternForm {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum OperatorToken {
+    LooseMacro,
     EqualEqual,
     Plus,
     Star,
@@ -70,7 +71,10 @@ impl OperatorToken {
     pub(super) fn matches(self, kind: &TokenKind) -> bool {
         let selected = matches!(
             (self, kind),
-            (Self::EqualEqual, TokenKind::EqualEqual)
+            (
+                Self::LooseMacro,
+                TokenKind::TripleBang | TokenKind::PipeForward
+            ) | (Self::EqualEqual, TokenKind::EqualEqual)
                 | (Self::Plus, TokenKind::Plus)
                 | (Self::Star, TokenKind::Star)
         );
@@ -155,6 +159,12 @@ const CURRENT_ASH_DIALECT: ParserDialect = ParserDialect {
             PrimaryForm::SyntaxQuote,
         ],
         infix: &[
+            InfixDescriptor {
+                token: OperatorToken::LooseMacro,
+                precedence: 5,
+                associativity: Associativity::NonAssociative,
+                result: NodeKind::UnresolvedInfixExpression,
+            },
             InfixDescriptor {
                 token: OperatorToken::EqualEqual,
                 precedence: 10,
@@ -4166,6 +4176,7 @@ mod tests {
                 syntax: &[],
                 syntax_source: Some(source),
                 syntax_selections: None,
+                allow_unissued_loose_infix: false,
                 syntax_spellings: None,
                 macro_nodes: None,
                 diagnostic_spans: None,
@@ -4330,6 +4341,12 @@ mod tests {
         assert_eq!(
             selected_dialect().expression.infix,
             &[
+                InfixDescriptor {
+                    token: OperatorToken::LooseMacro,
+                    precedence: 5,
+                    associativity: Associativity::NonAssociative,
+                    result: NodeKind::UnresolvedInfixExpression,
+                },
                 InfixDescriptor {
                     token: OperatorToken::EqualEqual,
                     precedence: 10,

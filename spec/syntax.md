@@ -59,7 +59,7 @@ syntax_declaration ::=
   | "pub" "syntax" "derive" ":" "(" identifier ")"
       [ "$" identifier ":" "ident" ]
       "=>" ( declaration_template_block | "using" identifier ) ;
-infix_symbol ::= "+" | "*" | "==" ;
+infix_symbol ::= "+" | "*" | "==" | "!!!" | "|>" ;
 matcher_item ::= matcher_literal | "$" identifier ":" ( "expr" | "ident" ) ;
 declaration_capture_name ::= identifier | upper_identifier | reserved_word ;
 declaration_matcher_item ::=
@@ -207,7 +207,9 @@ expression ::=
   | function_expression
   | match_expression
   | scope_expression
-  | equality_expression ;
+  | loose_infix_expression ;
+loose_infix_expression ::=
+    equality_expression [ ( "!!!" | "|>" ) equality_expression ] ;
 equality_expression ::= additive_expression [ "==" additive_expression ] ;
 additive_expression ::=
   multiplicative_expression { "+" multiplicative_expression } ;
@@ -513,10 +515,14 @@ main () = {
 ## Precedence and associativity
 
 From tightest to loosest, the expression levels are juxtaposed application,
-`*`, `+`, and `==`. Application, `*`, and `+` associate to the left. The `==`
-spelling is non-associative, so `a == b == c` is invalid. An infix spelling in
-an expression requires a [selected syntax declaration](syntax-expansion.md#definitions-and-imports). Function arrows associate to the right, so `Int -> Int -> Int`
-means `Int -> (Int -> Int)`.
+`*`, `+`, `==`, and a shared tier for `!!!` and `|>`. Application, `*`, and
+`+` associate to the left. Equality and the shared tier are non-associative.
+Chaining two operators at the same non-associative tier requires parentheses,
+including when the operators have different spellings. For example,
+`a !!! (b |> f)` supplies `a` and the inner invocation to `!!!`. An infix
+spelling requires a [selected syntax declaration](syntax-expansion.md#definitions-and-imports).
+Function arrows associate to the right, so `Int -> Int -> Int` means
+`Int -> (Int -> Int)`.
 
 An imported named syntax invocation has a loose prefix boundary. Its final
 expression capture extends to the enclosing expression boundary; a non-final

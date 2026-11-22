@@ -1319,6 +1319,8 @@ messages! {
     /// Equality comparisons cannot be chained without parentheses.
     parse_missing_operator_syntax => "parse-missing-operator-syntax" {},
     parse_repeated_equality => "parse-repeated-equality" {},
+    /// Operators at this tier cannot be chained without parentheses.
+    parse_non_associative => "parse-non-associative" {},
     /// A recursive binding member is required here.
     parse_recursive_member => "parse-recursive-member" {},
     /// and is allowed only within a recursive binding group.

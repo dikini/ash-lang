@@ -50,6 +50,7 @@ parse-operand = The operator needs a right operand.
 parse-unclosed-group = This opening parenthesis has no matching `)`.
 parse-missing-operator-syntax = Select expression syntax for this operator in the module header.
 parse-repeated-equality = Equality comparisons cannot be chained without parentheses.
+parse-non-associative = Operators at this tier cannot be chained without parentheses.
 parse-recursive-member = A recursive binding member is required here.
 parse-unexpected-and = `and` is allowed only within a recursive binding group.
 parse-semicolon = Ash does not support semicolons.

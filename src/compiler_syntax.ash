@@ -74,6 +74,8 @@ pub type TokenKind = Wildcard
     | LineEnd
     | SyntaxKeyword
     | Dollar
+    | TripleBang
+    | PipeForward
 pub type TokenResult = MadeToken(Token)
     | InvalidToken
 pub type ParseResult = Parsed(ExpressionFragment)

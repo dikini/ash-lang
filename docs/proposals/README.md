@@ -29,6 +29,7 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
 ## Accepted changes
 
+- [CP-0036: Operand-first expression macros](CP-0036-operand-first-expression-macros.md)
 - [CP-0035: Standard library prelude](CP-0035-standard-library-prelude.md)
 
 The [specification](../../spec/README.md) records the accepted, implemented

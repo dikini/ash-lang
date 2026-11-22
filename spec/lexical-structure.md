@@ -41,18 +41,20 @@ integer. There is no fixed-width overflow. A leading zero in a multi-digit
 integer is invalid. A leading `-` is not part of an integer literal.
 
 The remaining punctuation admitted by Ash is `(`, `)`, `{`, `}`, `<`, `>`,
-`@`, `.`, `:`, `=`, `==`, `+`, `*`, `->`, `=>`, `!`, `|`, `$`, and comma. `@`
-introduces a named module root or a finite type-support bound. A period
-separates module-path segments, a
-module alias from a qualified member, or an effect from one of its operations;
-it does not begin a floating-point literal. `!` introduces a latent effect row
-on a computation result. Angle brackets delimit parameter lists on nominal, global, and
+`@`, `.`, `:`, `=`, `==`, `+`, `*`, `->`, `=>`, `!`, `!!!`, `|`, `|>`, `$`,
+and comma. `@` introduces a named module root or a finite type-support bound.
+A period separates module-path segments, a module alias from a qualified
+member, or an effect from one of its operations. It does not begin a
+floating-point literal. `!` introduces a latent effect row on a computation
+result. Angle brackets delimit parameter lists on nominal, global, and
 implementation declarations, method parameter lists, named type applications,
-and interface declarations and applications. Angle brackets delimit nonempty
-ordered parameter and argument lists on interfaces. They also
-delimit type parameter lists and named primitive requirement applications. Every
-written angle-bracketed parameter or argument list is nonempty. The longest
-token wins where one spelling prefixes another.
+and interface declarations and applications. They also delimit type parameter
+lists and named primitive requirement applications. Every written
+angle-bracketed parameter or argument list is nonempty.
+
+The longest token wins where one spelling prefixes another. `!!!` is a
+single token only when the contiguous run consists of exactly three bangs.
+Whitespace separates the tokens in `! ! !` and `| >`.
 Semicolon is recognized only to provide its specified source rejection; no
 grammar production admits it as source punctuation.
 `$` introduces a capture in a syntax matcher, a splice in its template, or a
@@ -88,6 +90,7 @@ requested kind.
 | `At`, `Dot`, `Colon`, `Equal`, `EqualEqual` | `@`, `.`, `:`, `=`, `==` |
 | `Plus`, `Star`, `Arrow`, `FatArrow` | `+`, `*`, `->`, `=>` |
 | `Pipe`, `Bang`, `Comma`, `Less`, `Greater` | `\|`, `!`, `,`, `<`, `>` |
+| `TripleBang`, `PipeForward` | `!!!`, `\|>` |
 | `LineEnd` | LF or CRLF |
 | `SyntaxKeyword`, `Dollar` | `syntax`, `$` |
 

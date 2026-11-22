@@ -111,6 +111,10 @@ pub enum TokenKind {
     Pipe,
     /// `!`.
     Bang,
+    /// The complete punctuation run `!!!`.
+    TripleBang,
+    /// `|>`.
+    PipeForward,
     /// `,`, separating tuple elements, parameters, and constructor fields.
     Comma,
     /// `<`, opening a type argument list.
@@ -135,6 +139,10 @@ pub enum InfixOperator {
     Multiply,
     /// `==`.
     Equal,
+    /// `!!!`.
+    TripleBang,
+    /// `|>`.
+    PipeForward,
 }
 
 impl InfixOperator {
@@ -143,8 +151,25 @@ impl InfixOperator {
             TokenKind::Plus => Some(Self::Add),
             TokenKind::Star => Some(Self::Multiply),
             TokenKind::EqualEqual => Some(Self::Equal),
+            TokenKind::TripleBang => Some(Self::TripleBang),
+            TokenKind::PipeForward => Some(Self::PipeForward),
             _ => None,
         }
+    }
+
+    pub(crate) fn from_spelling(spelling: &str) -> Option<Self> {
+        match spelling {
+            "+" => Some(Self::Add),
+            "*" => Some(Self::Multiply),
+            "==" => Some(Self::Equal),
+            "!!!" => Some(Self::TripleBang),
+            "|>" => Some(Self::PipeForward),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn is_loose(self) -> bool {
+        matches!(self, Self::TripleBang | Self::PipeForward)
     }
 
     pub(crate) const fn token(self) -> TokenKind {
@@ -152,6 +177,8 @@ impl InfixOperator {
             Self::Add => TokenKind::Plus,
             Self::Multiply => TokenKind::Star,
             Self::Equal => TokenKind::EqualEqual,
+            Self::TripleBang => TokenKind::TripleBang,
+            Self::PipeForward => TokenKind::PipeForward,
         }
     }
 
@@ -160,6 +187,8 @@ impl InfixOperator {
             Self::Add => "+",
             Self::Multiply => "*",
             Self::Equal => "==",
+            Self::TripleBang => "!!!",
+            Self::PipeForward => "|>",
         }
     }
 }

@@ -151,6 +151,7 @@ fn retained_reason_code(reason: ParseReason) -> &'static str {
         ParseReason::ExpectedOperand => "parse.expected-operand",
         ParseReason::UnclosedGroup => "parse.unclosed-group",
         ParseReason::RepeatedEquality => "parse.repeated-equality",
+        ParseReason::NonAssociative => "parse.non-associative",
         ParseReason::MissingOperatorSyntax => "parse.missing-operator-syntax",
         ParseReason::ExpectedRecursiveMember => "parse.expected-recursive-member",
         ParseReason::UnexpectedAnd => "parse.unexpected-and",
@@ -173,6 +174,7 @@ fn public_parse_reasons_describe_only_retained_diagnostics() {
         ParseReason::ExpectedOperand,
         ParseReason::UnclosedGroup,
         ParseReason::RepeatedEquality,
+        ParseReason::NonAssociative,
         ParseReason::ExpectedRecursiveMember,
         ParseReason::UnexpectedAnd,
         ParseReason::Semicolon,
@@ -512,6 +514,23 @@ fn equality_is_non_associative() {
         project(&source, &tree),
         Err(ProjectionError::RecoveryNodesPresent)
     );
+}
+
+#[test]
+fn a_missing_operand_in_a_loose_chain_labels_the_second_operator() {
+    let expression = "(1 !!! 2 !!!)";
+    let (source, tree) = parse_tree(expression);
+    let operator = source.text().rfind("!!!").unwrap() as u32;
+    for reason in [ParseReason::NonAssociative, ParseReason::ExpectedOperand] {
+        let diagnostic = tree
+            .parse_diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.reason == reason)
+            .unwrap();
+        let range = diagnostic.primary.span().range();
+        assert_eq!(range.start(), operator);
+        assert_eq!(range.end(), operator + 3);
+    }
 }
 
 #[test]

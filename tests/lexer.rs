@@ -40,6 +40,31 @@ fn syntax_is_a_keyword_and_dollar_is_a_token() {
 }
 
 #[test]
+fn loose_operator_tokens_require_their_contiguous_spelling() {
+    let source = SourceFile::new("loose-infix.ash", "!!! !!!! ! ! ! |> | > !{}").unwrap();
+    assert_eq!(
+        token_kinds(&source),
+        [
+            TokenKind::TripleBang,
+            TokenKind::Bang,
+            TokenKind::Bang,
+            TokenKind::Bang,
+            TokenKind::Bang,
+            TokenKind::Bang,
+            TokenKind::Bang,
+            TokenKind::Bang,
+            TokenKind::PipeForward,
+            TokenKind::Pipe,
+            TokenKind::Greater,
+            TokenKind::Bang,
+            TokenKind::LeftBrace,
+            TokenKind::RightBrace,
+            TokenKind::EndOfFile,
+        ]
+    );
+}
+
+#[test]
 fn declaration_template_repetition_retains_its_declaration_line_ends() {
     let text = "pub syntax declaration: (make) $( $name:ident\n ),* => {\n    $(\n        pub $name : Unit -> Int\n        $name () = (40 +\n            2)\n    )*\n}\n";
     let source = SourceFile::new("template-lines.ash", text).unwrap();

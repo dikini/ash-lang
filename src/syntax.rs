@@ -1184,7 +1184,7 @@ fn charge_owned_syntax(
                     SurfaceExprKind::SyntaxInvocation { name, captures } => {
                         // Infix captures already have their grouping and issued
                         // operator context. They remain protected until resolution.
-                        bridge |= !matches!(name.text.as_str(), "+" | "*" | "==");
+                        bridge |= crate::lexer::InfixOperator::from_spelling(&name.text).is_none();
                         selected_name!(name, depth, inner_work, budget)?;
                         copy_entries!(captures.len(), work);
                         if !captures.is_empty() {

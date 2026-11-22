@@ -486,6 +486,7 @@ pub(crate) fn structural_weight(node: &ConcreteNode) -> usize {
         | NodeKind::ScopeExpression
         | NodeKind::QualifiedType
         | NodeKind::FunctionExpression
+        | NodeKind::UnresolvedInfixExpression
         | NodeKind::EqualityExpression
         | NodeKind::AdditiveExpression
         | NodeKind::MultiplicativeExpression
@@ -882,6 +883,14 @@ fn validate_shallow_shape(
         NodeKind::SyntaxInvocation if is_infix_invocation(node) => {
             shape.node(NodeKind::SyntaxArgument)?;
             shape.token_matching(|kind| crate::lexer::InfixOperator::from_token(kind).is_some())?;
+            shape.node(NodeKind::SyntaxArgument)?;
+        }
+        NodeKind::UnresolvedInfixExpression => {
+            shape.node(NodeKind::SyntaxArgument)?;
+            shape.token_matching(|kind| {
+                crate::lexer::InfixOperator::from_token(kind)
+                    .is_some_and(crate::lexer::InfixOperator::is_loose)
+            })?;
             shape.node(NodeKind::SyntaxArgument)?;
         }
         NodeKind::SyntaxInvocation | NodeKind::DeclarationSyntaxInvocation => {
@@ -5824,7 +5833,10 @@ fn charge_composed_projection_with_expression(
         };
         let owner_edge = if expression_pattern {
             match (parent, node.kind) {
-                (Some(NodeKind::SyntaxInvocation), NodeKind::SyntaxArgument) => 1,
+                (
+                    Some(NodeKind::SyntaxInvocation | NodeKind::UnresolvedInfixExpression),
+                    NodeKind::SyntaxArgument,
+                ) => 1,
                 (Some(NodeKind::TypeParameters), NodeKind::TypeParameter) => 1,
                 (
                     Some(NodeKind::TypeDeclaration | NodeKind::NewtypeDeclaration),
@@ -10154,7 +10166,7 @@ fn project_expression_with_escape_reads(
         }
         match task {
             ExpressionTask::Visit(node) => match node.kind {
-                NodeKind::SyntaxInvocation => {
+                NodeKind::SyntaxInvocation | NodeKind::UnresolvedInfixExpression => {
                     let index = node
                         .children
                         .iter()
@@ -10712,7 +10724,7 @@ fn project_expression_with_escape_reads(
                         type_facts.len()
                     };
                 let mut fact_index = facts_start;
-                let infix = matches!(name.text.as_str(), "+" | "*" | "==");
+                let infix = crate::lexer::InfixOperator::from_spelling(&name.text).is_some();
                 let captures = collect_expression_scratch(
                     captures.into_iter().map(|capture| match capture {
                         Some(name) => Ok(SurfaceSyntaxCapture::Identifier(name)),
@@ -12562,6 +12574,7 @@ const fn is_expression_kind(kind: NodeKind) -> bool {
             | NodeKind::FunctionExpression
             | NodeKind::MatchExpression
             | NodeKind::TupleExpression
+            | NodeKind::UnresolvedInfixExpression
             | NodeKind::EqualityExpression
             | NodeKind::AdditiveExpression
             | NodeKind::MultiplicativeExpression

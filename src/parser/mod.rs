@@ -156,6 +156,8 @@ pub enum NodeKind {
     MatchExpression,
     /// One line-delimited match arm.
     MatchArm,
+    /// Infix macro syntax parsed without selection, such as inside a quotation.
+    UnresolvedInfixExpression,
     /// The non-associative equality layer.
     EqualityExpression,
     /// The additive layer.
@@ -323,6 +325,8 @@ pub enum ParseReason {
     UnclosedGroup,
     /// Equality was repeated despite being non-associative.
     RepeatedEquality,
+    /// Two uses of the non-associative loose infix tier require parentheses.
+    NonAssociative,
     /// No expression syntax is selected for this operator.
     MissingOperatorSyntax,
     /// A recursive delimiter is not followed by a member.
@@ -517,6 +521,7 @@ impl fmt::Display for ParseReason {
             Self::ExpectedOperand => "parse.expected-operand",
             Self::UnclosedGroup => "parse.unclosed-group",
             Self::RepeatedEquality => "parse.repeated-equality",
+            Self::NonAssociative => "parse.non-associative",
             Self::MissingOperatorSyntax => "parse.missing-operator-syntax",
             Self::ExpectedRecursiveMember => "parse.expected-recursive-member",
             Self::UnexpectedAnd => "parse.unexpected-and",
@@ -541,6 +546,7 @@ impl ParseDiagnostic {
             ParseReason::ExpectedOperand => Message::parse_operand(),
             ParseReason::UnclosedGroup => Message::parse_unclosed_group(),
             ParseReason::RepeatedEquality => Message::parse_repeated_equality(),
+            ParseReason::NonAssociative => Message::parse_non_associative(),
             ParseReason::MissingOperatorSyntax => Message::parse_missing_operator_syntax(),
             ParseReason::ExpectedRecursiveMember => Message::parse_recursive_member(),
             ParseReason::UnexpectedAnd => Message::parse_unexpected_and(),
@@ -566,6 +572,7 @@ impl ParseDiagnostic {
             ParseReason::ExpectedOperand => "operator",
             ParseReason::UnclosedGroup => "opening_group",
             ParseReason::RepeatedEquality => "repeated_equality",
+            ParseReason::NonAssociative => "non_associative",
             ParseReason::MissingOperatorSyntax => "missing_operator_syntax",
             ParseReason::ExpectedRecursiveMember => "expected_recursive_member",
             ParseReason::UnknownTemplateCapture => "unknown_template_capture",
@@ -805,7 +812,7 @@ pub(crate) fn parse_declaration_template_admission(
         output,
         contexts,
         placeholders,
-        MacroOutputPosition::StagedDeclarations,
+        MacroOutputPosition::DeclarationTemplateAdmission,
         budget,
     )
 }
@@ -907,7 +914,7 @@ pub(crate) fn parse_macro_expression(
         construction,
         output,
         contexts,
-        &[],
+        None,
         frame,
     )
 }
@@ -1314,7 +1321,7 @@ pub(crate) fn parse_template_admission(
         None,
         output,
         contexts,
-        placeholders,
+        Some(placeholders),
         None,
     )
 }
@@ -1325,16 +1332,21 @@ fn parse_macro_expression_inner(
     construction: Option<(Span, usize)>,
     output: Vec<crate::syntax::MacroOutputNode>,
     contexts: &crate::syntax::SyntaxContexts,
-    placeholders: &[crate::surface::SurfaceName],
+    placeholders: Option<&[crate::surface::SurfaceName]>,
     frame: Option<&std::sync::Arc<crate::syntax::ExpansionFrame>>,
 ) -> Result<crate::surface::SurfaceExpr, MacroParseFailure> {
+    let position = if placeholders.is_some() {
+        MacroOutputPosition::ExpressionTemplateAdmission
+    } else {
+        MacroOutputPosition::Expression
+    };
     let parsed = parse_macro_tree(
         source,
         invocation,
         output,
         contexts,
-        placeholders,
-        MacroOutputPosition::Expression,
+        placeholders.unwrap_or_default(),
+        position,
     )?;
     project::project_macro_expression(
         source,
@@ -1351,12 +1363,14 @@ fn parse_macro_expression_inner(
 #[derive(Clone, Copy)]
 enum MacroOutputPosition {
     Expression,
+    ExpressionTemplateAdmission,
     HostExpressionFragment,
     Type,
     Pattern,
     DeclarationFragment,
     Declarations,
     StagedDeclarations,
+    DeclarationTemplateAdmission,
     // Same admission grammar, with actual placeholder comparisons charged.
     QuoteTemplateAdmission,
 }
@@ -1367,6 +1381,7 @@ impl MacroOutputPosition {
             self,
             Self::Declarations
                 | Self::StagedDeclarations
+                | Self::DeclarationTemplateAdmission
                 | Self::QuoteTemplateAdmission
                 | Self::DeclarationFragment
         )
@@ -1470,6 +1485,7 @@ fn parse_macro_tree_with_expression_scratch(
         || matches!(
             position,
             MacroOutputPosition::StagedDeclarations
+                | MacroOutputPosition::DeclarationTemplateAdmission
                 | MacroOutputPosition::QuoteTemplateAdmission
                 | MacroOutputPosition::DeclarationFragment
         );
@@ -1727,6 +1743,12 @@ fn parse_macro_tree_with_expression_scratch(
         syntax: &[],
         syntax_source: Some(source),
         syntax_selections: Some(&syntax_selections),
+        allow_unissued_loose_infix: matches!(
+            position,
+            MacroOutputPosition::ExpressionTemplateAdmission
+                | MacroOutputPosition::DeclarationTemplateAdmission
+                | MacroOutputPosition::QuoteTemplateAdmission
+        ),
         syntax_spellings: Some(&syntax_spellings),
         macro_nodes: Some(&original_nodes),
         diagnostic_spans: Some(&diagnostic_spans),
@@ -1741,7 +1763,9 @@ fn parse_macro_tree_with_expression_scratch(
     };
     parser.start(NodeKind::Module);
     match position {
-        MacroOutputPosition::Expression | MacroOutputPosition::HostExpressionFragment => {
+        MacroOutputPosition::Expression
+        | MacroOutputPosition::ExpressionTemplateAdmission
+        | MacroOutputPosition::HostExpressionFragment => {
             grammar::expression(&mut parser);
             if !parser.at(&TokenKind::EndOfFile) {
                 parser.error_at_current(ParseReason::UnexpectedToken);
@@ -1762,6 +1786,7 @@ fn parse_macro_tree_with_expression_scratch(
         MacroOutputPosition::DeclarationFragment => grammar::declaration_fragment(&mut parser),
         MacroOutputPosition::Declarations
         | MacroOutputPosition::StagedDeclarations
+        | MacroOutputPosition::DeclarationTemplateAdmission
         | MacroOutputPosition::QuoteTemplateAdmission => grammar::module_body(&mut parser),
     }
     if !parser.diagnostics.is_empty() || parser.resource_failure.is_some() {
@@ -1774,6 +1799,7 @@ fn parse_macro_tree_with_expression_scratch(
     if matches!(
         position,
         MacroOutputPosition::Expression
+            | MacroOutputPosition::ExpressionTemplateAdmission
             | MacroOutputPosition::HostExpressionFragment
             | MacroOutputPosition::Type
             | MacroOutputPosition::Pattern
@@ -2168,6 +2194,7 @@ pub(crate) fn parse_module_header(
             syntax: &[],
             syntax_source: None,
             syntax_selections: None,
+            allow_unissued_loose_infix: false,
             syntax_spellings: None,
             macro_nodes: None,
             diagnostic_spans: None,
@@ -2248,6 +2275,7 @@ pub(crate) fn finish_module_from_checkpoint_with_syntax(
         syntax,
         syntax_source: source,
         syntax_selections: None,
+        allow_unissued_loose_infix: false,
         syntax_spellings: None,
         macro_nodes: None,
         diagnostic_spans: None,
@@ -2406,6 +2434,7 @@ pub(crate) struct Parser<'tokens> {
     syntax_source: Option<&'tokens SourceFile>,
     syntax_selections:
         Option<&'tokens std::collections::HashMap<usize, crate::syntax::SelectedSyntax>>,
+    allow_unissued_loose_infix: bool,
     syntax_spellings: Option<&'tokens std::collections::HashMap<usize, std::sync::Arc<str>>>,
     macro_nodes: Option<&'tokens std::collections::HashMap<usize, crate::syntax::MacroOutputNode>>,
     diagnostic_spans: Option<&'tokens std::collections::HashMap<usize, Span>>,
@@ -2475,14 +2504,17 @@ impl Parser<'_> {
             {
                 return InfixSelection::Selected;
             }
-            return if matches!(
-                self.macro_nodes.and_then(|nodes| nodes.get(&self.position)),
-                Some(crate::syntax::MacroOutputNode::Token(
-                    TokenKind::ContextualInfix(..),
-                    _,
-                    _
-                ))
-            ) {
+            // Template admission checks grouping with placeholders. At use,
+            // extracted punctuation from a named matcher has no infix binding.
+            return if (operator.is_loose() && !self.allow_unissued_loose_infix)
+                || matches!(
+                    self.macro_nodes.and_then(|nodes| nodes.get(&self.position)),
+                    Some(crate::syntax::MacroOutputNode::Token(
+                        TokenKind::ContextualInfix(..),
+                        _,
+                        _
+                    ))
+                ) {
                 InfixSelection::Missing
             } else {
                 InfixSelection::Unchecked
@@ -2985,6 +3017,8 @@ fn retained_token(kind: &TokenKind) -> FoundToken {
         TokenKind::FatArrow => FoundToken::Spelling("=>"),
         TokenKind::Pipe => FoundToken::Spelling("|"),
         TokenKind::Bang => FoundToken::Spelling("!"),
+        TokenKind::TripleBang => FoundToken::Spelling("!!!"),
+        TokenKind::PipeForward => FoundToken::Spelling("|>"),
         TokenKind::Comma => FoundToken::Spelling(","),
         TokenKind::Less => FoundToken::Spelling("<"),
         TokenKind::Greater => FoundToken::Spelling(">"),
@@ -3015,6 +3049,7 @@ const fn primary_message(reason: ParseReason) -> &'static str {
         ParseReason::ExpectedOperand => "the operator requires a right operand",
         ParseReason::UnclosedGroup => "the opening parenthesis is not closed",
         ParseReason::RepeatedEquality => "equality is non-associative",
+        ParseReason::NonAssociative => "operators at this tier require parentheses to chain",
         ParseReason::MissingOperatorSyntax => {
             "select syntax for this operator in the module header"
         }

@@ -5,7 +5,9 @@ use crate::lexer::TokenKind;
 use super::{
     ExpectedForm, InfixSelection, NodeKind, ParseReason, Parser, QuoteMode,
     SynchronizationBoundary,
-    grammar::{self, Associativity, ExpressionDialect, InfixDescriptor, PrimaryForm},
+    grammar::{
+        self, Associativity, ExpressionDialect, InfixDescriptor, OperatorToken, PrimaryForm,
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -63,8 +65,15 @@ fn parse_precedence(
         if selection == InfixSelection::Missing {
             parser.error_at_current(ParseReason::MissingOperatorSyntax);
         }
-        if selection == InfixSelection::Selected {
-            if !parser.insert_start(left.start_event, NodeKind::SyntaxInvocation)
+        let invocation = if selection == InfixSelection::Selected {
+            Some(NodeKind::SyntaxInvocation)
+        } else if descriptor.result == NodeKind::UnresolvedInfixExpression {
+            Some(NodeKind::UnresolvedInfixExpression)
+        } else {
+            None
+        };
+        if let Some(kind) = invocation {
+            if !parser.insert_start(left.start_event, kind)
                 || !parser.insert_start(left.start_event + 1, NodeKind::SyntaxArgument)
             {
                 return left;
@@ -72,7 +81,7 @@ fn parse_precedence(
             parser.finish();
         }
         let _ = parser.bump();
-        if selection == InfixSelection::Selected {
+        if invocation.is_some() {
             parser.start(NodeKind::SyntaxArgument);
         }
         let right = if starts_primary_in(parser, dialect.primary_forms) {
@@ -89,7 +98,7 @@ fn parse_precedence(
             parser.consume_rest();
             return left;
         }
-        if selection == InfixSelection::Selected {
+        if invocation.is_some() {
             parser.finish(); // right operand
         } else {
             let _ = parser.insert_start(left.start_event, descriptor.result);
@@ -288,13 +297,19 @@ fn consume_repeated_non_associative(
     descriptor: &InfixDescriptor,
 ) {
     parser.start(NodeKind::Error);
-    parser.error_at_current(ParseReason::RepeatedEquality);
+    let operator = parser.current_span();
+    let reason = if descriptor.token == OperatorToken::LooseMacro {
+        ParseReason::NonAssociative
+    } else {
+        ParseReason::RepeatedEquality
+    };
+    parser.error_at_current(reason);
     let _ = parser.bump();
     let (_, right_binding_power) = descriptor.binding_powers();
     if starts_primary_in(parser, dialect.primary_forms) {
         let _ = parse_precedence(parser, dialect, right_binding_power);
     } else {
-        report_missing_operand(parser, parser.current_span());
+        report_missing_operand(parser, operator);
     }
     parser.finish();
 }
@@ -401,6 +416,7 @@ mod tests {
             syntax: &[],
             syntax_source: None,
             syntax_selections: None,
+            allow_unissued_loose_infix: false,
             syntax_spellings: None,
             macro_nodes: None,
             diagnostic_spans: None,

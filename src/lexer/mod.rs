@@ -404,7 +404,18 @@ pub(crate) fn lex_with_budget(
             b',' => single(&mut offset, TokenKind::Comma),
             b'<' => single(&mut offset, TokenKind::Less),
             b'>' => single(&mut offset, TokenKind::Greater),
+            b'|' if bytes.get(offset + 1) == Some(&b'>') => {
+                offset += 2;
+                TokenKind::PipeForward
+            }
             b'|' => single(&mut offset, TokenKind::Pipe),
+            b'!' if bytes[offset..].starts_with(b"!!!")
+                && bytes.get(offset + 3) != Some(&b'!')
+                && (offset == 0 || bytes[offset - 1] != b'!') =>
+            {
+                offset += 3;
+                TokenKind::TripleBang
+            }
             b'!' => single(&mut offset, TokenKind::Bang),
             b';' => single(&mut offset, TokenKind::Semicolon),
             b'=' if bytes.get(offset + 1) == Some(&b'=') => {

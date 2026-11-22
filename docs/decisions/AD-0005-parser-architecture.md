@@ -35,6 +35,9 @@ bindings for the three operator spellings already in the precedence table.
 Each entry retains its fixed binding power and recovery. The selected checked
 syntax identity drives expansion, with operands retained as ordered protected
 expression fragments.
+[CP-0036](../proposals/CP-0036-operand-first-expression-macros.md) uses the same
+selection and capture path for a shared looser tier. Literal operator tokens
+retain their compiler-issued syntax context across expansion.
 The [grammar](../../spec/syntax.md#grammar) and
 [syntax-expansion specification](../../spec/syntax-expansion.md) describe its
 language forms.
