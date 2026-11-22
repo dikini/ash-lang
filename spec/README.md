@@ -11,8 +11,8 @@ The name identifies the current language on `main`; it adds no compiler mode or
 compatibility grammar. Earlier milestone tags retain their original contents.
 
 Ash is a rank-1 language whose programs are acyclic graphs of passive source
-modules. Each `.ash` source file defines one unnamed module containing
-imports followed by nominal data or `newtype` declarations, method-only
+modules. Each `.ash` source file defines one unnamed module containing an
+optional prelude directive and imports, followed by nominal data or `newtype` declarations, method-only
 interface declarations, anonymous implementation
 declarations, foreign-library declarations, public expression-syntax
 declarations, and global function definitions. Global signatures may state
@@ -27,9 +27,11 @@ namespaces. A public import must be targeted and re-exports its selected
 ordinary spellings. These name channels preserve the defining declaration
 identities.
 
-An explicit targeted syntax import activates a public expression matcher; a
-complete import does not. A template or checked Ash transformer expands the
-matched syntax into an ordinary expression before name resolution and
+A targeted syntax import activates a public expression matcher. The
+[standard prelude](name-resolution.md#standard-library-prelude) privately
+selects syntax and `Int` implementations for `+`, `*`, and `==` unless the
+module starts with `no prelude`. A template or checked Ash transformer expands
+the matched syntax into an ordinary expression before name resolution and
 checking. Captured syntax retains its caller context, while introduced names
 retain their checked definition context. The complete boundary is specified in
 [syntax expansion](syntax-expansion.md).

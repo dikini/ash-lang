@@ -1150,9 +1150,11 @@ impl<'inv> SyntaxHost<'inv> {
                     name.written = false;
                     MacroOutputNode::Identifier(name, origin.clone())
                 }
-                Some(MacroOutputNode::Token(kind, spelling, origin)) => {
-                    MacroOutputNode::Token(kind.clone(), Arc::clone(spelling), origin.clone())
-                }
+                Some(MacroOutputNode::Token(kind, spelling, origin)) => MacroOutputNode::Token(
+                    kind.clone().with_infix_context(introduction),
+                    Arc::clone(spelling),
+                    origin.clone(),
+                ),
                 Some(MacroOutputNode::Splice(name)) => {
                     let index = *holes
                         .get(next_hole)
@@ -1828,7 +1830,11 @@ impl<'inv> SyntaxHost<'inv> {
                     self.type_accounting,
                 )?;
                 self.tokens.push(SyntaxToken {
-                    kind: token,
+                    kind: if self.contexts.is_some() {
+                        token.with_infix_context(self.introduction)
+                    } else {
+                        token
+                    },
                     spelling: Arc::from(spelling),
                 });
                 let token = self.handle(CompilerSyntaxHandleKind::Token(index));
@@ -2994,6 +3000,7 @@ fn token_kind_name(kind: &TokenKind) -> Option<&'static str> {
         TokenKind::Dot => "Dot",
         TokenKind::Colon => "Colon",
         TokenKind::Equal => "Equal",
+        TokenKind::ContextualInfix(operator, _) => return token_kind_name(&operator.token()),
         TokenKind::EqualEqual => "EqualEqual",
         TokenKind::Plus => "Plus",
         TokenKind::Star => "Star",

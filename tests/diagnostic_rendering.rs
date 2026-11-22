@@ -115,7 +115,11 @@ fn driver_failure_owns_the_sources_needed_for_later_rendering() {
         .iter()
         .map(|source| source.display_path().to_string())
         .collect::<Vec<_>>();
-    let mut expected = vec![path.display().to_string()];
+    let mut expected = vec![
+        path.display().to_string(),
+        "@ash.prelude".into(),
+        "@builtin.integer".into(),
+    ];
     actual.sort();
     expected.sort();
     assert_eq!(actual, expected);
@@ -226,6 +230,8 @@ fn driver_retains_the_dependency_source_not_just_the_entry_file() {
     let mut expected = vec![
         entry.display().to_string(),
         entry.with_file_name("dependency.ash").display().to_string(),
+        "@ash.prelude".into(),
+        "@builtin.integer".into(),
     ];
     actual.sort();
     expected.sort();

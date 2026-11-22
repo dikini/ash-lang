@@ -40,6 +40,8 @@ pub struct SurfaceSyntaxDeclaration {
     pub category: SurfaceSyntaxCategory,
     /// The exported syntax spelling.
     pub name: SurfaceName,
+    /// The fixed infix spelling, when this is an infix declaration.
+    pub(crate) infix: Option<crate::lexer::InfixOperator>,
     /// The literal and capture sequence after the syntax name.
     pub matcher: Vec<SurfaceSyntaxMatcherPart>,
     /// The template or checked Ash transformer selected by this declaration.

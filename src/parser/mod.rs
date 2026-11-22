@@ -323,6 +323,8 @@ pub enum ParseReason {
     UnclosedGroup,
     /// Equality was repeated despite being non-associative.
     RepeatedEquality,
+    /// No expression syntax is selected for this operator.
+    MissingOperatorSyntax,
     /// A recursive delimiter is not followed by a member.
     ExpectedRecursiveMember,
     /// `and` appears outside a recursive binding group.
@@ -515,6 +517,7 @@ impl fmt::Display for ParseReason {
             Self::ExpectedOperand => "parse.expected-operand",
             Self::UnclosedGroup => "parse.unclosed-group",
             Self::RepeatedEquality => "parse.repeated-equality",
+            Self::MissingOperatorSyntax => "parse.missing-operator-syntax",
             Self::ExpectedRecursiveMember => "parse.expected-recursive-member",
             Self::UnexpectedAnd => "parse.unexpected-and",
             Self::Semicolon => "parse.semicolon",
@@ -538,6 +541,7 @@ impl ParseDiagnostic {
             ParseReason::ExpectedOperand => Message::parse_operand(),
             ParseReason::UnclosedGroup => Message::parse_unclosed_group(),
             ParseReason::RepeatedEquality => Message::parse_repeated_equality(),
+            ParseReason::MissingOperatorSyntax => Message::parse_missing_operator_syntax(),
             ParseReason::ExpectedRecursiveMember => Message::parse_recursive_member(),
             ParseReason::UnexpectedAnd => Message::parse_unexpected_and(),
             ParseReason::Semicolon => Message::parse_semicolon(),
@@ -562,6 +566,7 @@ impl ParseDiagnostic {
             ParseReason::ExpectedOperand => "operator",
             ParseReason::UnclosedGroup => "opening_group",
             ParseReason::RepeatedEquality => "repeated_equality",
+            ParseReason::MissingOperatorSyntax => "missing_operator_syntax",
             ParseReason::ExpectedRecursiveMember => "expected_recursive_member",
             ParseReason::UnknownTemplateCapture => "unknown_template_capture",
             ParseReason::RepetitionMissingDriver => "repetition_missing_driver",
@@ -1624,11 +1629,18 @@ fn parse_macro_tree_with_expression_scratch(
             }
             MacroOutputNode::Token(kind, spelling, origin) => {
                 syntax_spellings.insert(tokens.len(), std::sync::Arc::clone(&spelling));
-                original_nodes.insert(
-                    tokens.len(),
-                    MacroOutputNode::Token(kind.clone(), spelling, origin),
-                );
-                kind
+                let parser_kind = if let TokenKind::ContextualInfix(operator, introduction) = kind {
+                    if let Some(selection) =
+                        contexts.select_parts(operator.spelling(), introduction)
+                    {
+                        syntax_selections.insert(tokens.len(), selection.clone());
+                    }
+                    operator.token()
+                } else {
+                    kind.clone()
+                };
+                original_nodes.insert(tokens.len(), MacroOutputNode::Token(kind, spelling, origin));
+                parser_kind
             }
             MacroOutputNode::Group(delimiter, children, origin) => {
                 original_nodes.insert(
@@ -1716,6 +1728,7 @@ fn parse_macro_tree_with_expression_scratch(
         syntax_source: Some(source),
         syntax_selections: Some(&syntax_selections),
         syntax_spellings: Some(&syntax_spellings),
+        macro_nodes: Some(&original_nodes),
         diagnostic_spans: Some(&diagnostic_spans),
         admission_identifiers: Some(&admission_identifiers),
         declaration_output_nodes: (position.is_declarations()
@@ -1955,6 +1968,24 @@ fn charge_staged_output_with_expression_scratch(
                     .map_err(macro_resource_failure)?;
                 crate::syntax::charge_type_token_copy(kind, budget)
                     .map_err(macro_resource_failure)?;
+                if let TokenKind::ContextualInfix(operator, introduction) = kind {
+                    let spelling = operator.spelling();
+                    contexts
+                        .charge_selection_search(spelling, *introduction, budget)
+                        .map_err(macro_resource_failure)?;
+                    contexts
+                        .charge_selection_search(spelling, *introduction, budget)
+                        .map_err(macro_resource_failure)?;
+                    if let Some(selection) = contexts.select_parts(spelling, *introduction) {
+                        budget.charge().map_err(macro_resource_failure)?;
+                        if expression_scratch {
+                            crate::syntax::charge_selected_expression(selection, budget)
+                        } else {
+                            crate::syntax::charge_selected(selection, budget)
+                        }
+                        .map_err(macro_resource_failure)?;
+                    }
+                }
             }
             MacroOutputNode::Group(_, children, origin) => {
                 if depth >= STRUCTURAL_DEPTH_LIMIT {
@@ -2070,6 +2101,7 @@ pub(crate) struct ParserCheckpoint {
     tokens: Vec<crate::lexer::Token>,
     lexical_diagnostics: Vec<Diagnostic<crate::lexer::LexReason>>,
     position: usize,
+    pub(crate) no_prelude: bool,
     events: Vec<Event>,
     diagnostics: Vec<ParseDiagnostic>,
     pending_recoveries: Vec<usize>,
@@ -2109,6 +2141,7 @@ pub(crate) fn parse_module_header(
 ) -> (ParserCheckpoint, SyntaxBudget) {
     let (
         position,
+        no_prelude,
         events,
         diagnostics,
         pending_recoveries,
@@ -2136,14 +2169,16 @@ pub(crate) fn parse_module_header(
             syntax_source: None,
             syntax_selections: None,
             syntax_spellings: None,
+            macro_nodes: None,
             diagnostic_spans: None,
             admission_identifiers: None,
             declaration_output_nodes: None,
             syntax_stops: Vec::new(),
         };
-        grammar::module_header(&mut parser);
+        let no_prelude = grammar::module_header(&mut parser);
         (
             parser.position,
+            no_prelude,
             parser.events,
             parser.diagnostics,
             parser.pending_recoveries,
@@ -2158,6 +2193,7 @@ pub(crate) fn parse_module_header(
         tokens,
         lexical_diagnostics,
         position,
+        no_prelude,
         events,
         diagnostics,
         pending_recoveries,
@@ -2193,6 +2229,7 @@ pub(crate) fn finish_module_from_checkpoint_with_syntax(
         nesting_depth,
         resource_failure,
         syntax_work_exhausted,
+        ..
     } = checkpoint;
     let mut parser = Parser {
         tokens: &tokens,
@@ -2212,6 +2249,7 @@ pub(crate) fn finish_module_from_checkpoint_with_syntax(
         syntax_source: source,
         syntax_selections: None,
         syntax_spellings: None,
+        macro_nodes: None,
         diagnostic_spans: None,
         admission_identifiers: None,
         declaration_output_nodes: None,
@@ -2369,11 +2407,19 @@ pub(crate) struct Parser<'tokens> {
     syntax_selections:
         Option<&'tokens std::collections::HashMap<usize, crate::syntax::SelectedSyntax>>,
     syntax_spellings: Option<&'tokens std::collections::HashMap<usize, std::sync::Arc<str>>>,
+    macro_nodes: Option<&'tokens std::collections::HashMap<usize, crate::syntax::MacroOutputNode>>,
     diagnostic_spans: Option<&'tokens std::collections::HashMap<usize, Span>>,
     admission_identifiers: Option<&'tokens std::collections::HashSet<usize>>,
     declaration_output_nodes:
         Option<&'tokens std::collections::HashMap<usize, crate::syntax::MacroOutputNode>>,
     syntax_stops: Vec<(TokenKind, String, usize)>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum InfixSelection {
+    Unchecked,
+    Missing,
+    Selected,
 }
 
 impl Parser<'_> {
@@ -2405,6 +2451,57 @@ impl Parser<'_> {
         self.selected_syntax().is_some()
     }
 
+    fn infix_selection(&self) -> InfixSelection {
+        use crate::lexer::InfixOperator;
+        if self.in_template
+            || matches!(
+                self.quote_mode,
+                QuoteMode::Template
+                    | QuoteMode::DeclarationTemplate
+                    | QuoteMode::GeneratorSeed
+                    | QuoteMode::Quote
+            )
+            || self.at_syntax_stop()
+        {
+            return InfixSelection::Unchecked;
+        }
+        let Some(operator) = self.current().and_then(InfixOperator::from_token) else {
+            return InfixSelection::Unchecked;
+        };
+        if let Some(selections) = self.syntax_selections {
+            if selections
+                .get(&self.position)
+                .is_some_and(|selection| selection.declaration.infix == Some(operator))
+            {
+                return InfixSelection::Selected;
+            }
+            return if matches!(
+                self.macro_nodes.and_then(|nodes| nodes.get(&self.position)),
+                Some(crate::syntax::MacroOutputNode::Token(
+                    TokenKind::ContextualInfix(..),
+                    _,
+                    _
+                ))
+            ) {
+                InfixSelection::Missing
+            } else {
+                InfixSelection::Unchecked
+            };
+        }
+        if self.syntax_source.is_none() {
+            return InfixSelection::Unchecked;
+        }
+        if self
+            .syntax
+            .iter()
+            .any(|selection| selection.declaration.infix == Some(operator))
+        {
+            InfixSelection::Selected
+        } else {
+            InfixSelection::Missing
+        }
+    }
+
     fn selected_syntax(&self) -> Option<&crate::syntax::SelectedSyntax> {
         self.selected_syntax_in_category(crate::surface::SurfaceSyntaxCategory::Expression)
     }
@@ -2425,7 +2522,9 @@ impl Parser<'_> {
             };
             self.syntax.iter().find(|syntax| syntax.name == *name)
         };
-        selection.filter(|syntax| syntax.declaration.category == category)
+        selection.filter(|syntax| {
+            syntax.declaration.infix.is_none() && syntax.declaration.category == category
+        })
     }
 
     fn at_syntax_literal(&self, kind: &TokenKind, spelling: &str) -> bool {
@@ -2878,6 +2977,7 @@ fn retained_token(kind: &TokenKind) -> FoundToken {
         TokenKind::RightBrace => FoundToken::Spelling("}"),
         TokenKind::Colon => FoundToken::Spelling(":"),
         TokenKind::Equal => FoundToken::Spelling("="),
+        TokenKind::ContextualInfix(operator, _) => FoundToken::Spelling(operator.spelling()),
         TokenKind::EqualEqual => FoundToken::Spelling("=="),
         TokenKind::Plus => FoundToken::Spelling("+"),
         TokenKind::Star => FoundToken::Spelling("*"),
@@ -2915,6 +3015,9 @@ const fn primary_message(reason: ParseReason) -> &'static str {
         ParseReason::ExpectedOperand => "the operator requires a right operand",
         ParseReason::UnclosedGroup => "the opening parenthesis is not closed",
         ParseReason::RepeatedEquality => "equality is non-associative",
+        ParseReason::MissingOperatorSyntax => {
+            "select syntax for this operator in the module header"
+        }
         ParseReason::ExpectedRecursiveMember => {
             "the recursive delimiter requires another binding member"
         }

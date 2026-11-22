@@ -945,6 +945,7 @@ messages! {
     /// This declaration introduced the interface requirement.
     selection_declaration => "selection-declaration" {},
     /// This import made the declaration available.
+    implicit_operator_import => "implicit-operator-import" {},
     selection_import => "selection-import" {},
     /// This interface participates in the failing evidence selection.
     selection_interface => "selection-interface" {},
@@ -1316,6 +1317,7 @@ messages! {
     /// This opening parenthesis has no matching ).
     parse_unclosed_group => "parse-unclosed-group" {},
     /// Equality comparisons cannot be chained without parentheses.
+    parse_missing_operator_syntax => "parse-missing-operator-syntax" {},
     parse_repeated_equality => "parse-repeated-equality" {},
     /// A recursive binding member is required here.
     parse_recursive_member => "parse-recursive-member" {},

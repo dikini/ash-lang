@@ -800,7 +800,7 @@ mod tests {
         assert!(
             String::from_utf8(stderr.bytes)
                 .unwrap()
-                .contains("reason: type.operator-operand\n")
+                .contains("reason: type.argument\n")
         );
     }
 

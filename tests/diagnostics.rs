@@ -1380,12 +1380,6 @@ fn common_type_failures_render_expected_and_found_types() {
             "result_annotation",
         ),
         (
-            T002,
-            TypeReason::OperatorOperand,
-            "operator_operand",
-            "operator_requirement",
-        ),
-        (
             T003,
             TypeReason::NotApplicable,
             "application_function",
@@ -1429,7 +1423,6 @@ fn common_type_failures_render_expected_and_found_types() {
             if locale == Locale::English {
                 let lead = match reason {
                     TypeReason::DefinitionResult => "The function body must return",
-                    TypeReason::OperatorOperand => "This operator requires an `Int` operand",
                     TypeReason::NotApplicable => "This expression cannot be called",
                     TypeReason::Argument => "This function argument must have type",
                     TypeReason::EquationInterfaceNotFunction => {
@@ -2745,23 +2738,26 @@ fn t001_definition_result_relates_the_body_to_the_interface_codomain() {
 }
 
 #[test]
-fn t002_operator_operand_relates_the_bool_to_the_operator() {
-    let error = failure("t002.ash", T002);
-    let PipelineFailure::Typing(TypeError::Source(diagnostic)) = error else {
-        panic!("T-002 should remain a typed source diagnostic");
-    };
+fn t002_reports_the_operator_invocation_in_an_argument_diagnostic() {
+    use ash::presentation::{compile_file_diagnostics, write_json};
 
-    assert_eq!(diagnostic.reason, TypeReason::OperatorOperand);
-    let boolean = T002.find("true").expect("Boolean operand");
-    assert_eq!(diagnostic.primary.span().range().start(), offset(boolean));
-    assert_eq!(diagnostic.primary.span().range().end(), offset(boolean + 4));
-    assert_eq!(diagnostic.expected.as_deref(), Some("Int"));
-    assert_eq!(diagnostic.found.as_deref(), Some("Bool"));
-    assert_eq!(diagnostic.related.len(), 1);
-    assert_eq!(
-        diagnostic.related[0].span().range().start(),
-        offset(T002.find('+').expect("primitive operator"))
-    );
+    let fixture = ModuleFixture::load("t002.ash", T002);
+    let failure = run_path(RunConfiguration {
+        entry: fixture.loaded().canonical_path().to_path_buf(),
+        roots: ModuleRoots::empty(),
+    })
+    .unwrap_err();
+    let diagnostics = compile_file_diagnostics(&failure).unwrap();
+    let mut output = Vec::new();
+    write_json(&mut output, &diagnostics[0]).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(json["reason"], "type.argument");
+    assert_eq!(json["facts"][1]["value"], "(Bool, Int)");
+    assert!(json["labels"].as_array().unwrap().iter().any(|label| {
+        label["relationship"] == "syntax_invocation"
+            && label["byte_start"] == T002.find("true + 1").unwrap()
+            && label["byte_end"] == T002.find("true + 1").unwrap() + "true + 1".len()
+    }));
 }
 
 #[test]
@@ -2772,9 +2768,9 @@ fn unresolved_inference_is_anonymous_in_source_type_diagnostics() {
     let PipelineFailure::Typing(TypeError::Source(operator)) = operator else {
         panic!("the operator rejection should remain a typed source diagnostic");
     };
-    assert_eq!(operator.reason, TypeReason::OperatorOperand);
-    assert_eq!(operator.expected.as_deref(), Some("Int"));
-    assert_eq!(operator.found.as_deref(), Some("_ -> Option<_>"));
+    assert_eq!(operator.reason, TypeReason::Argument);
+    assert_eq!(operator.expected.as_deref(), Some("(_, _)"));
+    assert_eq!(operator.found.as_deref(), Some("(_ -> Option<_>, Int)"));
     assert!(!operator.render_plain().contains('?'));
 
     let pattern_text = "main : Unit -> Int\nmain () = {\nlet split = fn(value) {\nlet (left, right) = value\nlet () = value\nleft\n}\nsplit\n}\n";

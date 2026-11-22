@@ -3,7 +3,8 @@
 use crate::lexer::TokenKind;
 
 use super::{
-    ExpectedForm, NodeKind, ParseReason, Parser, QuoteMode, SynchronizationBoundary,
+    ExpectedForm, InfixSelection, NodeKind, ParseReason, Parser, QuoteMode,
+    SynchronizationBoundary,
     grammar::{self, Associativity, ExpressionDialect, InfixDescriptor, PrimaryForm},
 };
 
@@ -58,7 +59,22 @@ fn parse_precedence(
         }
 
         let operator = parser.current_span();
+        let selection = parser.infix_selection();
+        if selection == InfixSelection::Missing {
+            parser.error_at_current(ParseReason::MissingOperatorSyntax);
+        }
+        if selection == InfixSelection::Selected {
+            if !parser.insert_start(left.start_event, NodeKind::SyntaxInvocation)
+                || !parser.insert_start(left.start_event + 1, NodeKind::SyntaxArgument)
+            {
+                return left;
+            }
+            parser.finish();
+        }
         let _ = parser.bump();
+        if selection == InfixSelection::Selected {
+            parser.start(NodeKind::SyntaxArgument);
+        }
         let right = if starts_primary_in(parser, dialect.primary_forms) {
             Some(parse_precedence(parser, dialect, right_binding_power))
         } else {
@@ -73,7 +89,11 @@ fn parse_precedence(
             parser.consume_rest();
             return left;
         }
-        let _ = parser.insert_start(left.start_event, descriptor.result);
+        if selection == InfixSelection::Selected {
+            parser.finish(); // right operand
+        } else {
+            let _ = parser.insert_start(left.start_event, descriptor.result);
+        }
         parser.finish();
         if descriptor.associativity == Associativity::NonAssociative {
             consumed_non_associative = Some(descriptor.precedence);
@@ -382,6 +402,7 @@ mod tests {
             syntax_source: None,
             syntax_selections: None,
             syntax_spellings: None,
+            macro_nodes: None,
             diagnostic_spans: None,
             admission_identifiers: None,
             declaration_output_nodes: None,

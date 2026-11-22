@@ -48,6 +48,7 @@ parse-found =
     }
 parse-operand = The operator needs a right operand.
 parse-unclosed-group = This opening parenthesis has no matching `)`.
+parse-missing-operator-syntax = Select expression syntax for this operator in the module header.
 parse-repeated-equality = Equality comparisons cannot be chained without parentheses.
 parse-recursive-member = A recursive binding member is required here.
 parse-unexpected-and = `and` is allowed only within a recursive binding group.
@@ -1073,3 +1074,5 @@ lex-unterminated-string = This string literal has no closing double quote.
 lex-invalid-string-character = This string literal contains a physical newline or unescaped ASCII control character.
 
 value-usage = The value violates a declared copy, drop, or capture permission.
+
+implicit-operator-import = The prelude selects this operator here. Use `no prelude` before imports to choose operators explicitly.

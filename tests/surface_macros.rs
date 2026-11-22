@@ -221,7 +221,7 @@ fn generated_token_diagnostics_preserve_definition_and_invocation() {
 
     let failure = compile_path(fixture("template-diagnostic/invalid.ash"))
         .expect_err("the generated Bool operand is not an Int");
-    assert_eq!(failure.reason_code(), "type.operator-operand");
+    assert_eq!(failure.reason_code(), "type.argument");
     let diagnostics = compile_file_diagnostics(&failure).unwrap();
     let diagnostic = diagnostics
         .first()
@@ -239,22 +239,22 @@ fn generated_token_diagnostics_preserve_definition_and_invocation() {
     let mut json = Vec::new();
     write_json(&mut json, diagnostic).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
-    assert_eq!(json["reason"], "type.operator-operand");
+    assert_eq!(json["reason"], "type.argument");
     let source = include_str!("fixtures/surface-macros/template-diagnostic/invalid.ash");
     let definition = include_str!("fixtures/surface-macros/template-diagnostic/forms.ash");
     let invocation = "add_boolean 40";
     let start = source.find(invocation).unwrap();
     let labels = json["labels"].as_array().unwrap();
-    assert_eq!(labels[0]["relationship"], "operator_operand");
-    assert_eq!(labels[1]["relationship"], "operator_requirement");
+    assert_eq!(labels[0]["relationship"], "argument");
+    assert_eq!(labels[1]["relationship"], "function_domain");
     assert!(labels[0]["path"].as_str().unwrap().ends_with("forms.ash"));
     let operand = definition.find("true").unwrap();
     assert_eq!(labels[0]["byte_start"], operand);
     assert_eq!(labels[0]["byte_end"], operand + "true".len());
     assert!(labels[1]["path"].as_str().unwrap().ends_with("forms.ash"));
-    let operator = definition.find('+').unwrap();
-    assert_eq!(labels[1]["byte_start"], operator);
-    assert_eq!(labels[1]["byte_end"], operator + 1);
+    let domain = definition.find("\nadd_int :").unwrap() + 1;
+    assert_eq!(labels[1]["byte_start"], domain);
+    assert_eq!(labels[1]["byte_end"], domain + "add_int".len());
     assert!(labels.iter().any(|label| {
         label["relationship"] == "syntax_invocation"
             && label["path"].as_str().unwrap().ends_with("invalid.ash")
@@ -906,7 +906,7 @@ fn captured_expression_diagnostics_preserve_source_and_invocation() {
 
     let failure = compile_path(fixture("template-diagnostic/captured_invalid.ash"))
         .expect_err("the captured Bool operand is not an Int");
-    assert_eq!(failure.reason_code(), "type.operator-operand");
+    assert_eq!(failure.reason_code(), "type.argument");
     let diagnostics = compile_file_diagnostics(&failure).unwrap();
     let mut json = Vec::new();
     write_json(&mut json, &diagnostics[0]).unwrap();
@@ -914,7 +914,7 @@ fn captured_expression_diagnostics_preserve_source_and_invocation() {
     let labels = json["labels"].as_array().unwrap();
     let source = include_str!("fixtures/surface-macros/template-diagnostic/captured_invalid.ash");
     let operand = source.find("true").unwrap();
-    assert_eq!(labels[0]["relationship"], "operator_operand");
+    assert_eq!(labels[0]["relationship"], "argument");
     assert!(
         labels[0]["path"]
             .as_str()
@@ -923,13 +923,13 @@ fn captured_expression_diagnostics_preserve_source_and_invocation() {
     );
     assert_eq!(labels[0]["byte_start"], operand);
     assert_eq!(labels[0]["byte_end"], operand + "true".len());
-    let operator = source.find('+').unwrap();
-    let operator_label = labels
+    let domain = source.find("Int -> Int\nneed_int").unwrap();
+    let domain_label = labels
         .iter()
-        .find(|label| label["relationship"] == "operator_requirement")
+        .find(|label| label["relationship"] == "function_domain")
         .unwrap();
-    assert_eq!(operator_label["byte_start"], operator);
-    assert_eq!(operator_label["byte_end"], operator + 1);
+    assert_eq!(domain_label["byte_start"], domain);
+    assert_eq!(domain_label["byte_end"], domain + 3);
     assert!(labels.iter().any(|label| {
         label["relationship"] == "syntax_invocation"
             && label["path"]
@@ -1391,7 +1391,7 @@ fn nested_expansions_keep_distinct_frames_with_equal_invocation_spans() {
 
     let failure = compile_path(fixture("template-diagnostic/nested_invalid.ash"))
         .expect_err("the inner syntax produces a Bool operand");
-    assert_eq!(failure.reason_code(), "type.operator-operand");
+    assert_eq!(failure.reason_code(), "type.argument");
     let diagnostics = compile_file_diagnostics(&failure).unwrap();
     let mut json = Vec::new();
     write_json(&mut json, &diagnostics[0]).unwrap();
@@ -1429,7 +1429,7 @@ fn generated_diagnostic_preserves_combined_causes_without_repeating_its_frame() 
 
     let failure = compile_path(fixture("template-diagnostic/combined_invalid.ash"))
         .expect_err("the generated Bool is not an Int");
-    assert_eq!(failure.reason_code(), "type.operator-operand");
+    assert_eq!(failure.reason_code(), "type.argument");
     let diagnostics = compile_file_diagnostics(&failure).unwrap();
     let mut json = Vec::new();
     write_json(&mut json, &diagnostics[0]).unwrap();

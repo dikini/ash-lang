@@ -1332,6 +1332,9 @@ impl Encoder<'_> {
                             }
                             Some(5)
                         }
+                        Intrinsic::IntegerArithmetic(Primitive::Add) => Some(6),
+                        Intrinsic::IntegerArithmetic(Primitive::Multiply) => Some(7),
+                        Intrinsic::IntegerArithmetic(Primitive::Equal) => Some(8),
                         Intrinsic::BytesEmpty => Some(0),
                         Intrinsic::BytesAppendByte { appended, invalid } => {
                             let owner = NominalTypeId::new(value.module(), 0);
@@ -1385,7 +1388,7 @@ impl Encoder<'_> {
                             operation,
                         }
                     } else if let Some(operation) = bytes {
-                        if !(if operation == 5 {
+                        if !(if (5..=8).contains(&operation) {
                             value.module().is_builtin_integer()
                         } else {
                             value.module().is_builtin_bytes()
@@ -3334,7 +3337,7 @@ impl Decoder<'_> {
             }
             NodeTag::BytesIntrinsic { module, operation } => {
                 let module = *get(&self.modules, module)?;
-                if !(if operation == 5 {
+                if !(if (5..=8).contains(&operation) {
                     module.is_builtin_integer()
                 } else {
                     module.is_builtin_bytes()
@@ -3350,6 +3353,9 @@ impl Decoder<'_> {
                             negative: ConstructorId::new(owner, 1),
                         }
                     }
+                    6 => Intrinsic::IntegerArithmetic(Primitive::Add),
+                    7 => Intrinsic::IntegerArithmetic(Primitive::Multiply),
+                    8 => Intrinsic::IntegerArithmetic(Primitive::Equal),
                     0 => Intrinsic::BytesEmpty,
                     1 => {
                         let owner = NominalTypeId::new(module, 0);
@@ -4371,14 +4377,14 @@ mod tests {
             let tree = SourceTree::new();
             tree.write(
                 "forms.ash",
-                "pub syntax declaration: (emit) $name:ident method $method:ident => {\n    pub interface $name<A> {\n        $method<B> : (A, B) -> B\n    }\n}\n",
+                "no prelude\npub syntax declaration: (emit) $name:ident method $method:ident => {\n    pub interface $name<A> {\n        $method<B> : (A, B) -> B\n    }\n}\n",
             );
             tree.write(
                 "entry.ash",
                 if generated {
-                    "import forms (syntax emit)\nemit Choose method choose\nmain : Unit -> Int\nmain () = 42\n"
+                    "no prelude\nimport forms (syntax emit)\nemit Choose method choose\nmain : Unit -> Int\nmain () = 42\n"
                 } else {
-                    "interface Choose<A> {\n    choose<B> : (A, B) -> B\n}\nmain : Unit -> Int\nmain () = 42\n"
+                    "no prelude\ninterface Choose<A> {\n    choose<B> : (A, B) -> B\n}\nmain : Unit -> Int\nmain () = 42\n"
                 },
             );
             let compiled = compile_path(tree.configuration()).unwrap();

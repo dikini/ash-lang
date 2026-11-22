@@ -151,6 +151,7 @@ fn retained_reason_code(reason: ParseReason) -> &'static str {
         ParseReason::ExpectedOperand => "parse.expected-operand",
         ParseReason::UnclosedGroup => "parse.unclosed-group",
         ParseReason::RepeatedEquality => "parse.repeated-equality",
+        ParseReason::MissingOperatorSyntax => "parse.missing-operator-syntax",
         ParseReason::ExpectedRecursiveMember => "parse.expected-recursive-member",
         ParseReason::UnexpectedAnd => "parse.unexpected-and",
         ParseReason::Semicolon => "parse.semicolon",

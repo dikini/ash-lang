@@ -275,6 +275,23 @@ once.
 foreign and compiler Syntax; other paths report `module.unknown-builtin`.
 Aliases, targeted imports and re-exports preserve defining identity.
 
+`ash` is reserved for the shipped `@ash.prelude`. By default the tool selects
+its operator syntax and `Int` evidence in each source module. The directive
+`no prelude` before the imports turns off those selections for that module.
+For example, this program selects only standard addition:
+
+```ash
+no prelude
+import @ash.prelude (syntax addition, impl Add)
+
+main : Unit -> Int
+main () = 20 + 22
+```
+
+Using an operator with no selected syntax reports
+`parse.missing-operator-syntax`. Conflicting operator selections report
+`resolve.import-conflict` even when the operator is unused.
+
 Source `region` and allocation-selection `using` are no longer admitted.
 `@builtin.regions`, including targeted and facade import routes, reports
 `module.unknown-builtin`. Ordinary construction uses managed backing and adds
@@ -843,7 +860,7 @@ labels the causal type occurrence and the declaration that fixed its kind when
 one exists.
 
 The executable test `tool_source_rejection_uses_status_one_and_stderr` checks
-that this module reports `type.operator-operand` on standard error:
+that this module reports `type.argument` on standard error:
 
 ```ash
 main : Unit -> Int

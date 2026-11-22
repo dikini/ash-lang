@@ -39,17 +39,18 @@ impl Drop for Tree {
 
 fn fixture() -> (Tree, PathBuf) {
     let tree = Tree::new();
-    let mut entry =
-        String::from("import left as Left\nimport left as Alias\nimport right as Right\n");
+    let mut entry = String::from(
+        "no prelude\nimport left as Left\nimport left as Alias\nimport right as Right\n",
+    );
     for index in 0..250 {
         entry.push_str(&format!(
             "value{index} : Unit -> Int\nvalue{index} () = 42\n"
         ));
     }
     let entry = tree.write("entry.ash", &entry);
-    tree.write("left.ash", "import shared as Shared\n");
-    tree.write("right.ash", "import shared as Shared\n");
-    tree.write("shared.ash", "  \r\n");
+    tree.write("left.ash", "no prelude\nimport shared as Shared\n");
+    tree.write("right.ash", "no prelude\nimport shared as Shared\n");
+    tree.write("shared.ash", "no prelude\n  \r\n");
     (tree, entry)
 }
 
@@ -85,7 +86,7 @@ fn generator_definition_admits_canonical_builtin_before_source_census() {
     let staged = &graph.pending[form_index];
     assert!(staged.surface.needs_generator_dependency);
     assert!(!staged.surface.needs_quote_dependency);
-    assert!(staged.surface.imports.is_empty());
+    assert!(staged.surface.imports.iter().all(is_implicit_prelude));
     let edge = staged
         .dependencies
         .iter()
@@ -2459,7 +2460,7 @@ fn type_graph_shares_budget_through_host_staging_and_retry() {
                     assert!(failure.lexical.is_empty());
                     assert!(failure.parser.is_empty());
                     assert!(failure.import_span.is_none());
-                    assert_eq!(short.syntax_budget.test_remaining(), 3);
+                    assert_eq!(short.syntax_budget.test_remaining(), 5);
                 } else {
                     let LoadGraphError::Syntax(failure) = diagnostic.failure() else {
                         panic!("expected a syntax resource refusal: {diagnostic:?}");

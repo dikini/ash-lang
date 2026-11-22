@@ -25,6 +25,7 @@ use crate::{
     source::{SourceError, SourceFile, SourceId, Span},
     surface::{
         SurfaceImport, SurfaceImportItem, SurfaceImportSelection, SurfaceModule, SurfaceModulePath,
+        SurfaceName,
     },
     syntax_resource::SyntaxBudget,
 };
@@ -40,11 +41,17 @@ pub const MODULE_OWNER_FACT_LIMIT: usize = 262_144;
 /// Maximum active traversal and owner-propagation work items.
 pub const MODULE_PENDING_LIMIT: usize = 16_384;
 
+const PRELUDE_PATH: &str = "@ash.prelude";
+const PRELUDE_SOURCE: &str = include_str!("prelude.ash");
+
 const COMPILER_SYNTAX_SOURCE: &str = include_str!("compiler_syntax.ash");
 
 const INTEGER_SOURCE: &str = concat!(
     "pub type SplitResult = Parts((Int, Int))\n| Negative\n",
     "pub split_base256 : Int -> SplitResult\nsplit_base256 value = split_base256 value\n",
+    "pub add : (Int, Int) -> Int\nadd pair = add pair\n",
+    "pub mul : (Int, Int) -> Int\nmul pair = mul pair\n",
+    "pub equal : (Int, Int) -> Bool\nequal pair = equal pair\n",
 );
 
 const BYTES_SOURCE: &str = concat!(
@@ -143,7 +150,7 @@ impl ModuleRoots {
         let mut names = HashSet::new();
         for (name, path) in roots {
             let name = ModuleRootName::new(name)?;
-            if matches!(name.as_str(), "builtin" | "foreign") {
+            if matches!(name.as_str(), "ash" | "builtin" | "foreign") {
                 return Err(ModuleFailure::invocation(
                     ModuleReason::ReservedRoot,
                     None,
@@ -1398,6 +1405,7 @@ impl OwnerSet {
 
 #[derive(Debug)]
 enum ImportOwners {
+    Toolchain,
     Inherited(ModuleId),
     Absolute(PathBuf),
 }
@@ -1804,7 +1812,11 @@ impl StagedModule {
                         resource_location,
                     )?
                 };
-                if surface.imports != imports {
+                if !imports.starts_with(&surface.imports)
+                    || imports[surface.imports.len()..]
+                        .iter()
+                        .any(|import| !is_implicit_prelude(import))
+                {
                     return Err(LoadGraphError::Projection {
                         source,
                         error: ProjectionError::MalformedTree(
@@ -2171,7 +2183,11 @@ fn charge(
     Ok(())
 }
 
-/// Loads and parses the canonical dependency closure of one entry module.
+/// Loads and parses the written dependency closure of one entry module.
+///
+/// This lower-level loader returns syntax trees before checked syntax selection.
+/// Use [`crate::driver::compile_path`] for source compilation with the prelude
+/// and effective infix bindings.
 ///
 /// Modules are returned in deterministic dependency order. One canonical
 /// source receives one [`ModuleId`] even when multiple paths or overlapping
@@ -2407,8 +2423,17 @@ fn discover_graph_with_budget(
                 continue;
             }
 
-            let (target_path, owners, relative) =
-                resolve_import(&staged[module_index], &import, roots)?;
+            let (target_path, owners, relative) = match &import.path {
+                SurfaceModulePath::Absolute { root, segments } if root.text == "ash" => {
+                    if !matches!(segments.as_slice(), [name] if name.text == "prelude") {
+                        return Err(
+                            ModuleFailure::unknown_root(import.span, root.text.clone()).into()
+                        );
+                    }
+                    (PathBuf::from(PRELUDE_PATH), ImportOwners::Toolchain, false)
+                }
+                _ => resolve_import(&staged[module_index], &import, roots)?,
+            };
             let existing = by_path.get(&target_path).copied();
             let target = if let Some(target) = existing {
                 propagate_owners(target, owners, import.span, &mut staged, &mut budget)?;
@@ -2605,6 +2630,45 @@ fn admit_builtin_packed(
     Ok(id)
 }
 
+fn implicit_prelude(span: Span) -> SurfaceImport {
+    let name = |text: &str| SurfaceName {
+        text: text.into(),
+        span,
+        introduction: 0,
+        introduced_at: None,
+        written: false,
+        diagnostic: None,
+    };
+    let selection =
+        ["addition", "multiplication", "equality"]
+            .into_iter()
+            .map(|text| SurfaceImportItem::Syntax {
+                name: name(text),
+                alias: None,
+                span,
+            })
+            .chain(["Add", "Mul", "Equal"].into_iter().map(|text| {
+                SurfaceImportItem::Implementation {
+                    interface: name(text),
+                    span,
+                }
+            }))
+            .collect();
+    SurfaceImport {
+        public: false,
+        path: SurfaceModulePath::Absolute {
+            root: name("ash"),
+            segments: vec![name("prelude")],
+        },
+        selection: SurfaceImportSelection::Targeted(selection),
+        span,
+    }
+}
+
+pub(crate) fn is_implicit_prelude(import: &SurfaceImport) -> bool {
+    matches!(&import.path, SurfaceModulePath::Absolute { root, .. } if root.text == "ash" && !root.written)
+}
+
 fn admit_module(
     canonical_path: PathBuf,
     owners: OwnerSet,
@@ -2615,12 +2679,29 @@ fn admit_module(
     graph_identity: u32,
 ) -> Result<ModuleId, LoadGraphError> {
     budget.charge_sources()?;
-    let (source, surface) = load_surface_module(
-        &canonical_path,
-        import_span,
-        &mut budget.syntax_work,
-        budget.mode,
-    )?;
+    let (source, mut surface) = if canonical_path == Path::new(PRELUDE_PATH) {
+        parse_graph_module(
+            &canonical_path,
+            PRELUDE_SOURCE.to_owned(),
+            import_span,
+            &mut budget.syntax_work,
+            budget.mode,
+        )?
+    } else {
+        load_surface_module(
+            &canonical_path,
+            import_span,
+            &mut budget.syntax_work,
+            budget.mode,
+        )?
+    };
+    if matches!(&surface.body, ModuleBody::Header(checkpoint) if !checkpoint.no_prelude) {
+        surface
+            .imports
+            .try_reserve(1)
+            .map_err(|_| ModuleFailure::resource(ModuleResource::Edges))?;
+        surface.imports.push(implicit_prelude(surface.span));
+    }
     let id_value = u32::try_from(staged.len())
         .map_err(|_| ModuleFailure::resource(ModuleResource::Sources))?;
     let id = ModuleId::admitted(graph_identity, id_value);
@@ -2939,6 +3020,7 @@ fn admitted_owners(
     budget: &mut GraphBudget,
 ) -> Result<OwnerSet, LoadGraphError> {
     match owners {
+        ImportOwners::Toolchain => OwnerSet::from_paths(&[], budget),
         ImportOwners::Inherited(module) => {
             OwnerSet::from_paths(&staged[module.index()].owners.ordered, budget)
         }
@@ -3008,7 +3090,8 @@ fn propagate_owners(
         entered: bool,
     }
 
-    let owner_paths = match &owners {
+    let owner_paths: &[PathBuf] = match &owners {
+        ImportOwners::Toolchain => &[],
         ImportOwners::Inherited(module) => &staged[module.index()].owners.ordered,
         ImportOwners::Absolute(owner) => std::slice::from_ref(owner),
     };

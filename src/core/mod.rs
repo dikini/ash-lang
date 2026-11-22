@@ -6,6 +6,7 @@ pub mod data;
 pub mod dialect;
 pub mod effect;
 pub mod function;
+mod integer_calls;
 pub mod literal;
 pub mod packed;
 pub mod primitive;

@@ -1191,33 +1191,23 @@ main () = {
 
 ## Primitive operations
 
-Addition and multiplication require two `Int` operands and synthesize `Int`.
-Equality compares only integers and synthesizes `Bool`.
+Source `+`, `*`, and `==` expand via selected expression syntax. The
+[standard prelude](name-resolution.md#standard-library-prelude) uses these
+interface methods:
 
-```sequent
-family primitive-operation-typing:
-  T-Add :=
-    GAMMA |- left ⇐ Int
-    GAMMA |- right ⇐ Int
-    ===>
-    GAMMA |- left + right ⇒ Int
+| Operator | Interface method | Method type |
+| --- | --- | --- |
+| `+` | `Add<A>.add` | `(A, A) -> A` |
+| `*` | `Mul<A>.mul` | `(A, A) -> A` |
+| `==` | `Equal<A>.equal` | `(A, A) -> Bool` |
 
-  T-Multiply :=
-    GAMMA |- left ⇐ Int
-    GAMMA |- right ⇐ Int
-    ===>
-    GAMMA |- left * right ⇒ Int
-
-  T-Integer-Equal :=
-    GAMMA |- left ⇐ Int
-    GAMMA |- right ⇐ Int
-    ===>
-    GAMMA |- left == right ⇒ Bool
-```
-
-The rules reject an operand that does not check as `Int`. The executable test
-`static_semantics_operand_example_has_its_documented_reason` checks that this
-module is rejected with `type.operator-operand`:
+Ordinary application checks the operand tuple, and the caller's ordinary
+module or lexical scope supplies evidence for `Add<A>`, `Mul<A>`, or `Equal<A>`.
+With the standard `Int` evidence the result is `Int` for arithmetic and `Bool`
+for equality. A constrained generic function or a caller with coherent local
+evidence can use the same syntax for another type. The following program is
+rejected with `type.argument` because its operands cannot satisfy one
+application of the standard method.
 
 ```ash
 main : Unit -> Int

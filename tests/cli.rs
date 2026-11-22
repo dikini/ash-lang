@@ -226,8 +226,8 @@ fn default_diagnostics_match_explicit_human_output() {
     assert_eq!(default.status.code(), Some(1));
     assert_eq!(default.stderr, explicit.stderr);
     let text = String::from_utf8(default.stderr).unwrap();
-    assert!(!text.starts_with("type.operator-operand"));
-    assert!(text.contains("reason: type.operator-operand"));
+    assert!(!text.starts_with("type.argument"));
+    assert!(text.contains("reason: type.argument"));
 }
 
 #[test]
@@ -294,9 +294,9 @@ fn rejected_ash_source_uses_status_one_without_success_output() {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr).expect("diagnostics should be UTF-8");
-    assert!(stderr.contains("type.operator-operand"));
-    assert!(stderr.contains("requires an `Int`"));
-    assert!(stderr.contains("has type `Bool`"));
+    assert!(stderr.contains("type.argument"));
+    assert!(stderr.contains("must have type `(_, _)`"));
+    assert!(stderr.contains("has type `(Bool, Int)`"));
 }
 
 #[test]

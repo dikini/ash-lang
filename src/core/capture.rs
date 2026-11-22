@@ -957,6 +957,7 @@ fn ordered_capture_binders(
 #[derive(Debug)]
 pub(in crate::core) struct ExecutionMetadata {
     by_node: Box<[Option<Box<[BinderId]>>]>,
+    pub(super) integer_calls: Box<[Option<super::primitive::PrimitiveNode>]>,
     scope_nominals: Box<[crate::types::NominalTypeId]>,
 }
 
@@ -974,6 +975,7 @@ impl ExecutionMetadata {
 /// Completed Core contains the selected evidence routes as actual term operands.
 pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
     nodes: &[StoredNode<F>],
+    root: NodeId,
     registry: &crate::resolved::ResolvedRegistry,
     budget: &mut TypeWorkBudget,
 ) -> Result<ExecutionMetadata, Failure> {
@@ -1010,6 +1012,7 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
     }
     Ok(ExecutionMetadata {
         by_node: table.into_boxed_slice(),
+        integer_calls: super::integer_calls::derive(nodes, root, budget)?,
         scope_nominals: scope_nominals.into_boxed_slice(),
     })
 }

@@ -1,8 +1,8 @@
 # Syntax
 
 Each Ash source file defines one unnamed passive static module. A module
-contains zero or more imports followed by zero or more declarations. It has no
-module header, source-declared signature, or file result expression. An import
+contains an optional prelude directive, followed by imports and declarations.
+It has no source-declared signature or file result expression. An import
 affects compile-time visibility; it does not define a runtime module value or
 run initialization.
 
@@ -18,7 +18,9 @@ expression and declaration forms and their boundaries. Each `;` terminates an
 EBNF production; it is not Ash source punctuation.
 
 ```ebnf
-module ::= { import_declaration line_end } { module_declaration line_end } ;
+module ::= [ prelude_directive line_end ]
+    { import_declaration line_end } { module_declaration line_end } ;
+prelude_directive ::= "no" "prelude" ;
 module_declaration ::=
     type_declaration
   | newtype_declaration
@@ -47,6 +49,9 @@ import_name ::= identifier | upper_identifier ;
 syntax_declaration ::=
     "pub" "syntax" identifier matcher_item { matcher_item }
       "=>" ( template_block | "using" identifier )
+  | "pub" "syntax" "infix" "(" identifier ")"
+      "$" identifier ":" "expr" infix_symbol "$" identifier ":" "expr"
+      "=>" ( template_block | "using" identifier )
   | "pub" "syntax" "declaration" ":" "(" identifier ")"
       { declaration_matcher_item }
       "=>" ( declaration_template_block [ generator_clause ]
@@ -54,6 +59,7 @@ syntax_declaration ::=
   | "pub" "syntax" "derive" ":" "(" identifier ")"
       [ "$" identifier ":" "ident" ]
       "=>" ( declaration_template_block | "using" identifier ) ;
+infix_symbol ::= "+" | "*" | "==" ;
 matcher_item ::= matcher_literal | "$" identifier ":" ( "expr" | "ident" ) ;
 declaration_capture_name ::= identifier | upper_identifier | reserved_word ;
 declaration_matcher_item ::=
@@ -507,12 +513,12 @@ main () = {
 ## Precedence and associativity
 
 From tightest to loosest, the expression levels are juxtaposed application,
-multiplication, addition, and equality. Application, multiplication, and
-addition associate to the left. Equality is non-associative, so `a == b == c`
-is invalid. Function arrows associate to the right, so `Int -> Int -> Int`
+`*`, `+`, and `==`. Application, `*`, and `+` associate to the left. The `==`
+spelling is non-associative, so `a == b == c` is invalid. An infix spelling in
+an expression requires a [selected syntax declaration](syntax-expansion.md#definitions-and-imports). Function arrows associate to the right, so `Int -> Int -> Int`
 means `Int -> (Int -> Int)`.
 
-An imported syntax invocation also has a loose prefix boundary. Its final
+An imported named syntax invocation has a loose prefix boundary. Its final
 expression capture extends to the enclosing expression boundary; a non-final
 expression capture stops at its next matcher literal at the current level.
 Complete nested invocations consume their own literals first. Parentheses are

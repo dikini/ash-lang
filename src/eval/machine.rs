@@ -1763,7 +1763,14 @@ fn dispatch_entry(
             enter_primitive(*operation, environment)
         }
         PureExprKind::Computation(PureComputation::Apply(application)) => {
-            enter_application(*application, environment)
+            let lowered = match program {
+                ExecutableProgram::Pure(core) => core.lowered_integer_call(node),
+                ExecutableProgram::Effect(core) => core.lowered_integer_call(node),
+            };
+            match lowered {
+                Some(operation) => enter_primitive(operation, environment),
+                None => enter_application(*application, environment),
+            }
         }
         PureExprKind::Value(PureValue::Constructor(constructor)) => {
             enter_constructor(program, *constructor, heap)?
@@ -2452,6 +2459,15 @@ fn apply_intrinsic(
             let integer = read_integer(&value, heap, work)?;
             split_integer(&integer, parts, negative, heap, work)?
         }
+        (Intrinsic::IntegerArithmetic(operation), Value::Location(location)) => {
+            let location = packed_tuple_location(heap, location, work)?;
+            let Some([left, right]) = heap.get(location).and_then(HeapCell::tuple_fields) else {
+                return Err(RuntimeFailure::InvalidControlState);
+            };
+            let left = read_integer(left, heap, work)?;
+            let right = read_integer(right, heap, work)?;
+            return apply_integer_arithmetic(operation, left, right, heap, work);
+        }
         (Intrinsic::BytesAt { found, invalid }, Value::Location(location)) => {
             return apply_byte_lookup(found, invalid, location, heap, work);
         }
@@ -3059,6 +3075,16 @@ fn apply_primitive(
 ) -> Result<Value, RuntimeFailure> {
     let left = read_integer(&left, heap, work)?;
     let right = read_integer(&right, heap, work)?;
+    apply_integer_arithmetic(primitive, left, right, heap, work)
+}
+
+fn apply_integer_arithmetic(
+    primitive: Primitive,
+    left: crate::integer::Integer,
+    right: crate::integer::Integer,
+    heap: &mut Vec<HeapCell>,
+    work: &mut TypeWorkBudget,
+) -> Result<Value, RuntimeFailure> {
     let left_len =
         usize::try_from(left.magnitude_byte_length()).map_err(|_| RuntimeFailure::HeapCapacity)?;
     let right_len =

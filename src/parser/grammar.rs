@@ -202,8 +202,15 @@ pub(super) const fn selected_dialect() -> &'static ParserDialect {
     &CURRENT_ASH_DIALECT
 }
 
-pub(super) fn module_header(parser: &mut Parser<'_>) {
+pub(super) fn module_header(parser: &mut Parser<'_>) -> bool {
     parser.start(NodeKind::Module);
+    let no_prelude = matches!(parser.current(), Some(TokenKind::Identifier(name)) if name == "no")
+        && matches!(parser.nth(1), Some(TokenKind::Identifier(name)) if name == "prelude");
+    if no_prelude {
+        let _ = parser.bump();
+        let _ = parser.bump();
+        let _ = parser.expect(&TokenKind::LineEnd, ExpectedForm::LineEnd);
+    }
     while parser.at(&TokenKind::Import)
         || (parser.at(&TokenKind::Pub) && parser.nth(1) == Some(&TokenKind::Import))
     {
@@ -212,6 +219,7 @@ pub(super) fn module_header(parser: &mut Parser<'_>) {
             break;
         }
     }
+    no_prelude
 }
 
 pub(super) fn module_body(parser: &mut Parser<'_>) {
@@ -596,6 +604,13 @@ fn syntax_declaration(parser: &mut Parser<'_>) {
     let derive = matches!(parser.current(), Some(TokenKind::Identifier(name)) if name == "derive")
         && parser.nth(1) == Some(&TokenKind::Colon)
         && parser.nth(2) == Some(&TokenKind::LeftParen);
+    if matches!(parser.current(), Some(TokenKind::Identifier(name)) if name == "infix")
+        && parser.nth(1) == Some(&TokenKind::LeftParen)
+    {
+        syntax_infix_declaration(parser);
+        parser.finish();
+        return;
+    }
     if declaration || derive {
         let _ = parser.bump(); // declaration or derive
         let _ = parser.bump(); // :
@@ -1217,6 +1232,45 @@ fn syntax_matcher_items(
         }
     }
     (nullable, first_capture, previous_capture, first, pending)
+}
+
+fn syntax_infix_declaration(parser: &mut Parser<'_>) {
+    let _ = parser.bump(); // infix
+    let _ = parser.bump(); // (
+    expect_syntax_name(parser);
+    let _ = parser.expect(&TokenKind::RightParen, ExpectedForm::RightParen);
+    let left_name = parser.position.saturating_add(1);
+    syntax_infix_capture(parser);
+    if parser
+        .current()
+        .and_then(crate::lexer::InfixOperator::from_token)
+        .is_some()
+    {
+        let _ = parser.bump();
+    } else {
+        parser.error_at_current(ParseReason::UnexpectedToken);
+    }
+    if let (Some(left), Some(TokenKind::Identifier(right))) =
+        (parser.tokens.get(left_name), parser.nth(1))
+        && matches!(&left.kind, TokenKind::Identifier(name) if name == right)
+    {
+        parser.error_at_current(ParseReason::UnexpectedToken);
+    }
+    syntax_infix_capture(parser);
+    syntax_declaration_body(parser, false, false);
+}
+
+fn syntax_infix_capture(parser: &mut Parser<'_>) {
+    parser.start(NodeKind::SyntaxCapture);
+    let _ = parser.expect(&TokenKind::Dollar, ExpectedForm::Identifier);
+    expect_lower_identifier(parser);
+    let _ = parser.expect(&TokenKind::Colon, ExpectedForm::Colon);
+    if matches!(parser.current(), Some(TokenKind::Identifier(kind)) if kind == "expr") {
+        let _ = parser.bump();
+    } else {
+        parser.report(ParseReason::ExpectedForm, ExpectedForm::Expression);
+    }
+    parser.finish();
 }
 
 fn syntax_declaration_body(parser: &mut Parser<'_>, declaration: bool, generators: bool) {
@@ -4113,6 +4167,7 @@ mod tests {
                 syntax_source: Some(source),
                 syntax_selections: None,
                 syntax_spellings: None,
+                macro_nodes: None,
                 diagnostic_spans: None,
                 admission_identifiers: None,
                 declaration_output_nodes: None,

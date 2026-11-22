@@ -182,6 +182,9 @@ and exclusions remain at their linked owners.
 
 ### Surface language, typing, and elaboration
 
+- [DN-0068: Standard library prelude](DN-0068-standard-library-prelude.md)
+  — the accepted source of default integer syntax and evidence, with explicit
+  import composition, macro hygiene, and a module-local opt-out.
 - [DN-0063: Effects and Resources through Typed Interfaces](DN-0063-resources-through-typed-capabilities-and-handlers.md)
   — the shared design for ordinary CPS interfaces, lexical services, typed
   resource dependencies, access decomposition and completion. [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md)

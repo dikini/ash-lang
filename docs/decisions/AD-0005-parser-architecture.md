@@ -30,13 +30,18 @@ built-in loose expression-prefix mechanism parameterized by an immutable
 imported matcher environment. The environment contains selected
 syntax identities, local leading spellings, restricted matcher data, definition
 origins, import routes, and ownership of their checked dependencies. It cannot
-install a parser function, operator, precedence entry, or recovery callback.
+install a parser function or recovery callback. [CP-0035](../proposals/CP-0035-standard-library-prelude.md) adds selected infix
+bindings for the three operator spellings already in the precedence table.
+Each entry retains its fixed binding power and recovery. The selected checked
+syntax identity drives expansion, with operands retained as ordered protected
+expression fragments.
 The [grammar](../../spec/syntax.md#grammar) and
 [syntax-expansion specification](../../spec/syntax-expansion.md) describe its
 language forms.
 
 Fixed import-header discovery precedes body parsing. The loader discovers and
-canonicalizes declared dependencies without executing transformers. The
+canonicalizes written dependencies and the private prelude route without
+executing transformers. The
 compiler checks dependencies before supplying their selected syntax exports to
 the importer body parser. Context-bearing generated syntax uses the matcher
 environment retained by its identifiers. The parser recognizes invocations and

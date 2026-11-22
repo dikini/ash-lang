@@ -2709,6 +2709,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             TypeWorkBudget::with_limit(self.type_work_limit.saturating_sub(self.type_work.get()));
         let result = super::capture::execution_metadata(
             &self.program.nodes,
+            self.program.root,
             &self.program.registry,
             &mut work,
         );

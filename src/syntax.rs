@@ -1182,7 +1182,9 @@ fn charge_owned_syntax(
                         }
                     }
                     SurfaceExprKind::SyntaxInvocation { name, captures } => {
-                        bridge = true;
+                        // Infix captures already have their grouping and issued
+                        // operator context. They remain protected until resolution.
+                        bridge |= !matches!(name.text.as_str(), "+" | "*" | "==");
                         selected_name!(name, depth, inner_work, budget)?;
                         copy_entries!(captures.len(), work);
                         if !captures.is_empty() {
@@ -2235,7 +2237,10 @@ pub(crate) fn charge_captured_ep_original_selected(
 
     let mut bridge = false;
     match node {
-        MacroOutputNode::ForwardedExpression(capture, origin) => {
+        MacroOutputNode::ForwardedExpression(capture, origin)
+        | MacroOutputNode::Expression(capture, origin)
+            if new_expression || matches!(node, MacroOutputNode::ForwardedExpression(..)) =>
+        {
             let depth = type_depth(prefix, 1).map_err(resource)?;
             if new_expression {
                 charge_type_origin_copy(origin, depth, budget).map_err(resource)?;
@@ -2313,6 +2318,7 @@ pub(crate) fn charge_captured_ep_original_selected(
             }
         }
         MacroOutputNode::Expression(_, _)
+        | MacroOutputNode::ForwardedExpression(_, _)
         | MacroOutputNode::ForwardedDeclaration(_, _)
         | MacroOutputNode::Splice(_)
         | MacroOutputNode::TemplateRepeat(_)
@@ -4346,10 +4352,12 @@ impl<'a> SyntaxExpansion<'a> {
             None => &self.selected[index],
             Some(owner) => &self.owner_imports[owner][index],
         };
-        if !matches!(
-            selection.declaration.implementation,
-            SurfaceSyntaxImplementation::Transformer(_)
-        ) {
+        if selection.declaration.infix.is_none()
+            && !matches!(
+                selection.declaration.implementation,
+                SurfaceSyntaxImplementation::Transformer(_)
+            )
+        {
             return Err(invocation);
         }
         let anchor = name.introduced_at.unwrap_or(invocation);
@@ -4399,6 +4407,69 @@ impl<'a> SyntaxExpansion<'a> {
                 invocation: anchor,
                 definition,
             });
+            if matches!(
+                selection.declaration.implementation,
+                SurfaceSyntaxImplementation::Template
+            ) {
+                let parse_failure = |failure| match failure {
+                    crate::parser::MacroParseFailure::Syntax {
+                        diagnostics,
+                        resource,
+                    } => crate::driver::SyntaxParseFailure {
+                        diagnostics,
+                        resource,
+                        ..charged()
+                    },
+                    crate::parser::MacroParseFailure::Invalid => charged(),
+                };
+                let template = selection
+                    .declaration
+                    .template_contents
+                    .as_deref()
+                    .ok_or_else(charged)?;
+                charge_template_inner(
+                    template,
+                    &selection.declaration.matcher,
+                    captures,
+                    true,
+                    None,
+                    &[],
+                    None,
+                    &[],
+                    budget,
+                )
+                .map_err(parse_failure)?;
+                let mut output = template.to_vec();
+                substitute_contents_for_quoted_infix(
+                    &mut output,
+                    &selection.declaration.matcher,
+                    captures,
+                    introduction,
+                    anchor,
+                    budget,
+                )
+                .map_err(parse_failure)?;
+                let contexts = SyntaxContexts::new_budgeted_expression(
+                    self.selected,
+                    self.owner_imports,
+                    &self.owners,
+                    budget,
+                )
+                .map_err(pay)?;
+                let mut expression = crate::parser::parse_macro_expression_with_quotes(
+                    self.source,
+                    anchor,
+                    output,
+                    &contexts,
+                    &frame,
+                    budget,
+                    next_quote_ordinal,
+                    quote_introduction,
+                )
+                .map_err(parse_failure)?;
+                expression.expression.span = invocation;
+                return Ok(expression);
+            }
             budget.charge_units(self.owners.len()).map_err(pay)?;
             let owners = self
                 .owners
@@ -7159,6 +7230,61 @@ impl TemplateSubstitutionFailure {
     }
 }
 
+// A copied quote cannot retain its original pointer-based site. Rebuild the
+// surviving structured operand in parentheses so the projection issues its
+// own sites and preserves the operand boundary.
+fn substitute_contents_for_quoted_infix(
+    output: &mut Vec<MacroOutputNode>,
+    matcher: &[SurfaceSyntaxMatcherPart],
+    captures: &[SurfaceSyntaxCapture],
+    introduction: usize,
+    invocation: Span,
+    budget: &mut SyntaxBudget,
+) -> Result<(), crate::parser::MacroParseFailure> {
+    use crate::parser::MacroParseFailure;
+
+    fn reproject(
+        nodes: &mut [MacroOutputNode],
+        budget: &mut SyntaxBudget,
+    ) -> Result<(), MacroParseFailure> {
+        budget
+            .charge_units(nodes.len())
+            .map_err(|failure| MacroParseFailure::Syntax {
+                diagnostics: Vec::new(),
+                resource: Some(failure),
+            })?;
+        for node in nodes {
+            match node {
+                MacroOutputNode::ForwardedExpression(capture, origin)
+                    if matches!(
+                        capture.quote_sites,
+                        crate::surface::CapturedQuoteSites::Lost
+                    ) =>
+                {
+                    let (output, _, _) = copy_fragment_output_with_type(&capture.contents, budget)?;
+                    let group =
+                        MacroOutputNode::Group(MacroDelimiter::Parentheses, output, origin.clone());
+                    *node = group;
+                }
+                MacroOutputNode::Group(_, children, _) => reproject(children, budget)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    substitute_contents(
+        output,
+        matcher,
+        captures,
+        introduction,
+        invocation,
+        Some(budget),
+    )
+    .map_err(TemplateSubstitutionFailure::into_macro_failure)?;
+    reproject(output, budget)
+}
+
 pub(crate) fn substitute_contents(
     contents: &mut Vec<MacroOutputNode>,
     matcher: &[SurfaceSyntaxMatcherPart],
@@ -7433,6 +7559,13 @@ fn substitute_leaf(
                 name.written = false;
             }
         }
+        MacroOutputNode::Token(kind, _, _) => {
+            if introduction != 0
+                && let Some(operator) = crate::lexer::InfixOperator::from_token(kind)
+            {
+                *kind = crate::lexer::TokenKind::ContextualInfix(operator, introduction);
+            }
+        }
         MacroOutputNode::TemplateEscape(name) => {
             if let Some(planner) = generator {
                 let Some(escapes) = escapes else {
@@ -7505,8 +7638,7 @@ fn substitute_leaf(
             ));
         }
         MacroOutputNode::Group(_, _, _) => unreachable!("groups are handled by the caller"),
-        MacroOutputNode::Token(_, _, _)
-        | MacroOutputNode::Expression(_, _)
+        MacroOutputNode::Expression(_, _)
         | MacroOutputNode::ForwardedExpression(_, _)
         | MacroOutputNode::ForwardedType(_, _)
         | MacroOutputNode::ForwardedDeclaration(_, _)
@@ -7691,7 +7823,7 @@ mod tests {
         let source = SourceFile::new(
             "expression-templates.ash",
             "pub syntax keep $body:expr => {\n $body\n}\n\
-             pub syntax twice $body:expr => {\n $body + $body\n}\n\
+             pub syntax twice $body:expr => {\n ($body, $body)\n}\n\
              value : Unit -> Int\nvalue () = {\n let copy : Int = 21\n copy\n}\n",
         )
         .unwrap();
@@ -7799,11 +7931,12 @@ mod tests {
             if selected.name == "keep" {
                 assert!(matches!(template.result.kind, SurfaceExprKind::Block(_)));
             } else {
-                let SurfaceExprKind::Add(binary) = &template.result.kind else {
+                let SurfaceExprKind::Tuple(items) = &template.result.kind else {
                     panic!("twice must return both captured expressions")
                 };
-                assert!(matches!(binary.left.kind, SurfaceExprKind::Block(_)));
-                assert!(matches!(binary.right.kind, SurfaceExprKind::Block(_)));
+                assert!(matches!(&items[..], [left, right]
+                    if matches!(left.kind, SurfaceExprKind::Block(_))
+                        && matches!(right.kind, SurfaceExprKind::Block(_))));
             }
             drop(output);
             assert_eq!(Arc::strong_count(&contents), baseline);

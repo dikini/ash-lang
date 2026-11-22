@@ -100,6 +100,9 @@ pub enum TokenKind {
     Plus,
     /// `*`.
     Star,
+    /// Operator punctuation retained with a compiler-issued syntax context.
+    #[doc(hidden)]
+    ContextualInfix(InfixOperator, usize),
     /// `->`.
     Arrow,
     /// `=>`.
@@ -120,4 +123,52 @@ pub enum TokenKind {
     LineEnd,
     /// The zero-width end of the source file.
     EndOfFile,
+}
+
+/// Infix spellings with fixed precedence in the current source dialect.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InfixOperator {
+    /// `+`.
+    Add,
+    /// `*`.
+    Multiply,
+    /// `==`.
+    Equal,
+}
+
+impl InfixOperator {
+    pub(crate) const fn from_token(kind: &TokenKind) -> Option<Self> {
+        match kind {
+            TokenKind::Plus => Some(Self::Add),
+            TokenKind::Star => Some(Self::Multiply),
+            TokenKind::EqualEqual => Some(Self::Equal),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn token(self) -> TokenKind {
+        match self {
+            Self::Add => TokenKind::Plus,
+            Self::Multiply => TokenKind::Star,
+            Self::Equal => TokenKind::EqualEqual,
+        }
+    }
+
+    pub(crate) const fn spelling(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Multiply => "*",
+            Self::Equal => "==",
+        }
+    }
+}
+
+impl TokenKind {
+    pub(crate) fn with_infix_context(self, introduction: usize) -> Self {
+        match InfixOperator::from_token(&self) {
+            Some(operator) => Self::ContextualInfix(operator, introduction),
+            None => self,
+        }
+    }
 }

@@ -557,67 +557,12 @@ number of curried arguments has arrived.
 
 ## Primitive operations
 
-Primitive operands evaluate from left to right. Addition and multiplication
-operate on mathematical integers and cannot overflow. Integer equality is
-`true` exactly when its operands denote the same integer. The rules below use
-`expression -> expression'` as shorthand for the corresponding control and
-continuation transition. An operand step threads its resulting heap into the
-enclosing primitive evaluation; operand allocation and effects follow their
-ordinary rules. A backed arithmetic result uses the managed construction
-contract above; the abbreviated reductions below omit its storage preparation.
-
-```sequent
-family primitive-operation-steps:
-  E-Add-Left :=
-    left -> left'
-    ===>
-    left + right -> left' + right
-
-  E-Add-Right :=
-    right -> right'
-    ===>
-    n + right -> n + right'
-
-  E-Add-Values :=
-    n_3 is the mathematical sum of n_1 and n_2
-    ===>
-    n_1 + n_2 -> n_3
-
-  E-Multiply-Left :=
-    left -> left'
-    ===>
-    left * right -> left' * right
-
-  E-Multiply-Right :=
-    right -> right'
-    ===>
-    n * right -> n * right'
-
-  E-Multiply-Values :=
-    n_3 is the mathematical product of n_1 and n_2
-    ===>
-    n_1 * n_2 -> n_3
-
-  E-Equal-Left :=
-    left -> left'
-    ===>
-    left == right -> left' == right
-
-  E-Equal-Right :=
-    right -> right'
-    ===>
-    n == right -> n == right'
-
-  E-Equal-Values :=
-    b is true exactly when n_1 and n_2 are the same integer
-    ===>
-    n_1 == n_2 -> b
-```
-
-Here `n`, `n_1`, `n_2`, and `n_3` range over integer values, while `b` ranges
-over Boolean values. The left rules propagate a step in the left operand. The
-right rules apply only after the left operand is an integer value. The value
-rules compute the primitive result.
+The standard `+`, `*`, and `==` expansions supply one tuple to their method,
+with each operand appearing once in source order. Tuple evaluation evaluates
+the left operand before the right. The standard `Int` methods use the
+canonical `@builtin.integer` functions. `add` and `mul` operate on mathematical
+integers and cannot overflow. `equal` returns `true` exactly when both operands
+denote the same integer. A backed arithmetic result uses managed construction.
 
 ## Byte and string execution
 

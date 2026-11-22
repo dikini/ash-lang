@@ -13655,13 +13655,18 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             _ => Err(invalid_state()),
         };
         let operation = if module.is_builtin_integer() {
-            if name.spelling != "split_base256" {
-                return Err(invalid_state());
-            }
-            let owner = result_owner()?;
-            Intrinsic::IntegerSplit256 {
-                parts: crate::types::ConstructorId::new(owner, 0),
-                negative: crate::types::ConstructorId::new(owner, 1),
+            match name.spelling.as_str() {
+                "split_base256" => {
+                    let owner = result_owner()?;
+                    Intrinsic::IntegerSplit256 {
+                        parts: crate::types::ConstructorId::new(owner, 0),
+                        negative: crate::types::ConstructorId::new(owner, 1),
+                    }
+                }
+                "add" => Intrinsic::IntegerArithmetic(Primitive::Add),
+                "mul" => Intrinsic::IntegerArithmetic(Primitive::Multiply),
+                "equal" => Intrinsic::IntegerArithmetic(Primitive::Equal),
+                _ => return Err(invalid_state()),
             }
         } else if module.is_builtin_bytes() {
             match name.spelling.as_str() {
@@ -15290,13 +15295,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         if !needs_support {
             return Ok(None);
         }
-        if missing {
-            return Err(inference_failure(
-                TypeReason::ValueUsage,
-                span,
-                "this closure's selected capture contract is not yet available",
-            ));
-        }
         let mut atoms = Vec::new();
         for binder in captures {
             self.type_work.charge(1).map_err(|()| type_resource())?;
@@ -15366,6 +15364,13 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             })?;
         if usage == crate::types::ValueUsage::Unrestricted && support.is_empty() && !new_contract {
             return Ok(None);
+        }
+        if missing {
+            return Err(inference_failure(
+                TypeReason::ValueUsage,
+                span,
+                "this closure's selected capture contract is not yet available",
+            ));
         }
         let normalized_declared = IterativeTypeOwner::new(self.zonk(declared)?);
         let declared = &*normalized_declared;

@@ -18,7 +18,9 @@ transformer entry and its independently validated Core are described in
 
 Parentheses group expressions and types but do not survive as semantic terms.
 Resolved spellings become their stable binder identities. Literal, application,
-and primitive-operation structure otherwise remains direct. Tuples,
+and primitive-operation structure otherwise remains direct. Prelude infix
+invocations expand before elaboration. Their ordinary method calls use the
+same evidence lowering as explicitly written calls. Tuples,
 constructor occurrences, typed patterns, and matches remain structured semantic
 terms. Their nominal and constructor references use registry identities rather
 than source spellings.

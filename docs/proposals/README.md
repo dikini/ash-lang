@@ -29,6 +29,8 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
 ## Accepted changes
 
+- [CP-0035: Standard library prelude](CP-0035-standard-library-prelude.md)
+
 The [specification](../../spec/README.md) records the accepted, implemented
 `ffi-ash` language, including generic cells, lexical regions, retained control
 and pinned workers. Their transitions are integrated into Main. The bounded

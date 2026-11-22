@@ -1,8 +1,8 @@
 # Syntax Expansion
 
 Expression and declaration syntax let a module publish a matcher and either a
-template or a checked Ash transformer. An importer activates a syntax name
-explicitly. Expression expansion produces an ordinary expression; declaration
+template or a checked Ash transformer. An importer activates syntax through a
+targeted selection or the [prelude](name-resolution.md#standard-library-prelude). Expression expansion produces an ordinary expression; declaration
 expansion produces ordinary module declarations. Both cross the usual name
 resolution, checking, elaboration, linking, and independent Core validation
 boundaries. A transformer receives syntax, not inferred types, selected
@@ -32,12 +32,25 @@ adjacent captures. Expression matchers have no repetition, alternatives,
 optional items, or parser callbacks. A literal is matched by token kind and
 spelling. Groups, logical line ends, `$`, and `=>` are not matcher literals.
 
+An infix declaration gives a public selection name to one of `+`, `*`, or
+`==`. It declares two distinct `expr` captures, one on each side. For example:
+
+```ash
+pub syntax infix (choose_left) $left:expr + $right:expr => {
+    $left
+}
+```
+
+`import forms (syntax choose_left)` activates `+` at its fixed precedence and
+associativity. The selector alias syntax leaves the operator spelling fixed.
+Distinct bindings for one infix spelling conflict before body parsing.
+
 An import such as `import forms (syntax if as choose)` activates the selected
 module's own public export under `choose`. A complete module import does not
 activate syntax. Duplicate local syntax names, missing exports, local or
 private syntax declarations, syntax re-exports, and use of a module's own
 syntax in that module are rejected. A syntax-defining module may use forms
-imported from its acyclic dependencies. The local syntax name is reserved for
+imported from its acyclic dependencies. A named matcher's local syntax name is reserved for
 unqualified source-authored term binders and references in its importing
 module; a rename can avoid a conflict. Qualified members are unaffected.
 
@@ -62,6 +75,12 @@ expression boundary. Invocations have the loose prefix precedence described
 in [syntax](syntax.md#precedence-and-associativity); parenthesize one used as
 an application or infix operand. Once a selected syntax name is encountered,
 malformed input is a syntax failure, not an ordinary-application fallback.
+
+An infix invocation uses the selected binding for its symbol and the grouping
+fixed by [precedence](syntax.md#precedence-and-associativity). Its protected
+operand captures appear in source order. A matcher literal at the current
+expression level still stops its capture. Parentheses establish an inner
+expression boundary.
 
 Templates and procedures use ordered syntax nodes, balanced groups, and
 protected expression fragments. Splicing a captured expression preserves its
@@ -252,7 +271,12 @@ An explicit type parameter in an expanded declaration binds references with
 its retained context over that declaration's ordinary type-parameter scope,
 including effect-row tails. The written parameter order and kinds are unchanged.
 
-Syntax lookup uses the leading identifier's retained syntax context. A
+Syntax lookup uses the leading identifier's retained syntax context for named
+macros and the operator's retained context for infix macros. The compiler
+issues the context of source expressions, template literals, quotations and
+infix punctuation created through `make_token`. A transformer-created token
+uses the transformer's definition context. Captured and spliced expressions
+retain any parsed infix binding and grouping. A
 captured invocation retains the caller's imports; a literal invocation in a
 template retains the defining module's imports. A same-spelled caller syntax
 cannot redirect it. `fresh_identifier` creates a distinct private context,

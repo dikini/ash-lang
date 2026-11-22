@@ -30,10 +30,35 @@ A canonical source reached through more than one root retains every owning
 root. Each of its relative descendants must remain inside every retained root,
 regardless of the order in which routes to that source are discovered.
 
-The complete dependency graph must be acyclic. A module may use only the
-dependencies named by its own imports. Checked modules are ordered with every
+The complete dependency graph must be acyclic. A module may use dependencies
+selected by its own imports and its implicit prelude selection. Checked modules are ordered with every
 dependency before its dependents. Dependency order and import source order
 select the first reported failure deterministically.
+
+### Standard library prelude
+
+The reserved root `ash` supplies `@ash.prelude`, a passive Ash source module
+shipped with the compiler. All routes to it designate one canonical module
+and one set of declarations. Configured roots such as `std` remain available.
+
+Every ordinary source module implicitly has a direct dependency on the
+prelude and selects `syntax addition`, `syntax multiplication`,
+`syntax equality`, `impl Add`, `impl Mul`, and `impl Equal`. These private
+selections bring no ordinary source names into scope. The prelude's public
+implementation closure contains exactly `Add<Int>`, `Mul<Int>`, and
+`Equal<Int>`. Explicit selectors can name its public interfaces and methods.
+
+The contextual `no prelude` directive on a logical line before imports disables
+these selections for the containing module. Each dependency uses its own
+header. The shipped prelude has this directive. Compiler-owned intrinsic
+modules are outside the automatic selection.
+
+An explicit syntax item for the same prelude declaration takes the place of
+its implicit item, including its location for diagnostics. Repeating a
+written syntax item still conflicts. Distinct selections of one infix spelling
+conflict during header checking, even when unused. Identical implementation
+facts deduplicate and distinct overlapping ones obey ordinary coherence rules.
+An explicit public implementation selector follows ordinary re-export rules.
 
 ### Compiler-owned modules
 
@@ -47,7 +72,9 @@ Region, retained-control and worker module paths are not admitted.
 `@builtin.integer` is a passive canonical module. It exports the transparent
 nominal type `SplitResult`, constructors `Parts((Int, Int))` and `Negative`,
 and `split_base256 : Int -> SplitResult`. The `Parts` tuple is quotient first,
-remainder second. Imports, aliases and public re-exports preserve all defining
+remainder second. It also exports `add` and `mul` with type `(Int, Int) -> Int`
+and `equal` with type `(Int, Int) -> Bool`. These use mathematical integer
+operations and have empty computation rows. Imports, aliases and public re-exports preserve all defining
 identities; an ordinary same-spelled function does not select builtin execution.
 Its ordinary function arrow introduces no allocation requirement.
 Transparent construction of a value
@@ -182,7 +209,8 @@ no implementation facts. Conversely, an implementation item does not bind the
 interface or any method spelling.
 
 A targeted `syntax name` item selects that dependency's own public syntax
-export and activates its local name, optionally renamed. It is a separate
+export. It activates a named matcher under its local name, optionally renamed,
+or an infix matcher under its declared symbol. It is a separate
 syntax namespace, not an ordinary name or implementation import. A complete
 import does not activate syntax, and a public re-export of a syntax item is
 not admitted. The selection and local reservation rules are specified in

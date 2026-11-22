@@ -1755,7 +1755,7 @@ fn static_semantics_operand_example_has_its_documented_reason() {
     let PipelineFailure::Typing(TypeError::Source(actual)) = failure else {
         panic!("the operand example should fail during typing");
     };
-    assert_eq!(actual.reason, TypeReason::OperatorOperand);
+    assert_eq!(actual.reason, TypeReason::Argument);
     assert_documented("spec/static-semantics.md", TYPE_REJECTION_MODULE);
 }
 
@@ -2037,7 +2037,7 @@ fn tool_source_rejection_uses_status_one_and_stderr() {
         .expect("the documented executable should start");
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).ends_with("reason: type.operator-operand\n"));
+    assert!(String::from_utf8_lossy(&output.stderr).ends_with("reason: type.argument\n"));
     assert_documented("docs/tools/ash.md", TYPE_REJECTION_MODULE);
 }
 

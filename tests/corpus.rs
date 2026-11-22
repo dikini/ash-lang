@@ -345,7 +345,7 @@ const INVALID_CASES: &[InvalidCase] = &[
         id: "T-002",
         path: "tests/fixtures/first-stratum/type/t002-operator-operand.ash",
         stage: Stage::Typing,
-        reason: ExpectedReason::Typing(TypeReason::OperatorOperand),
+        reason: ExpectedReason::Typing(TypeReason::Argument),
     },
     InvalidCase {
         id: "T-003",

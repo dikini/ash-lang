@@ -111,14 +111,6 @@ with tempfile.TemporaryDirectory() as directory:
 fn pure_observation_preserves_results_and_reports_selected_capacities_once() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for fixture in ["tests/fixtures/first-stratum/valid/v001-precedence.ash"] {
-        let graph =
-            ash::module::load_module_graph(&root.join(fixture), &ash::module::ModuleRoots::empty())
-                .unwrap();
-        let source_bytes = graph
-            .modules()
-            .iter()
-            .map(|module| module.source().text().len())
-            .sum::<usize>();
         for base in [None, Some(2_000_000)] {
             let entry = root.join(fixture);
             let off = run(&entry, false, base);
@@ -128,6 +120,27 @@ fn pure_observation_preserves_results_and_reports_selected_capacities_once() {
             assert_eq!(on.stdout, off.stdout);
             assert!(records(&off).is_empty());
             let observed = records(&on);
+            let input = observed
+                .iter()
+                .find(|record| record["event"] == "input")
+                .unwrap();
+            assert_eq!(input["features"]["modules"], 3);
+            let sources = input["sources"].as_array().unwrap();
+            assert!(
+                sources
+                    .iter()
+                    .any(|source| source["path"] == "@ash.prelude")
+            );
+            assert!(
+                sources
+                    .iter()
+                    .any(|source| source["path"] == "@builtin.integer")
+            );
+            let source_bytes = sources
+                .iter()
+                .map(|source| source["bytes"].as_u64().unwrap() as usize)
+                .sum::<usize>();
+            assert_eq!(input["features"]["bytes"], source_bytes);
             for (phase, normal, multiplier) in [
                 (
                     "resolution",
@@ -153,14 +166,7 @@ fn pure_observation_preserves_results_and_reports_selected_capacities_once() {
                     base.map_or(normal, |value| value * multiplier)
                 );
                 let used = endpoint["work_cumulative"].as_u64().unwrap();
-                let zero_work = phase == "linked-interface"
-                    || (phase == "module-linking"
-                        && fixture == "tests/fixtures/first-stratum/valid/v001-precedence.ash");
-                if zero_work {
-                    assert_eq!(used, 0, "{fixture}: {phase}");
-                } else {
-                    assert!(used > 0, "{fixture}: {phase}");
-                }
+                assert!(used > 0, "{fixture}: {phase}");
             }
             for phase in [
                 "loading",
@@ -215,12 +221,6 @@ fn staged_observation_reports_only_complete_source_surfaces() {
         "import dependency as Dependency\nmain : Unit -> Int\nmain () = 42\n",
     );
     tree.write("dependency.ash", "pub value : Unit -> Int\nvalue () = 1\n");
-    let graph = ash::module::load_module_graph(&entry, &ash::module::ModuleRoots::empty()).unwrap();
-    let bytes = graph
-        .modules()
-        .iter()
-        .map(|module| module.source().text().len())
-        .sum::<usize>();
     let off = run(&entry, false, None);
     let on = run(&entry, true, None);
     assert!(off.status.success() && on.status.success());
@@ -232,7 +232,13 @@ fn staged_observation_reports_only_complete_source_surfaces() {
         .filter(|record| record["event"] == "input")
         .collect::<Vec<_>>();
     assert_eq!(inputs.len(), 1);
-    assert_eq!(inputs[0]["features"]["modules"], graph.modules().len());
+    let sources = inputs[0]["sources"].as_array().unwrap();
+    let bytes = sources
+        .iter()
+        .map(|source| source["bytes"].as_u64().unwrap())
+        .sum::<u64>();
+    assert_eq!(inputs[0]["features"]["modules"], 4);
+    assert_eq!(sources.len(), 4);
     assert_eq!(inputs[0]["features"]["bytes"], bytes);
     let consumed = consume_calibration_logs(&on);
     assert_eq!(

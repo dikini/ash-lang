@@ -363,6 +363,7 @@ pub(crate) fn project_module_header_with_syntax(
     }
     require_kind(&root, NodeKind::Module)?;
     let mut shape = ShapeCursor::new(&root, &checkpoint.tokens);
+    shape.prelude_directive()?;
     let mut imports = Vec::new();
     let mut has_syntax_import = false;
     let projection_tokens = ProjectionTokens::source(&checkpoint.tokens);
@@ -480,6 +481,7 @@ fn source_structural_depth_exceeds_budget(root: &ConcreteNode) -> bool {
 
 pub(crate) fn structural_weight(node: &ConcreteNode) -> usize {
     match node.kind {
+        NodeKind::SyntaxInvocation if is_infix_invocation(node) => 1,
         NodeKind::Block
         | NodeKind::ScopeExpression
         | NodeKind::QualifiedType
@@ -602,6 +604,7 @@ fn validate_shallow_shape(
             return foreign::validate_shape(node, tokens, admission);
         }
         NodeKind::Module => {
+            shape.prelude_directive()?;
             while shape.peek_node_is(NodeKind::ImportDeclaration) {
                 shape.node(NodeKind::ImportDeclaration)?;
                 shape.token(&TokenKind::LineEnd)?;
@@ -628,7 +631,15 @@ fn validate_shallow_shape(
             shape.token(&TokenKind::SyntaxKeyword)?;
             let declaration = is_declaration_syntax(node, tokens);
             let derive = is_derive_syntax(node, tokens);
-            if declaration || derive {
+            let infix = is_infix_syntax(node, tokens);
+            if infix {
+                shape.token_matching(
+                    |kind| matches!(kind, TokenKind::Identifier(name) if name == "infix"),
+                )?;
+                shape.token(&TokenKind::LeftParen)?;
+                shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(name) if name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)))?;
+                shape.token(&TokenKind::RightParen)?;
+            } else if declaration || derive {
                 shape.token_matching(
                     |kind| matches!(kind, TokenKind::Identifier(name) if name == if derive { "derive" } else { "declaration" }),
                 )?;
@@ -639,7 +650,13 @@ fn validate_shallow_shape(
             } else {
                 shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(_)))?;
             }
-            if derive {
+            if infix {
+                shape.infix_capture()?;
+                shape.token_matching(|kind| {
+                    crate::lexer::InfixOperator::from_token(kind).is_some()
+                })?;
+                shape.infix_capture()?;
+            } else if derive {
                 if shape.peek_node_is(NodeKind::SyntaxCapture) {
                     let capture = shape.peek_node().ok_or(ProjectionError::MalformedTree(
                         InternalReason::UnexpectedShape,
@@ -861,6 +878,11 @@ fn validate_shallow_shape(
                 shape.token_matching(matcher_separator)?;
             }
             shape.token_matching(|kind| matches!(kind, TokenKind::Star | TokenKind::Plus))?;
+        }
+        NodeKind::SyntaxInvocation if is_infix_invocation(node) => {
+            shape.node(NodeKind::SyntaxArgument)?;
+            shape.token_matching(|kind| crate::lexer::InfixOperator::from_token(kind).is_some())?;
+            shape.node(NodeKind::SyntaxArgument)?;
         }
         NodeKind::SyntaxInvocation | NodeKind::DeclarationSyntaxInvocation => {
             shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(_)))?;
@@ -1801,6 +1823,35 @@ impl<'a> ShapeCursor<'a> {
         Ok(())
     }
 
+    fn prelude_directive(&mut self) -> Result<(), ProjectionError> {
+        if matches!(self.children.get(self.position), Some(ConcreteElement::Token(index))
+            if matches!(self.tokens.get(*index).map(|token| &token.kind), Some(TokenKind::Identifier(name)) if name == "no"))
+        {
+            self.token_matching(
+                |kind| matches!(kind, TokenKind::Identifier(name) if name == "no"),
+            )?;
+            self.token_matching(
+                |kind| matches!(kind, TokenKind::Identifier(name) if name == "prelude"),
+            )?;
+            self.token(&TokenKind::LineEnd)?;
+        }
+        Ok(())
+    }
+
+    fn infix_capture(&mut self) -> Result<(), ProjectionError> {
+        let capture = self.peek_node().ok_or(ProjectionError::MalformedTree(
+            InternalReason::UnexpectedShape,
+        ))?;
+        let mut contents = ShapeCursor::new(capture, self.tokens);
+        contents.token(&TokenKind::Dollar)?;
+        contents.token_matching(|kind| matches!(kind, TokenKind::Identifier(name) if name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)))?;
+        contents.token(&TokenKind::Colon)?;
+        contents
+            .token_matching(|kind| matches!(kind, TokenKind::Identifier(name) if name == "expr"))?;
+        contents.finish()?;
+        self.node(NodeKind::SyntaxCapture)
+    }
+
     fn owner_argument(&mut self) -> Result<(), ProjectionError> {
         if self.peek_node_is(NodeKind::EffectRow) {
             self.node(NodeKind::EffectRow)
@@ -2097,11 +2148,20 @@ fn project_syntax_declaration(
     let declaration = is_declaration_syntax(child, tokens);
     let derive = is_derive_syntax(child, tokens);
     let declaration_output = declaration || derive;
-    let name = direct_tokens(child, tokens)
-        .nth(if declaration_output { 5 } else { 2 })
-        .ok_or(ProjectionError::MalformedTree(
-            InternalReason::UnexpectedShape,
-        ))?;
+    let infix = is_infix_syntax(child, tokens);
+    let (name_index, header_width) = if declaration_output {
+        (5, 7)
+    } else if infix {
+        (4, 6)
+    } else {
+        (2, 3)
+    };
+    let name =
+        direct_tokens(child, tokens)
+            .nth(name_index)
+            .ok_or(ProjectionError::MalformedTree(
+                InternalReason::UnexpectedShape,
+            ))?;
     let extended = extended_matcher(child);
     let mut matcher = if let Some(sequence) = extended {
         project_matcher_items(source, sequence, tokens)?
@@ -2115,7 +2175,7 @@ fn project_syntax_declaration(
                 let token = tokens.get(*index).ok_or(ProjectionError::MalformedTree(
                     InternalReason::TokenOutOfRange,
                 ))?;
-                if prefix < if declaration_output { 7 } else { 3 } {
+                if prefix < header_width {
                     prefix += 1;
                 } else if token.kind == TokenKind::FatArrow {
                     break;
@@ -2234,6 +2294,18 @@ fn project_syntax_declaration(
         .map(|clause| project_template_generators(source, clause, tokens))
         .transpose()?;
     let contains_generators = generators.is_some() || nested_generators;
+    let infix = if infix {
+        Some(
+            direct_tokens(child, tokens)
+                .nth(header_width)
+                .and_then(|token| crate::lexer::InfixOperator::from_token(&token.kind))
+                .ok_or(ProjectionError::MalformedTree(
+                    InternalReason::UnexpectedShape,
+                ))?,
+        )
+    } else {
+        None
+    };
     Ok(SurfaceSyntaxDeclaration {
         category: if derive {
             SurfaceSyntaxCategory::Derive
@@ -2243,6 +2315,7 @@ fn project_syntax_declaration(
             SurfaceSyntaxCategory::Expression
         },
         name: surface_name(name)?,
+        infix,
         matcher,
         implementation,
         template_contents,
@@ -5144,6 +5217,7 @@ fn charge_capture_contents_with_expression(
     let in_quote_data = allow_quote_data && quote_data_at_node(in_quote_data, root.kind);
     let mut bridge = kind == SurfaceSyntaxCaptureKind::Expression
         && root.kind == NodeKind::SyntaxInvocation
+        && !is_infix_invocation(root)
         && !in_quote_data;
     // Reserve this scan's pending elements and capture_contents' separate
     // pending elements before either worklist can grow.
@@ -5190,6 +5264,7 @@ fn charge_capture_contents_with_expression(
                     allow_quote_data && quote_data_at_node(in_quote_data, node.kind);
                 if kind != SurfaceSyntaxCaptureKind::Type
                     && node.kind == NodeKind::SyntaxInvocation
+                    && !is_infix_invocation(node)
                     && !in_quote_data
                 {
                     bridge = true;
@@ -5532,23 +5607,33 @@ fn charge_projection_preflight_with_expression(
             }
             if invocation_contains_type {
                 budget.charge_units(capture_count)?;
-                let Some(ConcreteElement::Token(index)) = node.children.first() else {
-                    return Err(
-                        ProjectionError::MalformedTree(InternalReason::UnexpectedShape).into(),
-                    );
-                };
-                let Some(crate::syntax::MacroOutputNode::Identifier(name, _)) =
-                    tokens.originals.and_then(|originals| originals.get(index))
-                else {
-                    return Err(
-                        ProjectionError::MalformedTree(InternalReason::UnexpectedShape).into(),
-                    );
+                let original = node.children.iter().find_map(|child| match child {
+                    ConcreteElement::Token(index) => {
+                        tokens.originals.and_then(|items| items.get(index))
+                    }
+                    _ => None,
+                });
+                let (spelling, introduction) = match original {
+                    Some(crate::syntax::MacroOutputNode::Identifier(name, _)) => {
+                        (name.text.as_str(), name.introduction)
+                    }
+                    Some(crate::syntax::MacroOutputNode::Token(
+                        TokenKind::ContextualInfix(operator, introduction),
+                        _,
+                        _,
+                    )) => (operator.spelling(), *introduction),
+                    _ => {
+                        return Err(ProjectionError::MalformedTree(
+                            InternalReason::UnexpectedShape,
+                        )
+                        .into());
+                    }
                 };
                 let contexts = contexts.ok_or(ProjectionError::MalformedTree(
                     InternalReason::UnexpectedShape,
                 ))?;
                 // One future lookup is used either by expand or the depth refusal.
-                contexts.charge_selection_search(&name.text, name.introduction, budget)?;
+                contexts.charge_selection_search(spelling, introduction, budget)?;
             }
         }
         if matches!(node.kind, NodeKind::MatchExpression) {
@@ -6413,6 +6498,7 @@ fn check_narrow_protected_refusal_with_quote(
                 ConcreteElement::Node(child) => {
                     let expression_argument = expression_argument.or_else(|| {
                         (node.kind == NodeKind::SyntaxInvocation
+                            && !is_infix_invocation(node)
                             && child.kind == NodeKind::SyntaxArgument)
                             .then(|| {
                                 if template_contexts.is_none() {
@@ -6953,6 +7039,22 @@ fn is_derive_syntax<T: ProjectionTokenSource + ?Sized>(node: &ConcreteNode, toke
             direct.next().map(|token| &token.token.kind),
             Some(TokenKind::Colon)
         )
+        && matches!(
+            direct.next().map(|token| &token.token.kind),
+            Some(TokenKind::LeftParen)
+        )
+}
+
+fn is_infix_invocation(node: &ConcreteNode) -> bool {
+    node.kind == NodeKind::SyntaxInvocation
+        && matches!(node.children.as_slice(),
+            [ConcreteElement::Node(left), ConcreteElement::Token(_), ConcreteElement::Node(right)]
+                if left.kind == NodeKind::SyntaxArgument && right.kind == NodeKind::SyntaxArgument)
+}
+
+fn is_infix_syntax<T: ProjectionTokenSource + ?Sized>(node: &ConcreteNode, tokens: &T) -> bool {
+    let mut direct = direct_tokens(node, tokens).skip(2);
+    matches!(direct.next().map(|token| &token.token.kind), Some(TokenKind::Identifier(name)) if name == "infix")
         && matches!(
             direct.next().map(|token| &token.token.kind),
             Some(TokenKind::LeftParen)
@@ -8051,11 +8153,28 @@ fn capture_contents_with_escapes(
 ) -> Result<(Vec<crate::syntax::MacroOutputNode>, bool), ProjectionError> {
     use crate::syntax::{MacroDelimiter, MacroOutputNode};
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum TokenRole {
+        Plain,
+        QuotedDollar,
+        Infix,
+    }
+
+    fn token_role(node: &ConcreteNode, quote_tokens: bool) -> TokenRole {
+        if quote_tokens && matches!(node.kind, NodeKind::QuoteHole | NodeKind::SyntaxEscape) {
+            TokenRole::QuotedDollar
+        } else if is_infix_invocation(node) {
+            TokenRole::Infix
+        } else {
+            TokenRole::Plain
+        }
+    }
+
     // Keep borrowed builder inputs separate to preserve the small recursive frame.
     #[allow(clippy::too_many_arguments)]
     fn push_group(
         source: &SourceFile,
-        indices: &[(usize, bool)],
+        indices: &[(usize, TokenRole)],
         position: usize,
         tokens: &ProjectionTokens<'_>,
         originals: &std::collections::HashMap<usize, MacroOutputNode>,
@@ -8083,18 +8202,18 @@ fn capture_contents_with_escapes(
     #[allow(clippy::too_many_arguments)]
     fn push_leaf(
         source: &SourceFile,
-        indices: &[(usize, bool)],
+        indices: &[(usize, TokenRole)],
         position: &mut usize,
         tokens: &ProjectionTokens<'_>,
         originals: &std::collections::HashMap<usize, MacroOutputNode>,
         index: usize,
-        quoted_dollar: bool,
+        role: TokenRole,
         declaration_metanames: bool,
         token: &Token,
         output: &mut Vec<MacroOutputNode>,
         contains_protected_type: &mut bool,
     ) -> Result<(), ProjectionError> {
-        if matches!(token.kind, TokenKind::Dollar) && !quoted_dollar {
+        if matches!(token.kind, TokenKind::Dollar) && role != TokenRole::QuotedDollar {
             let next = indices
                 .get(*position)
                 .and_then(|(index, _)| tokens.projection_token(*index))
@@ -8167,7 +8286,11 @@ fn capture_contents_with_escapes(
                     .map_err(ProjectionError::ResourceLimit)?;
             }
             output.push(MacroOutputNode::Token(
-                token.kind.clone(),
+                if role == TokenRole::Infix {
+                    token.kind.clone().with_infix_context(0)
+                } else {
+                    token.kind.clone()
+                },
                 spelling.into(),
                 token.span.into(),
             ));
@@ -8181,7 +8304,7 @@ fn capture_contents_with_escapes(
     #[allow(clippy::too_many_arguments)]
     fn push_template_repeat(
         source: &SourceFile,
-        indices: &[(usize, bool)],
+        indices: &[(usize, TokenRole)],
         position: &mut usize,
         tokens: &ProjectionTokens<'_>,
         generators: Option<&[CapturedTemplateGenerator]>,
@@ -8255,7 +8378,7 @@ fn capture_contents_with_escapes(
     #[allow(clippy::too_many_arguments)]
     fn sequence(
         source: &SourceFile,
-        indices: &[(usize, bool)],
+        indices: &[(usize, TokenRole)],
         position: &mut usize,
         tokens: &ProjectionTokens<'_>,
         originals: &std::collections::HashMap<usize, MacroOutputNode>,
@@ -8266,7 +8389,7 @@ fn capture_contents_with_escapes(
     ) -> Result<(Vec<MacroOutputNode>, bool), ProjectionError> {
         let mut output = Vec::new();
         let mut contains_protected_type = false;
-        while let Some(&(index, quoted_dollar)) = indices.get(*position) {
+        while let Some(&(index, role)) = indices.get(*position) {
             let token = tokens.get(index).ok_or(ProjectionError::MalformedTree(
                 InternalReason::TokenOutOfRange,
             ))?;
@@ -8300,7 +8423,7 @@ fn capture_contents_with_escapes(
                 output.push(MacroOutputNode::TemplateEscape(adapter.clone()));
             } else if allow_repetition
                 && token.kind == TokenKind::Dollar
-                && !quoted_dollar
+                && role != TokenRole::QuotedDollar
                 && indices
                     .get(*position)
                     .and_then(|(next, _)| tokens.get(*next))
@@ -8367,7 +8490,7 @@ fn capture_contents_with_escapes(
                     tokens,
                     originals,
                     index,
-                    quoted_dollar,
+                    role,
                     allow_repetition,
                     token,
                     &mut output,
@@ -8383,26 +8506,20 @@ fn capture_contents_with_escapes(
 
     let mut indices = Vec::new();
     let quote_tokens = escapes.is_none();
-    let quoted_dollar =
-        quote_tokens && matches!(node.kind, NodeKind::QuoteHole | NodeKind::SyntaxEscape);
+    let role = token_role(node, quote_tokens);
     let mut pending = if tokens.expression_budget.is_some() {
         let mut pending = Vec::new();
         reserve_expression_scratch(&mut pending, node.children.len(), tokens.expression_budget)?;
-        pending.extend(
-            node.children
-                .iter()
-                .rev()
-                .map(|child| (child, quoted_dollar)),
-        );
+        pending.extend(node.children.iter().rev().map(|child| (child, role)));
         pending
     } else {
         node.children
             .iter()
             .rev()
-            .map(|child| (child, quoted_dollar))
+            .map(|child| (child, role))
             .collect::<Vec<_>>()
     };
-    while let Some((element, quoted_dollar)) = pending.pop() {
+    while let Some((element, role)) = pending.pop() {
         match element {
             ConcreteElement::Node(child)
                 if child.kind == NodeKind::SyntaxEscape && escapes.is_some() =>
@@ -8411,7 +8528,7 @@ fn capture_contents_with_escapes(
                     return malformed(InternalReason::UnexpectedShape);
                 };
                 reserve_expression_scratch(&mut indices, 1, tokens.expression_budget)?;
-                indices.push((*index, false));
+                indices.push((*index, TokenRole::Plain));
             }
             ConcreteElement::Node(child)
                 if child.kind == NodeKind::TemplateGeneratorClause && generators.is_some() =>
@@ -8420,7 +8537,7 @@ fn capture_contents_with_escapes(
                     return malformed(InternalReason::UnexpectedShape);
                 };
                 reserve_expression_scratch(&mut indices, 1, tokens.expression_budget)?;
-                indices.push((*index, false));
+                indices.push((*index, TokenRole::Plain));
             }
             ConcreteElement::Node(child) => {
                 reserve_expression_scratch(
@@ -8428,19 +8545,12 @@ fn capture_contents_with_escapes(
                     child.children.len(),
                     tokens.expression_budget,
                 )?;
-                let quoted_dollar = quote_tokens
-                    && matches!(child.kind, NodeKind::QuoteHole | NodeKind::SyntaxEscape);
-                pending.extend(
-                    child
-                        .children
-                        .iter()
-                        .rev()
-                        .map(|element| (element, quoted_dollar)),
-                );
+                let role = token_role(child, quote_tokens);
+                pending.extend(child.children.iter().rev().map(|element| (element, role)));
             }
             ConcreteElement::Token(index) => {
                 reserve_expression_scratch(&mut indices, 1, tokens.expression_budget)?;
-                indices.push((*index, quoted_dollar));
+                indices.push((*index, role));
             }
             ConcreteElement::Missing { .. } | ConcreteElement::Error(_) => {
                 return Err(ProjectionError::RecoveryNodesPresent);
@@ -10061,6 +10171,43 @@ fn project_expression_with_escape_reads(
                         {
                             name.clone()
                         }
+                        original
+                            if tokens
+                                .get(index)
+                                .and_then(|token| {
+                                    crate::lexer::InfixOperator::from_token(&token.kind)
+                                })
+                                .is_some() =>
+                        {
+                            let token = tokens.get(index).ok_or(ProjectionError::MalformedTree(
+                                InternalReason::TokenOutOfRange,
+                            ))?;
+                            let operator = crate::lexer::InfixOperator::from_token(&token.kind)
+                                .expect("matched operator");
+                            let (introduction, span) = match original {
+                                Some(crate::syntax::MacroOutputNode::Token(
+                                    TokenKind::ContextualInfix(_, introduction),
+                                    _,
+                                    origin,
+                                )) => (*introduction, origin.primary()),
+                                _ => (0, token.span),
+                            };
+                            charge_expression_allocation(
+                                operator.spelling().len(),
+                                tokens.expression_budget,
+                            )?;
+                            SurfaceName {
+                                text: operator.spelling().to_owned(),
+                                span,
+                                introduction,
+                                introduced_at: tokens
+                                    .frame
+                                    .filter(|_| introduction != 0)
+                                    .map(|frame| frame.invocation),
+                                written: false,
+                                diagnostic: None,
+                            }
+                        }
                         _ => surface_name(tokens.projection_token(index).ok_or(
                             ProjectionError::MalformedTree(InternalReason::TokenOutOfRange),
                         )?)?,
@@ -10565,11 +10712,12 @@ fn project_expression_with_escape_reads(
                         type_facts.len()
                     };
                 let mut fact_index = facts_start;
+                let infix = matches!(name.text.as_str(), "+" | "*" | "==");
                 let captures = collect_expression_scratch(
                     captures.into_iter().map(|capture| match capture {
                         Some(name) => Ok(SurfaceSyntaxCapture::Identifier(name)),
                         None => {
-                            let expression = expressions.next().ok_or(
+                            let mut expression = expressions.next().ok_or(
                                 ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
                             )?;
                             let contents = contents.next().ok_or(
@@ -10582,22 +10730,27 @@ fn project_expression_with_escape_reads(
                             } else {
                                 false
                             };
-                            Ok(SurfaceSyntaxCapture::Expression(
-                                project_syntax_expression_capture(
-                                    expression,
-                                    contents,
-                                    contains_type,
-                                    if tokens.quote_sites.is_some() {
-                                        quote_packets.next().ok_or(
-                                            ProjectionError::MalformedTree(
-                                                InternalReason::UnexpectedShape,
-                                            ),
-                                        )?
-                                    } else {
-                                        crate::surface::CapturedQuoteSites::Empty
-                                    },
-                                )?,
-                            ))
+                            let diagnostic = if infix {
+                                expression.diagnostic.take()
+                            } else {
+                                None
+                            };
+                            let mut capture = project_syntax_expression_capture(
+                                expression,
+                                contents,
+                                contains_type,
+                                if tokens.quote_sites.is_some() {
+                                    quote_packets.next().ok_or(ProjectionError::MalformedTree(
+                                        InternalReason::UnexpectedShape,
+                                    ))?
+                                } else {
+                                    crate::surface::CapturedQuoteSites::Empty
+                                },
+                            )?;
+                            if let Some(diagnostic) = diagnostic {
+                                capture.expression.diagnostic = Some(diagnostic);
+                            }
+                            Ok(SurfaceSyntaxCapture::Expression(capture))
                         }
                     }),
                     tokens.expression_budget,
@@ -17165,7 +17318,21 @@ mod tests {
             "pub syntax declaration: (emit) $body:expr => {\nsink : Unit -> Int\nsink () = $body\n}\n",
         )
         .unwrap();
-        let capture_selection = [h1_selection(&capture_forms, 0, None)];
+        let prelude = SourceFile::new("@ash.prelude", include_str!("../prelude.ash")).unwrap();
+        let prelude_tree = parse(lex(&prelude).unwrap());
+        let operators: Vec<_> = project_module_retaining_templates(&prelude, &prelude_tree)
+            .unwrap()
+            .syntax_declarations
+            .into_iter()
+            .map(|declaration| crate::syntax::SelectedSyntax {
+                name: declaration.infix.unwrap().spelling().into(),
+                import_span: declaration.span,
+                declaration,
+                owner: 1,
+            })
+            .collect();
+        let mut capture_selection = vec![h1_selection(&capture_forms, 0, None)];
+        capture_selection.extend(operators.iter().cloned());
         let long_identifier = "caller_name_".repeat(64);
         let long_string = format!("\"{}\"", "text".repeat(256));
         let long_integer = "1234567890".repeat(128);
@@ -17184,6 +17351,10 @@ mod tests {
             ("integer", long_integer, None),
         ]);
         for (expected, text, local) in cases {
+            let expected = match expected {
+                "multiply" | "add" | "equal" => "syntax",
+                _ => expected,
+            };
             // This path captures authored syntax, then substitutes and
             // projects the protected value through the declaration collector.
             let caller = SourceFile::new("caller.ash", format!("emit {text}\n")).unwrap();
@@ -17218,7 +17389,8 @@ mod tests {
                 ),
             )
             .unwrap();
-            let selected = [h1_selection(&forms, 0, None)];
+            let mut selected = vec![h1_selection(&forms, 0, None)];
+            selected.extend(operators.iter().cloned());
             let caller = SourceFile::new("caller.ash", "emit 42\n").unwrap();
             let tree = h1_tree(&caller, &selected);
             let mut owners = Vec::new();
@@ -17226,7 +17398,7 @@ mod tests {
                 &caller,
                 &tree,
                 &selected,
-                &[vec![]],
+                &[operators.clone(), vec![]],
                 &mut owners,
                 &mut crate::syntax_resource::SyntaxBudget::default(),
                 None,
@@ -17769,7 +17941,7 @@ mod tests {
             h1_selection(&declaration, 0, None),
             h1_selection(&expression, 1, None),
         ];
-        for (text, expected) in [("accept (reveal 42)\n", true), ("accept (40 + 2)\n", false)] {
+        for (text, expected) in [("accept (reveal 42)\n", true), ("accept (40, 2)\n", false)] {
             let source = SourceFile::new("caller.ash", text).unwrap();
             let tree = h1_tree(&source, &selected);
             let (root, raw_tokens) = validated_root(&source, &tree).unwrap();
@@ -20735,7 +20907,7 @@ mod tests {
             let mut sources = Vec::new();
             for index in 0..=count {
                 let body = if index == count {
-                    "$name : Int -> Int\n$name $pattern = $body + 2\n".to_owned()
+                    "$name : Int -> Int\n$name $pattern = $body\n".to_owned()
                 } else {
                     format!(
                         "step{} $name matching ($pattern) yields ($body)\n",

@@ -29,15 +29,18 @@ fn with_source<T>(source: &str, run: impl FnOnce(RunConfiguration) -> T) -> T {
 
 #[test]
 fn ordinary_public_execution_reports_completed_costs_without_changing_the_value() {
-    let (result, bytes) = with_source("main : Unit -> Int\nmain () = 42\n", |configuration| {
-        let graph = load_module_graph(&configuration.entry, &configuration.roots).unwrap();
-        let bytes: usize = graph
-            .modules()
-            .iter()
-            .map(|module| module.source().text().len())
-            .sum();
-        (run_path(configuration).unwrap(), bytes)
-    });
+    let (result, bytes) = with_source(
+        "no prelude\nimport @ash.prelude as Prelude\nmain : Unit -> Int\nmain () = 42\n",
+        |configuration| {
+            let graph = load_module_graph(&configuration.entry, &configuration.roots).unwrap();
+            let bytes: usize = graph
+                .modules()
+                .iter()
+                .map(|module| module.source().text().len())
+                .sum();
+            (run_path(configuration).unwrap(), bytes)
+        },
+    );
     assert_eq!(result.value_display(), "42");
     let report = result.compilation_work();
     assert_eq!(

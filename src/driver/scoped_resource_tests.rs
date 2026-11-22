@@ -12,7 +12,7 @@ use super::{CompiledCore, compile_path};
 use crate::{
     build::{BuildConfiguration, NativeLinkInput, build_prepared, prepare_program},
     core::{
-        EffectExprKind, EffectOperation, Primitive, PureComputation, PureExprKind,
+        EffectExprKind, EffectOperation, Primitive, PureExprKind, PureValue,
         ValidatedEffectProgram, transform::fold_effect_literal_primitives, validate_effect_modules,
     },
     driver::RunConfiguration,
@@ -111,8 +111,8 @@ fn check_transformed_scoped_program(entry: &str, extra_sources: &[(&str, &str)],
             .nodes()
             .iter()
             .filter(|node| {
-                matches!(&node.kind, EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Primitive(operation)))
-                    if operation.primitive() == Primitive::Add)
+                matches!(&node.kind, EffectExprKind::Pure(PureExprKind::Value(PureValue::Intrinsic(intrinsic)))
+                    if intrinsic.operation() == crate::core::packed::Intrinsic::IntegerArithmetic(Primitive::Add))
             })
             .count()
     };
@@ -145,7 +145,7 @@ fn check_transformed_scoped_program(entry: &str, extra_sources: &[(&str, &str)],
     let folded = fold_effect_literal_primitives(original).expect("the connected Core rebuilds");
     let folded = validate_effect_modules(folded, &sources, &module_sources)
         .expect("transformed captures, lexical sites and original native contracts reauthenticate");
-    assert_eq!(additions(&folded), 0);
+    assert_eq!(additions(&folded), additions(original));
     assert_ne!(
         folded.root(),
         original.root(),

@@ -1,5 +1,5 @@
 pub syntax add_boolean $value:expr => {
-    $value + true
+    add_int $value true
 }
 
 pub syntax add_one $value:expr => {
@@ -9,3 +9,6 @@ pub syntax add_one $value:expr => {
 pub syntax identity $value:expr => {
     $value
 }
+
+add_int : Int -> Int -> Int
+add_int left right = left + right

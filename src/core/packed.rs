@@ -1,5 +1,7 @@
 //! Packed ordinary values and compiler-owned first-order pure callables.
 
+use super::primitive::Primitive;
+
 use crate::{
     module::ModuleId,
     types::{ConstructorId, Type},
@@ -42,6 +44,8 @@ pub enum Intrinsic {
         parts: ConstructorId,
         negative: ConstructorId,
     },
+    /// Applies a mathematical integer operation to a pair.
+    IntegerArithmetic(Primitive),
     /// Constructs empty bytes.
     BytesEmpty,
     /// Appends a checked byte and returns an ordinary constructor result.
@@ -112,6 +116,10 @@ impl IntrinsicNode {
             }
 
             Intrinsic::IntegerSplit256 { parts, .. } => (Type::Int, Type::Nominal(parts.owner())),
+            Intrinsic::IntegerArithmetic(operation) => {
+                let (left, right, result) = operation.signature();
+                (Type::Tuple(Box::new([left, right])), result)
+            }
             Intrinsic::BytesEmpty => (Type::Unit, Type::Bytes),
             Intrinsic::BytesAppendByte { appended, .. } => (
                 Type::Tuple(Box::new([Type::Bytes, Type::Int])),
@@ -144,7 +152,9 @@ impl IntrinsicNode {
                 self.module.is_builtin_foreign()
             }
 
-            Intrinsic::IntegerSplit256 { .. } => self.module.is_builtin_integer(),
+            Intrinsic::IntegerSplit256 { .. } | Intrinsic::IntegerArithmetic(_) => {
+                self.module.is_builtin_integer()
+            }
             Intrinsic::BytesEmpty
             | Intrinsic::BytesAppendByte { .. }
             | Intrinsic::BytesAt { .. }

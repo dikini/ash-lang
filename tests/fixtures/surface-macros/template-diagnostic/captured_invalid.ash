@@ -1,3 +1,6 @@
 import forms (syntax identity)
 main : Unit -> Int
-main () = identity (40 + true)
+main () = identity (need_int true)
+
+need_int : Int -> Int
+need_int value = value

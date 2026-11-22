@@ -2,7 +2,7 @@
 
 mod token;
 
-pub use token::{Token, TokenKind};
+pub use token::{InfixOperator, Token, TokenKind};
 
 use std::fmt;
 

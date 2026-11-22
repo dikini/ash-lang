@@ -431,7 +431,7 @@ fn repeated_summary_imports_share_one_graph_type_work_budget() {
 
     let tree = TempTree::create();
     let mut base = String::with_capacity(PAYLOAD_WIDTH * 5 + 32);
-    base.push_str("pub type Wide =\n");
+    base.push_str("no prelude\npub type Wide =\n");
     base.push_str(&"W".repeat(CONSTRUCTOR_NAME_BYTES));
     base.push('(');
     for index in 0..PAYLOAD_WIDTH {
@@ -445,7 +445,7 @@ fn repeated_summary_imports_share_one_graph_type_work_budget() {
 
     let control = tree.write(
         "control.ash",
-        "import base as Base\nmain : Unit -> Int\nmain () = 0\n",
+        "no prelude\nimport base as Base\nmain : Unit -> Int\nmain () = 0\n",
     );
     let observation = run_path(RunConfiguration {
         entry: control,
@@ -455,10 +455,13 @@ fn repeated_summary_imports_share_one_graph_type_work_budget() {
     assert_eq!(observation.value_display(), "0");
     assert_eq!(observation.type_display(), "Int");
 
-    let mut entry = String::new();
+    let mut entry = String::from("no prelude\n");
     for index in 0..DEPENDENT_COUNT {
         entry.push_str(&format!("import dependency{index} as Dependency{index}\n"));
-        tree.write(&format!("dependency{index}.ash"), "import base as Base\n");
+        tree.write(
+            &format!("dependency{index}.ash"),
+            "no prelude\nimport base as Base\n",
+        );
     }
     entry.push_str("main : Unit -> Int\nmain () = 0\n");
     let entry = tree.write("entry.ash", &entry);

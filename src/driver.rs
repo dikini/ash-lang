@@ -1488,7 +1488,7 @@ fn select_imported_syntax<'a>(
         FileFailure,
     >,
 ) -> Result<Vec<crate::syntax::SelectedSyntax>, FileFailure> {
-    let mut selected = Vec::new();
+    let mut selected: Vec<crate::syntax::SelectedSyntax> = Vec::new();
     for (import, edge) in imports
         .iter()
         .zip(edges.iter().filter(|edge| !edge.is_compiler_private()))
@@ -1497,7 +1497,7 @@ fn select_imported_syntax<'a>(
             continue;
         };
         for item in items {
-            let SurfaceImportItem::Syntax { name, alias, .. } = item else {
+            let SurfaceImportItem::Syntax { name, alias, span } = item else {
                 continue;
             };
             let (owner, declarations) = exports(edge.target())?;
@@ -1510,19 +1510,41 @@ fn select_imported_syntax<'a>(
                     ))
                 })?;
             let local = alias.as_ref().unwrap_or(name);
-            if selected
-                .iter()
-                .any(|selection: &crate::syntax::SelectedSyntax| selection.name == local.text)
-            {
-                return Err(FileFailure::from(PipelineFailure::Resolution(
-                    crate::resolve::duplicate_syntax_import(local, work),
-                )));
+            let spelling = declaration
+                .infix
+                .map_or(local.text.as_str(), |operator| operator.spelling());
+            let selection_span = if declaration.infix.is_some() {
+                *span
+            } else {
+                import.span
+            };
+            let implicit = crate::module::is_implicit_prelude(import);
+            if let Some(previous) = selected.iter().find(|selection| selection.name == spelling) {
+                let conflict = if declaration.infix.is_some() {
+                    if implicit
+                        && previous.owner == owner
+                        && previous.declaration.span == declaration.span
+                    {
+                        continue;
+                    }
+                    let (primary, related) = if implicit {
+                        (previous.import_span, selection_span)
+                    } else {
+                        (selection_span, previous.import_span)
+                    };
+                    crate::resolve::conflicting_infix_import(
+                        spelling, primary, related, implicit, work,
+                    )
+                } else {
+                    crate::resolve::duplicate_syntax_import(local, work)
+                };
+                return Err(FileFailure::from(PipelineFailure::Resolution(conflict)));
             }
             selected.push(crate::syntax::SelectedSyntax {
-                name: local.text.clone(),
+                name: spelling.to_owned(),
                 declaration: declaration.clone(),
                 owner,
-                import_span: import.span,
+                import_span: selection_span,
             });
         }
     }
@@ -4517,6 +4539,26 @@ mod tests {
         (source, tree, selected)
     }
 
+    fn addition_operands(
+        expression: &crate::surface::SurfaceExpr,
+    ) -> (
+        Span,
+        &crate::surface::SurfaceExpr,
+        &crate::surface::SurfaceExpr,
+    ) {
+        use crate::surface::{SurfaceExprKind, SurfaceSyntaxCapture};
+        if let SurfaceExprKind::SyntaxInvocation { name, captures } = &expression.kind
+            && name.text == "+"
+            && let [
+                SurfaceSyntaxCapture::Expression(left),
+                SurfaceSyntaxCapture::Expression(right),
+            ] = captures.as_slice()
+        {
+            return (name.span, &left.expression, &right.expression);
+        }
+        panic!("expected a selected addition with two operands: {expression:?}");
+    }
+
     #[test]
     fn d2_selects_renamed_declaration_export_and_retains_its_context() {
         use crate::surface::SurfaceSyntaxCategory;
@@ -4525,8 +4567,8 @@ mod tests {
         let dependencies = projected_syntax_dependencies(&mut graph);
         let (imports, _) = graph.next_imports().unwrap();
         let selected = select_projected_syntax(&graph, &dependencies).unwrap();
-        let [declaration] = selected.as_slice() else {
-            panic!("one syntax import was selected");
+        let [declaration, ..] = selected.as_slice() else {
+            panic!("the written syntax import was selected");
         };
         assert_eq!(declaration.name, "make_number");
         assert_eq!(declaration.declaration.name.text, "make_value");
@@ -4606,8 +4648,8 @@ mod tests {
         let dependencies = projected_syntax_dependencies(&mut graph);
         let (imports, _) = graph.next_imports().unwrap();
         let selected = select_projected_syntax(&graph, &dependencies).unwrap();
-        let [expression, declaration] = selected.as_slice() else {
-            panic!("the two syntax imports were selected");
+        let [expression, declaration, ..] = selected.as_slice() else {
+            panic!("the two written syntax imports were selected");
         };
         assert_eq!(expression.name, "declaration");
         assert_eq!(
@@ -4619,7 +4661,7 @@ mod tests {
             declaration.declaration.category,
             SurfaceSyntaxCategory::Declaration
         );
-        for (selection, import) in selected.iter().zip(imports) {
+        for (selection, import) in [expression, declaration].into_iter().zip(imports) {
             assert_eq!(selection.declaration, dependencies[selection.owner].1[0]);
             assert_eq!(selection.import_span, import.span);
         }
@@ -4720,11 +4762,16 @@ mod tests {
         assert_eq!(
             selected
                 .iter()
+                .filter(|item| item.declaration.infix.is_none())
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
             ["declaration", "make_value"]
         );
-        for (selection, import) in selected.iter().zip(success_imports) {
+        for (selection, import) in selected
+            .iter()
+            .filter(|item| item.declaration.infix.is_none())
+            .zip(success_imports)
+        {
             assert_eq!(
                 selection.declaration,
                 success_dependencies[selection.owner].1[0]
@@ -4757,15 +4804,11 @@ mod tests {
     #[test]
     fn d2_does_not_select_same_module_definitions_without_an_import() {
         let mut graph = i21_graph("own_definition.ash");
-        let _dependencies = projected_syntax_dependencies(&mut graph);
-        let (imports, edges) = graph.next_imports().unwrap();
-        assert!(imports.is_empty());
-        let selected =
-            select_imported_syntax(imports, edges, &mut TypeWorkBudget::default(), |_| {
-                panic!("an unimported local definition must not be looked up")
-            })
-            .unwrap();
-        assert!(selected.is_empty());
+        let dependencies = projected_syntax_dependencies(&mut graph);
+        let (imports, _) = graph.next_imports().unwrap();
+        assert!(imports.iter().all(crate::module::is_implicit_prelude));
+        let selected = select_projected_syntax(&graph, &dependencies).unwrap();
+        assert!(selected.iter().all(|item| item.declaration.infix.is_some()));
     }
 
     #[test]
@@ -4999,10 +5042,7 @@ mod tests {
         };
         assert_eq!(name.name.text, "forty_two");
         assert_eq!(name.origin.primary(), name.name.span);
-        assert!(matches!(
-            value.expression.kind,
-            crate::surface::SurfaceExprKind::Add(_)
-        ));
+        addition_operands(&value.expression);
         let range = value.expression.span.range();
         assert_eq!(
             &source.text()[range.start() as usize..range.end() as usize],
@@ -5010,7 +5050,7 @@ mod tests {
         );
         assert_eq!(value.contents.len(), 3);
         assert!(
-            matches!(&value.contents[1], crate::syntax::MacroOutputNode::Token(crate::lexer::TokenKind::Plus, _, origin)
+            matches!(&value.contents[1], crate::syntax::MacroOutputNode::Token(crate::lexer::TokenKind::ContextualInfix(crate::lexer::InfixOperator::Add, 0), _, origin)
             if origin.primary().source() == source.id())
         );
         assert_eq!(matched.selection.owner, selected[0].owner);
@@ -6681,9 +6721,7 @@ mod tests {
         let [MacroOutputNode::Expression(returned, _)] = output else {
             panic!("the original freshness invocation returns one quoted expression")
         };
-        let SurfaceExprKind::Add(addition) = &returned.expression.kind else {
-            panic!("the quote contains both helper results")
-        };
+        let (_, left, right) = addition_operands(&returned.expression);
         let names = |value: &crate::surface::SurfaceExpr| {
             let SurfaceExprKind::Block(block) = &value.kind else {
                 panic!("each helper result remains a block")
@@ -6706,8 +6744,8 @@ mod tests {
             assert!(!binder.name.written && !reference.written);
             (binder.name.introduction, binder.name.span, reference.span)
         };
-        let left = names(&addition.left);
-        let right = names(&addition.right);
+        let left = names(left);
+        let right = names(right);
         assert_ne!(left.0, right.0);
         assert_eq!((left.1, left.2), (right.1, right.2));
         assert_eq!(left.1.source(), selection.declaration.span.source());
@@ -8857,7 +8895,8 @@ mod tests {
             lexer::TokenKind,
             surface::{SurfaceDefinitionKind, SurfaceSyntaxCapture},
             syntax::{
-                ExpansionFrame, MacroDelimiter, MacroOrigin, MacroOutputNode, SyntaxContexts,
+                ExpansionFrame, MacroDelimiter, MacroOrigin, MacroOutputNode, SelectedSyntax,
+                SyntaxContexts,
             },
         };
 
@@ -8899,7 +8938,11 @@ mod tests {
             MacroOutputNode::Group(MacroDelimiter::Parentheses, parameter, _),
             MacroOutputNode::Token(TokenKind::Equal, _, _),
             MacroOutputNode::Group(MacroDelimiter::Parentheses, middle, group_origin),
-            MacroOutputNode::Token(TokenKind::Plus, _, _),
+            MacroOutputNode::Token(
+                TokenKind::ContextualInfix(crate::lexer::InfixOperator::Add, introduction),
+                _,
+                _,
+            ),
             MacroOutputNode::Expression(last_value, _),
         ] = output.as_slice()
         else {
@@ -8914,7 +8957,11 @@ mod tests {
         assert_eq!(last_value, captured_value);
         let [
             MacroOutputNode::Expression(middle_value, _),
-            MacroOutputNode::Token(TokenKind::Plus, _, _),
+            MacroOutputNode::Token(
+                TokenKind::ContextualInfix(crate::lexer::InfixOperator::Add, _),
+                _,
+                _,
+            ),
             MacroOutputNode::Group(MacroDelimiter::Parentheses, inner, _),
         ] = middle.as_slice()
         else {
@@ -8923,7 +8970,11 @@ mod tests {
         assert_eq!(middle_value, captured_value);
         let [
             MacroOutputNode::Expression(left_value, _),
-            MacroOutputNode::Token(TokenKind::Plus, _, _),
+            MacroOutputNode::Token(
+                TokenKind::ContextualInfix(crate::lexer::InfixOperator::Add, _),
+                _,
+                _,
+            ),
             MacroOutputNode::Expression(right_value, _),
         ] = inner.as_slice()
         else {
@@ -8941,7 +8992,27 @@ mod tests {
             invocation: parse.invocation,
             definition: parse.definition,
         });
-        let contexts = SyntaxContexts::new(&[], &[], &[]);
+        let prelude = failure
+            .sources()
+            .iter()
+            .find(|source| source.display_path() == "@ash.prelude")
+            .unwrap();
+        let tree = crate::parser::parse(crate::lexer::lex(prelude).unwrap());
+        let declaration = crate::parser::project_module_retaining_templates(prelude, &tree)
+            .unwrap()
+            .syntax_declarations
+            .into_iter()
+            .find(|declaration| declaration.infix == Some(crate::lexer::InfixOperator::Add))
+            .unwrap();
+        let imports = [vec![SelectedSyntax {
+            name: "+".into(),
+            import_span: declaration.span,
+            declaration,
+            owner: 0,
+        }]];
+        let mut owners = vec![None; *introduction];
+        owners[*introduction - 1] = Some(0);
+        let contexts = SyntaxContexts::new(&[], &imports, &owners);
         let module = crate::parser::parse_macro_declarations(
             source,
             parse.invocation,
@@ -9031,7 +9102,11 @@ mod tests {
             let [
                 MacroOutputNode::Identifier(introduced, _),
                 MacroOutputNode::Token(TokenKind::Integer(_), one, _),
-                MacroOutputNode::Token(TokenKind::Plus, plus, _),
+                MacroOutputNode::Token(
+                    TokenKind::ContextualInfix(crate::lexer::InfixOperator::Add, _),
+                    plus,
+                    _,
+                ),
                 MacroOutputNode::Expression(captured, _),
             ] = children.as_slice()
             else {
@@ -9260,15 +9335,21 @@ wrong input = {
             }
             _ => None,
         };
+        use crate::core::{EffectExprKind, PureComputation, PureExprKind};
         assert!(
-            program.nodes().iter().any(|node| matches!(
-                &node.kind,
-                crate::core::EffectExprKind::Pure(crate::core::PureExprKind::Computation(
-                    crate::core::PureComputation::Primitive(operation)))
-                    if operation.primitive() == crate::core::Primitive::Add
-                        && variable(operation.left()) == Some(left)
-                        && variable(operation.right()) == Some(right)
-            )),
+            program.nodes().iter().any(|node| {
+                let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(call))) =
+                    &node.kind
+                else {
+                    return false;
+                };
+                matches!(
+                    &program.node(call.argument()).unwrap().kind,
+                    EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(pair)))
+                        if matches!(pair.elements(), [first, second]
+                            if variable(*first) == Some(left) && variable(*second) == Some(right))
+                )
+            }),
             "the final addition uses each fresh binder in order"
         );
         assert_eq!(execute(&compiled).unwrap().value_display(), "42");
@@ -10800,13 +10881,11 @@ wrong input = {
                     "{name} retains the caller fragment and its original context: {returned:?}"
                 );
                 assert_eq!(origin.primary().source(), original.expression.span.source());
-                let SurfaceExprKind::Add(addition) = &returned.expression.kind else {
-                    panic!("the returned quote retains its addition")
-                };
+                let (operator, left, right) = addition_operands(&returned.expression);
                 let (caller, local, local_value) = if name == "make_expr" {
-                    (&addition.left, &addition.right, "100")
+                    (left, right, "100")
                 } else {
-                    (&addition.right, &addition.left, "7")
+                    (right, left, "7")
                 };
                 assert_eq!(caller.span, original.expression.span);
                 let caller_location = caller.diagnostic.as_ref().expect("caller origin");
@@ -10834,10 +10913,7 @@ wrong input = {
                         .source(),
                     selection.declaration.span.source()
                 );
-                assert_eq!(
-                    addition.operator_span.source(),
-                    selection.declaration.span.source()
-                );
+                assert_eq!(operator.source(), selection.declaration.span.source());
                 eprintln!("{name}: caller fragment and definition literal retain separate origins");
             }
             "make_ident" => {

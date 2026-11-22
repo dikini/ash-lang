@@ -888,6 +888,9 @@ enum ResolveContext {
     MissingExport,
     MissingModuleAlias,
     SyntaxNameReservation,
+    InfixSyntaxConflict {
+        implicit: bool,
+    },
     MixedTypeRowRoles,
     ForeignContract(crate::foreign::source_contract::ForeignContractCause),
     IdentityExhaustion(ResolveIdentitySpace),
@@ -1185,8 +1188,22 @@ impl ResolveError {
         &self,
         index: usize,
     ) -> Option<(crate::message::Message<'_>, &'static str)> {
-        if index == 0 && self.0.context == Some(ResolveContext::SyntaxNameReservation) {
-            return Some((crate::message::Message::selection_import(), "syntax_import"));
+        if index == 0 {
+            match self.0.context {
+                Some(ResolveContext::InfixSyntaxConflict { implicit: true }) => {
+                    return Some((
+                        crate::message::Message::implicit_operator_import(),
+                        "implicit_prelude",
+                    ));
+                }
+                Some(
+                    ResolveContext::SyntaxNameReservation
+                    | ResolveContext::InfixSyntaxConflict { implicit: false },
+                ) => {
+                    return Some((crate::message::Message::selection_import(), "syntax_import"));
+                }
+                _ => {}
+            }
         }
         if index == 0 {
             match self.reason {
@@ -1244,6 +1261,7 @@ impl ResolveError {
                 | ResolveContext::MissingExport
                 | ResolveContext::MissingModuleAlias
                 | ResolveContext::SyntaxNameReservation
+                | ResolveContext::InfixSyntaxConflict { .. }
                 | ResolveContext::MixedTypeRowRoles
                 | ResolveContext::Kind(_)
                 | ResolveContext::DependencySummaryMismatch
@@ -1472,6 +1490,7 @@ impl ResolveError {
             ResolveContext::IdentityExhaustion(_)
             | ResolveContext::ForeignContract(_)
             | ResolveContext::SyntaxNameReservation
+            | ResolveContext::InfixSyntaxConflict { .. }
             | ResolveContext::Kind(_)
             | ResolveContext::DependencySummaryMismatch
             | ResolveContext::DeclarationOrder { .. }
@@ -14795,22 +14814,48 @@ pub(crate) fn duplicate_syntax_import(
     name: &SurfaceName,
     work: &mut TypeWorkBudget,
 ) -> ResolveError {
+    syntax_import_conflict(&name.text, name.span, None, work)
+}
+
+pub(crate) fn conflicting_infix_import(
+    spelling: &str,
+    span: Span,
+    related: Span,
+    implicit: bool,
+    work: &mut TypeWorkBudget,
+) -> ResolveError {
+    syntax_import_conflict(spelling, span, Some((related, implicit)), work)
+}
+
+fn syntax_import_conflict(
+    spelling: &str,
+    span: Span,
+    related: Option<(Span, bool)>,
+    work: &mut TypeWorkBudget,
+) -> ResolveError {
     const RESOURCE_MESSAGE: &str = "syntax import diagnostic exceeded its type-work budget";
-    if work.charge(name.text.len()).is_err() {
-        return error(
-            ResolveReason::TypeResourceExhausted,
-            name.span,
-            RESOURCE_MESSAGE,
-        );
+    if work.charge(spelling.len()).is_err() {
+        return error(ResolveReason::TypeResourceExhausted, span, RESOURCE_MESSAGE);
     }
-    let found = match try_clone_resolution_string(&name.text, name.span, RESOURCE_MESSAGE) {
+    let found = match try_clone_resolution_string(spelling, span, RESOURCE_MESSAGE) {
         Ok(found) => found,
         Err(failure) => return failure,
     };
     let mut diagnostic = Diagnostic::new(
         ResolveReason::ImportConflict,
-        SourceLabel::new(name.span, "this syntax spelling is already imported"),
+        SourceLabel::new(span, "this syntax spelling is already imported"),
     );
+    if let Some((related, implicit)) = related {
+        let label = if implicit {
+            "this module implicitly selects the prelude operator"
+        } else {
+            "the other operator is selected here"
+        };
+        diagnostic.related.push(SourceLabel::new(related, label));
+        diagnostic.found = Some(found);
+        return ResolveError::from(diagnostic)
+            .with_context(ResolveContext::InfixSyntaxConflict { implicit });
+    }
     diagnostic.found = Some(found);
     diagnostic.into()
 }
@@ -14830,7 +14875,9 @@ fn lookup_error(
         ResolveContext::Interface => ResolveReason::UnknownInterface,
         ResolveContext::Effect | ResolveContext::ExportedEffect => ResolveReason::UnknownEffect,
         ResolveContext::MixedTypeRowRoles => ResolveReason::TypeKind,
-        ResolveContext::SyntaxNameReservation => ResolveReason::ImportConflict,
+        ResolveContext::SyntaxNameReservation | ResolveContext::InfixSyntaxConflict { .. } => {
+            ResolveReason::ImportConflict
+        }
         ResolveContext::IdentityExhaustion(_) => ResolveReason::BinderIdExhausted,
         ResolveContext::Kind(_)
         | ResolveContext::DependencySummaryMismatch

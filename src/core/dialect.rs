@@ -1937,12 +1937,11 @@ impl<F: CoreOperationFamily> UnvalidatedCoreProgram<F> {
             .try_reserve_exact(self.nodes.len())
             .map_err(|_| BuildError::TypeWorkExceeded)?;
         let execution_metadata =
-            super::capture::execution_metadata(&self.nodes, &self.registry, work).map_err(
-                |failure| match failure {
+            super::capture::execution_metadata(&self.nodes, self.root, &self.registry, work)
+                .map_err(|failure| match failure {
                     super::capture::Failure::Resource => BuildError::TypeWorkExceeded,
                     _ => BuildError::InvalidPayload,
-                },
-            )?;
+                })?;
         let (registry, method_evidence, anchors, parameter_anchors, arena, stored, root) =
             self.into_parts();
         for node in stored {
@@ -2103,6 +2102,20 @@ impl<F: CoreOperationFamily> CoreProgram<F> {
             .get(usize::try_from(id.value()).ok()?)
     }
 
+    pub(crate) fn lowered_integer_call(
+        &self,
+        id: NodeId,
+    ) -> Option<super::primitive::PrimitiveNode> {
+        if id.arena() != self.arena {
+            return None;
+        }
+        self.execution_metadata
+            .integer_calls
+            .get(id.index().ok()?)
+            .copied()
+            .flatten()
+    }
+
     /// Authenticated lexical Scope names, including known unopened names.
     #[must_use]
     pub fn scope_nominals(&self) -> &[crate::types::NominalTypeId] {
@@ -2231,6 +2244,7 @@ pub(crate) fn forge_validated_for_test<F: CoreOperationFamily>(
 ) -> ValidatedCoreProgram<F> {
     let execution_metadata = super::capture::execution_metadata(
         &program.nodes,
+        program.root,
         &program.registry,
         &mut TypeWorkBudget::unbounded(),
     )

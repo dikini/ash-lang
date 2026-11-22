@@ -181,7 +181,7 @@ fn staged_body_syntax_failure_preserves_graph_context_and_partial_work() {
             panic!("expected graph-owned diagnostics");
         };
         let retained = context.sources().collect::<Vec<_>>();
-        assert_eq!(retained.len(), 2);
+        assert_eq!(retained.len(), 4);
         let mut names = retained
             .iter()
             .map(|source| {
@@ -193,7 +193,15 @@ fn staged_body_syntax_failure_preserves_graph_context_and_partial_work() {
             })
             .collect::<Vec<_>>();
         names.sort();
-        assert_eq!(names, ["dependency.ash", "entry.ash"]);
+        assert_eq!(
+            names,
+            [
+                "@ash.prelude",
+                "@builtin.integer",
+                "dependency.ash",
+                "entry.ash"
+            ]
+        );
         for (name, text) in [
             ("entry.ash", entry_text.as_str()),
             ("dependency.ash", dependency_text.as_str()),
@@ -204,7 +212,10 @@ fn staged_body_syntax_failure_preserves_graph_context_and_partial_work() {
                 .unwrap();
             assert_eq!(source.text(), text);
         }
-        let bytes = entry_text.len() + dependency_text.len();
+        let bytes = retained
+            .iter()
+            .map(|source| source.text().len())
+            .sum::<usize>();
         let work = failure
             .compilation_work()
             .expect("paid graph work is reported");
