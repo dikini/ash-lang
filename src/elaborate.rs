@@ -24435,7 +24435,8 @@ fn expand_implementation_implications(
 ) -> Result<(), TypeError> {
     use crate::resolved::{
         ResolvedInterfaceApplication, ResolvedInterfaceOccurrence, ResolvedOwnerArgument,
-        ResolvedRequirement, ResolvedTypeProvenance, ResolvedTypeProvenanceNode,
+        ResolvedRequirement, ResolvedRequirementBuffer, ResolvedTypeProvenance,
+        ResolvedTypeProvenanceNode,
     };
     for index in 0..module.implementations().len() {
         let written = &module.implementations()[index].prerequisites;
@@ -24477,9 +24478,10 @@ fn expand_implementation_implications(
         if requirements.len() == count {
             continue;
         }
-        let mut prerequisites = module.take_implementation_prerequisites(index).into_vec();
+        let mut prerequisites = ResolvedRequirementBuffer(Vec::new());
         prerequisites
-            .try_reserve_exact(requirements.len() - count)
+            .0
+            .try_reserve_exact(requirements.len())
             .map_err(|_| constraint_resource())?;
         for requirement in requirements.into_iter().skip(count) {
             let (interface, arguments) = requirement
@@ -24492,7 +24494,7 @@ fn expand_implementation_implications(
             let span = requirement.span;
             let provenance =
                 ResolvedTypeProvenance::new(vec![ResolvedTypeProvenanceNode::Fact(span)], 0);
-            prerequisites.push(ResolvedRequirement {
+            prerequisites.0.push(ResolvedRequirement {
                 id: requirement.id,
                 application: ResolvedInterfaceApplication {
                     interface: ResolvedInterfaceOccurrence {
@@ -24514,7 +24516,7 @@ fn expand_implementation_implications(
                 },
             });
         }
-        module.replace_implementation_prerequisites(index, prerequisites.into_boxed_slice());
+        module.append_implementation_prerequisites(index, prerequisites);
         check_implementation_header(
             module,
             checked_interfaces,

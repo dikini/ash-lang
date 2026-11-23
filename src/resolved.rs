@@ -583,19 +583,12 @@ impl ResolvedModule {
         &self.implementations
     }
 
-    pub(crate) fn take_implementation_prerequisites(
+    pub(crate) fn append_implementation_prerequisites(
         &mut self,
         index: usize,
-    ) -> Box<[ResolvedRequirement]> {
-        std::mem::take(&mut self.implementations[index].prerequisites)
-    }
-
-    pub(crate) fn replace_implementation_prerequisites(
-        &mut self,
-        index: usize,
-        requirements: Box<[ResolvedRequirement]>,
+        implied: ResolvedRequirementBuffer,
     ) {
-        self.implementations[index].prerequisites = requirements;
+        self.implementations[index].append_prerequisites(implied);
     }
 
     /// Returns local definitions in source order.
@@ -18615,6 +18608,22 @@ pub struct ResolvedRequirement {
     pub application: ResolvedInterfaceApplication,
 }
 
+pub(crate) struct ResolvedRequirementBuffer(pub(crate) Vec<ResolvedRequirement>);
+
+impl ResolvedRequirementBuffer {
+    pub(crate) fn into_boxed_slice(mut self) -> Box<[ResolvedRequirement]> {
+        std::mem::take(&mut self.0).into_boxed_slice()
+    }
+}
+
+impl Drop for ResolvedRequirementBuffer {
+    fn drop(&mut self) {
+        for requirement in self.0.drain(..) {
+            discard_resolved_requirement(requirement);
+        }
+    }
+}
+
 /// One resolved implementation declaration retained for Task 4 checking.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedImplementation {
@@ -18634,6 +18643,18 @@ pub struct ResolvedImplementation {
     pub method_groups: Box<[ResolvedImplementationMethodGroup]>,
     /// Complete implementation span.
     pub span: Span,
+}
+
+impl ResolvedImplementation {
+    fn append_prerequisites(&mut self, mut implied: ResolvedRequirementBuffer) {
+        let written_count = self.prerequisites.len();
+        // The caller reserves space for the complete product before moving
+        // any written prerequisite out of the implementation.
+        debug_assert!(implied.0.capacity() - implied.0.len() >= written_count);
+        implied.0.extend(std::mem::take(&mut self.prerequisites));
+        implied.0.rotate_right(written_count);
+        self.prerequisites = implied.into_boxed_slice();
+    }
 }
 
 /// One maximal contiguous implementation method-equation group.

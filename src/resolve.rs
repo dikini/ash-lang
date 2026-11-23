@@ -39,15 +39,15 @@ use crate::{
         ResolvedInterfaceOccurrence, ResolvedLocalDeclaration, ResolvedMatchArm, ResolvedMatchExpr,
         ResolvedModule, ResolvedModuleParts, ResolvedNominalDeclarationKind, ResolvedNominalType,
         ResolvedOccurrence, ResolvedPattern, ResolvedPatternKind, ResolvedRecursiveGroup,
-        ResolvedRecursiveMember, ResolvedRegistry, ResolvedRequirement, ResolvedTermName,
-        ResolvedType, ResolvedTypeProvenance, ResolvedTypeProvenanceNode, ResolvedTypeVariable,
-        ResolvedTypedPattern, ValidatedImportedNominalMerge, WithheldExport, WithheldExportKind,
-        WithheldNamespace, clone_resolved_effect_with_budget,
+        ResolvedRecursiveMember, ResolvedRegistry, ResolvedRequirement, ResolvedRequirementBuffer,
+        ResolvedTermName, ResolvedType, ResolvedTypeProvenance, ResolvedTypeProvenanceNode,
+        ResolvedTypeVariable, ResolvedTypedPattern, ValidatedImportedNominalMerge, WithheldExport,
+        WithheldExportKind, WithheldNamespace, clone_resolved_effect_with_budget,
         clone_resolved_type_variable_with_budget, discard_resolved_definition_iteratively,
         discard_resolved_effect_iteratively, discard_resolved_equation_iteratively,
         discard_resolved_expression_iteratively, discard_resolved_implementation_iteratively,
         discard_resolved_interface_iteratively, discard_resolved_local_declaration_iteratively,
-        discard_resolved_pattern_iteratively, discard_resolved_requirement,
+        discard_resolved_pattern_iteratively,
         same_checked_implementation_fact_observing_nominals_with_budget,
         same_checked_interface_fact_observing_nominals_with_budget,
         same_imported_constructor_fact_observing_nominals_with_budget,
@@ -567,22 +567,6 @@ impl Drop for ResolvedInterfaceBuffer {
     fn drop(&mut self) {
         for interface in self.0.drain(..) {
             discard_resolved_interface_iteratively(interface);
-        }
-    }
-}
-
-struct ResolvedRequirementBuffer(Vec<ResolvedRequirement>);
-
-impl ResolvedRequirementBuffer {
-    fn into_boxed_slice(mut self) -> Box<[ResolvedRequirement]> {
-        std::mem::take(&mut self.0).into_boxed_slice()
-    }
-}
-
-impl Drop for ResolvedRequirementBuffer {
-    fn drop(&mut self) {
-        for requirement in self.0.drain(..) {
-            discard_resolved_requirement(requirement);
         }
     }
 }
