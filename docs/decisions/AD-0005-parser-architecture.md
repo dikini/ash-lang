@@ -30,12 +30,13 @@ built-in loose expression-prefix mechanism parameterized by an immutable
 imported matcher environment. The environment contains selected
 syntax identities, local leading spellings, restricted matcher data, definition
 origins, import routes, and ownership of their checked dependencies. It cannot
-install a parser function or recovery callback. [CP-0035](../proposals/CP-0035-standard-library-prelude.md) adds selected infix
+install a parser function or recovery callback. The
+[standard prelude](../../spec/name-resolution.md#standard-library-prelude) supplies selected infix
 bindings for the three operator spellings already in the precedence table.
 Each entry retains its fixed binding power and recovery. The selected checked
 syntax identity drives expansion, with operands retained as ordered protected
 expression fragments.
-[CP-0036](../proposals/CP-0036-operand-first-expression-macros.md) uses the same
+[Operand-first macros](../design/DN-0067-operand-first-expression-macros.md) use the same
 selection and capture path for a shared looser tier. Literal operator tokens
 retain their compiler-issued syntax context across expansion.
 The [grammar](../../spec/syntax.md#grammar) and

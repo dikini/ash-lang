@@ -7,9 +7,9 @@
   [AD-0005](../decisions/AD-0005-parser-architecture.md)
 
 The accepted scope is the shared non-associative tier below equality for
-`!!!` and `|>`, selected through explicit syntax imports. See
-[CP-0036](../proposals/CP-0036-operand-first-expression-macros.md) and the
-[syntax expansion specification](../../spec/syntax-expansion.md#definitions-and-imports).
+`!!!` and `|>`, selected through explicit syntax imports. See the
+[syntax expansion specification](../../spec/syntax-expansion.md#definitions-and-imports)
+and the [operand-first integration tests](../../tests/operand_first_macros.rs).
 The experiments with configurable precedence and associativity are recorded
 below as separate design work.
 

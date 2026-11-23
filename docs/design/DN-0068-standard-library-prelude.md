@@ -3,14 +3,12 @@
 - ID: `DN-0068`
 - Status: accepted
 - Related: [DN-0062](DN-0062-hygienic-surface-macros.md),
-  [AD-0005](../decisions/AD-0005-parser-architecture.md),
-  [CP-0035](../proposals/CP-0035-standard-library-prelude.md)
+  [AD-0005](../decisions/AD-0005-parser-architecture.md)
 
 The accepted scope covers the three standard infix operators, their `Int`
 implementations, canonical loading, module-local opt-out, and binding hygiene.
 The [specification](../../spec/name-resolution.md#standard-library-prelude)
-defines the language rules. [CP-0035](../proposals/CP-0035-standard-library-prelude.md)
-records the transition and its evidence requirements.
+defines the language rules. The accepted CP-0035 transition is preserved in Git.
 
 ## Question
 
@@ -194,10 +192,29 @@ the default, compare the following against the primitive path.
   metadata. A value round trip establishes image correctness for the test case.
   Performance requires its own comparison on the restored path.
 
-The [implementation measurements](../tasks/TASK-0070-standard-library-prelude.md#runtime-comparison)
-showed that ordinary calls retained substantially more tuples and used more
-evaluator work. A fast path for authenticated integer forwarding calls brings
-heap usage back to baseline on the measured source and restored workloads.
+### Implementation measurements
+
+Compared release builds of the primitive baseline at `931aaebd`, the prelude
+with ordinary calls, and the prelude with checked integer call lowering. Each
+variant used the same inputs under `benchmarks/pure/` in source execution and
+in a native executable built by its matching compiler. All results matched.
+Evaluator work and retained heap counts matched between the two execution
+routes for each variant.
+
+| Workload | Primitive work / heap cells | Ordinary call work / heap cells | Lowered call work / heap cells |
+| --- | ---: | ---: | ---: |
+| Factorial 400 | 261,264 / 787 | 291,882 / 1,988 | 271,466 / 787 |
+| Map and fold | 54,725 / 3,205 | 97,051 / 6,006 | 60,235 / 3,205 |
+| Fibonacci 22 | 1,821,573 / 57,313 | 6,761,927 / 293,328 | 2,853,352 / 57,313 |
+
+The Fibonacci result warranted a fast path for proven integer forwarding
+calls. Lowering restored the primitive baseline's heap and tuple counts on all
+three workloads. It still increased evaluator work over the baseline. It added
+118, 268, and 156 units of independent Core work respectively over ordinary
+calls. The source checking and final elaboration costs were identical between
+the prelude variants. The measurements count evaluator work and retained cells.
+A native fixture with operand markers confirmed that the lowered addition
+evaluates each operand once, left to right.
 
 ## Compatibility and remaining scope
 

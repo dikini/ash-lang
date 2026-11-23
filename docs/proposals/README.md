@@ -27,14 +27,7 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
   [TASK-0069](../tasks/TASK-0069-effects-foundation-proof-correspondence.md)
   tracks the deferred proof obligations.
 
-## Accepted changes
-
-- [CP-0040: Floating-point status division notation](CP-0040-status-division-notation.md)
-- [CP-0039: Contextual floating-point literals](CP-0039-contextual-float-literals.md)
-- [CP-0038: Checked I32 expressions](CP-0038-checked-i32-expressions.md)
-- [CP-0037: C machine scalars](CP-0037-c-machine-scalars.md)
-- [CP-0036: Operand-first expression macros](CP-0036-operand-first-expression-macros.md)
-- [CP-0035: Standard library prelude](CP-0035-standard-library-prelude.md)
+## Retained changes
 
 The [specification](../../spec/README.md) records the accepted, implemented
 `ffi-ash` language, including generic cells, lexical regions, retained control

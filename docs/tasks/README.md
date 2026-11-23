@@ -9,13 +9,6 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
 ## Active tasks
 
-- [TASK-0075: Floating-point status division notation](TASK-0075-status-division-notation.md)
-- [TASK-0074: Contextual floating-point literals](TASK-0074-contextual-float-literals.md)
-- [TASK-0073: Checked I32 expressions and floating-point status](TASK-0073-checked-i32-expressions.md)
-- [TASK-0072: C machine scalars](TASK-0072-c-machine-scalars.md)
-- [TASK-0071: Operand-first expression macros](TASK-0071-operand-first-expression-macros.md)
-- [TASK-0070: Standard library prelude](TASK-0070-standard-library-prelude.md)
-
 - [TASK-0060: Frame Composition Work](TASK-0060-frame-composition-work.md) tracks
   the capacity repair for [issue #196](https://github.com/dikini/ash-lang/issues/196).
 - [TASK-0059: Nested Cell Validation](TASK-0059-nested-cell-validation.md) tracks
@@ -31,6 +24,16 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
   tracks wider call and frame proofs, soundness, and compiler correspondence.
 
 ## Retained delivery evidence
+
+TASK-0070 through TASK-0075 are complete on local `main`. The combined
+implementation at `edd3da34` passed all seven stages of
+`cargo xtask verify` with 3,547 passing tests. Independent review covered
+macro hygiene, canonical scalar validation, checked `I32` failure, floating-point
+status, contextual float literals, and division notation. The closed task
+records and the CP-0035 through CP-0040 transitions are preserved in Git.
+The retained descriptions and evidence are in [DN-0066](../design/DN-0066-c-machine-numerics.md),
+[DN-0067](../design/DN-0067-operand-first-expression-macros.md), and
+[DN-0068](../design/DN-0068-standard-library-prelude.md).
 
 [TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)
 is complete on local `main` for the bounded foundation, with the reviewed Lean

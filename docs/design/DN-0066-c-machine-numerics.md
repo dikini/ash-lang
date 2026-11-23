@@ -13,10 +13,12 @@
 The accepted Linux slice admits the canonical machine scalars, explicit
 conversions, same-type checked integer arithmetic, and fixed-prototype scalar
 C calls. The mapping and `libm` bindings use ordinary Ash modules. The
-compiler checks the exact scalar types at foreign slots. See
-[CP-0037](../proposals/CP-0037-c-machine-scalars.md),
-[TASK-0072](../tasks/TASK-0072-c-machine-scalars.md), and the
-[machine scalar specification](../../spec/static-semantics.md#machine-scalars).
+compiler checks the exact scalar types at foreign slots. The retained slice
+also includes contextual `F32` and `F64` literals and explicitly selected
+division with per-operation floating-point status. See the
+[machine scalar specification](../../spec/static-semantics.md#machine-scalars),
+[Linux math bindings](../../libraries/README.md#floating-point-status-on-linux-x86-64),
+and [machine numerics tests](../../tests/machine_numerics.rs).
 
 ## Question
 
@@ -575,7 +577,7 @@ operations, and handles failure at the nearest boundary. The
 covers separately typed calls, nested boundaries, intermediate overflow,
 division by zero, and `MIN / -1`. Interface-selected checked operators
 and handling alongside other admitted effects remain design questions.
-[CP-0038](../proposals/CP-0038-checked-i32-expressions.md).
+[Direct checked I32 calls](../../spec/static-semantics.md#direct-checked-i32-calls).
 
 ### Efficient checked execution
 
