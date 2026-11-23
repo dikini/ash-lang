@@ -182,6 +182,8 @@ and exclusions remain at their linked owners.
 
 ### Surface language, typing, and elaboration
 
+- [DN-0070: Interface-backed effects and handlers](DN-0070-interface-backed-effects-and-handlers.md)
+  — abstract effect declarations and library syntax for installing handlers.
 - [DN-0069: Interface-level prerequisites](DN-0069-interface-level-prerequisites.md)
   — interface implications alongside the existing determination rule.
 - [DN-0068: Standard library prelude](DN-0068-standard-library-prelude.md)
