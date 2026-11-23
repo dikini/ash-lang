@@ -65,7 +65,10 @@ struct ProjectionTokens<'a> {
     staging_frames: Option<&'a [std::sync::Arc<crate::syntax::ExpansionFrame>]>,
     preserve_name_diagnostic: bool,
     expression_budget: Option<&'a std::cell::RefCell<&'a mut crate::syntax_resource::SyntaxBudget>>,
-    quote_sites: Option<&'a std::cell::RefCell<QuoteProjection>>,
+    quote_sites: Option<(
+        &'a std::cell::RefCell<QuoteProjection>,
+        Option<&'a crate::syntax::SyntaxContexts>,
+    )>,
 }
 
 pub(crate) struct QuoteProjection {
@@ -2615,7 +2618,7 @@ fn project_staged_source_child_with_quotes(
         if generators {
             let expression_budget = std::cell::RefCell::new(&mut *budget);
             tokens.expression_budget = Some(&expression_budget);
-            tokens.quote_sites = quote_sites;
+            tokens.quote_sites = quote_sites.map(|sites| (sites, None));
             let mut adapters = Vec::new();
             let declaration = project_syntax_declaration(source, child, &tokens, &mut adapters)
                 .map_err(staged_failure)?;
@@ -2649,7 +2652,7 @@ fn project_staged_source_child_with_quotes(
         if let Some(quote_sites) = quote_sites {
             let expression_budget = std::cell::RefCell::new(&mut *budget);
             tokens.expression_budget = Some(&expression_budget);
-            tokens.quote_sites = Some(quote_sites);
+            tokens.quote_sites = Some((quote_sites, None));
             return module
                 .project_child(source, child, &tokens)
                 .map_err(Into::into);
@@ -2684,7 +2687,7 @@ fn project_staged_source_child_with_quotes(
     }
     let expression_budget = std::cell::RefCell::new(&mut *budget);
     tokens.expression_budget = Some(&expression_budget);
-    tokens.quote_sites = quote_sites;
+    tokens.quote_sites = quote_sites.map(|sites| (sites, None));
     let mut adapters = Vec::new();
     let declaration = project_syntax_declaration(source, child, &tokens, &mut adapters)
         .map_err(staged_failure)?;
@@ -3745,7 +3748,7 @@ pub(crate) fn project_declaration_expansions_with_resource(
             if current.invocation.is_none() && child.kind == NodeKind::DeclarationSyntaxInvocation {
                 // Caller-authored capture quotes share this module's actual quote
                 // introduction and ordinal, while their sites remain capture-owned.
-                tokens.quote_sites = quote_sites;
+                tokens.quote_sites = quote_sites.map(|sites| (sites, None));
             }
             let mut derived_outputs = if let Some(clause) = deriving {
                 Some(prepare_deriving_outputs(
@@ -3881,7 +3884,8 @@ pub(crate) fn project_declaration_expansions_with_resource(
                         let mut selected_tokens = current.tokens(&staging_frames);
                         selected_tokens.expression_budget = Some(&expression_budget);
                         if raw_quote {
-                            selected_tokens.quote_sites = quote_sites;
+                            selected_tokens.quote_sites =
+                                quote_sites.map(|sites| (sites, Some(&current.contexts)));
                         }
                         if derived_outputs.is_some() {
                             module.project_consumed_nominal(source, child, &selected_tokens)?;
@@ -7840,7 +7844,7 @@ fn capture_template_contents(
                 return malformed(InternalReason::UnexpectedShape);
             };
             let span = node_span(source, current, tokens)?;
-            let sites = tokens.quote_sites.ok_or(ProjectionError::MalformedTree(
+            let (sites, _) = tokens.quote_sites.ok_or(ProjectionError::MalformedTree(
                 InternalReason::UnexpectedShape,
             ))?;
             let introduction = sites.borrow().introduction;
@@ -8175,11 +8179,24 @@ fn capture_contents_with_escapes(
         Plain,
         QuotedDollar,
         Infix,
+        QuoteData,
+        QuoteMatcher,
     }
 
-    fn token_role(node: &ConcreteNode, quote_tokens: bool) -> TokenRole {
+    fn token_role(node: &ConcreteNode, quote_tokens: bool, parent: TokenRole) -> TokenRole {
         if quote_tokens && matches!(node.kind, NodeKind::QuoteHole | NodeKind::SyntaxEscape) {
             TokenRole::QuotedDollar
+        } else if quote_tokens
+            && quote_data_at_node(
+                matches!(parent, TokenRole::QuoteData | TokenRole::QuoteMatcher),
+                node.kind,
+            )
+        {
+            if node.kind == NodeKind::SyntaxInvocation && !is_infix_invocation(node) {
+                TokenRole::QuoteMatcher
+            } else {
+                TokenRole::QuoteData
+            }
         } else if is_infix_invocation(node) {
             TokenRole::Infix
         } else {
@@ -8303,7 +8320,7 @@ fn capture_contents_with_escapes(
                     .map_err(ProjectionError::ResourceLimit)?;
             }
             output.push(MacroOutputNode::Token(
-                if role == TokenRole::Infix {
+                if matches!(role, TokenRole::Infix | TokenRole::QuoteData) {
                     token.kind.clone().with_infix_context(0)
                 } else {
                     token.kind.clone()
@@ -8523,7 +8540,7 @@ fn capture_contents_with_escapes(
 
     let mut indices = Vec::new();
     let quote_tokens = escapes.is_none();
-    let role = token_role(node, quote_tokens);
+    let role = token_role(node, quote_tokens, TokenRole::Plain);
     let mut pending = if tokens.expression_budget.is_some() {
         let mut pending = Vec::new();
         reserve_expression_scratch(&mut pending, node.children.len(), tokens.expression_budget)?;
@@ -8562,7 +8579,7 @@ fn capture_contents_with_escapes(
                     child.children.len(),
                     tokens.expression_budget,
                 )?;
-                let role = token_role(child, quote_tokens);
+                let role = token_role(child, quote_tokens, role);
                 pending.extend(child.children.iter().rev().map(|element| (element, role)));
             }
             ConcreteElement::Token(index) => {
@@ -9646,7 +9663,7 @@ pub(super) fn project_macro_expression_budgeted(
         staging_frames: None,
         preserve_name_diagnostic: false,
         expression_budget: None,
-        quote_sites,
+        quote_sites: quote_sites.map(|sites| (sites, Some(contexts))),
     };
     if charge_projection_preflight_with_expression(
         expression,
@@ -9768,7 +9785,7 @@ fn project_quote_contents<'a>(
     }
     enum Work<'a> {
         Node(&'a ConcreteNode),
-        Token(usize),
+        Token { index: usize, matcher_literal: bool },
     }
     let mut traversal = Vec::new();
     reserve_expression_scratch(&mut traversal, 1, tokens.expression_budget)?;
@@ -9826,6 +9843,8 @@ fn project_quote_contents<'a>(
                 })
             }
             Work::Node(child) => {
+                let matcher_literal =
+                    child.kind == NodeKind::SyntaxInvocation && !is_infix_invocation(child);
                 reserve_expression_scratch(
                     &mut traversal,
                     child.children.len(),
@@ -9834,7 +9853,10 @@ fn project_quote_contents<'a>(
                 for element in child.children.iter().rev() {
                     traversal.push(match element {
                         ConcreteElement::Node(node) => Work::Node(node),
-                        ConcreteElement::Token(index) => Work::Token(*index),
+                        ConcreteElement::Token(index) => Work::Token {
+                            index: *index,
+                            matcher_literal,
+                        },
                         ConcreteElement::Missing { .. } | ConcreteElement::Error(_) => {
                             return Err(ProjectionError::RecoveryNodesPresent);
                         }
@@ -9842,7 +9864,10 @@ fn project_quote_contents<'a>(
                 }
                 continue;
             }
-            Work::Token(index) => {
+            Work::Token {
+                index,
+                matcher_literal,
+            } => {
                 let token = tokens.get(index).ok_or(ProjectionError::MalformedTree(
                     InternalReason::TokenOutOfRange,
                 ))?;
@@ -9915,8 +9940,23 @@ fn project_quote_contents<'a>(
                                 .map_err(ProjectionError::ResourceLimit)?;
                             budget.charge().map_err(ProjectionError::ResourceLimit)?;
                         }
+                        let kind = match *kind {
+                            TokenKind::ContextualInfix(operator, introduction) => {
+                                let owner = tokens
+                                    .quote_sites
+                                    .and_then(|(_, contexts)| contexts)
+                                    .and_then(|contexts| {
+                                        contexts.quote_infix_owner(introduction, source.id())
+                                    })
+                                    .ok_or(ProjectionError::MalformedTree(
+                                        InternalReason::UnexpectedShape,
+                                    ))?;
+                                TokenKind::QuoteInfix(operator, owner)
+                            }
+                            _ => kind.clone(),
+                        };
                         MacroOutputNode::Token(
-                            kind.clone(),
+                            kind,
                             std::sync::Arc::clone(spelling),
                             origin.clone(),
                         )
@@ -9967,7 +10007,13 @@ fn project_quote_contents<'a>(
                             crate::syntax::charge_type_token_copy(kind, &mut budget.borrow_mut())
                                 .map_err(ProjectionError::ResourceLimit)?;
                         }
-                        MacroOutputNode::Token(kind.clone(), spelling.into(), token.span.into())
+                        let kind = match crate::lexer::InfixOperator::from_token(kind) {
+                            Some(operator) if !matcher_literal => {
+                                TokenKind::QuoteInfix(operator, None)
+                            }
+                            _ => kind.clone(),
+                        };
+                        MacroOutputNode::Token(kind, spelling.into(), token.span.into())
                     }
                 }
             }
@@ -10654,7 +10700,7 @@ fn project_expression_with_escape_reads(
                         ))?;
                 charge_expression_move(count, tokens.expression_budget)?;
                 let operands = projected.split_off(split);
-                let sites = tokens.quote_sites.ok_or(ProjectionError::MalformedTree(
+                let (sites, _) = tokens.quote_sites.ok_or(ProjectionError::MalformedTree(
                     InternalReason::UnexpectedShape,
                 ))?;
                 let (ordinal, introduction) = {
@@ -12918,7 +12964,7 @@ mod tests {
                 sites: Vec::new(),
             });
             let mut tokens = ProjectionTokens::source(raw);
-            tokens.quote_sites = Some(&quotes);
+            tokens.quote_sites = Some((&quotes, None));
             let mut budget = SyntaxBudget::default();
             let result = project_declaration_invocation_node_inner(
                 &caller,

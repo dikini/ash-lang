@@ -183,10 +183,6 @@ fn infix_templates_keep_the_definition_binding_and_splices_keep_the_caller_bindi
 fn a_matcher_literal_cannot_acquire_infix_authority_when_reassembled() {
     let tree = Tree::new();
     tree.write(
-        "named",
-        "pub syntax boundary $left:expr !!! $right:expr => {\n    ($right, $left)\n}\n",
-    );
-    tree.write(
         "transform",
         r#"import @builtin.compiler.syntax as Syntax
 
@@ -205,12 +201,130 @@ strip_body input = {
 }
 "#,
     );
-    let input = "import pairs (syntax pair)\nimport named (syntax boundary)\nimport transform (syntax strip)\n\
-        main : Unit -> (Int, Int)\nmain () = strip boundary 1 !!! 2\n";
+    for (operator, result) in [
+        ("!!!", "(Int, Int)"),
+        ("+", "Int"),
+        ("*", "Int"),
+        ("==", "Bool"),
+    ] {
+        tree.write(
+            "named",
+            &format!("pub syntax boundary $left:expr {operator} $right:expr => {{\n    ($right, $left)\n}}\n"),
+        );
+        for header in ["", "no prelude\n"] {
+            let input = format!(
+                "{header}import pairs (syntax pair)\nimport named (syntax boundary)\nimport transform (syntax strip)\n\
+                 main : Unit -> {result}\nmain () = strip boundary 1 {operator} 2\n"
+            );
+            assert_eq!(
+                tree.run(&input).unwrap_err().reason_code(),
+                "parse.missing-operator-syntax",
+                "{header}{operator}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_quoted_matcher_literal_keeps_its_punctuation_role() {
+    let tree = Tree::new();
+    tree.write(
+        "named",
+        "pub syntax boundary $left:expr + $right:expr => {\n    ($right, $left)\n}\n",
+    );
+    tree.write(
+        "transform",
+        r#"import @builtin.compiler.syntax as Syntax
+import named (syntax boundary)
+
+pub syntax strip $ignored:expr => using expand
+
+expand : Syntax.Input -> Syntax.MacroResult ! {Syntax.Ops}
+expand input = {
+    let value = syntax { boundary 20 + 42 }
+    match Syntax.expression_syntax(value) {
+        Syntax.Syntax(Syntax.MoreNodes(Syntax.IdentifierNode(name, name_origin), rest)) => Syntax.Expanded(Syntax.Syntax(rest))
+        _ => Syntax.Rejected(Syntax.MacroDiagnostic("missing name", Syntax.invocation_origin(input), Syntax.NoOrigins))
+    }
+}
+"#,
+    );
+    let input = "no prelude\nimport @ash.prelude (impl Add)\nimport transform (syntax strip)\nmain : Unit -> Int\nmain () = strip ()\n";
     assert_eq!(
         tree.run(input).unwrap_err().reason_code(),
         "parse.missing-operator-syntax"
     );
+}
+
+#[test]
+fn emitted_quote_keeps_the_captured_modules_infix_binding() {
+    let tree = Tree::new();
+    tree.write(
+        "forms",
+        include_str!("fixtures/surface-macros/quote-constructed/retained_infix_forms.ash"),
+    );
+    tree.write(
+        "chooser",
+        "pub syntax infix (choose_right) $left:expr !!! $right:expr => {\n    $right\n}\n",
+    );
+    tree.write(
+        "left",
+        "pub syntax infix (choose_left) $left:expr !!! $right:expr => {\n    $left\n}\n",
+    );
+    tree.write(
+        "quoted",
+        "import forms (syntax make_quote, syntax make_issued_quote)\nimport left (syntax choose_left)\n\nmake_quote quoted yields discarded (42 !!! 21)\nmake_issued_quote issued\n",
+    );
+    tree.write(
+        "runner",
+        r#"import @builtin.compiler.syntax as Syntax
+import quoted (quoted, issued)
+
+pub syntax call $value:expr => using expand
+
+expand : Syntax.Input -> Syntax.MacroResult ! {Syntax.Ops}
+expand input = match Syntax.capture(input, 0) {
+    Syntax.Captured(Syntax.ExpressionCapture(value)) => {
+        let captured = quoted(value)
+        let made = issued(value)
+        Syntax.Expanded(Syntax.expression_syntax(syntax { ($captured, $made) }))
+    }
+    _ => Syntax.Rejected(Syntax.MacroDiagnostic("expected expression", Syntax.invocation_origin(input), Syntax.NoOrigins))
+}
+"#,
+    );
+    for header in ["", "import pairs (syntax pair)\n"] {
+        let input = format!(
+            "{header}import runner (syntax call)\nmain : Unit -> (Int, Int)\nmain () = call 0\n"
+        );
+        assert_eq!(tree.run(&input).unwrap().value_display(), "(42, 42)");
+    }
+}
+
+#[test]
+fn quotes_inside_infix_operands_keep_their_authored_operators() {
+    let tree = Tree::new();
+    tree.write(
+        "forms",
+        r#"import @builtin.compiler.syntax as Syntax
+
+pub syntax example $value:expr => using expand
+
+read : Syntax.ExpressionFragment -> Int
+read fragment = 41
+
+expand : Syntax.Input -> Syntax.MacroResult ! {Syntax.Ops}
+expand input = {
+    let answer = read(syntax { 20 + 22 }) + 1
+    match answer == 42 {
+        true => Syntax.Expanded(Syntax.expression_syntax(syntax { 42 }))
+        false => Syntax.Rejected(Syntax.MacroDiagnostic("wrong result", Syntax.invocation_origin(input), Syntax.NoOrigins))
+    }
+}
+"#,
+    );
+    let input = "import forms (syntax example)\nmain : Unit -> Int\nmain () = example 0\n";
+    assert_eq!(tree.run(input).unwrap().value_display(), "42");
 }
 
 #[test]

@@ -1150,11 +1150,25 @@ impl<'inv> SyntaxHost<'inv> {
                     name.written = false;
                     MacroOutputNode::Identifier(name, origin.clone())
                 }
-                Some(MacroOutputNode::Token(kind, spelling, origin)) => MacroOutputNode::Token(
-                    kind.clone().with_infix_context(introduction),
-                    Arc::clone(spelling),
-                    origin.clone(),
-                ),
+                Some(MacroOutputNode::Token(kind, spelling, origin)) => {
+                    let kind = match *kind {
+                        TokenKind::QuoteInfix(operator, owner) => {
+                            let context = if let Some(owner) = owner {
+                                self.issue_context_owner(
+                                    Some(owner),
+                                    None,
+                                    template.origin,
+                                    template.origin,
+                                )?
+                            } else {
+                                introduction
+                            };
+                            TokenKind::ContextualInfix(operator, context)
+                        }
+                        _ => kind.clone(),
+                    };
+                    MacroOutputNode::Token(kind, Arc::clone(spelling), origin.clone())
+                }
                 Some(MacroOutputNode::Splice(name)) => {
                     let index = *holes
                         .get(next_hole)
@@ -3001,7 +3015,9 @@ fn token_kind_name(kind: &TokenKind) -> Option<&'static str> {
         TokenKind::Dot => "Dot",
         TokenKind::Colon => "Colon",
         TokenKind::Equal => "Equal",
-        TokenKind::ContextualInfix(operator, _) => return token_kind_name(&operator.token()),
+        TokenKind::ContextualInfix(operator, _) | TokenKind::QuoteInfix(operator, _) => {
+            return token_kind_name(&operator.token());
+        }
         TokenKind::EqualEqual => "EqualEqual",
         TokenKind::Plus => "Plus",
         TokenKind::Star => "Star",
@@ -10146,7 +10162,7 @@ mod tests {
             MacroDelimiter::Parentheses,
             vec![
                 MacroOutputNode::Identifier(introduced, combined.clone()),
-                MacroOutputNode::Token(TokenKind::Plus, Arc::from("+"), first.into()),
+                MacroOutputNode::Token(TokenKind::Comma, Arc::from(","), first.into()),
                 MacroOutputNode::Expression(protected, combined.clone()),
             ],
             combined,

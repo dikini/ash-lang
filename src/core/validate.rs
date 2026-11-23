@@ -6195,16 +6195,20 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
     fn validate_reserved_builtin_sources(&self) -> Result<(), ValidationError> {
         let authenticate = |module: ModuleId, source: SourceId| {
             self.charge_type_work(1)?;
-            if module.is_builtin_foreign() {
-                let source = self
-                    .sources
-                    .get(&source)
-                    .ok_or_else(|| ValidationError::new(ValidationReason::Registry, None))?;
-                self.charge_type_work(source.text().len())?;
-                let expected = crate::module::foreign_builtin_source_text();
-                if source.text() != expected {
-                    return Err(ValidationError::new(ValidationReason::Registry, None));
-                }
+            let expected = if module.is_builtin_foreign() {
+                crate::module::foreign_builtin_source_text()
+            } else if module.is_builtin_machine() {
+                crate::module::machine_builtin_source_text()
+            } else {
+                return Ok(());
+            };
+            let source = self
+                .sources
+                .get(&source)
+                .ok_or_else(|| ValidationError::new(ValidationReason::Registry, None))?;
+            self.charge_type_work(source.text().len())?;
+            if source.text() != expected {
+                return Err(ValidationError::new(ValidationReason::Registry, None));
             }
             Ok(())
         };
@@ -26898,6 +26902,35 @@ machine_one () = match M.i32_from_int 1 {
         let retry = attempt(CORE_VALIDATION_TYPE_WORK_LIMIT - exact_work);
         assert!(retry.result.is_ok());
         assert_eq!(retry.type_work, CORE_VALIDATION_TYPE_WORK_LIMIT);
+    }
+
+    #[test]
+    fn independent_validation_authenticates_the_machine_builtin_source() {
+        let canonical = SourceFile::new(
+            "@builtin.machine",
+            crate::module::machine_builtin_source_text(),
+        )
+        .unwrap();
+        let module = crate::module::restore_image_module(
+            &canonical,
+            crate::module::ImageModuleRole::BuiltinMachine,
+            &mut TypeWorkBudget::unbounded(),
+        )
+        .unwrap();
+        let substitute = SourceFile::new("@builtin.machine", "()\n").unwrap();
+        let validate_source = |file: &SourceFile| {
+            let mut builder = CoreBuilder::new();
+            let root = builder.unit(Type::Unit, origin(file)).unwrap();
+            validate_modules(
+                builder.finish(root).unwrap(),
+                &[file],
+                &[(module, file.id())],
+            )
+        };
+        validate_source(&canonical).unwrap();
+        let error = validate_source(&substitute).unwrap_err();
+        assert_eq!(error.reason(), ValidationReason::Registry);
+        assert_eq!(error.node(), None);
     }
 
     #[test]

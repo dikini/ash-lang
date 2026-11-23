@@ -133,6 +133,14 @@ fn distinct_operator_bindings_conflict_even_when_unused() {
 }
 
 #[test]
+fn duplicate_written_operator_selectors_conflict() {
+    let tree = Tree::new();
+    let source = "import @ash.prelude (syntax addition)\nimport @ash.prelude (syntax addition as other)\nmain : Unit -> Int\nmain () = 42\n";
+    let failure = tree.run(source).unwrap_err();
+    assert_eq!(failure.reason_code(), "resolve.import-conflict");
+}
+
+#[test]
 fn equality_chains_keep_the_parser_diagnostic() {
     let tree = Tree::new();
     let failure = tree

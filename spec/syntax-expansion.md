@@ -93,6 +93,8 @@ grammatical boundary: inserting `a + b` after a function is equivalent to
 passing `(a + b)`. A fragment is not a lexical scope. The explicit
 `expression_syntax` operation exposes a fragment's contents without that outer
 boundary, preserving nested fragments, contexts, and origins.
+The named matcher-literal role supplies spelling and origin. An infix
+invocation requires a compiler-issued context for its operator.
 
 Expansion is outermost first. Completed subtrees are visited in source order;
 a captured nested invocation runs only when its occurrence survives in the

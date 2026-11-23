@@ -2509,7 +2509,7 @@ impl Parser<'_> {
             }
             // Template admission checks grouping with placeholders. At use,
             // extracted punctuation from a named matcher has no infix binding.
-            return if (operator.requires_syntax() && !self.allow_unissued_macro_infix)
+            return if !self.allow_unissued_macro_infix
                 || matches!(
                     self.macro_nodes.and_then(|nodes| nodes.get(&self.position)),
                     Some(crate::syntax::MacroOutputNode::Token(
@@ -3013,7 +3013,9 @@ fn retained_token(kind: &TokenKind) -> FoundToken {
         TokenKind::RightBrace => FoundToken::Spelling("}"),
         TokenKind::Colon => FoundToken::Spelling(":"),
         TokenKind::Equal => FoundToken::Spelling("="),
-        TokenKind::ContextualInfix(operator, _) => FoundToken::Spelling(operator.spelling()),
+        TokenKind::ContextualInfix(operator, _) | TokenKind::QuoteInfix(operator, _) => {
+            FoundToken::Spelling(operator.spelling())
+        }
         TokenKind::EqualEqual => FoundToken::Spelling("=="),
         TokenKind::Plus => FoundToken::Spelling("+"),
         TokenKind::Star => FoundToken::Spelling("*"),

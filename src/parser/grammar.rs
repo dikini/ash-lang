@@ -4871,8 +4871,8 @@ mod tests {
     fn inline_escape_structured_nested_block_uses_shared_budget_and_depth() {
         for (inner, over) in [(123, false), (124, true)] {
             let text = format!(
-                "probe : Unit -> Int\nprobe () = (syntax {{ ${{ {{\n1{}\n}} }} }}) + 1\n",
-                " + 1".repeat(inner)
+                "probe : Unit -> Int\nprobe () = (syntax {{ ${{ {{\n1{}\n}} }} }}) 1\n",
+                " 1".repeat(inner)
             );
             let source = SourceFile::new("structured-inline-block.ash", text).unwrap();
             let end = u32::try_from(source.text().len()).unwrap();
@@ -4910,18 +4910,18 @@ mod tests {
             let mut quotes = 0;
             let mut escapes = 0;
             let mut blocks = 0;
-            let mut additions = 0;
+            let mut applications = 0;
             while let Some(node) = pending.pop() {
                 quotes += usize::from(node.kind == NodeKind::SyntaxQuote);
                 escapes += usize::from(node.kind == NodeKind::SyntaxEscape);
                 blocks += usize::from(node.kind == NodeKind::Block);
-                additions += usize::from(node.kind == NodeKind::AdditiveExpression);
+                applications += usize::from(node.kind == NodeKind::ApplicationExpression);
                 pending.extend(node.children.iter().filter_map(|child| match child {
                     super::super::ConcreteElement::Node(child) => Some(child),
                     _ => None,
                 }));
             }
-            assert_eq!((quotes, escapes, blocks, additions), (1, 1, 1, 124));
+            assert_eq!((quotes, escapes, blocks, applications), (1, 1, 1, 124));
             assert!(
                 parsed
                     .original_nodes
@@ -4948,8 +4948,8 @@ mod tests {
         let text = |outer: usize| {
             format!(
                 "probe : Unit -> Int\nprobe () = (syntax {{ $part{} }}){}\n",
-                " + 1".repeat(60),
-                " + 1".repeat(outer)
+                " 1".repeat(60),
+                " 1".repeat(outer)
             )
         };
         let source = SourceFile::new("quote-admission.ash", text(66)).unwrap();

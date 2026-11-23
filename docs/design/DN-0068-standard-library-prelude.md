@@ -30,11 +30,13 @@ forms over `Int`, with `==` returning `Bool`.
 [syntax imports](../../spec/syntax-expansion.md#definitions-and-imports),
 [primitive operations](../../spec/static-semantics.md#primitive-operations).
 
-The DN-0066 draft experiment used explicitly selected infix macros to expand
-to ordinary `Add`, `Mul`, and `Equal` method calls. Generic and caller-defined
-implementations worked in the tested cases. The `Int` implementations used
-compiler-owned callables over the existing mathematical integer operations.
-The DN-0067 draft prototype exercised source-written grouping and import selection.
+The experiment in [DN-0066](DN-0066-c-machine-numerics.md#library-operators-and-evaluator-storage)
+used explicitly selected infix macros to expand to ordinary `Add`, `Mul`, and
+`Equal` method calls. Generic and caller-defined implementations worked in
+the tested cases. The `Int` implementations used compiler-owned callables over
+the existing mathematical integer operations. The prototype in
+[DN-0067](DN-0067-operand-first-expression-macros.md#selection-and-grouping)
+exercised source-written grouping and import selection.
 The product implementation exercises infix binding in templates, quotations,
 and declaration output.
 
@@ -205,5 +207,7 @@ Invalid operands use the ordinary argument and implementation diagnostics.
 The source migration retires compiler-owned default operator syntax. An
 opted-out module needs explicit syntax for any operator it uses.
 
-The DN-0067 draft explores general punctuation and precedence declarations.
-The DN-0066 draft explores additional numeric types and operations.
+[DN-0067](DN-0067-operand-first-expression-macros.md#open-questions) records
+open questions about punctuation and precedence declarations.
+[DN-0066](DN-0066-c-machine-numerics.md#open-questions) records open questions
+about machine arithmetic and interoperability.

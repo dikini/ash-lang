@@ -107,6 +107,8 @@ pub enum TokenKind {
     /// Operator punctuation retained with a compiler-issued syntax context.
     #[doc(hidden)]
     ContextualInfix(InfixOperator, usize),
+    /// An operator stored in a quote, scoped to a checked module or the quote's owner.
+    QuoteInfix(InfixOperator, Option<usize>),
     /// `->`.
     Arrow,
     /// `=>`.

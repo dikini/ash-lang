@@ -368,6 +368,22 @@ impl SyntaxContexts {
         }
     }
 
+    /// Preserve a quote's operator scope after the module-local introductions expire.
+    pub(crate) fn quote_infix_owner(
+        &self,
+        introduction: usize,
+        source: crate::source::SourceId,
+    ) -> Option<Option<usize>> {
+        let Some(index) = introduction.checked_sub(1) else {
+            return Some(None);
+        };
+        match self.owners.get(index)? {
+            SyntaxContextOwner::Checked(owner) => Some(Some(*owner)),
+            SyntaxContextOwner::CurrentCaller(caller) if caller.source.id() == source => Some(None),
+            _ => None,
+        }
+    }
+
     /// Reserve the comparisons for this scan and the immediately following lookup.
     pub(crate) fn charge_selection_search(
         &self,

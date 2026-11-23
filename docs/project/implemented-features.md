@@ -38,7 +38,7 @@ retained evidence, rather than reporting a new test run.
 | Ordinary managed construction of tuples, nominals, closure and evidence environments, recursive graphs, Bytes, String and unbounded integer backing. Actual fields and captures retain their dependencies; supported evaluation/observation ownership keeps result backing valid after evaluation. | [Static semantics](../../spec/static-semantics.md), [execution](../../spec/dynamic-semantics.md), [lowering](../../spec/elaboration.md). | [Construction runtime](../../tests/region_scope_runtime.rs), [managed/native storage](../../tests/region_native_storage.rs), [packed values](../../tests/packed_core.rs). |
 | Canonical byte codec for Work/Ack frames, without a worker runtime or application completion guarantee. | [Codec](../../libraries/network_codec.ash). | [Codec cases](../../tests/network_codec.rs). |
 | Unbounded base-256 integer split with managed quotient, pair and result-envelope backing. | [Integer API](../../spec/name-resolution.md#compiler-owned-integer-module), [execution](../../spec/dynamic-semantics.md#primitive-operations). | [Integer split](../../tests/integer_split.rs), [managed storage stages](../../tests/region_native_storage.rs). |
-| Canonical fixed-width scalars, explicit conversions, named integer operations, an aborting checked I32 expression boundary, and by-value C scalar slots on GNU/Linux x86-64. | [Machine scalars](../../spec/static-semantics.md#machine-scalars). | [Machine numerics](../../tests/machine_numerics.rs). |
+| Canonical fixed-width scalars, explicit conversions, named integer operations, an aborting checked I32 expression boundary, and by-value C scalar slots on GNU/Linux x86-64. Contextual decimal literals use the expected F32 or F64 width. The Linux math library exposes per-operation floating-point status and imported division notation. | [Machine scalars](../../spec/static-semantics.md#machine-scalars), [Linux math bindings](../../libraries/README.md). | [Machine numerics](../../tests/machine_numerics.rs). |
 | Passive foreign symbols and canonical opaque Address with pure null/equality, readonly synchronous Bytes pointers, actual C void and flat Address-pair replies with prepared managed result storage. Each symbol has an exact primitive requirement and synchronous native binding. Module-authored checks and cleanup supply policy. Raw Address adds no ownership, memory-access or resource escape authority. | [Foreign declarations](../../spec/static-semantics.md#source-foreign-declarations), [execution](../../spec/dynamic-semantics.md#native-symbol-execution). | [Slim FFI](../../tests/ffi_slim.rs), [source admission](../../tests/foreign_source_admission.rs), [native host cases](../../tests/program_build_native.rs). |
 
 ## Compiler and execution tools
@@ -102,7 +102,7 @@ General source borrowing, usage/lifetime-based automatic placement, region
 ownership transfer and moving collection,
 general cancellation and automatic checkpoint insertion are not implemented.
 Neither are full SQLite bindings, richer ABI mappings, protected or isolated
-foreign execution, floating-point environment operations, filesystem and
+foreign execution, ambient floating-point environment controls, filesystem and
 serialization APIs, a native Ash
 backend, source proof terms, general associated projections, existential
 packaging or first-class polymorphic source values.
