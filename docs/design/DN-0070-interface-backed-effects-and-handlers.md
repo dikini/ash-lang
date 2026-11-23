@@ -1,16 +1,17 @@
 # DN-0070: Interface-backed effects and handlers
 
 - ID: `DN-0070`
-- Status: exploring
+- Status: accepted
 - Related: [DN-0063](DN-0063-resources-through-typed-capabilities-and-handlers.md),
   [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md),
   [effect syntax and DX](effects-resources/effect-interface-elaboration-proposal.md),
   [DN-0062](DN-0062-hygienic-surface-macros.md),
   [DN-0067](DN-0067-operand-first-expression-macros.md)
 
-The effect declarations, requests, `handle` expression, and library macros
-in this note form a proposed first slice. The explicit lowerings use current
-Ash.
+The accepted scope covers the bounded source declarations, requests,
+`handle` expression, compiler lowering, and standard-library handlers in
+this note. The explicit ordinary lowerings use current Ash. The source
+forms and compiler lowering are accepted design pending implementation.
 
 ## Question
 
@@ -82,7 +83,7 @@ the exception macros use their definition-site selections.
 and [syntax hygiene](../../spec/syntax-expansion.md#names-and-hygiene)
 describe the existing mechanisms.
 
-## Candidate design
+## Accepted design
 
 ### Declare the correspondence
 
@@ -1036,6 +1037,21 @@ the scheme and supplies each slot by key. The caller's row order has no
 effect on slot order. Each supported callable has one lowered entry
 and the importer uses it with the body opaque.
 
+A definition can fix the lowered handler and answer types in its source
+signature. Use `using` with an exact-key-to-handler-type list, followed
+by `answering` and the common answer type:
+
+```ash
+pub search : Route -> Route ! {Choice<Route>}
+    using (Choice<Route> : SearchHandler) answering SearchStep<Route, Route>
+```
+
+Check the fixed types in the defining module and retain the resulting
+entry in its published summary. The effect row still lists the source
+requirement. This contract fixes types, while each invocation supplies
+the installed handler value. It gives the generated recursive callback
+the concrete arrow type whose captures current Ash admits.
+
 ### Keys that become equal after substitution
 
 Two published slots can resolve to the same exact effect instance. For
@@ -1179,10 +1195,9 @@ handler, with the body opaque.
 The current-Ash baseline passes across that module boundary with the
 shared `SearchHandler` and `SearchStep<Route, Route>` types. A control
 that makes `H` and `A` abstract rejects the `Route -> A` continuation
-that captures the generic handler. The source proposal must specify
-how the defining module establishes the supported handler contract
-before publishing the recursive function. The existing capture rules
-apply to the generated continuation.
+that captures the generic handler. The accepted signature contract
+fixes both types before publishing the recursive function. The existing
+capture rules apply to the generated continuation.
 
 ### Ordinary Ash evidence
 
