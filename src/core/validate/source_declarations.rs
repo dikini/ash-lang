@@ -2566,6 +2566,7 @@ mod tests {
             span: name.span,
         };
         let checked = CheckedGlobalScheme {
+            authored_requirement_count: None,
             capture: Default::default(),
             binder: callable.name.id,
             spelling: callable.name.spelling.clone(),

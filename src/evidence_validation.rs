@@ -3743,10 +3743,10 @@ fn validate_occurrence<'a>(
                 .scheme(program, binder)
                 .map_or(&[][..], |scheme| scheme.requirements.as_ref());
             charge(budget, requirements.len(), span)?;
-            if occurrence.evidence.len() != requirements.len() {
+            if occurrence.checked_evidence().len() != requirements.len() {
                 return Err(invalid_root(span));
             }
-            for (slot, _requirement) in occurrence.evidence.iter().zip(requirements) {
+            for (slot, _requirement) in occurrence.checked_evidence().iter().zip(requirements) {
                 let (checked_application, selection) =
                     slot.filled().ok_or_else(|| invalid_root(span))?;
                 validate_checked_selection_in_scope(

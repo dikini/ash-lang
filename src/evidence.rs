@@ -26,10 +26,11 @@ use crate::{
     },
     source::Span,
     types::{
-        EffectRowVariable, IterativeTypeOwner, Kind, KindedArgument, NominalTypeId, Type,
-        TypeVariableId, TypeWorkBudget, clone_kind_with_budget, clone_kinded_argument_with_budget,
-        clone_type_with_budget, discard_kinded_argument_iteratively, discard_type_iteratively,
-        same_kind_with_charge, substitute_kinded_argument_with, visit_owner_components_with_charge,
+        EffectRow, EffectRowVariable, IterativeTypeOwner, Kind, KindedArgument, NominalTypeId,
+        Type, TypeVariableId, TypeWorkBudget, clone_kind_with_budget,
+        clone_kinded_argument_with_budget, clone_type_with_budget,
+        discard_kinded_argument_iteratively, discard_type_iteratively, same_kind_with_charge,
+        substitute_kinded_argument_with, visit_owner_components_with_charge,
     },
 };
 
@@ -41,6 +42,9 @@ use crate::types::extend_owner_type_children_with_charge;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SelectionFailure {
     Reason(InterfaceReason),
+    ImplicationConflict {
+        related: Span,
+    },
     TypeResource,
     ConstraintResource,
     InvalidState,
@@ -137,6 +141,7 @@ struct InterfaceEntry {
 
     parameters: Box<[(TypeVariableId, Kind)]>,
     determination: Option<DeterminationKey>,
+    implications: Box<[InterfaceApplication]>,
     methods: Box<[MethodEntry]>,
     method_ids: Box<[MethodId]>,
     span: Span,
@@ -144,6 +149,7 @@ struct InterfaceEntry {
 
 #[derive(Debug)]
 struct SchemeEntry {
+    authored_requirement_count: usize,
     scheme: ConstrainedScheme,
     declaration_span: Span,
 }
@@ -169,6 +175,8 @@ struct ImplementationEntry {
 
 #[derive(Debug)]
 struct PendingObligation {
+    implied: bool,
+    product_size: usize,
     lexical_head: Option<usize>,
     checked_method: Option<MethodId>,
     application: InterfaceApplication,
@@ -500,6 +508,8 @@ impl<'a> MethodRigidityCheck<'a> {
 
 #[derive(Debug)]
 pub(crate) struct SelectionSite {
+    implied: bool,
+    product_size: usize,
     slot: EvidenceSlotHandle,
     span: Span,
     declaration_span: Option<Span>,
@@ -514,6 +524,8 @@ impl SelectionSite {
         import_span: Option<Span>,
     ) -> Self {
         Self {
+            implied: false,
+            product_size: 0,
             slot,
             span,
             declaration_span: Some(declaration_span),
@@ -521,9 +533,17 @@ impl SelectionSite {
         }
     }
 
+    pub(crate) const fn with_implications(mut self, implied: bool, product_size: usize) -> Self {
+        self.implied = implied;
+        self.product_size = product_size;
+        self
+    }
+
     #[cfg(test)]
     const fn plain(slot: EvidenceSlotHandle, span: Span) -> Self {
         Self {
+            implied: false,
+            product_size: 0,
             slot,
             span,
             declaration_span: None,
@@ -766,6 +786,7 @@ pub(crate) struct EvidenceSelector {
     implementation_candidates: HashMap<InterfaceId, Vec<usize>>,
     abstracts: Vec<RequirementEntry>,
     current: Option<ImplId>,
+    implication_root: Option<Arc<GoalKey>>,
     lexical_sources: Vec<LexicalSource>,
     lexical_head: Option<usize>,
     pending: Vec<PendingObligation>,
@@ -804,6 +825,7 @@ impl EvidenceSelector {
             implementation_candidates: HashMap::new(),
             abstracts: Vec::new(),
             current: None,
+            implication_root: None,
             lexical_sources: Vec::new(),
             lexical_head: None,
             pending: Vec::new(),
@@ -983,6 +1005,14 @@ impl EvidenceSelector {
             .map(|determination| determination.clone_with_budget(constraint_work))
             .transpose()
             .map_err(|()| SelectionFailure::ConstraintResource)?;
+        type_work.charge(fact.implications.len())?;
+        let mut implications = Vec::new();
+        implications
+            .try_reserve_exact(fact.implications.len())
+            .map_err(|_| SelectionFailure::TypeResource)?;
+        for implication in &fact.implications {
+            implications.push(implication.clone_with_budget(type_work)?);
+        }
         self.interfaces
             .try_reserve(1)
             .map_err(|_| SelectionFailure::ConstraintResource)?;
@@ -1004,6 +1034,7 @@ impl EvidenceSelector {
 
             parameters: parameters.into_boxed_slice(),
             determination,
+            implications: implications.into_boxed_slice(),
             methods: methods.into_boxed_slice(),
             method_ids: method_ids.into_boxed_slice(),
             span: fact.span,
@@ -1020,6 +1051,7 @@ impl EvidenceSelector {
         self.add_scheme_parts(
             fact.binder,
             &fact.scheme,
+            fact.authored_requirement_count,
             fact.origin.primary_span(),
             constraint_work,
             type_work,
@@ -1035,6 +1067,9 @@ impl EvidenceSelector {
         self.add_scheme_parts(
             fact.binder,
             &fact.scheme,
+            fact.publication
+                .as_ref()
+                .and_then(|fact| fact.authored_requirement_count),
             fact.origin.primary_span(),
             constraint_work,
             type_work,
@@ -1045,11 +1080,16 @@ impl EvidenceSelector {
         &mut self,
         binder: BinderId,
         scheme: &ConstrainedScheme,
+        authored_requirement_count: Option<usize>,
         declaration_span: Span,
         constraint_work: &mut InterfaceConstraintBudget,
         type_work: &mut TypeWorkBudget,
     ) -> Result<(), SelectionFailure> {
-        if self.scheme_indices.contains_key(&binder) {
+        let authored_requirement_count =
+            authored_requirement_count.unwrap_or(scheme.requirements.len());
+        if authored_requirement_count > scheme.requirements.len()
+            || self.scheme_indices.contains_key(&binder)
+        {
             return Err(SelectionFailure::InvalidState);
         }
         constraint_work
@@ -1085,6 +1125,7 @@ impl EvidenceSelector {
             return Err(SelectionFailure::InvalidState);
         }
         self.schemes.push(SchemeEntry {
+            authored_requirement_count,
             scheme,
             declaration_span,
         });
@@ -1504,6 +1545,11 @@ impl EvidenceSelector {
         self.schemes.get(index).map(|entry| &entry.scheme)
     }
 
+    pub(crate) fn scheme_authored_requirement_count(&self, binder: BinderId) -> Option<usize> {
+        let index = *self.scheme_indices.get(&binder)?;
+        Some(self.schemes.get(index)?.authored_requirement_count)
+    }
+
     pub(crate) fn scheme_declaration_span(&self, binder: BinderId) -> Option<Span> {
         let index = *self.scheme_indices.get(&binder)?;
         let entry = self.schemes.get(index)?;
@@ -1513,7 +1559,128 @@ impl EvidenceSelector {
     pub(crate) fn clear_scope(&mut self) {
         self.abstracts.clear();
         self.current = None;
+        self.implication_root = None;
         self.lexical_head = None;
+    }
+
+    pub(crate) fn check_implementation_implications(
+        &mut self,
+        registry: &ResolvedRegistry,
+        implementation: ImplId,
+        head: &InterfaceApplication,
+        constraint_work: &mut InterfaceConstraintBudget,
+        type_work: &mut TypeWorkBudget,
+    ) -> Result<(), SelectionFailure> {
+        if self
+            .interface_entry(head.interface())?
+            .implications
+            .is_empty()
+        {
+            return Ok(());
+        }
+        let root = Arc::new(goal_key(head, constraint_work)?);
+        self.enter_implementation_scope(implementation, constraint_work, type_work)?;
+        self.implication_root = Some(root);
+        let result = self.check_scope_implications(
+            registry,
+            head,
+            None,
+            &mut Vec::new(),
+            constraint_work,
+            type_work,
+        );
+        self.clear_scope();
+        result
+    }
+
+    pub(crate) fn check_scope_implications(
+        &self,
+        registry: &ResolvedRegistry,
+        head: &InterfaceApplication,
+        lexical_head: Option<usize>,
+        causes: &mut Vec<SelectionCause>,
+        constraint_work: &mut InterfaceConstraintBudget,
+        type_work: &mut TypeWorkBudget,
+    ) -> Result<(), SelectionFailure> {
+        let mut applications = self.implied_applications(head, type_work)?;
+        let mut index = 0;
+        while index < applications.len() {
+            let application = &applications[index];
+            let descendants = self.implied_applications(application, type_work)?;
+            for descendant in descendants {
+                let mut present = false;
+                for prior in &applications {
+                    constraint_work
+                        .charge(1)
+                        .map_err(|()| SelectionFailure::ConstraintResource)?;
+                    if same_applications_with_constraint_budget(
+                        prior,
+                        &descendant,
+                        constraint_work,
+                    )? {
+                        present = true;
+                        break;
+                    }
+                }
+                if !present {
+                    applications
+                        .try_reserve(1)
+                        .map_err(|_| SelectionFailure::TypeResource)?;
+                    applications.push(descendant);
+                }
+            }
+            index += 1;
+        }
+        for (index, application) in applications.iter().enumerate() {
+            let entry = self.interface_entry(application.interface())?;
+            if let Some(key) = &entry.determination {
+                for other in applications[..index].iter().chain(
+                    self.abstracts
+                        .iter()
+                        .map(|requirement| &requirement.application),
+                ) {
+                    constraint_work
+                        .charge(1)
+                        .map_err(|()| SelectionFailure::ConstraintResource)?;
+                    if same_determined_application_key(other, application, key, constraint_work)?
+                        && !same_applications_with_constraint_budget(
+                            other,
+                            application,
+                            constraint_work,
+                        )?
+                    {
+                        return Err(SelectionFailure::ImplicationConflict {
+                            related: entry.span,
+                        });
+                    }
+                }
+            }
+        }
+        for application in applications {
+            self.select_owned(
+                registry,
+                application,
+                lexical_head,
+                causes,
+                constraint_work,
+                type_work,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn implied_applications(
+        &self,
+        head: &InterfaceApplication,
+        type_work: &mut TypeWorkBudget,
+    ) -> Result<Vec<InterfaceApplication>, SelectionFailure> {
+        let entry = self.interface_entry(head.interface())?;
+        instantiate_implication_applications(
+            head,
+            entry.parameters.iter().map(|(id, _)| *id),
+            &entry.implications,
+            type_work,
+        )
     }
 
     pub(crate) const fn lexical_head(&self) -> Option<usize> {
@@ -1833,13 +2000,14 @@ impl EvidenceSelector {
         site: SelectionSite,
         constraint_work: &mut InterfaceConstraintBudget,
     ) -> Result<(), SelectionFailure> {
-        let pending_determined_count = if self.interface_is_determined(application.interface()) {
-            self.pending_determined_count
-                .checked_add(1)
-                .ok_or(SelectionFailure::ConstraintResource)?
-        } else {
-            self.pending_determined_count
-        };
+        let pending_determined_count =
+            if !site.implied && self.interface_is_determined(application.interface()) {
+                self.pending_determined_count
+                    .checked_add(1)
+                    .ok_or(SelectionFailure::ConstraintResource)?
+            } else {
+                self.pending_determined_count
+            };
         constraint_work
             .charge(1 + usize::from(self.lexical_head.is_some()))
             .map_err(|()| SelectionFailure::ConstraintResource)?;
@@ -1852,6 +2020,8 @@ impl EvidenceSelector {
             .try_reserve(1)
             .map_err(|_| SelectionFailure::ConstraintResource)?;
         self.pending.push(PendingObligation {
+            implied: site.implied,
+            product_size: site.product_size,
             checked_method: None,
             lexical_head: self.lexical_head,
             application,
@@ -1937,6 +2107,8 @@ impl EvidenceSelector {
         let (checked_method, method_arguments, checked_value_type, method_rigidity) =
             metadata.into_parts();
         self.pending.push(PendingObligation {
+            implied: false,
+            product_size: 0,
             checked_method: Some(checked_method),
             lexical_head: self.lexical_head,
             application,
@@ -1993,7 +2165,7 @@ impl EvidenceSelector {
                 .charge(1)
                 .map_err(|()| SelectionFailure::ConstraintResource)?;
             let interface = self.interface_entry(obligation.application.interface())?;
-            if interface.determination.is_none() {
+            if obligation.implied || interface.determination.is_none() {
                 eligible.push(true);
                 continue;
             }
@@ -2758,9 +2930,12 @@ impl EvidenceSelector {
             })?;
         self.pending[marker.pending_len..].reverse();
         let mut source_offset = 0usize;
+        let mut product_remaining = 0;
+        let mut product = Vec::new();
         while self.pending.len() > marker.pending_len {
             let pending_determined_count = if self.pending.last().is_some_and(|obligation| {
-                self.interface_is_determined(obligation.application.interface())
+                !obligation.implied
+                    && self.interface_is_determined(obligation.application.interface())
             }) {
                 self.pending_determined_count
                     .checked_sub(1)
@@ -2795,7 +2970,8 @@ impl EvidenceSelector {
                     })?;
             }
             let interface = obligation.application.interface();
-            if snapshot.is_some_and(|snapshot| !snapshot.eligible.is_empty()) {
+            if !obligation.implied && snapshot.is_some_and(|snapshot| !snapshot.eligible.is_empty())
+            {
                 let interface_entry =
                     self.interface_entry(interface)
                         .map_err(|failure| SelectionError {
@@ -2856,6 +3032,56 @@ impl EvidenceSelector {
                         causes: Vec::new(),
                     }
                 })?;
+            if obligation.product_size != 0 {
+                product.clear();
+                product_remaining = obligation.product_size;
+            }
+            if product_remaining != 0 {
+                product_remaining -= 1;
+                let error_at_use = |failure| SelectionError {
+                    failure,
+                    span: Some(obligation.span),
+                    declaration_span: obligation.declaration_span,
+                    import_span: obligation.import_span,
+                    causes: Vec::new(),
+                };
+                let entry = self.interface_entry(interface).map_err(error_at_use)?;
+                if let Some(key) = &entry.determination {
+                    for other in &product {
+                        constraint_work
+                            .charge(1)
+                            .map_err(|()| error_at_use(SelectionFailure::ConstraintResource))?;
+                        if same_determined_application_key(
+                            other,
+                            &application,
+                            key,
+                            constraint_work,
+                        )
+                        .map_err(error_at_use)?
+                            && !same_applications_with_constraint_budget(
+                                other,
+                                &application,
+                                constraint_work,
+                            )
+                            .map_err(error_at_use)?
+                        {
+                            return Err(error_at_use(SelectionFailure::ImplicationConflict {
+                                related: obligation.declaration_span.unwrap_or(entry.span),
+                            }));
+                        }
+                    }
+                    if product_remaining != 0 {
+                        product
+                            .try_reserve(1)
+                            .map_err(|_| error_at_use(SelectionFailure::ConstraintResource))?;
+                        product.push(
+                            application
+                                .clone_with_budget(type_work)
+                                .map_err(|()| error_at_use(SelectionFailure::TypeResource))?,
+                        );
+                    }
+                }
+            }
             let mut causes = Vec::new();
             let (checked_application, selection) = match self.select_owned(
                 registry,
@@ -2865,6 +3091,24 @@ impl EvidenceSelector {
                 constraint_work,
                 type_work,
             ) {
+                Ok((application, selection)) if obligation.checked_method.is_some() => {
+                    self.check_scope_implications(
+                        registry,
+                        &application,
+                        obligation.lexical_head,
+                        &mut causes,
+                        constraint_work,
+                        type_work,
+                    )
+                    .map_err(|failure| SelectionError {
+                        failure,
+                        span: Some(obligation.span),
+                        declaration_span: obligation.declaration_span,
+                        import_span: obligation.import_span,
+                        causes: std::mem::take(&mut causes),
+                    })?;
+                    (application, selection)
+                }
                 Ok(selection) => selection,
                 Err(failure) => {
                     let causes = if matches!(failure, SelectionFailure::Reason(_)) {
@@ -3210,6 +3454,13 @@ impl EvidenceSelector {
         )?;
         let mut results = Vec::new();
         let mut active = std::collections::HashSet::new();
+        if let Some(root) = &self.implication_root {
+            charge_goal_key(root, constraint_work)?;
+            active
+                .try_reserve(1)
+                .map_err(|_| SelectionFailure::ConstraintResource)?;
+            active.insert(Arc::clone(root));
+        }
         while let Some(task) = work.pop() {
             match task {
                 SelectionTask::Select { goal, cause_marker } => {
@@ -3267,7 +3518,9 @@ impl EvidenceSelector {
                         continue;
                     }
 
-                    if let Some(current) = self.current {
+                    if let Some(current) = self.current
+                        && self.implication_root.is_none()
+                    {
                         constraint_work
                             .charge(1)
                             .map_err(|()| SelectionFailure::ConstraintResource)?;
@@ -3521,6 +3774,11 @@ impl EvidenceSelector {
                 }
             }
         }
+        if let Some(root) = &self.implication_root
+            && !active.remove(root)
+        {
+            return Err(SelectionFailure::InvalidState);
+        }
         if !active.is_empty() || results.len() != 1 {
             return Err(SelectionFailure::InvalidState);
         }
@@ -3727,6 +3985,7 @@ impl EvidenceSelector {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             determination,
+            implications: Box::new([]),
             methods: methods.into_boxed_slice(),
             method_ids,
             span,
@@ -4451,6 +4710,114 @@ fn type_is_inference_free(
             | Type::Unit
             | Type::Nominal(_)
             | Type::Variable(_) => {}
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn instantiate_implications(
+    head: &InterfaceApplication,
+    interface: &CheckedInterfaceFact,
+    type_work: &mut TypeWorkBudget,
+) -> Result<Vec<InterfaceApplication>, SelectionFailure> {
+    if interface.id != head.interface() {
+        return Err(SelectionFailure::InvalidState);
+    }
+    instantiate_implication_applications(
+        head,
+        interface.parameters.iter().map(|parameter| parameter.id),
+        &interface.implications,
+        type_work,
+    )
+}
+
+fn instantiate_implication_applications(
+    head: &InterfaceApplication,
+    parameters: impl ExactSizeIterator<Item = TypeVariableId>,
+    implications: &[InterfaceApplication],
+    type_work: &mut TypeWorkBudget,
+) -> Result<Vec<InterfaceApplication>, SelectionFailure> {
+    if implications.is_empty() {
+        return Ok(Vec::new());
+    }
+    if parameters.len() != head.arguments().len() {
+        return Err(SelectionFailure::InvalidState);
+    }
+    let mut replacements = ReplacementMap::new();
+    let mut rows: HashMap<TypeVariableId, EffectRow> = HashMap::new();
+    type_work.charge(head.arguments().len())?;
+    for (parameter, argument) in parameters.zip(head.arguments()) {
+        match argument {
+            KindedArgument::TypeArg(argument) => {
+                let value = IterativeTypeOwner::new(clone_type_with_budget(argument, type_work)?);
+                replacements
+                    .try_reserve(1)
+                    .map_err(|_| SelectionFailure::TypeResource)?;
+                replacements.try_insert_unique(parameter, value)?;
+            }
+            KindedArgument::RowArg(argument) => {
+                rows.try_reserve(1)
+                    .map_err(|_| SelectionFailure::TypeResource)?;
+                let value = crate::types::clone_effect_row_with_budget(argument, type_work)?;
+                if rows.insert(parameter, value).is_some() {
+                    return Err(SelectionFailure::InvalidState);
+                }
+            }
+        }
+    }
+    type_work.charge(implications.len())?;
+    let mut applications = Vec::new();
+    applications
+        .try_reserve_exact(implications.len())
+        .map_err(|_| SelectionFailure::TypeResource)?;
+    for implication in implications {
+        type_work
+            .charge(implication.arguments().len())
+            .map_err(|()| SelectionFailure::TypeResource)?;
+        let mut arguments = EvidenceTypeBuffer(Vec::new());
+        arguments
+            .0
+            .try_reserve_exact(implication.arguments().len())
+            .map_err(|_| SelectionFailure::TypeResource)?;
+        for argument in implication.arguments() {
+            arguments.0.push(
+                substitute_kinded_argument_with(argument, replacements.as_map(), &rows, |cells| {
+                    type_work.charge(cells)
+                })
+                .map_err(|()| SelectionFailure::TypeResource)?
+                .map_err(|_| SelectionFailure::InvalidState)?,
+            );
+        }
+        applications.push(InterfaceApplication::new_kinded(
+            implication.interface(),
+            arguments.into_boxed_slice(),
+        ));
+    }
+    Ok(applications)
+}
+
+pub(crate) fn same_determined_application_key(
+    left: &InterfaceApplication,
+    right: &InterfaceApplication,
+    key: &DeterminationKey,
+    constraint_work: &mut InterfaceConstraintBudget,
+) -> Result<bool, SelectionFailure> {
+    if left.interface() != right.interface() {
+        return Ok(false);
+    }
+    for &position in key.positions() {
+        let left = left
+            .arguments()
+            .get(position)
+            .ok_or(SelectionFailure::InvalidState)?;
+        let right = right
+            .arguments()
+            .get(position)
+            .ok_or(SelectionFailure::InvalidState)?;
+        if !same_kinded_argument_with_constraint_budget(left, right, constraint_work)
+            .map_err(|()| SelectionFailure::ConstraintResource)?
+        {
+            return Ok(false);
         }
     }
     Ok(true)

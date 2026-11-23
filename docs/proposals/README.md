@@ -19,6 +19,7 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
 ## Proposed changes
 
+- [CP-0041: Interface-level prerequisites](CP-0041-interface-level-prerequisites.md)
 - [CP-0031: Remove the Legacy Integer Cell](CP-0031-remove-legacy-integer-cell.md)
 - [CP-0032: Effects and Resources through Typed Interfaces](CP-0032-row-indexed-handler-contexts.md)
   preserves the integrated transition and the wider design proposals.

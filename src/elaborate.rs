@@ -6346,6 +6346,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 value_type: body,
             };
             checked.0.push(CheckedGlobalScheme {
+                authored_requirement_count: None,
                 capture: crate::core::capture::CaptureValueSummary::default(),
                 binder: name.id,
                 spelling: name.spelling.clone(),
@@ -7675,7 +7676,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         node: NodeId,
         occurrence: &crate::resolved::ResolvedOccurrence,
     ) -> Result<(), TypeError> {
-        if self.purpose != ElaborationPurpose::ModuleCheck || occurrence.evidence.is_empty() {
+        if self.purpose != ElaborationPurpose::ModuleCheck
+            || occurrence.checked_evidence().is_empty()
+        {
             return Ok(());
         }
         let scheme = self
@@ -7683,34 +7686,37 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             .as_ref()
             .and_then(|selection| selection.scheme(binder))
             .ok_or_else(invalid_state)?;
-        if scheme.requirements.len() != occurrence.evidence.len() {
+        if scheme.requirements.len() != occurrence.checked_evidence().len() {
             return Err(invalid_state());
         }
         self.type_work
             .charge(
                 occurrence
-                    .evidence
+                    .checked_evidence()
                     .len()
                     .checked_mul(2)
                     .ok_or_else(type_resource)?,
             )
             .map_err(|()| type_resource())?;
         self.global_capture_uses
-            .try_reserve(occurrence.evidence.len())
+            .try_reserve(occurrence.checked_evidence().len())
             .map_err(|_| type_resource())?;
         let scope = self.checked_body_owner;
         let span = occurrence.origin.primary_span();
-        self.global_capture_uses
-            .extend(scheme.requirements.iter().zip(&occurrence.evidence).map(
-                |(requirement, slot)| CheckedGlobalUse {
+        self.global_capture_uses.extend(
+            scheme
+                .requirements
+                .iter()
+                .zip(occurrence.checked_evidence())
+                .map(|(requirement, slot)| CheckedGlobalUse {
                     node,
                     binder,
                     requirement: requirement.id,
                     slot: slot.retain_exact(),
                     scope,
                     span,
-                },
-            ));
+                }),
+        );
         Ok(())
     }
 
@@ -7754,14 +7760,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         span: Span,
     ) -> Result<(), TypeError> {
         if self.purpose != ElaborationPurpose::ModuleCheck {
-            return if occurrence.evidence.is_empty() {
+            return if occurrence.checked_evidence().is_empty() {
                 Ok(())
             } else {
                 Err(invalid_state())
             };
         }
         if self.selection.is_none() {
-            return if occurrence.evidence.is_empty() {
+            return if occurrence.checked_evidence().is_empty() {
                 Ok(())
             } else {
                 Err(invalid_state())
@@ -7771,15 +7777,15 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let result = (|| {
             let (replacements, row_replacements, requirement_count) = {
                 let Some(scheme) = selector.scheme(binder) else {
-                    return if occurrence.evidence.is_empty() {
+                    return if occurrence.checked_evidence().is_empty() {
                         Ok(())
                     } else {
                         Err(invalid_state())
                     };
                 };
-                if scheme.requirements.len() != occurrence.evidence.len() {
-                    return Err(invalid_state());
-                }
+                occurrence
+                    .prepare_evidence(scheme.requirements.len(), &mut self.type_work)
+                    .map_err(resolved_build_error)?;
                 let (types, rows) = self.instantiation_replacements(
                     &scheme.type_parameters,
                     arguments,
@@ -7790,7 +7796,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             let declaration_span = selector
                 .scheme_declaration_span(binder)
                 .ok_or_else(invalid_state)?;
-            for (index, slot) in occurrence.evidence.iter().enumerate() {
+            let authored_count = selector
+                .scheme_authored_requirement_count(binder)
+                .ok_or_else(invalid_state)?;
+            for (index, slot) in occurrence.checked_evidence().iter().enumerate() {
                 if index >= requirement_count {
                     return Err(invalid_state());
                 }
@@ -7818,6 +7827,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                             span,
                             declaration_span,
                             occurrence.import_span(),
+                        )
+                        .with_implications(
+                            index >= authored_count,
+                            if index == 0 && authored_count < requirement_count {
+                                requirement_count
+                            } else {
+                                0
+                            },
                         ),
                         &mut self.constraint_work,
                     )
@@ -8688,7 +8705,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         self.finish_lowered_global_occurrence(
             binder,
             &occurrence.origin,
-            occurrence.evidence.iter(),
+            occurrence.checked_evidence().iter(),
             current,
             arguments,
             row_arguments,
@@ -8822,10 +8839,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         lowering: &EvidenceLowering,
         publication: Option<&PendingEvidencePublication>,
     ) -> Result<(), TypeError> {
-        if occurrence.evidence.len() != scheme.requirements.len() {
+        if occurrence.checked_evidence().len() != scheme.requirements.len() {
             return Err(invalid_state());
         }
-        for (requirement, slot) in scheme.requirements.iter().zip(&occurrence.evidence) {
+        for (requirement, slot) in scheme
+            .requirements
+            .iter()
+            .zip(occurrence.checked_evidence())
+        {
             let source_application = requirement
                 .methods
                 .first()
@@ -13535,7 +13556,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             };
             let checked_global = if let Some(checked) = &checked_by_binder {
                 let checked = checked.get(&name.id).ok_or_else(invalid_state)?;
-                let requirements_match = checked.scheme.requirements.len() == requirements.len()
+                let requirements_match = checked
+                    .authored_requirement_count
+                    .unwrap_or(checked.scheme.requirements.len())
+                    == requirements.len()
+                    && checked.scheme.requirements.len() >= requirements.len()
                     && checked.scheme.requirements.iter().zip(requirements).all(
                         |(checked, resolved)| {
                             checked.id == resolved.id
@@ -14746,6 +14771,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             let fact_application = application
                 .clone_with_budget(&mut self.type_work)
                 .map_err(|()| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
+            selector
+                .check_scope_implications(
+                    &self.registry,
+                    &application,
+                    selector.lexical_head(),
+                    &mut Vec::new(),
+                    &mut self.constraint_work,
+                    &mut self.type_work,
+                )
+                .map_err(|error| selection_failure(error, Some(source.application.span)))?;
             selector
                 .add_lexical_source(
                     source.id,
@@ -21029,6 +21064,7 @@ fn check_interface_declarations(
     budget: &mut InterfaceConstraintBudget,
 ) -> Result<Box<[CheckedInterface]>, TypeError> {
     preflight_application_arities(module, budget)?;
+    check_implication_cycles(module, budget)?;
     budget
         .charge(module.interfaces().len())
         .map_err(|()| constraint_resource())?;
@@ -21136,11 +21172,84 @@ fn check_interface_declarations(
     Ok(checked.into_boxed_slice())
 }
 
+fn check_implication_cycles(
+    module: &ResolvedModule,
+    budget: &mut InterfaceConstraintBudget,
+) -> Result<(), TypeError> {
+    let interfaces = module.interfaces();
+    if interfaces
+        .iter()
+        .all(|source| source.implications.is_empty())
+    {
+        return Ok(());
+    }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Visit {
+        Pending,
+        Active,
+        Finished,
+    }
+
+    budget
+        .charge(interfaces.len().saturating_mul(2))
+        .map_err(|()| constraint_resource())?;
+    let mut states = Vec::new();
+    let mut work = Vec::new();
+    states
+        .try_reserve_exact(interfaces.len())
+        .map_err(|_| constraint_resource())?;
+    work.try_reserve_exact(interfaces.len())
+        .map_err(|_| constraint_resource())?;
+    states.resize(interfaces.len(), Visit::Pending);
+    for root in 0..interfaces.len() {
+        if states[root] != Visit::Pending {
+            continue;
+        }
+        states[root] = Visit::Active;
+        work.push((root, 0));
+        while let Some((source, next)) = work.last_mut() {
+            budget.charge(1).map_err(|()| constraint_resource())?;
+            let Some(implication) = interfaces[*source].implications.get(*next) else {
+                states[*source] = Visit::Finished;
+                work.pop();
+                continue;
+            };
+            *next += 1;
+            let target = implication.interface.id;
+            // Imported declarations can only depend on their own imports.
+            if target.module() != module.module() {
+                continue;
+            }
+            let target = target.declaration() as usize;
+            match states.get_mut(target).ok_or_else(invalid_state)? {
+                Visit::Pending => {
+                    states[target] = Visit::Active;
+                    work.push((target, 0));
+                }
+                Visit::Active => {
+                    return Err(TypeError::interface(Diagnostic::new(
+                        InterfaceReason::Cycle,
+                        SourceLabel::new(implication.span, "this implication closes a cycle"),
+                    )));
+                }
+                Visit::Finished => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 fn preflight_application_arities(
     module: &ResolvedModule,
     budget: &mut InterfaceConstraintBudget,
 ) -> Result<(), TypeError> {
-    if module.definitions().is_empty() && module.implementations().is_empty() {
+    if module.definitions().is_empty()
+        && module.implementations().is_empty()
+        && module
+            .interfaces()
+            .iter()
+            .all(|interface| interface.implications.is_empty())
+    {
         return Ok(());
     }
     let interface_count = module
@@ -21192,9 +21301,13 @@ fn preflight_application_arities(
     for declaration in module.declaration_order() {
         budget.charge(1).map_err(|()| constraint_resource())?;
         match *declaration {
-            ResolvedDeclarationIndex::Type(_)
-            | ResolvedDeclarationIndex::Interface(_)
-            | ResolvedDeclarationIndex::Effect(_) => {}
+            ResolvedDeclarationIndex::Type(_) | ResolvedDeclarationIndex::Effect(_) => {}
+            ResolvedDeclarationIndex::Interface(index) => {
+                let interface = module.interfaces().get(index).ok_or_else(invalid_state)?;
+                for implication in &interface.implications {
+                    check(implication, budget)?;
+                }
+            }
             ResolvedDeclarationIndex::Global(index) => {
                 let definition = module.definitions().get(index).ok_or_else(invalid_state)?;
                 let requirements = match &definition.kind {
@@ -22970,6 +23083,28 @@ fn selection_failure(error: SelectionFailure, span: Option<Span>) -> TypeError {
                 SourceLabel::new(span, selection_reason_message(reason)),
             ))
         }
+        SelectionFailure::ImplicationConflict { related } => {
+            let Some(span) = span else {
+                return invalid_state();
+            };
+            let mut diagnostic = Diagnostic::new(
+                InterfaceReason::DeterminationConflict,
+                SourceLabel::new(
+                    span,
+                    "the product requires different dependent tuples for the same determinant key",
+                ),
+            );
+            diagnostic.related.push(SourceLabel::new(
+                related,
+                "a conflicting requirement comes from this declaration",
+            ));
+            TypeError::Interface(Box::new(
+                crate::interface::InterfaceDiagnostic::with_determination_conflict(
+                    diagnostic,
+                    crate::interface::DeterminationConflictCause::Requirements,
+                ),
+            ))
+        }
         SelectionFailure::TypeResource => {
             TypeError::Internal(ElaborationFailure::TypeResourceExhausted)
         }
@@ -23756,6 +23891,15 @@ fn check_module_with_budget_family<
         constraint_work,
         type_work,
     )?;
+    let interface_facts =
+        checked_interface_facts(&resolved, &checked_interfaces, type_work, constraint_work)?;
+    expand_implementation_implications(
+        &mut resolved,
+        &checked_interfaces,
+        &interface_facts,
+        constraint_work,
+        type_work,
+    )?;
     let mut elaborator = CoreElaborator::<F>::for_module_with_registry_and_work(
         &resolved,
         registry,
@@ -23781,13 +23925,14 @@ fn check_module_with_budget_family<
         }
         elaborator.install_quote_sites(resolved.module(), resolved.quote_sites())?;
         elaborator.install_advance_sites(resolved.advance_sites())?;
-        let interface_facts = checked_interface_facts(
-            &resolved,
-            &checked_interfaces,
-            &mut elaborator.type_work,
-            constraint_work,
-        )?;
         let mut schemes = elaborator.checked_module_schemes(resolved.definitions())?;
+        expand_global_implications(
+            &resolved,
+            &interface_facts,
+            &mut schemes,
+            constraint_work,
+            &mut elaborator.type_work,
+        )?;
         elaborator.selection = Some(build_evidence_selector(
             &resolved,
             &elaborator.registry,
@@ -24152,6 +24297,236 @@ fn check_module_with_budget_family<
     Ok(checked)
 }
 
+fn implication_interface_fact<'a>(
+    module: &'a ResolvedModule,
+    interfaces: &'a [crate::resolved::SharedCheckedInterfaceFact],
+    id: InterfaceId,
+) -> Option<&'a crate::resolved::SharedCheckedInterfaceFact> {
+    if id.module() == module.module() {
+        interfaces.get(id.declaration() as usize)
+    } else {
+        module.imported_facts().shared_interface(id)
+    }
+}
+
+fn expand_requirements(
+    module: &ResolvedModule,
+    interfaces: &[crate::resolved::SharedCheckedInterfaceFact],
+    requirements: &mut Vec<CheckedRequirement>,
+    constraint_work: &mut InterfaceConstraintBudget,
+    type_work: &mut TypeWorkBudget,
+) -> Result<(), TypeError> {
+    let mut source = 0;
+    while source < requirements.len() {
+        let requirement = &requirements[source];
+        let fact = implication_interface_fact(module, interfaces, requirement.interface())
+            .ok_or_else(invalid_state)?;
+        let span = requirement.span;
+        let owner = requirement.id.owner();
+        let applications =
+            crate::evidence::instantiate_implications(requirement.application(), fact, type_work)
+                .map_err(|failure| selection_failure(failure, Some(span)))?;
+        for application in applications {
+            let target = implication_interface_fact(module, interfaces, application.interface())
+                .ok_or_else(invalid_state)?;
+            let mut present = false;
+            for other in &*requirements {
+                constraint_work
+                    .charge(1)
+                    .map_err(|()| constraint_resource())?;
+                if crate::evidence::same_applications_with_constraint_budget(
+                    other.application(),
+                    &application,
+                    constraint_work,
+                )
+                .map_err(|failure| selection_failure(failure, Some(span)))?
+                {
+                    present = true;
+                    break;
+                }
+                if let Some(key) = target.determination()
+                    && crate::evidence::same_determined_application_key(
+                        other.application(),
+                        &application,
+                        key,
+                        constraint_work,
+                    )
+                    .map_err(|failure| selection_failure(failure, Some(span)))?
+                {
+                    let mut diagnostic = Diagnostic::new(
+                        InterfaceReason::DeterminationConflict,
+                        SourceLabel::new(
+                            span,
+                            "this implication fixes a different dependent tuple for the same determinant key",
+                        ),
+                    );
+                    retain_interface_label(
+                        &mut diagnostic,
+                        other.span,
+                        "the other requirement is here",
+                        constraint_work,
+                    )?;
+                    return Err(TypeError::Interface(Box::new(
+                        crate::interface::InterfaceDiagnostic::with_determination_conflict(
+                            diagnostic,
+                            crate::interface::DeterminationConflictCause::Requirements,
+                        ),
+                    )));
+                }
+            }
+            if !present {
+                constraint_work
+                    .charge(1)
+                    .map_err(|()| constraint_resource())?;
+                requirements
+                    .try_reserve(1)
+                    .map_err(|_| constraint_resource())?;
+                let index = u32::try_from(requirements.len()).map_err(|_| constraint_resource())?;
+                requirements.push(CheckedRequirement {
+                    id: RequirementId::new(owner, index),
+                    application,
+                    origin: Origin::Source(span),
+                    span,
+                });
+            }
+        }
+        source += 1;
+    }
+    Ok(())
+}
+
+fn expand_global_implications(
+    module: &ResolvedModule,
+    interfaces: &[crate::resolved::SharedCheckedInterfaceFact],
+    schemes: &mut [CheckedGlobalScheme],
+    constraint_work: &mut InterfaceConstraintBudget,
+    type_work: &mut TypeWorkBudget,
+) -> Result<(), TypeError> {
+    for global in schemes {
+        if !global.scheme.requirements.iter().any(|requirement| {
+            implication_interface_fact(module, interfaces, requirement.interface())
+                .is_some_and(|fact| !fact.implications.is_empty())
+        }) {
+            continue;
+        }
+        let mut requirements = std::mem::take(&mut global.scheme.requirements).into_vec();
+        let authored = requirements.len();
+        expand_requirements(
+            module,
+            interfaces,
+            &mut requirements,
+            constraint_work,
+            type_work,
+        )?;
+        if requirements.len() > authored {
+            global.authored_requirement_count = Some(authored);
+        }
+        global.scheme.requirements = requirements.into_boxed_slice();
+    }
+    Ok(())
+}
+
+fn expand_implementation_implications(
+    module: &mut ResolvedModule,
+    checked_interfaces: &[CheckedInterface],
+    interfaces: &[crate::resolved::SharedCheckedInterfaceFact],
+    constraint_work: &mut InterfaceConstraintBudget,
+    type_work: &mut TypeWorkBudget,
+) -> Result<(), TypeError> {
+    use crate::resolved::{
+        ResolvedInterfaceApplication, ResolvedInterfaceOccurrence, ResolvedOwnerArgument,
+        ResolvedRequirement, ResolvedRequirementBuffer, ResolvedTypeProvenance,
+        ResolvedTypeProvenanceNode,
+    };
+    for index in 0..module.implementations().len() {
+        let written = &module.implementations()[index].prerequisites;
+        if !written.iter().any(|requirement| {
+            implication_interface_fact(module, interfaces, requirement.application.interface.id)
+                .is_some_and(|fact| !fact.implications.is_empty())
+        }) {
+            continue;
+        }
+        constraint_work
+            .charge(written.len())
+            .map_err(|()| constraint_resource())?;
+        let mut requirements = Vec::new();
+        requirements
+            .try_reserve_exact(written.len())
+            .map_err(|_| constraint_resource())?;
+        for requirement in written {
+            let source = &requirement.application;
+            let arguments = crate::types::clone_kinded_arguments_with_budget(
+                source.arguments.iter().map(|argument| &argument.ty),
+                type_work,
+            )
+            .map_err(|()| type_resource())?;
+            requirements.push(CheckedRequirement {
+                id: requirement.id,
+                application: InterfaceApplication::new_kinded(source.interface.id, arguments),
+                origin: Origin::Source(source.span),
+                span: source.span,
+            });
+        }
+        expand_requirements(
+            module,
+            interfaces,
+            &mut requirements,
+            constraint_work,
+            type_work,
+        )?;
+        let count = written.len();
+        if requirements.len() == count {
+            continue;
+        }
+        let mut prerequisites = ResolvedRequirementBuffer(Vec::new());
+        prerequisites
+            .0
+            .try_reserve_exact(requirements.len())
+            .map_err(|_| constraint_resource())?;
+        for requirement in requirements.into_iter().skip(count) {
+            let (interface, arguments) = requirement
+                .application
+                .clone_with_budget(type_work)
+                .map_err(|()| type_resource())?
+                .into_parts();
+            let fact = implication_interface_fact(module, interfaces, interface)
+                .ok_or_else(invalid_state)?;
+            let span = requirement.span;
+            let provenance =
+                ResolvedTypeProvenance::new(vec![ResolvedTypeProvenanceNode::Fact(span)], 0);
+            prerequisites.0.push(ResolvedRequirement {
+                id: requirement.id,
+                application: ResolvedInterfaceApplication {
+                    interface: ResolvedInterfaceOccurrence {
+                        id: interface,
+                        spelling: fact.spelling.clone(),
+                        origin: Origin::Source(span),
+                    },
+                    arguments: arguments
+                        .into_vec()
+                        .into_iter()
+                        .map(|ty| ResolvedOwnerArgument {
+                            ty,
+                            provenance: provenance.clone(),
+                            origin: Origin::Source(span),
+                            span,
+                        })
+                        .collect(),
+                    span,
+                },
+            });
+        }
+        module.append_implementation_prerequisites(index, prerequisites);
+        check_implementation_header(
+            module,
+            checked_interfaces,
+            &module.implementations()[index],
+            constraint_work,
+        )?;
+    }
+    Ok(())
+}
+
 fn build_evidence_selector(
     resolved: &ResolvedModule,
     registry: &ResolvedRegistry,
@@ -24201,6 +24576,25 @@ fn build_evidence_selector(
                 type_work,
             )
             .map_err(|failure| selection_failure(failure, None))?;
+    }
+    for checked in checked_implementations {
+        selector
+            .check_implementation_implications(
+                registry,
+                checked.id,
+                checked.application(),
+                constraint_work,
+                type_work,
+            )
+            .map_err(|failure| {
+                selection_failure(
+                    failure,
+                    resolved
+                        .implementations()
+                        .get(checked.source_index)
+                        .map(|implementation| implementation.head.span),
+                )
+            })?;
     }
     Ok(selector)
 }
@@ -24310,7 +24704,7 @@ fn checked_interface_facts(
             .map(|key| key.clone_with_budget(constraint_work))
             .transpose()
             .map_err(|()| constraint_resource())?;
-        let fact = CheckedInterfaceFact::new(
+        let mut fact = CheckedInterfaceFact::new(
             interface.id,
             interface.spelling.clone(),
             parameters,
@@ -24319,6 +24713,25 @@ fn checked_interface_facts(
             interface.origin.clone(),
             interface.span,
         );
+        let mut implications = Vec::new();
+        implications
+            .try_reserve_exact(interface.implications.len())
+            .map_err(|_| type_resource())?;
+        for application in &interface.implications {
+            constraint_work
+                .charge(1 + application.arguments.len())
+                .map_err(|()| constraint_resource())?;
+            let arguments = crate::types::clone_kinded_arguments_with_budget(
+                application.arguments.iter().map(|argument| &argument.ty),
+                type_work,
+            )
+            .map_err(|()| type_resource())?;
+            implications.push(InterfaceApplication::new_kinded(
+                application.interface.id,
+                arguments,
+            ));
+        }
+        fact.implications = implications.into_boxed_slice();
         facts.push(
             crate::resolved::SharedCheckedInterfaceFact::from_owned_with_budget(fact, type_work)
                 .map_err(resolved_build_error)?,
@@ -24505,6 +24918,7 @@ fn link_checked_modules<M: std::borrow::Borrow<CheckedModule>>(
             spelling: main.spelling.clone(),
             origin: main.origin.clone(),
             import_span: None,
+            expanded_evidence: std::sync::OnceLock::new(),
             evidence: Box::new([]),
         }),
         span,
@@ -34086,6 +34500,7 @@ mod tests {
                         )
                         .unwrap(),
                         determination: None,
+                        implications: Box::new([]),
                         methods: vec![ResolvedInterfaceMethod {
                             id: MethodId::new(interface_id, 0),
                             spelling: "deep".to_owned(),
@@ -38714,6 +39129,7 @@ mod tests {
                         spelling: "deep".to_owned(),
                         origin: Origin::Source(span),
                         import_span: None,
+                        expanded_evidence: std::sync::OnceLock::new(),
                         evidence: Box::new([]),
                     }),
                     span,
@@ -39618,6 +40034,7 @@ mod tests {
                         spelling: "ambiguous".to_owned(),
                         origin: Origin::Source(span),
                         import_span: None,
+                        expanded_evidence: std::sync::OnceLock::new(),
                         evidence: Box::new([]),
                     }),
                     span,
@@ -39790,6 +40207,7 @@ mod tests {
                         spelling: "deep".to_owned(),
                         origin: Origin::Source(span),
                         import_span: None,
+                        expanded_evidence: std::sync::OnceLock::new(),
                         evidence: Box::new([]),
                     }),
                     span,

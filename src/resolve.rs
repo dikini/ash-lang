@@ -39,15 +39,15 @@ use crate::{
         ResolvedInterfaceOccurrence, ResolvedLocalDeclaration, ResolvedMatchArm, ResolvedMatchExpr,
         ResolvedModule, ResolvedModuleParts, ResolvedNominalDeclarationKind, ResolvedNominalType,
         ResolvedOccurrence, ResolvedPattern, ResolvedPatternKind, ResolvedRecursiveGroup,
-        ResolvedRecursiveMember, ResolvedRegistry, ResolvedRequirement, ResolvedTermName,
-        ResolvedType, ResolvedTypeProvenance, ResolvedTypeProvenanceNode, ResolvedTypeVariable,
-        ResolvedTypedPattern, ValidatedImportedNominalMerge, WithheldExport, WithheldExportKind,
-        WithheldNamespace, clone_resolved_effect_with_budget,
+        ResolvedRecursiveMember, ResolvedRegistry, ResolvedRequirement, ResolvedRequirementBuffer,
+        ResolvedTermName, ResolvedType, ResolvedTypeProvenance, ResolvedTypeProvenanceNode,
+        ResolvedTypeVariable, ResolvedTypedPattern, ValidatedImportedNominalMerge, WithheldExport,
+        WithheldExportKind, WithheldNamespace, clone_resolved_effect_with_budget,
         clone_resolved_type_variable_with_budget, discard_resolved_definition_iteratively,
         discard_resolved_effect_iteratively, discard_resolved_equation_iteratively,
         discard_resolved_expression_iteratively, discard_resolved_implementation_iteratively,
         discard_resolved_interface_iteratively, discard_resolved_local_declaration_iteratively,
-        discard_resolved_pattern_iteratively, discard_resolved_requirement,
+        discard_resolved_pattern_iteratively,
         same_checked_implementation_fact_observing_nominals_with_budget,
         same_checked_interface_fact_observing_nominals_with_budget,
         same_imported_constructor_fact_observing_nominals_with_budget,
@@ -567,22 +567,6 @@ impl Drop for ResolvedInterfaceBuffer {
     fn drop(&mut self) {
         for interface in self.0.drain(..) {
             discard_resolved_interface_iteratively(interface);
-        }
-    }
-}
-
-struct ResolvedRequirementBuffer(Vec<ResolvedRequirement>);
-
-impl ResolvedRequirementBuffer {
-    fn into_boxed_slice(mut self) -> Box<[ResolvedRequirement]> {
-        std::mem::take(&mut self.0).into_boxed_slice()
-    }
-}
-
-impl Drop for ResolvedRequirementBuffer {
-    fn drop(&mut self) {
-        for requirement in self.0.drain(..) {
-            discard_resolved_requirement(requirement);
         }
     }
 }
@@ -4438,22 +4422,52 @@ impl Resolver<'_, '_> {
                     self.resolve_interface_determination(determination, &pending.parameters)
                 })
                 .transpose()?;
+            let parameters = crate::resolved::SharedOwnerParameters::from_boxed_with_budget(
+                pending.parameters.into_boxed_slice(),
+                &mut self.type_work,
+            )
+            .map_err(|_| {
+                error(
+                    ResolveReason::TypeResourceExhausted,
+                    declaration.span,
+                    "shared defining interface parameters exceeded their type-work budget",
+                )
+            })?;
+            let implications = if declaration.implications.is_empty() {
+                Box::new([])
+            } else {
+                let checkpoint = self.type_scopes.len();
+                let syntax_checkpoint = self.syntax_type_scopes.len();
+                self.push_prepared_type_scope(
+                    &[(&parameters, Some(&declaration.parameters))],
+                    declaration.span,
+                    Some((
+                        "an interface implication repeats a prepared binder",
+                        Some("prepared-interface-binder"),
+                    )),
+                )?;
+                let mut applications = Vec::new();
+                let result = declaration.implications.iter().try_for_each(|application| {
+                    applications.push(self.resolve_interface_application(application)?);
+                    Ok::<(), ResolveError>(())
+                });
+                self.type_scopes.truncate(checkpoint);
+                self.syntax_type_scopes.truncate(syntax_checkpoint);
+                if let Err(error) = result {
+                    for application in applications {
+                        crate::resolved::discard_resolved_interface_application(application);
+                    }
+                    return Err(error);
+                }
+                applications.into_boxed_slice()
+            };
             resolved.0.push(ResolvedInterfaceDeclaration {
                 id: identity.id,
                 public: declaration.public,
                 spelling: declaration.name.text.clone(),
-                parameters: crate::resolved::SharedOwnerParameters::from_boxed_with_budget(
-                    pending.parameters.into_boxed_slice(),
-                    &mut self.type_work,
-                )
-                .map_err(|_| {
-                    error(
-                        ResolveReason::TypeResourceExhausted,
-                        declaration.span,
-                        "shared defining interface parameters exceeded their type-work budget",
-                    )
-                })?,
+                parameters,
                 determination,
+                implications,
                 methods: methods.into_vec().into_boxed_slice(),
                 origin: Origin::Source(declaration.span),
                 span: declaration.span,
@@ -5489,6 +5503,16 @@ impl Resolver<'_, '_> {
             )?;
             if authority_work != 0 {
                 authority_method_indices.push(method_index);
+            }
+        }
+        for implication in &exported.implications {
+            for argument in implication.arguments() {
+                self.retain_argument_nominals_from_owner(
+                    argument,
+                    summary,
+                    span,
+                    owner.map(|(_, lookup)| lookup),
+                )?;
             }
         }
         let retained = if let Some((original, _)) = owner {
@@ -14429,6 +14453,7 @@ impl Resolver<'_, '_> {
                             spelling: member.text.clone(),
                             origin: Origin::Source(name.span()),
                             import_span: binding.import_span,
+                            expanded_evidence: std::sync::OnceLock::new(),
                             evidence: evidence.into_boxed_slice(),
                         }),
                         span: expression.span,

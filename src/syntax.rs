@@ -4694,6 +4694,7 @@ impl SyntaxOwnerBindings {
                 Arc::clone(existing)
             } else {
                 Arc::new(CheckedGlobalScheme {
+                    authored_requirement_count: None,
                     binder: checked.binder,
                     spelling: checked.spelling.clone(),
                     scheme: checked.scheme.clone_with_budget(work)?,

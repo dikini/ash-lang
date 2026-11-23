@@ -136,13 +136,15 @@ string_literal ::= /double-quoted-UTF-8-with-defined-escapes/ ;
 
 interface_declaration ::=
   [ "pub" ] "interface" upper_identifier interface_parameters
-  [ interface_determination ]
+  [ interface_determination ] [ interface_implications ]
   "{" line_end
   interface_method { line_end interface_method } [ line_end ]
   "}" ;
 interface_parameters ::= "<" type_parameter { "," type_parameter } ">" ;
 interface_determination ::=
   "where" determination_side "->" determination_side ;
+interface_implications ::=
+  "implies" interface_application { "," interface_application } ;
 determination_side ::=
   upper_identifier
   | "(" upper_identifier { "," upper_identifier } ")" ;

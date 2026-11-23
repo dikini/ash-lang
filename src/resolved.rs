@@ -167,9 +167,42 @@ pub struct ResolvedOccurrence {
     pub(crate) import_span: Option<Span>,
     /// Atomic checked-goal and evidence positions owned by this exact occurrence.
     pub evidence: Box<[EvidenceSlot]>,
+    /// Canonical ABI positions when an interface implication adds evidence slots.
+    pub(crate) expanded_evidence: std::sync::OnceLock<Box<[EvidenceSlot]>>,
 }
 
 impl ResolvedOccurrence {
+    pub(crate) fn checked_evidence(&self) -> &[EvidenceSlot] {
+        self.expanded_evidence
+            .get()
+            .map_or(&self.evidence, Box::as_ref)
+    }
+
+    pub(crate) fn prepare_evidence(
+        &self,
+        count: usize,
+        work: &mut TypeWorkBudget,
+    ) -> Result<(), ResolvedBuildFailure> {
+        if count < self.evidence.len() {
+            return Err(ResolvedBuildFailure::InvalidState);
+        }
+        if self.expanded_evidence.get().is_none() && count > self.evidence.len() {
+            work.charge(count)
+                .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+            let mut slots = Vec::new();
+            slots
+                .try_reserve_exact(count)
+                .map_err(|_| ResolvedBuildFailure::TypeResource)?;
+            slots.extend(self.evidence.iter().map(EvidenceSlot::retain_exact));
+            slots.resize_with(count, EvidenceSlot::empty);
+            let _ = self.expanded_evidence.set(slots.into_boxed_slice());
+        }
+        if self.checked_evidence().len() != count {
+            return Err(ResolvedBuildFailure::InvalidState);
+        }
+        Ok(())
+    }
+
     /// Returns the ordinary binder selected by this occurrence, if it is not a method.
     #[must_use]
     pub const fn global_binder(&self) -> Option<BinderId> {
@@ -550,6 +583,14 @@ impl ResolvedModule {
         &self.implementations
     }
 
+    pub(crate) fn append_implementation_prerequisites(
+        &mut self,
+        index: usize,
+        implied: ResolvedRequirementBuffer,
+    ) {
+        self.implementations[index].append_prerequisites(implied);
+    }
+
     /// Returns local definitions in source order.
     #[must_use]
     pub fn definitions(&self) -> &[ResolvedDefinition] {
@@ -647,6 +688,8 @@ impl Drop for ResolvedModule {
 /// One fully checked local global scheme retained for linking and exports.
 #[derive(Debug, Eq, PartialEq)]
 pub struct CheckedGlobalScheme {
+    // When present, this prefix supplied the source binders and inference roots.
+    pub(crate) authored_requirement_count: Option<usize>,
     pub(crate) capture: crate::core::capture::CaptureValueSummary,
     /// Stable binder identity.
     pub binder: BinderId,
@@ -3374,6 +3417,8 @@ pub struct CheckedInterfaceFact {
     pub parameters: SharedOwnerParameters,
     /// Optional total determinant key in interface declaration coordinates.
     determination: Option<DeterminationKey>,
+    /// Checked implications in declaration order.
+    pub(crate) implications: Box<[InterfaceApplication]>,
     /// Checked methods in semantic declaration order.
     pub methods: Box<[CheckedInterfaceMethodFact]>,
     /// Causal declaration provenance.
@@ -3416,6 +3461,7 @@ impl CheckedInterfaceFact {
             spelling,
             parameters: parameters.into(),
             determination,
+            implications: Box::new([]),
             methods,
             origin,
             span,
@@ -3451,6 +3497,7 @@ impl CheckedInterfaceFact {
             spelling,
             parameters: SharedOwnerParameters::from_boxed_for_test(parameters),
             determination: None,
+            implications: Box::new([]),
             methods: Box::new([]),
             origin,
             span,
@@ -3868,8 +3915,32 @@ fn share_checked_interface_fact(
         source.id != fact.id
             || source.spelling != fact.spelling
             || source.methods.len() != fact.methods.len()
+            || source.implications.len() != fact.implications.len()
     }) {
         return Err(ResolvedBuildFailure::InvalidState);
+    }
+    if let Some(source) = source {
+        for (source, checked) in source.implications.iter().zip(&fact.implications) {
+            constraint_work
+                .charge(1)
+                .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
+            if source.interface.id != checked.interface()
+                || source.arguments.len() != checked.arguments().len()
+            {
+                return Err(ResolvedBuildFailure::InvalidState);
+            }
+            for (source, checked) in source.arguments.iter().zip(checked.arguments()) {
+                if !crate::interface::same_kinded_argument_with_constraint_budget(
+                    &source.ty,
+                    checked,
+                    constraint_work,
+                )
+                .map_err(|()| ResolvedBuildFailure::ConstraintResource)?
+                {
+                    return Err(ResolvedBuildFailure::InvalidState);
+                }
+            }
+        }
     }
     if let Some(source) = source
         && !resolved_determination_positions_match(
@@ -4022,6 +4093,12 @@ pub(crate) fn clone_checked_interface_fact(
         spelling: fact.spelling.clone(),
         parameters,
         determination,
+        implications: fact
+            .implications
+            .iter()
+            .map(|application| application.clone_with_budget(type_work))
+            .collect::<Result<Box<[_]>, _>>()
+            .map_err(|()| ResolvedBuildFailure::TypeResource)?,
         methods: methods.into_boxed_slice(),
         origin: fact.origin.clone(),
         span: fact.span,
@@ -5864,8 +5941,18 @@ fn summary_key_has_local_outer_nominal(
     Ok(false)
 }
 
+#[cfg(test)]
 fn authenticate_exact_global_scheme_binders(
     scheme: &ConstrainedScheme,
+    interface_facts: &HashMap<InterfaceId, &CheckedInterfaceFact>,
+    constraint_work: &mut crate::interface::InterfaceConstraintBudget,
+) -> Result<(), ResolvedBuildFailure> {
+    authenticate_global_scheme_binders(scheme, None, interface_facts, constraint_work)
+}
+
+fn authenticate_global_scheme_binders(
+    scheme: &ConstrainedScheme,
+    authored_requirement_count: Option<usize>,
     interface_facts: &HashMap<InterfaceId, &CheckedInterfaceFact>,
     constraint_work: &mut crate::interface::InterfaceConstraintBudget,
 ) -> Result<(), ResolvedBuildFailure> {
@@ -5881,7 +5968,11 @@ fn authenticate_exact_global_scheme_binders(
     )?;
     let mut required_variables = HashSet::new();
     let mut dependent_variables = HashSet::new();
-    for requirement in &scheme.requirements {
+    let authored = scheme
+        .requirements
+        .get(..authored_requirement_count.unwrap_or(scheme.requirements.len()))
+        .ok_or(ResolvedBuildFailure::InvalidState)?;
+    for requirement in authored {
         let interface = interface_facts
             .get(&requirement.interface())
             .ok_or(ResolvedBuildFailure::InvalidState)?;
@@ -6823,8 +6914,25 @@ fn same_checked_interface_fact_with_optional_nominal_observer(
         || left.spelling != right.spelling
         || left.span != right.span
         || left.methods.len() != right.methods.len()
+        || left.implications.len() != right.implications.len()
     {
         return Ok(false);
+    }
+    for (left, right) in left.implications.iter().zip(&right.implications) {
+        let same = if let Some(identities) = nominal_identities.as_deref_mut() {
+            same_interface_application_with_constraint_budget_observing_nominals(
+                left,
+                right,
+                constraint_work,
+                identities,
+            )?
+        } else {
+            crate::evidence::same_applications_with_constraint_budget(left, right, constraint_work)
+                .map_err(|_| ResolvedBuildFailure::ConstraintResource)?
+        };
+        if !same {
+            return Ok(false);
+        }
     }
     let metadata_work = right
         .methods
@@ -8604,8 +8712,12 @@ impl ExportSummary {
                 }
                 continue;
             }
-            authenticate_exact_global_scheme_binders(
+            authenticate_global_scheme_binders(
                 &global.scheme,
+                global
+                    .publication
+                    .as_ref()
+                    .and_then(|fact| fact.authored_requirement_count),
                 &interface_facts,
                 constraint_work,
             )?;
@@ -9538,6 +9650,7 @@ impl ExportSummary {
                             .charge(1 + checked.spelling.len())
                             .map_err(|()| ResolvedBuildFailure::TypeResource)?;
                         let original = Arc::new(CheckedGlobalScheme {
+                            authored_requirement_count: checked.authored_requirement_count,
                             capture: capture
                                 .clone_with_budget(type_work)
                                 .map_err(|()| ResolvedBuildFailure::TypeResource)?,
@@ -9935,6 +10048,11 @@ impl ExportSummary {
                     })
             })
             .and_then(|count| count.checked_add(resolved.export_candidate.methods.len()))
+            .and_then(|count| {
+                summary.interfaces.iter().try_fold(count, |count, fact| {
+                    count.checked_add(fact.implications.len())
+                })
+            })
             .ok_or(ResolvedBuildFailure::ConstraintResource)?;
         if interface_reference_count > 0 {
             let interface_reference_work = summary
@@ -9948,6 +10066,17 @@ impl ExportSummary {
                 .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
             let mut referenced_interfaces = HashSet::new();
             let mut referenced_interface_order = Vec::new();
+            for fact in &summary.interfaces {
+                for implication in &fact.implications {
+                    retain_hidden_interface_reference(
+                        implication.interface(),
+                        &summary.interface_positions,
+                        &mut referenced_interfaces,
+                        &mut referenced_interface_order,
+                        constraint_work,
+                    )?;
+                }
+            }
             for spelling in &resolved.export_candidate.term_order {
                 let exported = summary
                     .terms
@@ -10002,7 +10131,9 @@ impl ExportSummary {
                 .hidden_interfaces
                 .try_reserve(referenced_interface_order.len())
                 .map_err(|_| ResolvedBuildFailure::ConstraintResource)?;
-            for interface in referenced_interface_order {
+            let mut index = 0;
+            while let Some(interface) = referenced_interface_order.get(index).copied() {
+                index += 1;
                 let (source, fact) = if interface.module() == resolved.module {
                     checked_interfaces_by_id
                         .get(&interface)
@@ -10019,6 +10150,22 @@ impl ExportSummary {
                 {
                     return Err(ResolvedBuildFailure::InvalidState);
                 }
+                for implication in &fact.implications {
+                    constraint_work
+                        .charge(1)
+                        .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
+                    retain_hidden_interface_reference(
+                        implication.interface(),
+                        &summary.interface_positions,
+                        &mut referenced_interfaces,
+                        &mut referenced_interface_order,
+                        constraint_work,
+                    )?;
+                }
+                summary
+                    .hidden_interfaces
+                    .try_reserve(1)
+                    .map_err(|_| ResolvedBuildFailure::ConstraintResource)?;
                 summary.hidden_interfaces.push(share_checked_interface_fact(
                     fact,
                     source,
@@ -10567,6 +10714,16 @@ impl ExportSummary {
                     )
                     .map_err(|()| ResolvedBuildFailure::TypeResource)?;
                 }
+                for implication in &interface.implications {
+                    for argument in implication.arguments() {
+                        collect_argument_effect_identities(
+                            argument,
+                            &mut referenced_effects,
+                            type_work,
+                        )
+                        .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+                    }
+                }
             }
             for effect in &summary.effects {
                 for operation in &effect.operations {
@@ -10757,16 +10914,20 @@ impl ExportSummary {
                     .map_err(|()| ResolvedBuildFailure::TypeResource)?;
             }
         }
-        for interface in &summary.interfaces {
+        for interface in summary.interfaces.iter().chain(&summary.hidden_interfaces) {
             for method in &interface.methods {
                 collect_nominal_identities(&method.value_type, &mut referenced_nominals, type_work)
                     .map_err(|()| ResolvedBuildFailure::TypeResource)?;
             }
-        }
-        for interface in &summary.hidden_interfaces {
-            for method in &interface.methods {
-                collect_nominal_identities(&method.value_type, &mut referenced_nominals, type_work)
+            for implication in &interface.implications {
+                for argument in implication.arguments() {
+                    collect_argument_nominal_identities(
+                        argument,
+                        &mut referenced_nominals,
+                        type_work,
+                    )
                     .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+                }
             }
         }
         for implementation in &summary.implementations {
@@ -17626,6 +17787,7 @@ impl ExportedGlobal {
         }
         let mut work = TypeWorkBudget::unbounded();
         self.publication = Some(Arc::new(CheckedGlobalScheme {
+            authored_requirement_count: None,
             binder: self.binder,
             spelling: String::new(),
             scheme: self.scheme.clone_with_budget(&mut work).unwrap(),
@@ -17644,6 +17806,7 @@ impl ImportedGlobalScheme {
         }
         let mut work = TypeWorkBudget::unbounded();
         self.publication = Some(Arc::new(CheckedGlobalScheme {
+            authored_requirement_count: None,
             binder: self.binder,
             spelling: String::new(),
             scheme: self.scheme.clone_with_budget(&mut work).unwrap(),
@@ -18161,6 +18324,8 @@ pub struct ResolvedInterfaceDeclaration {
     pub parameters: SharedOwnerParameters,
     /// The optional resolved source determination edge.
     pub determination: Option<ResolvedInterfaceDetermination>,
+    /// Complete applications required by the implication clause.
+    pub implications: Box<[ResolvedInterfaceApplication]>,
     /// Nonempty methods in semantic declaration order.
     pub methods: Box<[ResolvedInterfaceMethod]>,
     /// Causal declaration provenance.
@@ -18443,6 +18608,22 @@ pub struct ResolvedRequirement {
     pub application: ResolvedInterfaceApplication,
 }
 
+pub(crate) struct ResolvedRequirementBuffer(pub(crate) Vec<ResolvedRequirement>);
+
+impl ResolvedRequirementBuffer {
+    pub(crate) fn into_boxed_slice(mut self) -> Box<[ResolvedRequirement]> {
+        std::mem::take(&mut self.0).into_boxed_slice()
+    }
+}
+
+impl Drop for ResolvedRequirementBuffer {
+    fn drop(&mut self) {
+        for requirement in self.0.drain(..) {
+            discard_resolved_requirement(requirement);
+        }
+    }
+}
+
 /// One resolved implementation declaration retained for Task 4 checking.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedImplementation {
@@ -18462,6 +18643,18 @@ pub struct ResolvedImplementation {
     pub method_groups: Box<[ResolvedImplementationMethodGroup]>,
     /// Complete implementation span.
     pub span: Span,
+}
+
+impl ResolvedImplementation {
+    fn append_prerequisites(&mut self, mut implied: ResolvedRequirementBuffer) {
+        let written_count = self.prerequisites.len();
+        // The caller reserves space for the complete product before moving
+        // any written prerequisite out of the implementation.
+        debug_assert!(implied.0.capacity() - implied.0.len() >= written_count);
+        implied.0.extend(std::mem::take(&mut self.prerequisites));
+        implied.0.rotate_right(written_count);
+        self.prerequisites = implied.into_boxed_slice();
+    }
 }
 
 /// One maximal contiguous implementation method-equation group.
@@ -19057,6 +19250,9 @@ pub(crate) fn discard_resolved_implementation_iteratively(implementation: Resolv
 
 pub(crate) fn discard_resolved_interface_iteratively(interface: ResolvedInterfaceDeclaration) {
     drop(interface.parameters);
+    for implication in interface.implications.into_vec() {
+        discard_resolved_interface_application(implication);
+    }
     if let Some(determination) = interface.determination {
         for parameter in determination.determinant.parameters {
             discard_origin_iteratively(parameter.origin);
@@ -19794,6 +19990,7 @@ mod tests {
                         .expect("span"),
                 ),
                 import_span: None,
+                expanded_evidence: std::sync::OnceLock::new(),
                 evidence: Box::new([]),
             }),
             span: file
@@ -19937,6 +20134,7 @@ mod tests {
                 spelling: "x".to_owned(),
                 origin: Origin::Source(span),
                 import_span: None,
+                expanded_evidence: std::sync::OnceLock::new(),
                 evidence: Box::new([]),
             }),
             span,
@@ -21260,6 +21458,7 @@ mod tests {
                 spelling: "Relation".to_owned(),
                 parameters: source_parameters.into(),
                 determination: source_determination,
+                implications: Box::new([]),
                 methods: Box::new([]),
                 origin: Origin::Source(span),
                 span,
@@ -21321,6 +21520,7 @@ mod tests {
             spelling: "Relation".to_owned(),
             determination: Some(determination(source_parameters.as_ref())),
             parameters: source_parameters.into(),
+            implications: Box::new([]),
             methods: Box::new([]),
             origin: Origin::Source(span),
             span,
@@ -22015,6 +22215,7 @@ mod tests {
                 }])
                 .into(),
                 determination: None,
+                implications: Box::new([]),
                 methods: Box::new([CheckedInterfaceMethodFact {
                     inherited_parameters: Box::new([InheritedOwnerParameter {
                         owner: OwnerId::Interface(id),
@@ -22260,6 +22461,7 @@ mod tests {
                 }])
                 .into(),
                 determination: None,
+                implications: Box::new([]),
                 methods: Box::new([CheckedInterfaceMethodFact {
                     inherited_parameters: Box::new([InheritedOwnerParameter {
                         owner: OwnerId::Interface(interface),
@@ -22453,6 +22655,7 @@ mod tests {
             .into_boxed_slice()
             .into(),
             determination: None,
+            implications: Box::new([]),
             methods: Box::new([ResolvedInterfaceMethod {
                 id: method,
                 spelling: "keep".to_owned(),
@@ -22491,6 +22694,7 @@ mod tests {
             spelling: "Boxed".to_owned(),
             parameters: Box::new([resolved_interface.parameters[0].clone()]).into(),
             determination: None,
+            implications: Box::new([]),
             methods: Box::new([CheckedInterfaceMethodFact {
                 inherited_parameters: Box::new([InheritedOwnerParameter {
                     owner: OwnerId::Interface(interface),
@@ -22601,6 +22805,7 @@ mod tests {
             .into_boxed_slice()
             .into(),
             determination: None,
+            implications: Box::new([]),
             methods: Box::new([ResolvedInterfaceMethod {
                 id: method,
                 spelling: "keep".to_owned(),
@@ -22633,6 +22838,7 @@ mod tests {
             spelling: "Boxed".to_owned(),
             parameters: Box::new([resolved_interface.parameters[0].clone()]).into(),
             determination: None,
+            implications: Box::new([]),
             methods: Box::new([CheckedInterfaceMethodFact {
                 inherited_parameters: Box::new([InheritedOwnerParameter {
                     owner: OwnerId::Interface(interface),
@@ -23770,6 +23976,7 @@ mod tests {
                     id,
                     spelling: format!("Interface{index}"),
                     determination: None,
+                    implications: Box::new([]),
                     methods: vec![CheckedInterfaceMethodFact {
                         inherited_parameters: Box::new([InheritedOwnerParameter {
                             owner: OwnerId::Interface(id),
@@ -23797,6 +24004,7 @@ mod tests {
             .collect::<Vec<_>>();
         let global_binder = BinderId::resolved(module, 0);
         let global_scheme = CheckedGlobalScheme {
+            authored_requirement_count: None,
             capture: crate::core::capture::CaptureValueSummary::default(),
             binder: global_binder,
             spelling: "wide".to_owned(),
@@ -24170,6 +24378,7 @@ mod tests {
             span: Span,
         ) -> CheckedGlobalScheme {
             CheckedGlobalScheme {
+                authored_requirement_count: None,
                 capture: crate::core::capture::CaptureValueSummary::default(),
                 binder: owner,
                 spelling: format!("global{}", owner.local()),
@@ -24327,6 +24536,7 @@ mod tests {
         let span = modules[0].span;
         let empty_owner = BinderId::resolved(module, 2);
         modules[0].schemes.push(CheckedGlobalScheme {
+            authored_requirement_count: None,
             capture: crate::core::capture::CaptureValueSummary::default(),
             binder: empty_owner,
             spelling: "empty".to_owned(),
@@ -26355,6 +26565,7 @@ mod tests {
             }])
             .into(),
             determination: None,
+            implications: Box::new([]),
             methods: Box::new([CheckedInterfaceMethodFact {
                 inherited_parameters: Box::new([]),
                 id: method_id,
@@ -26865,6 +27076,7 @@ mod tests {
                     }])
                     .into(),
                     determination: None,
+                    implications: Box::new([]),
                     methods: Box::new([CheckedInterfaceMethodFact {
                         inherited_parameters: Box::new([]),
                         id: method,
@@ -27168,6 +27380,7 @@ mod tests {
                         }])
                         .into(),
                         determination: None,
+                        implications: Box::new([]),
                         methods: methods.into_boxed_slice(),
                         origin: Origin::Source(span),
                         span,
@@ -28755,6 +28968,7 @@ mod tests {
                 }])
                 .into(),
                 determination: None,
+                implications: Box::new([]),
                 methods: Box::new([]),
                 origin: Origin::Source(span),
                 span,
@@ -29132,6 +29346,7 @@ mod tests {
                 }])
                 .into(),
                 determination: None,
+                implications: Box::new([]),
                 methods: Box::new([]),
                 origin: Origin::Source(interface_span),
                 span: interface_span,
@@ -29411,6 +29626,7 @@ mod tests {
                             }])
                             .into(),
                             determination: None,
+                            implications: Box::new([]),
                             methods: Box::new([]),
                             origin: Origin::Source(span),
                             span,
@@ -29526,6 +29742,7 @@ mod tests {
             .into_boxed_slice()
             .into(),
             determination: None,
+            implications: Box::new([]),
             methods: vec![ResolvedInterfaceMethod {
                 id: MethodId::new(interface, 0),
                 spelling: "method".into(),
@@ -30242,6 +30459,7 @@ mod tests {
                     span,
                 });
                 let checked = [CheckedGlobalScheme {
+                    authored_requirement_count: None,
                     capture: crate::core::capture::CaptureValueSummary::default(),
                     binder,
                     spelling: "expose".to_owned(),
@@ -30375,6 +30593,7 @@ mod tests {
                 }])
                 .into(),
                 determination: None,
+                implications: Box::new([]),
                 methods: Box::new([CheckedInterfaceMethodFact {
                     inherited_parameters: Box::new([InheritedOwnerParameter {
                         owner: OwnerId::Interface(interface),
@@ -30991,6 +31210,7 @@ mod tests {
                     deep = Type::Function(Box::new(Type::Unit), Box::new(deep));
                 }
                 let checked = [CheckedGlobalScheme {
+                    authored_requirement_count: None,
                     capture: crate::core::capture::CaptureValueSummary::default(),
                     binder,
                     spelling: "value".to_owned(),
@@ -31128,6 +31348,7 @@ mod tests {
                     span: value_span,
                 });
                 let checked = [CheckedGlobalScheme {
+                    authored_requirement_count: None,
                     capture: crate::core::capture::CaptureValueSummary::default(),
                     binder,
                     spelling: "value".to_owned(),
@@ -31411,6 +31632,7 @@ mod tests {
                 }])
                 .into(),
                 determination: None,
+                implications: Box::new([]),
                 methods: vec![CheckedInterfaceMethodFact {
                     inherited_parameters: Box::new([InheritedOwnerParameter {
                         owner: OwnerId::Interface(interface),
@@ -31463,6 +31685,7 @@ mod tests {
             span: global_span,
         });
         let checked_globals = [CheckedGlobalScheme {
+            authored_requirement_count: None,
             capture: crate::core::capture::CaptureValueSummary::default(),
             binder,
             spelling: "apply".into(),
@@ -31561,6 +31784,7 @@ mod tests {
                 }])
                 .into(),
                 determination: None,
+                implications: Box::new([]),
                 methods: Box::new([]),
                 origin: Origin::Source(hidden_span),
                 span: hidden_span,
@@ -31611,6 +31835,7 @@ mod tests {
                 }])
                 .into(),
                 determination: None,
+                implications: Box::new([]),
                 methods: Box::new([]),
                 origin: Origin::Source(first),
                 span: first,

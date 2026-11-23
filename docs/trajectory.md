@@ -30,6 +30,7 @@ retired by the integrated wholesale removal checkpoint.
 
 | Work | Current status | Design owner |
 | --- | --- | --- |
+| Interface-level prerequisites | Not implemented | [DN-0069](design/DN-0069-interface-level-prerequisites.md) |
 | Network operations in generated executable images | Not implemented | [Build architecture](decisions/AD-0013-generated-native-bridges-and-program-builds.md) |
 | Usage/lifetime-based automatic placement, nonlexical ownership, alternative object reclamation and moving collection | Not implemented | [DN-0054](design/DN-0054-base-lexical-region-memory-contracts.md), [DN-0055](design/DN-0055-algebra-of-regions-lifetimes-and-ownership.md) |
 | General borrowing, region ownership transfer and shared ordinary graphs | Not implemented | [DN-0035](design/DN-0035-region-memory-management-and-verified-providers.md), [DN-0055](design/DN-0055-algebra-of-regions-lifetimes-and-ownership.md) |

@@ -182,6 +182,8 @@ and exclusions remain at their linked owners.
 
 ### Surface language, typing, and elaboration
 
+- [DN-0069: Interface-level prerequisites](DN-0069-interface-level-prerequisites.md)
+  — interface implications alongside the existing determination rule.
 - [DN-0068: Standard library prelude](DN-0068-standard-library-prelude.md)
   — the accepted source of default integer syntax and evidence, with explicit
   import composition, macro hygiene, and a module-local opt-out.

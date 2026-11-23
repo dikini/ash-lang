@@ -29,6 +29,436 @@ use ash::{
 
 static TEMP_IDS: AtomicU64 = AtomicU64::new(0);
 
+#[test]
+fn interface_implications_share_visible_witnesses_across_modules() {
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/interface-implications/entry.ash");
+    let observation = run_path(RunConfiguration {
+        entry,
+        roots: ModuleRoots::empty(),
+    })
+    .expect("the caller should supply both visible witnesses");
+    assert_eq!(observation.value_display(), "((41, 42, \"integer\"), 83)");
+}
+
+#[test]
+fn interface_implications_reject_a_private_witness_in_a_caller() {
+    for entry in [
+        "import api (use_measure, impl Measure, impl Label)
+
+main : Unit -> (Int, Int, String)
+main () = use_measure 41
+",
+        "import api (measure, impl Measure, impl Label)
+
+main : Unit -> Int
+main () = measure 41
+",
+    ] {
+        let fixture = InterfaceFixture::create(entry);
+        fs::write(
+            fixture.0.parent().unwrap().join("api.ash"),
+            include_str!("fixtures/interface-implications/api.ash")
+                .replace("pub impl Size<Int>", "impl Size<Int>"),
+        )
+        .unwrap();
+        let graph = load_module_graph(&fixture.0, &ModuleRoots::empty()).unwrap();
+        let error = try_checked_graph(&graph).expect_err("Size<Int> is private to api");
+        assert_eq!(reason(&error), "constraint.unsatisfied");
+    }
+}
+
+#[test]
+fn interface_implications_retain_nominal_arguments_through_imports() {
+    let fixture = InterfaceFixture::create(
+        r"import api (Measure)
+
+pub accept<A> : A -> Int where Measure<A>
+accept _ = 42
+
+main : Unit -> Int
+main () = 42
+",
+    );
+    let directory = fixture.0.parent().unwrap();
+    fs::write(
+        directory.join("api.ash"),
+        r"import base (Wrapped, Size)
+
+pub interface Measure<A> implies Size<Wrapped<A>> {
+    measure : A -> Int
+}
+",
+    )
+    .unwrap();
+    fs::write(
+        directory.join("base.ash"),
+        r"pub newtype Wrapped<A> = Wrapped(A)
+
+pub interface Size<A> {
+    size : A -> Int
+}
+",
+    )
+    .unwrap();
+    let observation = run_path(RunConfiguration {
+        entry: fixture.0.clone(),
+        roots: ModuleRoots::empty(),
+    })
+    .expect("publishing the global should retain the implied application argument");
+    assert_eq!(observation.value_display(), "42");
+}
+
+#[test]
+fn interface_implications_reject_cycles_by_identity() {
+    let error = check_error(
+        r"type Box<A> = Box(A)
+
+interface First<A> implies Second<Box<A>> {
+    first : A -> Int
+}
+
+interface Second<A> implies First<A> {
+    second : A -> Int
+}
+
+main : Unit -> Int
+main () = 0
+",
+    );
+    assert_eq!(reason(&error), "constraint.cycle");
+}
+
+#[test]
+fn interface_implications_check_application_arity() {
+    let error = check_error(
+        r"interface Size<A> {
+    size : A -> Int
+}
+
+interface Measure<A> implies Size<A, Int> {
+    measure : A -> Int
+}
+
+main : Unit -> Int
+main () = 0
+",
+    );
+    assert_eq!(reason(&error), "interface.argument-count");
+}
+
+#[test]
+fn interface_implementation_requires_implied_witnesses_without_a_use() {
+    let error = check_error(
+        r"interface Size<A> {
+    size : A -> Int
+}
+
+interface Measure<A> implies Size<A> {
+    measure : A -> Int
+}
+
+impl Measure<Int> {
+    measure value = value
+}
+
+main : Unit -> Int
+main () = 0
+",
+    );
+    assert_eq!(reason(&error), "constraint.unsatisfied");
+}
+
+#[test]
+fn interface_implications_reject_a_cycle_through_an_implementation_prerequisite() {
+    let error = check_error(
+        r"interface Size<A> {
+    size : A -> Int
+}
+
+interface Measure<A> implies Size<A> {
+    measure : A -> Int
+}
+
+impl Size<Int> where Measure<Int> {
+    size value = measure value
+}
+
+impl Measure<Int> {
+    measure value = value
+}
+
+main : Unit -> Int
+main () = 0
+",
+    );
+    assert_eq!(reason(&error), "constraint.cycle");
+}
+
+#[test]
+fn interface_implications_keep_an_independently_selected_implementation() {
+    let fixture = InterfaceFixture::create(
+        r"interface Size<A> {
+    size : A -> Int
+}
+
+interface Measure<A> implies Size<A> {
+    measure : A -> Int
+}
+
+impl Size<Int> {
+    size value = value
+}
+
+impl Measure<Int> {
+    measure value = value + 1
+}
+
+size_from_measure : A -> Int where Measure<A>
+size_from_measure value = size value + 1
+
+main : Unit -> Int
+main () = size_from_measure 41
+",
+    );
+    let observation = run_path(RunConfiguration {
+        entry: fixture.0.clone(),
+        roots: ModuleRoots::empty(),
+    })
+    .expect("an independent witness should admit the implementation");
+    assert_eq!(observation.value_display(), "42");
+}
+
+#[test]
+fn interface_implications_compose_with_determination_and_converge() {
+    let source = r"pub interface Size<A> {
+    size : A -> Int
+}
+
+pub interface Label<A> implies Size<A> {
+    label : A -> Int
+}
+
+pub interface Measure<K, V> where K -> V implies Label<V>, Size<V> {
+    measure : K -> V
+}
+
+pub impl Size<Int> {
+    size value = value + 1
+}
+
+pub impl Label<Int> {
+    label value = value
+}
+
+pub impl Measure<Int, Int> {
+    measure value = value
+}
+
+pub measured<K, V> : K -> Int where Measure<K, V>
+measured value = size (measure value)
+
+";
+    let fixture = InterfaceFixture::create(
+        "import api (measured, impl Measure, impl Label, impl Size)
+
+main : Unit -> Int
+main () = measured 41
+",
+    );
+    fs::write(fixture.0.parent().unwrap().join("api.ash"), source).unwrap();
+    let result = run_path(RunConfiguration {
+        entry: fixture.0.clone(),
+        roots: ModuleRoots::empty(),
+    })
+    .expect("the implied applications should share the determined argument");
+    assert_eq!(result.value_display(), "42");
+}
+
+#[test]
+fn interface_implications_select_after_the_source_argument_is_determined() {
+    observe_source(
+        r"interface Label<K, V> where K -> V {
+    label : K -> V
+}
+interface Measure<K, V> where K -> V implies Label<V, Int> {
+    measure : K -> Int
+}
+impl Label<Bool, Int> {
+    label _ = 42
+}
+impl Measure<Int, Bool> {
+    measure value = value + 1
+}
+use_measure<K, V> : K -> Int where Measure<K, V>
+use_measure value = measure value
+main : Unit -> Int
+main () = use_measure 41
+",
+        "42",
+        Type::Int,
+    );
+}
+
+#[test]
+fn interface_implications_extend_implementation_prerequisites() {
+    observe_source(
+        r"type Box<A> = Box(A)
+
+interface Size<A> {
+    size : A -> Int
+}
+
+interface Measure<A> implies Size<A> {
+    measure : A -> Int
+}
+
+impl Size<Int> {
+    size value = value + 1
+}
+
+impl Measure<Int> {
+    measure value = value
+}
+
+impl Size<Box<A>> where Measure<A> {
+    size boxed = match boxed {
+        Box(value) => size value
+    }
+}
+
+main : Unit -> Int
+main () = size (Box(41))
+",
+        "42",
+        Type::Int,
+    );
+}
+
+#[test]
+fn interface_implications_reject_incompatible_determined_requirements() {
+    let error = check_error(
+        r"interface Output<K, V> where K -> V {
+    output : K -> V
+}
+
+interface Measure<K> implies Output<K, Int>, Output<K, Bool> {
+    measure : K -> Int
+}
+
+check<A> : A -> Int where Measure<A>
+check _ = 0
+
+main : Unit -> Int
+main () = 0
+",
+    );
+    assert_eq!(reason(&error), "constraint.determination-conflict");
+}
+
+#[test]
+fn interface_implications_conflict_with_a_different_abstract_dependent() {
+    let error = check_error(
+        r"interface Output<K, V> where K -> V {
+    output : K -> V
+}
+interface Measure<K> implies Output<K, Int> {
+    measure : K -> Int
+}
+impl Output<Int, Int> {
+    output _ = 0
+}
+impl Measure<Int> where Output<Int, Bool> {
+    measure _ = 0
+}
+main : Unit -> Int
+main () = 0
+",
+    );
+    assert_eq!(reason(&error), "constraint.determination-conflict");
+}
+
+#[test]
+fn interface_implications_check_product_coherence_after_instantiation() {
+    let error = check_error(
+        r"type Box<A> = Box(A)
+
+interface Output<K, V> where K -> V {
+    output : K -> V
+}
+
+interface Measure<K> implies Output<K, Int> {
+    measure : K -> Int
+}
+
+interface Record<K> implies Output<K, Bool> {
+    record : K -> Int
+}
+
+impl Output<Box<A>, Bool> {
+    output _ = true
+}
+
+use_product<K, V> : (K, V) -> Int where Measure<K>, Record<V>
+use_product _ = 42
+
+main : Unit -> Int
+main () = {
+    newtype Token = Token(Int)
+    with Output<Box<Token>, Int> {
+        output _ = 0
+    }
+    with Measure<Box<Token>> {
+        measure _ = 0
+    }
+    with Record<Box<Token>> {
+        record _ = 0
+    }
+    use_product (Box(Token(0)), Box(Token(0)))
+}
+",
+    );
+    assert_eq!(reason(&error), "constraint.determination-conflict");
+}
+
+#[test]
+fn interface_implications_use_earlier_scoped_evidence() {
+    let source = r"interface Size<A> {
+    size : A -> Int
+}
+
+interface Measure<A> implies Size<A> {
+    measure : A -> Int
+}
+
+measured<A> : A -> Int where Measure<A>
+measured value = size value
+
+main : Unit -> Int
+main () = {
+    newtype Token = Token(Int)
+    let saved = 41
+    with Size<Token> {
+        size _ = saved + 1
+    }
+    with Measure<Token> {
+        measure _ = 0
+    }
+    measured (Token(0))
+}
+";
+    observe_source(source, "42", Type::Int);
+    let missing = source.replace(
+        "    with Size<Token> {
+        size _ = saved + 1
+    }
+",
+        "",
+    );
+    let error = check_error(&missing);
+    assert_eq!(reason(&error), "constraint.unsatisfied");
+}
+
 struct InterfaceFixture(PathBuf);
 
 impl InterfaceFixture {
