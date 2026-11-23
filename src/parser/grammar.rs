@@ -1890,6 +1890,10 @@ fn interface_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
     if parser.at(&TokenKind::Where) {
         interface_determination(parser);
     }
+    if matches!(parser.current(), Some(TokenKind::Identifier(name)) if name == "implies") {
+        let _ = parser.bump();
+        interface_application_list(parser);
+    }
     recover_pending_header(
         parser,
         parameter_recovery_start,
@@ -2064,6 +2068,21 @@ fn where_clause(parser: &mut Parser<'_>, boundary: HeaderRecoveryBoundary) {
     parser.start(NodeKind::WhereClause);
     let recovery_start = parser.pending_recovery_count();
     let _ = parser.bump();
+    interface_application_list(parser);
+    if parser.pending_recovery_count() == recovery_start
+        && !at_header_boundary(parser, boundary)
+        && !matches!(
+            parser.current(),
+            Some(TokenKind::LineEnd | TokenKind::EndOfFile) | None
+        )
+    {
+        report_pending_expected(parser, header_boundary_expected(boundary));
+    }
+    recover_pending_header(parser, recovery_start, boundary);
+    parser.finish();
+}
+
+fn interface_application_list(parser: &mut Parser<'_>) {
     let mut application_valid = interface_application(parser);
     while application_valid {
         if parser.at(&TokenKind::Comma) {
@@ -2076,17 +2095,6 @@ fn where_clause(parser: &mut Parser<'_>, boundary: HeaderRecoveryBoundary) {
             break;
         }
     }
-    if parser.pending_recovery_count() == recovery_start
-        && !at_header_boundary(parser, boundary)
-        && !matches!(
-            parser.current(),
-            Some(TokenKind::LineEnd | TokenKind::EndOfFile) | None
-        )
-    {
-        report_pending_expected(parser, header_boundary_expected(boundary));
-    }
-    recover_pending_header(parser, recovery_start, boundary);
-    parser.finish();
 }
 
 fn interface_application(parser: &mut Parser<'_>) -> bool {

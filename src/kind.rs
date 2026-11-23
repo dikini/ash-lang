@@ -6308,8 +6308,22 @@ fn check_interface_application_kinds_in_owner_environments<'a>(
         })?;
         match *declaration {
             crate::resolved::ResolvedDeclarationIndex::Type(_)
-            | crate::resolved::ResolvedDeclarationIndex::Interface(_)
             | crate::resolved::ResolvedDeclarationIndex::Effect(_) => {}
+            crate::resolved::ResolvedDeclarationIndex::Interface(index) => {
+                let interface = module.interfaces.get(index).ok_or_else(|| {
+                    KindFailure::internal_cause(
+                        module.span,
+                        KindInternalCause::LookupInterfaceIndex,
+                    )
+                })?;
+                if !interface.implications.is_empty() {
+                    environments
+                        .install_complete_owner_parameters(&interface.parameters, budget)?;
+                    for implication in &interface.implications {
+                        check(implication, environments, budget)?;
+                    }
+                }
+            }
             crate::resolved::ResolvedDeclarationIndex::Global(index) => {
                 let definition = module.definitions.get(index).ok_or_else(|| {
                     KindFailure::internal_cause(module.span, KindInternalCause::KindPreflightGlobal)
@@ -6400,8 +6414,20 @@ fn visit_interface_applications(
         })?;
         match *declaration {
             crate::resolved::ResolvedDeclarationIndex::Type(_)
-            | crate::resolved::ResolvedDeclarationIndex::Interface(_)
             | crate::resolved::ResolvedDeclarationIndex::Effect(_) => {}
+            crate::resolved::ResolvedDeclarationIndex::Interface(index) => {
+                let interface = module.interfaces.get(index).ok_or_else(|| {
+                    KindFailure::internal_cause(
+                        module.span,
+                        KindInternalCause::LookupInterfaceIndex,
+                    )
+                })?;
+                for implication in &interface.implications {
+                    if !visit(implication, budget)? {
+                        return Ok(false);
+                    }
+                }
+            }
             crate::resolved::ResolvedDeclarationIndex::Global(index) => {
                 let definition = module.definitions.get(index).ok_or_else(|| {
                     KindFailure::internal_cause(module.span, KindInternalCause::PreflightGlobal)
@@ -8037,6 +8063,7 @@ mod tests {
                 spelling: "Fixture".into(),
                 parameters: vec![parameter].into_boxed_slice().into(),
                 determination: None,
+                implications: Box::new([]),
                 methods,
                 origin: Origin::Source(span),
                 span,

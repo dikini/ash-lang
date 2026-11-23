@@ -156,9 +156,9 @@ where
     budget
         .charge(expected)
         .map_err(|()| EvidenceAuditFailure::ConstraintResource)?;
-    if occurrence.evidence.len() != expected
+    if occurrence.checked_evidence().len() != expected
         || occurrence
-            .evidence
+            .checked_evidence()
             .iter()
             .any(|slot| !slot_ready(slot, checked_method))
     {
@@ -322,6 +322,7 @@ mod tests {
                 spelling: "value".into(),
                 origin: Origin::Source(span),
                 import_span: None,
+                expanded_evidence: std::sync::OnceLock::new(),
                 evidence: evidence.into_boxed_slice(),
             }),
             span,

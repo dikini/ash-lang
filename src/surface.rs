@@ -299,6 +299,8 @@ pub struct SurfaceInterfaceDeclaration {
     pub parameters: Box<[SurfaceTypeParameter]>,
     /// The optional source determination edge.
     pub determination: Option<SurfaceInterfaceDetermination>,
+    /// Prerequisites written in an optional implication clause, in source order.
+    pub implications: Box<[SurfaceInterfaceApplication]>,
     /// The nonempty ordered method signatures.
     pub methods: Vec<SurfaceInterfaceMethod>,
     /// The complete interface declaration span.

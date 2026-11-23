@@ -1427,6 +1427,29 @@ The interface may declare exactly one total determination edge. A determination 
 The left side supplies determinant positions; the right side is the dependent
 complement. A dependent may occupy any declaration position.
 
+An interface may declare a nonempty comma-separated list of implied
+applications after its optional determination edge. Each application follows
+the ordinary interface arity and kind rules in the declaring interface's
+parameter scope. The directed graph of implications must be acyclic by
+resolved interface identity, regardless of the arguments on an edge.
+
+Substitute the complete source application's arguments for its interface
+parameters to obtain each implied application. The checked requirements of a
+global or implementation contain its written requirements first. Visit each
+application in order and append its implied applications in declaration order.
+Continue through the appended applications. An application already present by
+complete identity occupies the same evidence position. The resulting
+requirements must be jointly satisfiable. An equal determined key with
+different dependent arguments is `constraint.determination-conflict`.
+Concrete calls select implied applications after the source requirements
+complete under the ordinary determination rules.
+
+Separate scopes select their own concrete witnesses using ordinary visibility.
+A private implementation can establish a prerequisite in its own module.
+Callers choose evidence from their own visible implementations or abstract
+premises. A method occurrence requires the selected application's implied
+requirements to be satisfiable in the occurrence's scope.
+
 Each method may have an explicit ordered list of fixed-kinded local parameters;
 an omitted method-parameter kind means `Type`. Its value type has kind `Type`,
 contains exactly its listed local parameters as its free variables outside the
@@ -1464,12 +1487,16 @@ family interface-well-formedness:
     IOTA(interface) = (interface_parameters, determination)
     interface_parameters is nonempty
     determination is absent or a total ordered partition of interface_parameters
+    DELTA = kinds(interface_parameters)
+    for each implication,
+      DELTA; empty_OMEGA; XI; IOTA |- implication ok
+    the declaration implication graph is acyclic by interface identity
     methods is nonempty
     for each method,
       interface<interface_parameters> determination |-method method ok
     ===>
     |-interface visibility interface<interface_parameters> determination
-      { methods } ok
+      implications { methods } ok
 ```
 
 Resolved declaration checking supplies an empty `OMEGA`. `XI` contains all
@@ -1664,6 +1691,14 @@ WF-Implementation-Header :=
     ⇒ checked_header
 ```
 
+Before admitting an implementation, establish the applications implied by
+its complete head. Use its checked prerequisites and ordinary visible
+evidence. Withhold the implementation being established and mark its head
+active during recursive selection. A path that needs the application being
+established without an independent premise fails with `constraint.cycle`.
+An implementation's expanded prerequisites follow the ordinary prerequisite
+admission rules.
+
 An implementation supplies every interface method exactly once and supplies no
 other method. Contiguous equations with one method spelling form one method
 definition. Method groups may appear in any order, but each definition checks
@@ -1699,6 +1734,9 @@ the pending obligations on its constrained-term occurrences. `close_and_select`
 uses the selection judgment below to fill every such occurrence in source order.
 Here and in the global judgments, that helper also uses each occurrence's
 retained lexical evidence scope, not the scope at closure time.
+
+A scoped evidence declaration establishes the applications implied by its
+head using the preceding evidence scope before its methods become evidence.
 
 ```sequent
 family implementation-method-checking:
@@ -1863,8 +1901,8 @@ complete application. Ordinary kind-aware bidirectional unification runs before
 interface improvement.
 
 Before improvement mutates inference state, the checker takes one fixed
-snapshot of the determined obligations whose complete determinant keys contain
-no unsolved inference variable. It visits only those obligations, once, in
+snapshot of the authored determined obligations whose complete determinant
+keys contain no unsolved inference variable. It visits only those obligations, once, in
 source order. For each, the first applicable source is:
 
 1. an abstract requirement with the same interface identity and identity-equal
@@ -1893,6 +1931,11 @@ the snapshot is `constraint.ambiguous`. An eligible inference-free complete root
 with no matching evidence source is `constraint.unsatisfied`. A pending root for
 an interface without an edge does not participate in the snapshot and retains
 the predecessor full-application gate.
+
+Implied applications are complete goals selected after improvement and full
+substitution of their source requirements. They do not participate in the
+authored snapshot. The checker compares the instantiated requirement product
+for incompatible determinations before admitting the call.
 
 After that root gate succeeds, the evidence-selection judgment below carries no
 snapshot context. A prerequisite generated by concrete selection has already

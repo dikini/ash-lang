@@ -1169,6 +1169,16 @@ fn validate_shallow_shape(
                 shape.token(&TokenKind::Arrow)?;
                 validate_determination_side(&mut shape)?;
             }
+            if shape.peek_token_is(&TokenKind::Identifier(String::new())) {
+                shape.token_matching(
+                    |kind| matches!(kind, TokenKind::Identifier(name) if name == "implies"),
+                )?;
+                shape.node(NodeKind::InterfaceApplication)?;
+                while shape.peek_token_is(&TokenKind::Comma) {
+                    shape.token(&TokenKind::Comma)?;
+                    shape.node(NodeKind::InterfaceApplication)?;
+                }
+            }
             shape.token(&TokenKind::LeftBrace)?;
             shape.token(&TokenKind::LineEnd)?;
             shape.node(NodeKind::InterfaceMethod)?;
@@ -6759,6 +6769,10 @@ fn project_interface_declaration(
         ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
     )?;
     let determination = project_interface_determination(node, tokens)?;
+    let implications = child_nodes(node)
+        .filter(|child| child.kind == NodeKind::InterfaceApplication)
+        .map(|child| project_interface_application(source, child, tokens))
+        .collect::<Result<Vec<_>, _>>()?;
     let methods = child_nodes(node)
         .filter(|child| child.kind == NodeKind::InterfaceMethod)
         .map(|method| project_interface_method(source, method, tokens))
@@ -6771,6 +6785,7 @@ fn project_interface_declaration(
         name,
         parameters: parameters.into_boxed_slice(),
         determination,
+        implications: implications.into_boxed_slice(),
         methods,
         span: node_span(source, node, tokens)?,
     })

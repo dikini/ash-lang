@@ -426,9 +426,11 @@ function's lexical context for exact operation matching.
 
 ## Interface-evidence lowering
 
-Requirements in a global signature, or prerequisites on an implementation,
-flatten in declaration order. Within each requirement or prerequisite, methods
-flatten in interface declaration order. Let `s_1` through `s_k` be that
+The checked requirements of a global signature or implementation flatten in
+order. The written requirements precede additional applications introduced by
+interface implications. A complete application shared by several paths has one
+set of evidence positions. Within each application, methods flatten in
+interface declaration order. Let `s_1` through `s_k` be that
 flattened sequence. A constrained global has this derived Core scheme:
 
 ```text
