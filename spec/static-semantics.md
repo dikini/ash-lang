@@ -469,6 +469,14 @@ equality or operation order. Rendering orders known members canonically by exact
 identity and structural arguments; that presentation order has no semantic
 effect.
 
+An interface-backed effect declares a complete application in its `uses`
+clause. Check its argument kinds in the scope of the row parameters and the
+two distinct installation parameters `H` and `A`, both of kind `Type`. The
+backing methods have no method-local type parameters. After substituting the
+application arguments, each method has shape `(H, P) -> A` or
+`(H, P, Q -> A) -> A`. The method shape records whether the operation is
+abortive or resumable, respectively.
+
 The following rules form effect instances, rows, and computation types.
 `distinct_exact` compares the resolved identity and all zonked arguments.
 `lacks(R)` is the set of instances known absent from the row variable `R`.
@@ -635,6 +643,51 @@ bad value = value
 main : Unit -> Unit
 main () = ()
 ```
+
+### Local interface-backed requests and handlers
+
+A request contributes its exact effect instance. The resolved backing method
+checks the payload. A resumable operation gives the request its reply type
+and receives the continuation. An abortive operation checks the source result
+in context and skips the continuation at runtime.
+
+An exact handler selector chooses known requirements by resolved identity and
+arguments. A predicate selects from exact body requirements by backing method
+and any specified payload type. These include checked call keys and the keys
+forwarded by nested installations. For a payload that depends on the
+installation, check it at the handler and answer types supplied by the runner.
+Each predicate selects one matching known instance or covers an explicit group
+through a shared slot. Reject missing, ambiguous, or duplicate selections.
+The runner domain determines whether an exact list shares one slot or supplies
+each instance a separate slot.
+
+The handler discharges the selected requirements from the body. A plain runner
+has type `((H, T -> A) -> A) -> B` for one slot. The continuation-taking form
+adds a first parameter `B -> A` and returns `A`. It forwards a known residual
+custom requirement to the nearest enclosing installation that selects it.
+A nested installation contributes only its forwarded requirements to enclosing
+predicates. The runner expression is in the surrounding handler scope.
+Ordinary checks govern generated calls, captures, and implementation evidence.
+
+### Fixed effectful callable signatures
+
+A fixed clause on an equational signature gives one handler type per known
+interface-backed requirement of the outer arrow and one common answer type.
+The source scheme retains its row. The ordinary entry takes the handler slots
+in clause order, the source argument, and the success continuation. Its type
+retains the direct-style requirements of the outer arrow.
+
+Publication retains the source scheme, the checked ordinary entry scheme, and
+the ordered exact keys. When the installed candidates require disambiguation,
+apply the call's ordinary instantiation to the published keys, including row
+variables inside type arguments, before looking up their handlers. A reachable
+predicate can select an instance different from an enclosing exact key.
+The source argument and result types can establish the call's key in that
+case. The owning closure's existing interface determination can establish
+a key for either an exact selector or a predicate. Equal keys after
+instantiation retain separate slots. The ordinary usage rules check each
+use of the shared value. A fixed callable
+can also be formed as an ordinary value with its lowered callable type.
 
 ### Row lifting for existing expression rules
 
@@ -955,7 +1008,9 @@ excludes inference variables free in `GAMMA` and preserves each selected
 variable's fixed kind. Every other unannotated binding keeps the inferred
 monotype, including an application that returns a function. An annotation
 checks a monotype and introduces no type parameters. A use of a generalized
-local binder instantiates its scheme as in `T-Variable`.
+local binder instantiates its scheme as in `T-Variable`. A continuation
+binding introduced by effect lowering keeps one monotype shared by its callers
+and closes its evidence in the enclosing source owner.
 
 The first three rules synthesize a block type. The last three rules check a
 block, carrying the expected type through its bindings to the result. Every

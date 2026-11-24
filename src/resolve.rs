@@ -74,7 +74,10 @@ use crate::{
     },
 };
 
+mod effect_contract_diagnostic;
+pub(crate) mod effect_handlers;
 mod foreign;
+mod interface_effects;
 pub(crate) use foreign::EffectSource;
 
 struct ResolvedTypeBuffer(Vec<(crate::types::KindedArgument, usize)>);
@@ -773,6 +776,8 @@ pub enum ResolveReason {
     InterfaceKind,
     /// An effect operation did not have one pure outer function arrow.
     EffectOperationShape,
+    /// The ordinary interface cannot back the declared source effect.
+    InterfaceEffectContract,
     /// A source row or request names no effect declaration.
     UnknownEffect,
     /// A non-effect uppercase name was used as an effect.
@@ -818,6 +823,7 @@ impl fmt::Display for ResolveReason {
             Self::UnknownInterface => "resolve.unknown-interface",
             Self::InterfaceKind => "resolve.interface-kind",
             Self::EffectOperationShape => "effect.operation-shape",
+            Self::InterfaceEffectContract => "effect.interface-contract",
             Self::UnknownEffect => "effect.unknown",
             Self::EffectKind => "effect.kind",
             Self::DuplicateEffect => "effect.duplicate",
@@ -868,6 +874,10 @@ enum ResolveContext {
     Interface,
     Effect,
     ExportedEffect,
+    EffectOperation,
+    BackingMethodShape,
+    BackingMethodTypeParameters,
+    EffectContract(effect_contract_diagnostic::EffectContractProblem),
     PrivateExport,
     MissingExport,
     MissingModuleAlias,
@@ -1123,6 +1133,18 @@ impl ResolveError {
             ResolveReason::EffectOperationShape => {
                 return Some((self.message()?, "effect_operation_signature"));
             }
+            ResolveReason::InterfaceEffectContract => {
+                let relationship = match self.0.context {
+                    Some(ResolveContext::EffectOperation) => "effect_operation",
+                    Some(ResolveContext::BackingMethodShape) => "backing_method_shape",
+                    Some(ResolveContext::BackingMethodTypeParameters) => {
+                        "backing_method_type_parameters"
+                    }
+                    Some(ResolveContext::EffectContract(_)) => "effect_contract",
+                    _ => return None,
+                };
+                return Some((self.message()?, relationship));
+            }
             ResolveReason::InvalidSyntaxTransformer => {
                 return Some((self.message()?, "syntax_transformer"));
             }
@@ -1174,6 +1196,15 @@ impl ResolveError {
     ) -> Option<(crate::message::Message<'_>, &'static str)> {
         if index == 0 {
             match self.0.context {
+                Some(
+                    ResolveContext::BackingMethodShape
+                    | ResolveContext::BackingMethodTypeParameters,
+                ) => {
+                    return Some((
+                        crate::message::Message::resolve_backing_method_declaration(),
+                        "backing_method_declaration",
+                    ));
+                }
                 Some(ResolveContext::InfixSyntaxConflict { implicit: true }) => {
                     return Some((
                         crate::message::Message::implicit_operator_import(),
@@ -1239,9 +1270,13 @@ impl ResolveError {
             Some(ResolveContext::Interface) => Some("interface"),
             Some(ResolveContext::Effect) => Some("effect"),
             Some(ResolveContext::ExportedEffect) => Some("exported-effect"),
+            Some(ResolveContext::EffectOperation) => Some("effect-operation"),
             None
             | Some(
                 ResolveContext::PrivateExport
+                | ResolveContext::BackingMethodShape
+                | ResolveContext::BackingMethodTypeParameters
+                | ResolveContext::EffectContract(_)
                 | ResolveContext::MissingExport
                 | ResolveContext::MissingModuleAlias
                 | ResolveContext::SyntaxNameReservation
@@ -1262,6 +1297,13 @@ impl ResolveError {
     }
 
     pub(crate) fn subject_fact(&self) -> Option<(&'static str, &'static str, &str)> {
+        if let Some(ResolveContext::EffectContract(problem)) = self.0.context {
+            return Some((
+                "contract_cause",
+                "effect-contract-cause",
+                problem.details().0,
+            ));
+        }
         if let Some(space) = self.identity_space() {
             return Some((
                 "identity_space",
@@ -1374,6 +1416,11 @@ impl ResolveError {
             ResolveReason::EffectOperationShape => {
                 return Some(crate::message::Message::resolve_operation_shape());
             }
+            ResolveReason::InterfaceEffectContract => {
+                if let Some(ResolveContext::EffectContract(problem)) = self.0.context {
+                    return Some(problem.details().2);
+                }
+            }
             ResolveReason::InvalidSyntaxTransformer => {
                 return Some(crate::message::Message::syntax_invalid_transformer());
             }
@@ -1463,6 +1510,15 @@ impl ResolveError {
             ResolveContext::ExportedEffect => {
                 crate::message::Message::resolve_unexported_effect(name)
             }
+            ResolveContext::EffectOperation => {
+                crate::message::Message::resolve_unknown_effect_operation(name)
+            }
+            ResolveContext::BackingMethodShape => {
+                crate::message::Message::resolve_backing_method_shape(name)
+            }
+            ResolveContext::BackingMethodTypeParameters => {
+                crate::message::Message::resolve_backing_method_type_parameters(name)
+            }
             ResolveContext::PrivateExport => crate::message::Message::resolve_private_export(name),
             ResolveContext::MissingExport => crate::message::Message::resolve_missing_export(name),
             ResolveContext::MissingModuleAlias => {
@@ -1475,6 +1531,7 @@ impl ResolveError {
             | ResolveContext::ForeignContract(_)
             | ResolveContext::SyntaxNameReservation
             | ResolveContext::InfixSyntaxConflict { .. }
+            | ResolveContext::EffectContract(_)
             | ResolveContext::Kind(_)
             | ResolveContext::DependencySummaryMismatch
             | ResolveContext::DeclarationOrder { .. }
@@ -2327,6 +2384,9 @@ fn retain_declaration_order(
                 crate::resolved::ResolvedDeclarationIndex::Interface(index)
             }
 
+            SurfaceDeclarationIndex::Effect(index) => {
+                crate::resolved::ResolvedDeclarationIndex::Effect(index)
+            }
             SurfaceDeclarationIndex::Global(index) => {
                 crate::resolved::ResolvedDeclarationIndex::Global(index)
             }
@@ -2806,6 +2866,34 @@ fn build_export_candidate(
                 })?;
             continue;
         }
+        if let Some(contract) = &effect.interface_contract {
+            for argument in &contract.backing.arguments {
+                let mut nominals = HashSet::new();
+                crate::resolved::collect_argument_nominal_identities(
+                    &argument.ty,
+                    &mut nominals,
+                    type_work,
+                )
+                .map_err(|()| {
+                    export_candidate_resource_error(
+                        argument.span,
+                        "effect signature visibility work exhausted",
+                    )
+                })?;
+                if nominals.iter().any(|id| {
+                    id.module() == module
+                        && surface
+                            .type_declarations
+                            .get(id.declaration() as usize)
+                            .is_some_and(|ty| ty.visibility == SurfaceTypeVisibility::Private)
+                }) {
+                    return Err(effect_contract_diagnostic::invalid(
+                        argument.span,
+                        effect_contract_diagnostic::EffectContractProblem::PrivateArgumentType,
+                    ));
+                }
+            }
+        }
         candidate
             .try_insert_effect(
                 effect.spelling.clone(),
@@ -2884,6 +2972,12 @@ struct Resolver<'state, 'inputs> {
     interface_names: HashMap<String, InterfaceId>,
     effect_names: HashMap<String, EffectId>,
     local_effect_headers: Vec<(usize, Span)>,
+    local_effect_contracts: HashMap<EffectId, effect_handlers::EffectContract>,
+    resolving_handler: usize,
+    fixed_callables: HashMap<BinderId, Arc<crate::resolved::FixedEffectCallable>>,
+    fixed_available: Vec<EffectInstance>,
+    fixed_available_start: usize,
+    fixed_predicate_interfaces: Vec<InterfaceId>,
     written_effect_arities: Vec<WrittenEffectArity>,
     local_operation_names: HashMap<EffectId, HashMap<String, OperationId>>,
     method_names: HashMap<String, ResolvedTermBinding>,
@@ -3431,6 +3525,12 @@ impl Resolver<'_, '_> {
             interface_names: HashMap::new(),
             effect_names: HashMap::new(),
             local_effect_headers: Vec::new(),
+            local_effect_contracts: HashMap::new(),
+            resolving_handler: 0,
+            fixed_callables: HashMap::new(),
+            fixed_available: Vec::new(),
+            fixed_available_start: 0,
+            fixed_predicate_interfaces: Vec::new(),
             written_effect_arities: Vec::new(),
             local_operation_names: HashMap::new(),
             method_names: HashMap::new(),
@@ -3532,6 +3632,20 @@ impl Resolver<'_, '_> {
                     }
                 }
 
+                SurfaceDeclarationIndex::Effect(index) => {
+                    let declaration = surface.effect_declarations.get(index).ok_or_else(|| {
+                        error(
+                            ResolveReason::InternalState,
+                            surface.span,
+                            "invalid effect declaration index",
+                        )
+                    })?;
+                    self.validate_local_type_name(
+                        &declaration.name,
+                        LocalTypeDeclarationKind::Effect,
+                        &mut type_names,
+                    )?;
+                }
                 SurfaceDeclarationIndex::Global(index) => {
                     let definition = surface.definitions.get(index).ok_or_else(|| {
                         error(
@@ -4083,6 +4197,10 @@ impl Resolver<'_, '_> {
                 declaration.span(),
                 Some(("an effect type scope repeats a prepared binder", None)),
             )?;
+            let interface_contract = match declaration {
+                EffectSource::Interface(source) => self.resolve_interface_effect(source).map(Some),
+                EffectSource::Foreign { .. } => Ok(None),
+            };
             let operations = (|| {
                 self.type_work
                     .charge(declaration.operation_count())
@@ -4192,6 +4310,7 @@ impl Resolver<'_, '_> {
             })();
             self.type_scopes.truncate(checkpoint);
             self.syntax_type_scopes.truncate(syntax_checkpoint);
+            let interface_contract = interface_contract?;
             let operations = operations?;
             self.type_work
                 .charge(declaration.name().text.len())
@@ -4208,6 +4327,7 @@ impl Resolver<'_, '_> {
                 "effect declaration spelling could not be retained",
             )?;
             resolved_effects.0.push(ResolvedEffectDeclaration {
+                interface_contract,
                 native_contract: None,
                 id: identity.id,
                 public: declaration.public(),
@@ -5256,7 +5376,13 @@ impl Resolver<'_, '_> {
         span: crate::source::Span,
         owner: Option<SyntaxOwnerLookup<'_>>,
     ) -> Result<(), ResolveError> {
+        let first_import = self.imported.effect(exported.id).is_none();
         self.retain_imported_effect_fact(exported, span)?;
+        if first_import && let Some(contract) = &exported.interface_contract {
+            for argument in &contract.backing.arguments {
+                self.retain_argument_nominals_from_owner(&argument.ty, summary, span, owner)?;
+            }
+        }
         for operation in &exported.operations {
             self.retain_type_nominals_with(&operation.annotation.ty, summary, span, false, owner)?;
         }
@@ -7391,6 +7517,14 @@ impl Resolver<'_, '_> {
         self.global_requirement_counts
             .insert(exported.binder, exported.scheme.requirements.len());
         self.retain_scheme_nominals_from_owner(&exported.scheme, summary, span, owner)?;
+        if let Some(fixed) = exported
+            .publication
+            .as_ref()
+            .and_then(|fact| fact.fixed_effects.as_ref())
+        {
+            self.retain_type_nominals_with(&fixed.source.ty, summary, span, false, owner)?;
+        }
+
         if capture_graph_visits
             .visit(&exported.capture, &mut self.type_work)
             .map_err(|()| {
@@ -7620,7 +7754,33 @@ impl Resolver<'_, '_> {
                                     "an exported argument references missing effect metadata",
                                 )
                             })?;
-                        self.retain_imported_effect_from_owner(effect, summary, span, owner)?;
+                        let first_import = self.imported.effect(effect.id).is_none();
+                        self.retain_imported_effect_fact(effect, span)?;
+                        if first_import && let Some(contract) = &effect.interface_contract {
+                            self.type_work
+                                .charge(contract.backing.arguments.len())
+                                .map_err(|()| resource())?;
+                            pending
+                                .try_reserve(contract.backing.arguments.len())
+                                .map_err(|_| resource())?;
+                            pending.extend(
+                                contract
+                                    .backing
+                                    .arguments
+                                    .iter()
+                                    .rev()
+                                    .map(|argument| &argument.ty),
+                            );
+                        }
+                        for operation in &effect.operations {
+                            self.retain_type_nominals_with(
+                                &operation.annotation.ty,
+                                summary,
+                                span,
+                                false,
+                                owner,
+                            )?;
+                        }
                         self.type_work
                             .charge(instance.arguments().len())
                             .map_err(|()| resource())?;
@@ -9742,6 +9902,18 @@ impl Resolver<'_, '_> {
                     next_foreign_library += 1;
                 }
 
+                SurfaceDeclarationIndex::Effect(index) => {
+                    let source = surface.effect_declarations.get(index).ok_or_else(|| {
+                        error(
+                            ResolveReason::InternalState,
+                            surface.span,
+                            "invalid effect declaration index",
+                        )
+                    })?;
+                    effect_type_parameters.push(
+                        self.allocate_effect_type_parameters(&EffectSource::Interface(source))?,
+                    );
+                }
                 SurfaceDeclarationIndex::Type(index) => {
                     let source = surface.type_declarations.get(index).ok_or_else(|| {
                         error(
@@ -10223,7 +10395,9 @@ impl Resolver<'_, '_> {
                     }
                 }
 
-                SurfaceDeclarationIndex::Type(_) | SurfaceDeclarationIndex::Interface(_) => {}
+                SurfaceDeclarationIndex::Type(_)
+                | SurfaceDeclarationIndex::Interface(_)
+                | SurfaceDeclarationIndex::Effect(_) => {}
             }
         }
 
@@ -10350,7 +10524,48 @@ impl Resolver<'_, '_> {
                 .map_err(|_| resource())?;
             effects.0.push(effect);
         }
+        for effect in &effects.0 {
+            if let Some(contract) = &effect.interface_contract {
+                self.local_effect_contracts.insert(
+                    effect.id,
+                    (
+                        Arc::clone(contract),
+                        effect
+                            .parameters
+                            .iter()
+                            .map(|parameter| parameter.id)
+                            .collect(),
+                    ),
+                );
+            }
+        }
         let surface_definitions = &surface.definitions;
+        let mut fixed_annotations = HashMap::new();
+        for ((definition, binder), parameters) in surface_definitions
+            .iter()
+            .zip(global_binders.0.as_slice())
+            .zip(global_type_parameters.0.as_slice())
+        {
+            let SurfaceDefinitionKind::Equational(global) = &definition.kind else {
+                continue;
+            };
+            let Some(contract) = &global.interface.fixed_effects else {
+                continue;
+            };
+            let checkpoint = self.type_scopes.len();
+            let syntax_checkpoint = self.syntax_type_scopes.len();
+            self.push_prepared_type_scope(
+                &[(parameters, global.interface.type_parameters.as_deref())],
+                definition.span,
+                None,
+            )?;
+            let prepared = self.prepare_fixed_callable(&global.interface, contract, parameters);
+            self.type_scopes.truncate(checkpoint);
+            self.syntax_type_scopes.truncate(syntax_checkpoint);
+            let (callable, annotation) = prepared?;
+            self.fixed_callables.insert(binder.id, callable);
+            fixed_annotations.insert(binder.id, ResolvedTypeOccurrenceOwner::new(annotation));
+        }
 
         let mut definitions =
             ResolvedDefinitionBuffer(Vec::with_capacity(surface_definitions.len()));
@@ -10378,14 +10593,21 @@ impl Resolver<'_, '_> {
             let kind = (|| -> Result<ResolvedDefinitionKind, ResolveError> {
                 let kind = match &definition.kind {
                     SurfaceDefinitionKind::Equational(equational) => {
-                        let annotation = ResolvedTypeOccurrenceOwner::new(self.resolve_type_mode(
-                            &equational.interface.annotation,
-                            (self.module.is_builtin_bytes() || self.module.is_builtin_string())
-                                && matches!(
-                                    global.spelling.as_str(),
-                                    "length" | "equal" | "byte_length"
-                                ),
-                        )?);
+                        let fixed_effects = self.fixed_callables.get(&global.id).cloned();
+                        let annotation = if let Some(annotation) =
+                            fixed_annotations.remove(&global.id)
+                        {
+                            annotation
+                        } else {
+                            ResolvedTypeOccurrenceOwner::new(self.resolve_type_mode(
+                                &equational.interface.annotation,
+                                (self.module.is_builtin_bytes() || self.module.is_builtin_string())
+                                    && matches!(
+                                        global.spelling.as_str(),
+                                        "length" | "equal" | "byte_length"
+                                    ),
+                            )?)
+                        };
                         let requirements = ResolvedRequirementBuffer(
                             self.resolve_requirements(
                                 RequirementOwner::Global(global.id),
@@ -10402,11 +10624,34 @@ impl Resolver<'_, '_> {
                             let patterns = ResolvedPatternBuffer(patterns);
                             self.push_binder_scope_many(&binders);
                             let advance_start = self.pending_advance_bindings.len();
+                            let fixed_scope = self.fixed_available.len();
+                            if let Some(callable) = &fixed_effects {
+                                for slot in &callable.slots {
+                                    self.push_fixed_candidate(&slot.key, equation.span)?;
+                                }
+                            }
+                            self.resolving_handler += usize::from(fixed_effects.is_some());
                             let resolved_body = self
                                 .resolve_expr(&equation.body)
                                 .map(ResolvedExpressionOwner::new);
+                            self.resolving_handler -= usize::from(fixed_effects.is_some());
+                            self.fixed_available.truncate(fixed_scope);
                             self.scopes.truncate(scope_checkpoint);
                             let resolved_body = resolved_body?;
+                            let (patterns, resolved_body) = if let Some(callable) = &fixed_effects {
+                                let (pattern, body) = self.lower_fixed_callable(
+                                    callable,
+                                    patterns.into_vec(),
+                                    resolved_body.into_inner(),
+                                    equation.span,
+                                )?;
+                                (
+                                    ResolvedPatternBuffer(vec![pattern]),
+                                    ResolvedExpressionOwner::new(body),
+                                )
+                            } else {
+                                (patterns, resolved_body)
+                            };
                             let count = self
                                 .pending_advance_bindings
                                 .len()
@@ -10462,6 +10707,7 @@ impl Resolver<'_, '_> {
                         }
                         ResolvedDefinitionKind::Equational(ResolvedEquationalGlobal {
                             interface: ResolvedExternalInterface {
+                                fixed_effects,
                                 name: global.clone(),
                                 annotation: annotation.into_inner(),
                                 requirements: requirements.into_boxed_slice(),
@@ -13248,6 +13494,7 @@ impl Resolver<'_, '_> {
         let nominal_scope_checkpoint = self.lexical_nominal_scopes.len();
         let constructor_scope_checkpoint = self.lexical_constructor_scopes.len();
         let diagnostic_checkpoint = self.diagnostic_frames.len();
+        let handler_candidate_start = self.fixed_available_start;
         let mut result = self.resolve_work_inner(initial);
         if let Err(error) = &mut result {
             error
@@ -13258,6 +13505,7 @@ impl Resolver<'_, '_> {
         }
         self.diagnostic_frames.truncate(diagnostic_checkpoint);
         if result.is_err() {
+            self.fixed_available_start = handler_candidate_start;
             self.scopes.truncate(scope_checkpoint);
             self.type_scopes.truncate(type_scope_checkpoint);
             self.syntax_type_scopes
@@ -13405,7 +13653,8 @@ impl Resolver<'_, '_> {
                 }
             }
             ResolveTask::FinishApplication { span, quote_site } => {
-                let (function, argument) = take_expression_pair(expressions, span)?;
+                let (mut function, argument) = take_expression_pair(expressions, span)?;
+                let effect = self.fixed_source_call(&mut function, span)?;
                 let retained_quote = if let Some(index) = quote_site {
                     let source = match index {
                         SurfaceQuoteSiteIndex::Module(index) => self.surface_quote_sites.get(index),
@@ -13481,6 +13730,7 @@ impl Resolver<'_, '_> {
                 expressions.push(ResolvedExpr {
                     diagnostic: None,
                     kind: ResolvedExprKind::Apply(ResolvedApplicationExpr {
+                        effect,
                         function,
                         argument: Box::new(argument),
                     }),
@@ -13606,6 +13856,16 @@ impl Resolver<'_, '_> {
                         problem: "missing",
                     })
                 })?;
+                if annotation.is_none()
+                    && let Some(ResolvedPattern {
+                        kind: ResolvedPatternKind::Binder(binder),
+                        ..
+                    }) = pattern.0.as_ref()
+                    && let Some(callable) = self.fixed_callable_value(&initializer)
+                    && callable.parameters.is_empty()
+                {
+                    self.fixed_callables.insert(binder.id, callable);
+                }
                 let Some(scope) = self.scopes.last_mut() else {
                     return Err(error(
                         ResolveReason::InternalState,
@@ -13760,6 +14020,7 @@ impl Resolver<'_, '_> {
                     state,
                     patterns,
                     scope_checkpoint,
+                    handler_candidates: self.hide_handler_candidates(self.fixed_available.len()),
                 });
                 tasks.push(ResolveTask::VisitExpr(&equation.body));
             }
@@ -13767,7 +14028,9 @@ impl Resolver<'_, '_> {
                 mut state,
                 patterns,
                 scope_checkpoint,
+                handler_candidates,
             } => {
+                self.restore_handler_candidates(handler_candidates);
                 self.scopes.truncate(scope_checkpoint);
                 let equation = &state.source.equations[state.next];
                 let body = expressions.pop_owned().ok_or_else(|| {
@@ -13959,8 +14222,10 @@ impl Resolver<'_, '_> {
             ResolveTask::FinishFunction {
                 parameter: pattern,
                 scope_checkpoint,
+                handler_candidates,
                 span,
             } => {
+                self.restore_handler_candidates(handler_candidates);
                 let body_expression = expressions.pop_owned().ok_or_else(|| {
                     error(
                         ResolveReason::InternalState,
@@ -13990,6 +14255,9 @@ impl Resolver<'_, '_> {
                 expressions.push(ResolvedExpr {
                     diagnostic: None,
                     kind: ResolvedExprKind::Function(ResolvedFunctionExpr {
+                        handler_generated: false,
+                        handler_payloads: Vec::new(),
+                        handler_selection: None,
                         pattern: pattern.into_inner(),
                         body,
                     }),
@@ -14160,6 +14428,12 @@ impl Resolver<'_, '_> {
         expressions: &mut ResolvedExpressionBuffer,
     ) -> Result<(), ResolveError> {
         match &expression.kind {
+            SurfaceExprKind::Perform(request) => {
+                expressions.push(self.resolve_perform(request, expression.span)?);
+            }
+            SurfaceExprKind::Handle(handler) => {
+                expressions.push(self.resolve_handle(handler, expression.span)?);
+            }
             SurfaceExprKind::Scope(source) => {
                 let checkpoint = self.lexical_nominal_scopes.len();
                 let identity = self.install_fresh_scope(&source.identity, expression.span)?;
@@ -14449,6 +14723,9 @@ impl Resolver<'_, '_> {
                     expressions.push(ResolvedExpr {
                         diagnostic: None,
                         kind: ResolvedExprKind::Occurrence(ResolvedOccurrence {
+                            fixed_arguments: None,
+                            fixed_call_site: None,
+                            effect_method: None,
                             term,
                             spelling: member.text.clone(),
                             origin: Origin::Source(name.span()),
@@ -14580,6 +14857,7 @@ impl Resolver<'_, '_> {
                 tasks.push(ResolveTask::FinishFunction {
                     parameter: ResolvedPatternOwner::new(parameter),
                     scope_checkpoint,
+                    handler_candidates: self.hide_handler_candidates(self.fixed_available.len()),
                     span: expression.span,
                 });
                 tasks.push(ResolveTask::VisitBlock(&function.body));
@@ -14683,6 +14961,7 @@ enum ResolveTask<'a> {
         state: Box<PendingLexicalResolution<'a>>,
         patterns: ResolvedPatternBuffer,
         scope_checkpoint: usize,
+        handler_candidates: (usize, Vec<InterfaceId>),
     },
     FinishRecursiveGroup {
         group: &'a SurfaceRecursiveGroup,
@@ -14698,6 +14977,7 @@ enum ResolveTask<'a> {
     FinishFunction {
         parameter: ResolvedPatternOwner,
         scope_checkpoint: usize,
+        handler_candidates: (usize, Vec<InterfaceId>),
         span: crate::source::Span,
     },
     FinishTuple {
@@ -14964,6 +15244,10 @@ fn lookup_error(
         ResolveContext::Constructor => ResolveReason::UnknownConstructor,
         ResolveContext::Interface => ResolveReason::UnknownInterface,
         ResolveContext::Effect | ResolveContext::ExportedEffect => ResolveReason::UnknownEffect,
+        ResolveContext::EffectOperation
+        | ResolveContext::BackingMethodShape
+        | ResolveContext::BackingMethodTypeParameters
+        | ResolveContext::EffectContract(_) => ResolveReason::InterfaceEffectContract,
         ResolveContext::MixedTypeRowRoles => ResolveReason::TypeKind,
         ResolveContext::SyntaxNameReservation | ResolveContext::InfixSyntaxConflict { .. } => {
             ResolveReason::ImportConflict

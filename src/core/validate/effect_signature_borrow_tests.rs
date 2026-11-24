@@ -205,6 +205,7 @@ fn fixture() -> (
     let registry = crate::resolved::ResolvedRegistry::default()
         .with_effects(vec![
             ResolvedEffectDeclaration {
+                interface_contract: None,
                 native_contract: None,
                 id: effect,
                 public: false,
@@ -215,6 +216,7 @@ fn fixture() -> (
                 span,
             },
             ResolvedEffectDeclaration {
+                interface_contract: None,
                 native_contract: None,
                 id: marker,
                 public: false,

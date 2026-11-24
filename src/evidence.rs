@@ -3409,6 +3409,34 @@ impl EvidenceSelector {
         }
     }
 
+    /// Checks the ordinary interface application supplied by a fixed call's installation.
+    pub(crate) fn check_installation(
+        &self,
+        registry: &ResolvedRegistry,
+        application: InterfaceApplication,
+        span: Span,
+        constraint_work: &mut InterfaceConstraintBudget,
+        type_work: &mut TypeWorkBudget,
+    ) -> Result<(), SelectionError> {
+        let mut causes = Vec::new();
+        self.select_owned(
+            registry,
+            application,
+            self.lexical_head,
+            &mut causes,
+            constraint_work,
+            type_work,
+        )
+        .map(|_| ())
+        .map_err(|failure| SelectionError {
+            failure,
+            span: Some(span),
+            declaration_span: None,
+            import_span: None,
+            causes,
+        })
+    }
+
     fn select_owned(
         &self,
         registry: &ResolvedRegistry,

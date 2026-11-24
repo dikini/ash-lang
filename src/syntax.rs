@@ -948,6 +948,7 @@ enum OwnedSyntax<'a> {
     Equation(&'a crate::surface::SurfaceEquation),
     Kind(&'a crate::surface::SurfaceKind),
     Contents(&'a MacroOutputNode),
+    Capture(&'a SurfaceSyntaxCapture),
 }
 
 /// Reserve copying the location/frame produced by the first pattern projection.
@@ -1009,6 +1010,24 @@ fn charge_pattern_frame_storage(
     budget.charge_units(frames.saturating_add(1).saturating_mul(6))
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ExpressionCharge {
+    Legacy,
+    Budgeted,
+    Protected,
+}
+
+fn protected_expression_charge(capture: &SurfaceExpressionCapture) -> ExpressionCharge {
+    if matches!(
+        capture.quote_sites,
+        crate::surface::CapturedQuoteSites::Empty
+    ) {
+        ExpressionCharge::Protected
+    } else {
+        ExpressionCharge::Budgeted
+    }
+}
+
 /// Reserve actual owned edges and inspect shared contents before copying.
 /// The result reports an expression-syntax/host bridge found in the value;
 /// callers decide whether that bridge is an execution boundary or admission.
@@ -1018,13 +1037,14 @@ fn charge_owned_syntax(
     work: TypeWork,
     copied_frame: Option<&Arc<ExpansionFrame>>,
     new_pattern: bool,
-    new_expression: bool,
+    expression_charge: ExpressionCharge,
     budget: &mut SyntaxBudget,
 ) -> Result<Option<bool>, ResourceFailure> {
     use crate::surface::{SurfaceKindKind, SurfaceLocalDeclaration};
 
     type_depth(prefix, 0)?;
     budget.charge()?;
+    let new_expression = expression_charge != ExpressionCharge::Legacy;
     let selected_owned = new_pattern || new_expression;
     let mut pending = if selected_owned {
         budget.charge()?;
@@ -1111,6 +1131,60 @@ fn charge_owned_syntax(
         };
     }
 
+    macro_rules! charge_capture {
+        ($capture:expr, $depth:expr, $work:expr) => {{
+            let capture_depth = $depth;
+            let capture_work = $work;
+            match $capture {
+                SurfaceSyntaxCapture::Identifier(capture) => {
+                    selected_name!(&capture.name, capture_depth, capture_work, budget)?;
+                    if new_expression && matches!(capture_work, TypeWork::Copy { .. }) {
+                        charge_type_origin_copy(&capture.origin, capture_depth, budget)?;
+                    } else {
+                        charge_type_origin(&capture.origin, capture_depth, budget)?;
+                    }
+                }
+                SurfaceSyntaxCapture::Expression(capture) => {
+                    bridge |= expression_charge == ExpressionCharge::Protected
+                        && protected_expression_charge(capture) != ExpressionCharge::Protected;
+                    push!(
+                        OwnedSyntax::Expression(&capture.expression),
+                        capture_depth,
+                        capture_work
+                    );
+                    contents!(capture.contents, capture_depth);
+                }
+                SurfaceSyntaxCapture::Pattern(capture) => {
+                    push!(
+                        OwnedSyntax::Pattern(&capture.pattern),
+                        capture_depth,
+                        capture_work
+                    );
+                    contents!(capture.contents, capture_depth);
+                }
+                SurfaceSyntaxCapture::Type(capture) => {
+                    selected_type!(&capture.ty, capture_depth, capture_work, budget)?;
+                    contents!(capture.contents, capture_depth);
+                }
+                SurfaceSyntaxCapture::Repeated(repeated) => {
+                    let element_depth = type_depth(capture_depth, 1)?;
+                    budget.charge()?; // retained Arc
+                    for capture in &repeated.values {
+                        push!(
+                            OwnedSyntax::Capture(capture),
+                            element_depth,
+                            TypeWork::Inspect
+                        );
+                    }
+                }
+                SurfaceSyntaxCapture::Declaration(_) => {
+                    budget.charge()?;
+                    return Ok(None);
+                }
+            }
+        }};
+    }
+
     while let Some((value, depth, work)) = pending.pop() {
         budget.charge()?;
         let inner_work = match work {
@@ -1120,10 +1194,38 @@ fn charge_owned_syntax(
             },
         };
         match value {
+            OwnedSyntax::Capture(capture) => charge_capture!(capture, depth, inner_work),
             OwnedSyntax::Expression(expression) => {
                 copy_entries!(1, work);
                 selected_location!(expression.diagnostic.as_deref(), depth, work, budget)?;
                 match &expression.kind {
+                    SurfaceExprKind::Perform(request) => {
+                        let child = type_depth(depth, 1)?;
+                        selected_reference!(&request.effect.effect, child, inner_work, budget)?;
+                        selected_name!(&request.operation, child, inner_work, budget)?;
+                        for argument in &request.effect.arguments {
+                            selected_type!(argument, child, inner_work, budget)?;
+                        }
+                        push!(OwnedSyntax::Expression(&request.payload), child, inner_work);
+                    }
+                    SurfaceExprKind::Handle(handler) => {
+                        let child = type_depth(depth, 1)?;
+                        for effect in &handler.effects {
+                            selected_reference!(&effect.effect, child, inner_work, budget)?;
+                            for argument in &effect.arguments {
+                                selected_type!(argument, child, inner_work, budget)?;
+                            }
+                        }
+                        for predicate in &handler.matching {
+                            selected_reference!(&predicate.interface, child, inner_work, budget)?;
+                            selected_name!(&predicate.operation, child, inner_work, budget)?;
+                            if let Some(payload) = &predicate.payload {
+                                selected_type!(payload, child, inner_work, budget)?;
+                            }
+                        }
+                        push!(OwnedSyntax::Expression(&handler.runner), child, inner_work);
+                        push!(OwnedSyntax::Block(&handler.body), child, inner_work);
+                    }
                     SurfaceExprKind::TemplateSplice(name) => {
                         selected_name!(name, depth, inner_work, budget)?;
                     }
@@ -1200,53 +1302,14 @@ fn charge_owned_syntax(
                     SurfaceExprKind::SyntaxInvocation { name, captures } => {
                         // Infix captures already have their grouping and issued
                         // operator context. They remain protected until resolution.
-                        bridge |= crate::lexer::InfixOperator::from_spelling(&name.text).is_none();
+                        bridge |= expression_charge != ExpressionCharge::Protected
+                            && crate::lexer::InfixOperator::from_spelling(&name.text).is_none();
                         selected_name!(name, depth, inner_work, budget)?;
                         copy_entries!(captures.len(), work);
                         if !captures.is_empty() {
                             let child = type_depth(depth, 1)?;
                             for capture in captures {
-                                match capture {
-                                    SurfaceSyntaxCapture::Identifier(capture) => {
-                                        selected_name!(&capture.name, child, inner_work, budget)?;
-                                        if new_expression
-                                            && matches!(inner_work, TypeWork::Copy { .. })
-                                        {
-                                            charge_type_origin_copy(
-                                                &capture.origin,
-                                                child,
-                                                budget,
-                                            )?;
-                                        } else {
-                                            charge_type_origin(&capture.origin, child, budget)?;
-                                        }
-                                    }
-                                    SurfaceSyntaxCapture::Expression(capture) => {
-                                        push!(
-                                            OwnedSyntax::Expression(&capture.expression),
-                                            child,
-                                            inner_work
-                                        );
-                                        contents!(capture.contents, child);
-                                    }
-                                    SurfaceSyntaxCapture::Pattern(capture) => {
-                                        push!(
-                                            OwnedSyntax::Pattern(&capture.pattern),
-                                            child,
-                                            inner_work
-                                        );
-                                        contents!(capture.contents, child);
-                                    }
-                                    SurfaceSyntaxCapture::Type(capture) => {
-                                        selected_type!(&capture.ty, child, inner_work, budget)?;
-                                        contents!(capture.contents, child);
-                                    }
-                                    SurfaceSyntaxCapture::Declaration(_)
-                                    | SurfaceSyntaxCapture::Repeated(_) => {
-                                        budget.charge()?;
-                                        return Ok(None);
-                                    }
-                                }
+                                charge_capture!(capture, child, inner_work);
                             }
                         }
                     }
@@ -1480,6 +1543,8 @@ fn charge_owned_syntax(
             OwnedSyntax::Contents(node) => match node {
                 MacroOutputNode::Expression(capture, origin)
                 | MacroOutputNode::ForwardedExpression(capture, origin) => {
+                    bridge |= expression_charge == ExpressionCharge::Protected
+                        && protected_expression_charge(capture) != ExpressionCharge::Protected;
                     if matches!(node, MacroOutputNode::Expression(..)) && !new_expression {
                         bridge = true;
                     }
@@ -1553,7 +1618,7 @@ pub(crate) fn charge_expression_copy(
         TypeWork::Copy { inherit_frame },
         None,
         false,
-        false,
+        ExpressionCharge::Legacy,
         budget,
     )
 }
@@ -1570,7 +1635,7 @@ pub(crate) fn charge_pattern_copy(
         TypeWork::Copy { inherit_frame },
         None,
         false,
-        false,
+        ExpressionCharge::Legacy,
         budget,
     )
 }
@@ -1589,7 +1654,7 @@ pub(crate) fn charge_scheduled_pattern_copy(
         },
         frame,
         false,
-        false,
+        ExpressionCharge::Legacy,
         budget,
     )
 }
@@ -1599,7 +1664,7 @@ fn charge_owned_retention(
     contents: &[MacroOutputNode],
     prefix: usize,
     new_pattern: bool,
-    new_expression: bool,
+    expression_charge: ExpressionCharge,
     budget: &mut SyntaxBudget,
 ) -> Result<Option<bool>, ResourceFailure> {
     let depth = type_depth(prefix, 1)?;
@@ -1609,7 +1674,7 @@ fn charge_owned_retention(
         TypeWork::Inspect,
         None,
         new_pattern,
-        new_expression,
+        expression_charge,
         budget,
     )?
     else {
@@ -1624,7 +1689,7 @@ fn charge_owned_retention(
             TypeWork::Inspect,
             None,
             new_pattern,
-            new_expression,
+            expression_charge,
             budget,
         )?
         else {
@@ -1645,7 +1710,7 @@ pub(crate) fn charge_expression_retention(
         &capture.contents,
         prefix,
         false,
-        false,
+        ExpressionCharge::Legacy,
         budget,
     )
 }
@@ -1660,7 +1725,7 @@ pub(crate) fn charge_pattern_retention(
         &capture.contents,
         prefix,
         false,
-        false,
+        ExpressionCharge::Legacy,
         budget,
     )
 }
@@ -1677,7 +1742,7 @@ pub(crate) fn charge_new_pattern_copy(
         TypeWork::Copy { inherit_frame },
         None,
         true,
-        false,
+        ExpressionCharge::Legacy,
         budget,
     )
 }
@@ -1696,7 +1761,7 @@ pub(crate) fn charge_new_scheduled_pattern_copy(
         },
         frame,
         true,
-        false,
+        ExpressionCharge::Legacy,
         budget,
     )
 }
@@ -1711,7 +1776,7 @@ pub(crate) fn charge_new_pattern_retention(
         &capture.contents,
         prefix,
         true,
-        false,
+        ExpressionCharge::Legacy,
         budget,
     )
 }
@@ -1728,7 +1793,7 @@ pub(crate) fn charge_new_expression_copy(
         TypeWork::Copy { inherit_frame },
         None,
         false,
-        true,
+        ExpressionCharge::Budgeted,
         budget,
     )
 }
@@ -1743,7 +1808,52 @@ pub(crate) fn charge_new_expression_retention(
         &capture.contents,
         prefix,
         false,
-        true,
+        ExpressionCharge::Budgeted,
+        budget,
+    )
+}
+
+/// Reserve a copy of an expression that crosses the host boundary as parsed
+/// syntax. Nested calls keep their lexical contexts and expand after splicing.
+pub(crate) fn charge_protected_expression_copy(
+    capture: &SurfaceExpressionCapture,
+    prefix: usize,
+    allow_nested_syntax: bool,
+    budget: &mut SyntaxBudget,
+) -> Result<Option<bool>, ResourceFailure> {
+    charge_owned_syntax(
+        OwnedSyntax::Expression(&capture.expression),
+        prefix,
+        TypeWork::Copy {
+            inherit_frame: false,
+        },
+        None,
+        false,
+        if allow_nested_syntax {
+            protected_expression_charge(capture)
+        } else {
+            ExpressionCharge::Budgeted
+        },
+        budget,
+    )
+}
+
+pub(crate) fn charge_protected_expression_retention(
+    capture: &SurfaceExpressionCapture,
+    prefix: usize,
+    allow_nested_syntax: bool,
+    budget: &mut SyntaxBudget,
+) -> Result<Option<bool>, ResourceFailure> {
+    charge_owned_retention(
+        OwnedSyntax::Expression(&capture.expression),
+        &capture.contents,
+        prefix,
+        false,
+        if allow_nested_syntax {
+            protected_expression_charge(capture)
+        } else {
+            ExpressionCharge::Budgeted
+        },
         budget,
     )
 }
@@ -3938,6 +4048,7 @@ pub(crate) fn generator_adapter_definition(
         span,
         kind: SurfaceDefinitionKind::Equational(EquationalGlobal {
             interface: SurfaceExternalInterface {
+                fixed_effects: None,
                 name: adapter.clone(),
                 type_parameters: Some(Vec::new()),
                 annotation,
@@ -4247,14 +4358,46 @@ impl<'a> SyntaxExpansion<'a> {
             .iter()
             .map(|owner| owner.owner)
             .collect::<Vec<_>>();
+        let repeated = captures
+            .iter()
+            .any(|capture| matches!(capture, SurfaceSyntaxCapture::Repeated(_)));
+        let mut repeated_budget = repeated.then(SyntaxBudget::default);
         let (mut expression, fresh_count) = match &selection.declaration.implementation {
             SurfaceSyntaxImplementation::Template => {
-                let mut contents = selection
+                let template = selection
                     .declaration
                     .template_contents
-                    .as_ref()
-                    .ok_or(invocation)?
-                    .to_vec();
+                    .as_deref()
+                    .ok_or(invocation)?;
+                if let Some(budget) = repeated_budget.as_mut()
+                    && let Err(failure) = charge_template_inner(
+                        template,
+                        &selection.declaration.matcher,
+                        captures,
+                        false,
+                        Some(anchor),
+                        &[],
+                        None,
+                        &[],
+                        budget,
+                    )
+                {
+                    if let crate::parser::MacroParseFailure::Syntax {
+                        diagnostics,
+                        resource,
+                    } = failure
+                    {
+                        self.parse_failure = Some(crate::driver::SyntaxParseFailure {
+                            diagnostics,
+                            resource,
+                            invocation: anchor,
+                            definition: selection.declaration.span,
+                            teardown: None,
+                        });
+                    }
+                    return Err(invocation);
+                }
+                let mut contents = template.to_vec();
                 if let Err(failure) = substitute_contents(
                     &mut contents,
                     &selection.declaration.matcher,
@@ -4316,6 +4459,7 @@ impl<'a> SyntaxExpansion<'a> {
                 let loan = self
                     .syntax_budget
                     .as_deref_mut()
+                    .or(repeated_budget.as_mut())
                     .map(|budget| QuoteExpansionLoan {
                         budget,
                         owners: &mut self.owners,
@@ -4694,6 +4838,7 @@ impl SyntaxOwnerBindings {
                 Arc::clone(existing)
             } else {
                 Arc::new(CheckedGlobalScheme {
+                    fixed_effects: checked.fixed_effects.clone(),
                     authored_requirement_count: None,
                     binder: checked.binder,
                     spelling: checked.spelling.clone(),
@@ -4969,8 +5114,12 @@ pub(crate) fn validate_template_syntax(
     contexts: &SyntaxContexts,
 ) -> Result<(), crate::parser::MacroParseFailure> {
     let mut admission_budget = (declaration.category
-        != crate::surface::SurfaceSyntaxCategory::Expression)
-        .then(SyntaxBudget::default);
+        != crate::surface::SurfaceSyntaxCategory::Expression
+        || declaration
+            .matcher
+            .iter()
+            .any(|part| matches!(part, SurfaceSyntaxMatcherPart::Container(_))))
+    .then(SyntaxBudget::default);
     validate_template_syntax_inner(declaration, source, contexts, admission_budget.as_mut())
 }
 
@@ -5383,9 +5532,6 @@ fn validate_template_syntax_inner(
                     (name, kind)
                 }
                 SurfaceSyntaxMatcherPart::Container(container) => {
-                    if !declaration_output {
-                        return Err(MacroParseFailure::Invalid);
-                    }
                     let next = type_depth(depth, 1).map_err(resource)?;
                     if let Some(budget) = budget.as_deref_mut() {
                         // Pay the entry's eventual inspection/pop and, when
@@ -5442,7 +5588,7 @@ fn validate_template_syntax_inner(
                 }
             }
             let mut capture = match kind {
-                SurfaceSyntaxCaptureKind::Expression => {
+                SurfaceSyntaxCaptureKind::Expression | SurfaceSyntaxCaptureKind::Block => {
                     SurfaceSyntaxCapture::Expression(SurfaceExpressionCapture {
                         contains_protected_type: false,
                         quote_sites: Default::default(),
@@ -6157,7 +6303,9 @@ pub(crate) fn prepare_escape_probes(
                 EscapeReadSource::Generator => SurfaceSyntaxCaptureKind::Expression,
             };
             let spelling = match kind {
-                SurfaceSyntaxCaptureKind::Expression => "ExpressionFragment",
+                SurfaceSyntaxCaptureKind::Expression | SurfaceSyntaxCaptureKind::Block => {
+                    "ExpressionFragment"
+                }
                 SurfaceSyntaxCaptureKind::Identifier => "Identifier",
                 SurfaceSyntaxCaptureKind::Type => "TypeFragment",
                 SurfaceSyntaxCaptureKind::Pattern => "PatternFragment",
@@ -7730,6 +7878,7 @@ mod tests {
             SurfaceMatcherContainer {
                 kind: SurfaceMatcherContainerKind::Repeat {
                     one_or_more: true,
+                    at_most_one: false,
                     separator: None,
                 },
                 body: matcher.to_vec(),

@@ -3033,9 +3033,10 @@ pub(crate) fn evaluate_transformer_with_owners<'a>(
     frame: std::sync::Arc<crate::syntax::ExpansionFrame>,
     syntax_work: Option<&'a mut crate::syntax_resource::SyntaxBudget>,
     staged_owners: Option<&'a mut Vec<crate::syntax::SyntaxOwner>>,
+    protected_expressions: bool,
 ) -> Result<(crate::syntax::TransformerOutput, usize), RuntimeFailure> {
     let mut contexts = Some(contexts);
-    evaluate_transformer_with_context_slot(
+    evaluate_transformer_inner(
         entry,
         captures,
         source,
@@ -3045,6 +3046,9 @@ pub(crate) fn evaluate_transformer_with_owners<'a>(
         frame,
         syntax_work,
         staged_owners,
+        protected_expressions,
+        None,
+        None,
     )
 }
 
@@ -3074,6 +3078,7 @@ pub(crate) fn evaluate_generator_transformer<'a>(
         frame,
         syntax_work,
         staged_owners,
+        false,
         Some(capsule),
         Some(failure),
     )
@@ -3103,6 +3108,7 @@ pub(crate) fn evaluate_transformer_with_context_slot<'a>(
         frame,
         syntax_work,
         staged_owners,
+        false,
         None,
         None,
     )
@@ -3119,6 +3125,7 @@ fn evaluate_transformer_inner<'a>(
     frame: Arc<crate::syntax::ExpansionFrame>,
     syntax_work: Option<&'a mut crate::syntax_resource::SyntaxBudget>,
     staged_owners: Option<&'a mut Vec<crate::syntax::SyntaxOwner>>,
+    protected_expressions: bool,
     capsule: Option<&crate::driver::GeneratorDiagnosticCapsule<'_>>,
     mut failure: Option<&mut Option<crate::syntax::AdvanceLocations>>,
 ) -> Result<(crate::syntax::TransformerOutput, usize), RuntimeFailure> {
@@ -3135,6 +3142,7 @@ fn evaluate_transformer_inner<'a>(
             frame,
             syntax_work,
             staged_owners,
+            protected_expressions,
         )?);
         if let Some(capsule) = capsule {
             machine

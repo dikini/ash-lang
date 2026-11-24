@@ -6170,6 +6170,18 @@ fn check_effect<'a>(
 ) -> Result<DeclarationKindOutcome, KindFailure> {
     authenticate_owner_parameters(registry, &effect.parameters, budget)?;
     environments.install_complete_owner_parameters(&effect.parameters, budget)?;
+    if let Some(contract) = &effect.interface_contract {
+        environments.extend_owner_parameters(&contract.installation_parameters, budget)?;
+        let application =
+            authenticate_interface_application(&contract.backing, environments, budget)?
+                .ok_or_else(|| {
+                    KindFailure::internal_cause(
+                        contract.backing.span,
+                        KindInternalCause::PreflightArityChanged,
+                    )
+                })?;
+        check_interface_application_kinds(application, environments, budget)?;
+    }
     for operation in &effect.operations {
         environments.expect_value_type(&operation.annotation, budget)?;
     }
@@ -6512,6 +6524,9 @@ fn check_definition<'a>(
         | ResolvedDefinitionKind::ForeignConstant(global) => {
             authenticate_owner_parameters(registry, &global.interface.type_parameters, budget)?;
             environments.install_scheme_parameters(&global.interface.type_parameters, budget)?;
+            if let Some(fixed) = &global.interface.fixed_effects {
+                environments.expect_value_type(&fixed.source, budget)?;
+            }
             environments.expect_value_type(&global.interface.annotation, budget)?;
             let mut determined = Vec::new();
             collect_type_variables(
@@ -7321,12 +7336,31 @@ fn check_expression_work<'a>(
                     )?;
                 }
 
+                ResolvedExprKind::Occurrence(occurrence) => {
+                    if let Some(operation) = &occurrence.effect_method {
+                        let parameters = environments
+                            .effects
+                            .as_ref()
+                            .and_then(|effects| effects.get(&operation.requirement.key.effect()))
+                            .ok_or_else(|| {
+                                KindFailure::internal_cause(span, KindInternalCause::MissingEffect)
+                            })?;
+                        for (argument, parameter) in operation.written.iter().zip(*parameters) {
+                            environments.expect_interface_argument(
+                                argument,
+                                &parameter.kind,
+                                parameter.origin.primary_span(),
+                                budget,
+                            )?;
+                        }
+                    }
+                }
+
                 ResolvedExprKind::String(_)
                 | ResolvedExprKind::Integer(_)
                 | ResolvedExprKind::FloatLiteral(_)
                 | ResolvedExprKind::Boolean(_)
                 | ResolvedExprKind::Unit
-                | ResolvedExprKind::Occurrence(_)
                 | ResolvedExprKind::Constructor(_) => {}
             },
         }
@@ -8003,6 +8037,7 @@ mod tests {
         ResolvedDefinition {
             kind: ResolvedDefinitionKind::Equational(ResolvedEquationalGlobal {
                 interface: ResolvedExternalInterface {
+                    fixed_effects: None,
                     name: Binder {
                         id: binder,
                         spelling: "global".into(),
@@ -9414,6 +9449,7 @@ mod tests {
                     expression = ResolvedExpr {
                         diagnostic: None,
                         kind: ResolvedExprKind::Apply(ResolvedApplicationExpr {
+                            effect: None,
                             function: Box::new(expression),
                             argument: Box::new(unit_expression(span)),
                         }),

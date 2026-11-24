@@ -25,6 +25,7 @@ module_declaration ::=
     type_declaration
   | newtype_declaration
   | interface_declaration
+  | effect_declaration
   | implementation_declaration
   | foreign_library_declaration
   | foreign_abstract_declaration
@@ -43,12 +44,18 @@ absolute_module_path ::= "@" identifier "." identifier { "." identifier } ;
 import_item ::=
     import_name [ "as" import_name ]
   | "impl" upper_identifier
-  | "syntax" identifier [ "as" identifier ] ;
+  | "syntax" syntax_name [ "as" syntax_name ] ;
+syntax_name ::= identifier | "with" ;
 import_name ::= identifier | upper_identifier ;
 
 syntax_declaration ::=
-    "pub" "syntax" identifier matcher_item { matcher_item }
+    "pub" "syntax" syntax_name matcher_item { matcher_item }
       "=>" ( template_block | "using" identifier )
+  | "pub" "syntax" "operand_first" "(" syntax_name ")"
+      { matcher_item } "$" identifier ":" "block"
+      "=>" ( template_block | "using" identifier )
+  | "pub" "syntax" "suffix" "(" syntax_name ")" "$" identifier ":" "expr"
+      { matcher_item } "=>" ( template_block | "using" identifier )
   | "pub" "syntax" "infix" "(" identifier ")"
       "$" identifier ":" "expr" infix_symbol "$" identifier ":" "expr"
       "=>" ( template_block | "using" identifier )
@@ -60,20 +67,27 @@ syntax_declaration ::=
       [ "$" identifier ":" "ident" ]
       "=>" ( declaration_template_block | "using" identifier ) ;
 infix_symbol ::= "+" | "*" | "/" | "==" | "!!!" | "|>" ;
-matcher_item ::= matcher_literal | "$" identifier ":" ( "expr" | "ident" ) ;
+matcher_item ::=
+    matcher_literal
+  | "$" identifier ":" ( "expr" | "ident" | "type" | "block" )
+  | "(" { matcher_item } ")"
+  | "{" { matcher_item | line_end } "}"
+  | "$" "(" { matcher_item } ")"
+      ( "?" | [ repetition_separator ] ( "*" | "+" ) ) ;
 declaration_capture_name ::= identifier | upper_identifier | reserved_word ;
 declaration_matcher_item ::=
     matcher_literal
   | "$" declaration_capture_name ":"
-      ( "ident" | "expr" | "type" | "pattern" | "declaration" )
+      ( "ident" | "expr" | "type" | "block" | "pattern" | "declaration" )
   | "(" { declaration_matcher_item } ")"
   | "{" { declaration_matcher_item | line_end } "}"
   | "$" "(" { declaration_matcher_item } ")"
-      [ repetition_separator ] ( "*" | "+" ) ;
+      ( "?" | [ repetition_separator ] ( "*" | "+" ) ) ;
 template_block ::= "{" { template_element } "}" ;
 template_element ::=
     template_token
   | "$" identifier
+  | "$" "(" { template_element } ")" [ repetition_separator ] ( "*" | "+" )
   | "(" { template_element } ")"
   | "{" { template_element } "}" ;
 declaration_template_block ::= "{" { declaration_template_element } "}" ;
@@ -95,7 +109,7 @@ generator_binding ::=
 generator_name ::= identifier | upper_identifier ;
 generator_seed ::= /expression-with-in-scope-expression-capture-splices/ ;
 step_reference ::= identifier | qualified_term_reference ;
-syntax_invocation ::= identifier syntax_matcher_input ;
+syntax_invocation ::= syntax_name syntax_matcher_input ;
 matcher_literal ::= /one permitted literal token/ ;
 repetition_separator ::= /one permitted non-delimiter token/ ;
 template_token ::= /one token other than a group delimiter or "$"/ ;
@@ -150,6 +164,11 @@ determination_side ::=
   | "(" upper_identifier { "," upper_identifier } ")" ;
 interface_method ::= identifier [ type_parameters ] ":" type ;
 
+effect_declaration ::=
+  [ "pub" ] "effect" upper_identifier [ type_parameters ]
+  "handler" "<" upper_identifier "," upper_identifier ">"
+  "uses" interface_application ;
+
 implementation_declaration ::=
   [ "pub" ] "impl" [ type_parameters ]
   interface_application [ where_clause ]
@@ -162,7 +181,10 @@ global_definition ::= equational_global | inline_operational_global ;
 equational_global ::=
   [ "pub" ] global_signature line_end equation { line_end equation } ;
 global_signature ::= identifier [ type_parameters ]
-  ":" type [ where_clause ] ;
+  ":" type [ where_clause ] [ [ line_end ] fixed_effect_clause ] ;
+fixed_effect_clause ::= "using" "(" fixed_effect_slot { "," fixed_effect_slot } ")"
+  "answering" type ;
+fixed_effect_slot ::= effect_instance ":" type ;
 equation ::= identifier pattern { pattern } "=" expression ;
 inline_operational_global ::=
   [ "pub" ] "fn" identifier [ type_parameters ]
@@ -227,7 +249,18 @@ primary_expression ::=
   | unqualified_term_reference
   | qualified_term_reference
   | parenthesized_expression
+  | effect_request
+  | effect_handler
   | quotation ;
+effect_request ::= "perform" effect_instance "." identifier
+  parenthesized_expression ;
+effect_handler ::= "handle"
+  ( exact_effects [ matching_effects ] | matching_effects )
+  "using" [ "continuation" ] parenthesized_expression block ;
+exact_effects ::= "(" effect_instance { "," effect_instance } ")" [ line_end ] ;
+matching_effects ::= "matching"
+  "(" effect_predicate { "," effect_predicate } ")" [ line_end ] ;
+effect_predicate ::= interface_reference "." identifier [ ":" type ] ;
 quotation ::= "syntax" "{" quoted_expression "}" ;
 quoted_expression ::= /one expression with quotation holes and inner escapes/ ;
 unqualified_term_reference ::= identifier | upper_identifier ;
@@ -296,11 +329,13 @@ line_end ::= /logical-newline-in-module-or-block-context/ ;
 `syntax_invocation` is selected by a locally imported syntax name; the
 remainder is determined by that declaration's matcher, not by a global parser
 extension. A syntax name begins with a lowercase letter and is not a reserved
-word. An expression matcher occupies one logical line, has at least one
+word. Outside braced groups, an expression matcher occupies one logical
+line. It has at least one
 uniquely named capture, ends in an expression capture, and separates adjacent
 captures with literal tokens. It has no repetition, alternatives, or
-optional items. Group delimiters, logical line ends, `$`, and `=>` are not
-matcher literals. A template retains balanced token groups and named splices;
+optional items. Balanced groups supply nested matcher boundaries. Their
+delimiters, logical line ends, `$`, and `=>` are separate from matcher literals.
+A template retains balanced token groups and named splices;
 its substituted body must parse as one block expression. The definition and
 import restrictions are specified in
 [syntax expansion](syntax-expansion.md#definitions-and-imports).
@@ -518,12 +553,17 @@ main () = {
 ## Precedence and associativity
 
 From tightest to loosest, the expression levels are juxtaposed application,
-a shared tier for `*` and `/`, `+`, `==`, and a shared tier for `!!!` and
-`|>`. Application, the multiplicative tier, and `+` associate to the left. Equality and the shared tier are non-associative.
+a shared tier for `*` and `/`, `+`, `==`, a shared tier for `!!!` and
+`|>`, and the named suffix tier. Application, the multiplicative tier, and `+`
+associate to the left. Equality and the loose symbolic tier are non-associative.
 Chaining two operators at the same non-associative tier requires parentheses,
 including when the operators have different spellings. For example,
 `a !!! (b |> f)` supplies `a` and the inner invocation to `!!!`. An infix
 spelling requires a [selected syntax declaration](syntax-expansion.md#definitions-and-imports).
+Named suffix syntax associates to the left. Its matcher receives the complete
+expression to the left. Another selected suffix ends an unparenthesized
+expression captured on its right, so `a + b catch f catch` groups as
+`((a + b) catch f) catch`.
 Function arrows associate to the right, so `Int -> Int -> Int` means
 `Int -> (Int -> Int)`.
 

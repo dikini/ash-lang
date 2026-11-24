@@ -166,6 +166,7 @@ mod tests {
             ),
         };
         let publication = Arc::new(CheckedGlobalScheme {
+            fixed_effects: None,
             authored_requirement_count: None,
             capture: crate::core::capture::CaptureValueSummary::default(),
             binder,

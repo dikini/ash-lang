@@ -174,6 +174,8 @@ fn parse_primary(parser: &mut Parser<'_>, forms: &[PrimaryForm]) -> CompletedExp
         Some(PrimaryForm::Qualified) => grammar::qualified_name(parser, false),
         Some(PrimaryForm::Parenthesized) => parse_parenthesized(parser),
         Some(PrimaryForm::SyntaxQuote) => grammar::syntax_quote(parser),
+        Some(PrimaryForm::EffectRequest) => grammar::effect_request(parser),
+        Some(PrimaryForm::EffectHandler) => grammar::effect_handler(parser),
         _ => parser.report(ParseReason::ExpectedOperand, ExpectedForm::Operand),
     }
     parser.finish();
@@ -183,7 +185,7 @@ fn parse_primary(parser: &mut Parser<'_>, forms: &[PrimaryForm]) -> CompletedExp
     }
 }
 
-fn parse_parenthesized(parser: &mut Parser<'_>) {
+pub(super) fn parse_parenthesized(parser: &mut Parser<'_>) {
     parser.start(NodeKind::ParenthesizedExpression);
     let opening = parser.current_span();
     let _ = parser.bump();
@@ -261,6 +263,7 @@ pub(super) fn starts_primary(parser: &Parser<'_>) -> bool {
 
 fn starts_primary_in(parser: &Parser<'_>, forms: &[PrimaryForm]) -> bool {
     !parser.at_syntax_name()
+        && parser.selected_suffix_syntax().is_none()
         && !parser.at_syntax_stop()
         && (((parser.in_template || parser.quote_mode != QuoteMode::Ordinary)
             && parser.at(&TokenKind::Dollar))
@@ -286,6 +289,8 @@ fn primary_form(parser: &Parser<'_>, forms: &[PrimaryForm]) -> Option<PrimaryFor
             | (PrimaryForm::UpperIdentifier, Some(TokenKind::UpperIdentifier(_)))
             | (PrimaryForm::Parenthesized, Some(TokenKind::LeftParen)) => true,
             (PrimaryForm::SyntaxQuote, Some(TokenKind::SyntaxKeyword)) => true,
+            (PrimaryForm::EffectRequest, _) => grammar::starts_effect_request(parser),
+            (PrimaryForm::EffectHandler, _) => grammar::starts_effect_handler(parser),
             (PrimaryForm::Qualified, Some(TokenKind::UpperIdentifier(_))) => parser
                 .nth(1)
                 .is_some_and(|kind| matches!(kind, TokenKind::Dot)),

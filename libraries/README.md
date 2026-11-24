@@ -45,6 +45,30 @@ generated hosts require the matching Rust toolchain and cached dependencies.
 [prepare](https://www.sqlite.org/c3ref/prepare.html) also require output-pointer
 slots. Output-pointer storage and foreign text readback remain open.
 
+## Standard continuation libraries
+
+Set `--root std=libraries/std` to use the ordinary Ash implementations.
+[`@std.choice`](std/choice.ash) defines `Choice`, `IChoice`, and its alternatives
+collection. [`@std.search`](std/search.ash) supplies `depth_first`,
+`breadth_first`, and `a_star`. The [route fixture](../tests/fixtures/std-search/entry.ash)
+runs one imported recursive search under all three policies.
+[`@std.effects`](std/effects.ash) exports the block and short `with` forms.
+Import `syntax with` explicitly. Both expand to a checked `handle` with its
+selector, runner, and protected body. Both forward `matching` predicates and
+the `using continuation` marker. The
+[Memory fixture](../tests/fixtures/interface-effects/memory_syntax.ash)
+uses both forms.
+
+[`@std.exception`](std/exception.ash) defines `Exception`, `IException`,
+`Outcome`, and `run_exception_to`. Import `syntax try` and `syntax catch`
+explicitly. The prefix form selects exact instances or filters known
+instances by payload type. With several catch clauses, annotate each payload.
+The clauses can map different payloads to one error type in a single
+`Outcome`. The short form preserves the original error or calls a mapper.
+Catch blocks and mappers run in the surrounding scope.
+See the [single-catch fixture](../tests/fixtures/interface-effects/exception_syntax.ash)
+and the [multi-catch fixture](../tests/fixtures/interface-effects/exception_multi_syntax.ash).
+
 ## Machine numerics
 
 Import `@builtin.machine` for explicit scalar conversions and access to

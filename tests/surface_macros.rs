@@ -99,6 +99,20 @@ fn template_macro_preserves_expression_capture_grouping() {
 }
 
 #[test]
+fn expression_template_retains_a_caller_type_fragment() {
+    let compiled = compile_path(fixture("type-capture/entry.ash"))
+        .expect("the imported template preserves the caller's type");
+    assert_eq!(execute(&compiled).unwrap().value_display(), "42");
+}
+
+#[test]
+fn expression_template_matches_a_balanced_group() {
+    let compiled = compile_path(fixture("type-capture/grouped_entry.ash"))
+        .expect("the imported template matches parenthesized and braced fragments");
+    assert_eq!(execute(&compiled).unwrap().value_display(), "42");
+}
+
+#[test]
 fn qualified_names_follow_the_captured_or_defining_alias_context() {
     for path in [
         "qualified-capture/type_caller.ash",

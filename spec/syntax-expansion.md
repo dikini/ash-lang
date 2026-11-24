@@ -24,15 +24,29 @@ pub syntax if $condition:expr then $yes:expr else $no:expr => {
 
 The braces form the resulting block expression. A procedural declaration uses
 `=> using transformer`, where `transformer` is an ordinary global in the
-defining module. Each syntax name begins with a lowercase letter and is not a
-reserved word. An expression matcher occupies one logical line and contains
-literal tokens and uniquely named `expr` or `ident` captures. It contains at
-least one capture, ends in an expression capture, and places a literal between
-adjacent captures. Expression matchers have no repetition, alternatives,
-optional items, or parser callbacks. A literal is matched by token kind and
-spelling. A literal `!!!` or `|>` matches one token. Write separated punctuation
-in both the matcher and the invocation when matching separate tokens.
-Groups, logical line ends, `$`, and `=>` are not matcher literals.
+defining module. A syntax name begins with a lowercase letter. The reserved
+spelling `with` is also available for targeted syntax selection. Outside
+braced groups, a matcher occupies one logical line. Expression matchers use
+literals, balanced groups, and uniquely named `expr`, `ident`, `type`, or
+`block` captures. An ordinary prefix matcher has at least one capture and
+ends in an expression capture, a block capture, or a one-or-more repetition.
+A block capture begins with `{` and retains the complete block as a
+protected expression.
+Use a literal or a braced block boundary between adjacent captures.
+
+Matcher repetitions use `$(...)*` for zero or more and `$(...)+` for one or
+more. An optional group uses `$(...)?` and has no separator. Repetitions
+require an unambiguous boundary with the following matcher. When a final
+repetition and a selected suffix share an introducer, the repetition checks
+its literal and identifier prefix before consuming another iteration.
+A template repeats matched captures with `$(...)*` or `$(...)+`; an absent
+optional group supplies an empty capture sequence. A literal is matched by token
+kind and spelling. A literal `!!!` or `|>` matches one token. Write separated
+punctuation in both the matcher and the invocation when matching separate
+tokens.
+Groups match their delimiters and the nested matcher. Braced groups may
+match logical line ends. Delimiters, line ends, `$`, and `=>` have their own
+matcher roles.
 
 An infix declaration gives a public selection name to one of `+`, `*`, `/`, `==`,
 `!!!`, or `|>`. It declares two distinct `expr` captures, one on each side.
@@ -49,6 +63,15 @@ associativity. The selector alias syntax leaves the operator spelling fixed.
 Distinct bindings for one infix spelling conflict at their imports before
 body parsing, including when the spelling goes unused. The prelude selects
 its standard operators. Select `/`, `!!!`, and `|>` explicitly.
+
+A named declaration such as `pub syntax suffix (catch) $body:expr ...`
+takes its first capture from the left operand. A declaration such as
+`pub syntax operand_first (with) ... $body:block` also has a prefix form.
+In that form the last capture is the written block. In suffix position the
+complete left expression supplies the same capture. One import selects both
+positions. Named suffixes use the fixed low-precedence tier. A local evidence
+declaration beginning with `with` keeps its block form. A selected handler form
+has a `using` separator before that block.
 
 An import such as `import forms (syntax if as choose)` activates the selected
 module's own public export under `choose`. A complete module import does not
@@ -75,7 +98,9 @@ the template is unused.
 A non-final expression capture stops at its next matcher literal at the
 current expression level. Complete nested invocations consume their own
 separators first. An identifier capture consumes one identifier and requires
-its following literal. The final expression capture extends to the enclosing
+its following literal. A type capture parses one type at its matcher boundary.
+Splicing it into a type position preserves its parsed shape and caller context.
+The final expression capture extends to the enclosing
 expression boundary. Invocations have the loose prefix precedence described
 in [syntax](syntax.md#precedence-and-associativity); parenthesize one used as
 an application or infix operand. Once a selected syntax name is encountered,

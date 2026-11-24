@@ -119,6 +119,7 @@ fn check_declaration_contents_at(
 /// Inspect repeated capture owners on the same budget without cloning them.
 fn check_repeated_capture(
     repeated: &crate::surface::SurfaceRepeatedCapture,
+    protected_expressions: bool,
     budget: &mut crate::syntax_resource::SyntaxBudget,
 ) -> Result<bool, RuntimeFailure> {
     let depth = crate::syntax::type_depth(0, 1).map_err(syntax_failure)?;
@@ -169,8 +170,11 @@ fn check_repeated_capture(
                 ))?;
             }
             SurfaceSyntaxCapture::Expression(capture) => {
-                require_unbridged_charge(crate::syntax::charge_new_expression_retention(
-                    capture, depth, budget,
+                require_unbridged_charge(crate::syntax::charge_protected_expression_retention(
+                    capture,
+                    depth,
+                    protected_expressions,
+                    budget,
                 ))?;
             }
         }
@@ -233,6 +237,7 @@ pub(super) struct SyntaxHost<'inv> {
     quote_sites: Arc<[crate::syntax::PreparedQuoteSite]>,
     staged_owners: Option<&'inv mut Vec<crate::syntax::SyntaxOwner>>,
     type_accounting: bool,
+    protected_expressions: bool,
     fresh_count: usize,
     captures: Vec<SurfaceSyntaxCapture>,
     expressions: Vec<SurfaceExpressionCapture>,
@@ -285,6 +290,7 @@ impl<'inv> SyntaxHost<'inv> {
             frame,
             syntax_work,
             None,
+            false,
         )
     }
 
@@ -300,6 +306,7 @@ impl<'inv> SyntaxHost<'inv> {
         frame: Arc<ExpansionFrame>,
         mut syntax_work: Option<&'inv mut crate::syntax_resource::SyntaxBudget>,
         staged_owners: Option<&'inv mut Vec<crate::syntax::SyntaxOwner>>,
+        protected_expressions: bool,
     ) -> Result<Self, RuntimeFailure> {
         if syntax_work.is_none()
             && captures
@@ -336,12 +343,18 @@ impl<'inv> SyntaxHost<'inv> {
                         ))?;
                     }
                     SurfaceSyntaxCapture::Expression(capture) => {
-                        require_unbridged_charge(crate::syntax::charge_new_expression_retention(
-                            capture, 0, budget,
-                        ))?;
+                        require_unbridged_charge(
+                            crate::syntax::charge_protected_expression_retention(
+                                capture,
+                                0,
+                                protected_expressions,
+                                budget,
+                            ),
+                        )?;
                     }
                     SurfaceSyntaxCapture::Repeated(capture) => {
-                        has_declaration |= check_repeated_capture(capture, budget)?;
+                        has_declaration |=
+                            check_repeated_capture(capture, protected_expressions, budget)?;
                     }
                 }
             }
@@ -446,12 +459,14 @@ impl<'inv> SyntaxHost<'inv> {
                             ))?;
                         }
                         SurfaceSyntaxCapture::Expression(capture) => {
-                            require_unbridged_charge(crate::syntax::charge_new_expression_copy(
-                                &capture.expression,
-                                1,
-                                false,
-                                budget,
-                            ))?;
+                            require_unbridged_charge(
+                                crate::syntax::charge_protected_expression_copy(
+                                    capture,
+                                    1,
+                                    protected_expressions,
+                                    budget,
+                                ),
+                            )?;
                         }
                         SurfaceSyntaxCapture::Repeated(_) => {
                             budget.charge().map_err(syntax_failure)?; // retained Arc
@@ -482,6 +497,7 @@ impl<'inv> SyntaxHost<'inv> {
             captures,
             syntax_work,
             type_accounting,
+            protected_expressions,
             expressions: Vec::new(),
             declarations: Vec::new(),
             types: Vec::new(),
@@ -1439,13 +1455,16 @@ impl<'inv> SyntaxHost<'inv> {
                     .syntax_work
                     .as_deref_mut()
                     .ok_or(RuntimeFailure::InvalidControlState)?;
-                require_unbridged_charge(crate::syntax::charge_new_expression_retention(
-                    capture, depth, budget,
+                require_unbridged_charge(crate::syntax::charge_protected_expression_retention(
+                    capture,
+                    depth,
+                    self.protected_expressions,
+                    budget,
                 ))?;
-                require_unbridged_charge(crate::syntax::charge_new_expression_copy(
-                    &capture.expression,
+                require_unbridged_charge(crate::syntax::charge_protected_expression_copy(
+                    capture,
                     crate::syntax::type_depth(depth, 1).map_err(syntax_failure)?,
-                    false,
+                    self.protected_expressions,
                     budget,
                 ))?;
                 budget.charge_units(2).map_err(syntax_failure)?;
@@ -1707,13 +1726,18 @@ impl<'inv> SyntaxHost<'inv> {
                 if let (Some(budget), Some(SurfaceSyntaxCapture::Expression(capture))) =
                     (self.syntax_work.as_deref_mut(), capture)
                 {
-                    require_unbridged_charge(crate::syntax::charge_new_expression_retention(
-                        capture, 0, budget,
-                    ))?;
-                    require_unbridged_charge(crate::syntax::charge_new_expression_copy(
-                        &capture.expression,
+                    require_unbridged_charge(
+                        crate::syntax::charge_protected_expression_retention(
+                            capture,
+                            0,
+                            self.protected_expressions,
+                            budget,
+                        ),
+                    )?;
+                    require_unbridged_charge(crate::syntax::charge_protected_expression_copy(
+                        capture,
                         1,
-                        false,
+                        self.protected_expressions,
                         budget,
                     ))?;
                     budget.charge_units(2).map_err(syntax_failure)?;
@@ -2640,13 +2664,18 @@ impl<'inv> SyntaxHost<'inv> {
                         .syntax_work
                         .as_deref_mut()
                         .expect("the Expression route owns a budget");
-                    require_unbridged_charge(crate::syntax::charge_new_expression_retention(
-                        capture, prefix, budget,
-                    ))?;
-                    require_unbridged_charge(crate::syntax::charge_new_expression_copy(
-                        &capture.expression,
+                    require_unbridged_charge(
+                        crate::syntax::charge_protected_expression_retention(
+                            capture,
+                            prefix,
+                            self.protected_expressions,
+                            budget,
+                        ),
+                    )?;
+                    require_unbridged_charge(crate::syntax::charge_protected_expression_copy(
+                        capture,
                         crate::syntax::type_depth(prefix, 1).map_err(syntax_failure)?,
-                        false,
+                        self.protected_expressions,
                         budget,
                     ))?;
                     budget.charge().map_err(syntax_failure)?;
@@ -3041,6 +3070,7 @@ fn token_kind_name(kind: &TokenKind) -> Option<&'static str> {
         | TokenKind::LeftBrace
         | TokenKind::RightBrace
         | TokenKind::Semicolon
+        | TokenKind::Question
         | TokenKind::EndOfFile => return None,
     })
 }
@@ -3358,6 +3388,7 @@ mod tests {
                     spelling: "Ops".into(),
                     parameters: Box::new([]),
                     operations: operations.into_boxed_slice(),
+                    interface_contract: None,
                     native_contract: None,
                     origin: Origin::Source(span),
                     span,
@@ -3461,6 +3492,7 @@ mod tests {
             quote_sites: Arc::from([]),
             staged_owners: None,
             type_accounting: false,
+            protected_expressions: false,
             fresh_count: 0,
             captures: Vec::new(),
             expressions: Vec::new(),
@@ -9594,6 +9626,7 @@ mod tests {
                             origin: Origin::Source(span),
                             span,
                         }]),
+                        interface_contract: None,
                         native_contract: None,
                         origin: Origin::Source(span),
                         span,
@@ -9733,6 +9766,7 @@ mod tests {
                     quote_sites: Arc::from([]),
                     staged_owners: None,
                     type_accounting: false,
+                    protected_expressions: false,
                     fresh_count: 0,
                     captures,
                     expressions: Vec::new(),
@@ -9899,6 +9933,7 @@ mod tests {
             quote_sites: Arc::from([]),
             staged_owners: None,
             type_accounting: false,
+            protected_expressions: false,
             fresh_count: 0,
             captures: vec![SurfaceSyntaxCapture::Identifier(SurfaceIdentifierCapture {
                 name: name.clone(),

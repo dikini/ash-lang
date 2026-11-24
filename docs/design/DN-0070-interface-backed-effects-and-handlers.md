@@ -8,10 +8,11 @@
   [DN-0062](DN-0062-hygienic-surface-macros.md),
   [DN-0067](DN-0067-operand-first-expression-macros.md)
 
-The accepted scope covers the bounded source declarations, requests,
-`handle` expression, compiler lowering, and standard-library handlers in
-this note. The explicit ordinary lowerings use current Ash. The source
-forms and compiler lowering are accepted design pending implementation.
+CP-0042 implements the bounded source declarations, requests, `handle`
+expression, compiler lowering, and standard-library handlers in this note.
+The [static rules](../../spec/static-semantics.md#local-interface-backed-requests-and-handlers)
+and [elaboration rules](../../spec/elaboration.md#interface-backed-requests-and-fixed-callables)
+describe the implemented language.
 
 ## Question
 
@@ -31,9 +32,8 @@ and [foreign identities](../../spec/name-resolution.md#source-foreign-library-id
 describe these paths.
 
 An ordinary interface declares methods, and an impl supplies their bodies.
-Explicit handler values and continuations can already be passed through
-ordinary Ash calls. Current source grammar has no declaration connecting an
-interface to an effect-row entry.
+Before CP-0042, source code passed explicit handlers and continuations
+through ordinary calls and declared effect-row entries separately.
 [Interfaces](../../spec/static-semantics.md#interfaces-and-constrained-schemes)
 and the [source grammar](../../spec/syntax.md#grammar) define the boundary.
 

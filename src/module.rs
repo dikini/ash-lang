@@ -1632,6 +1632,7 @@ impl StagedModuleLoan<'_> {
                 foreign_libraries: Vec::new(),
                 type_declarations: Vec::new(),
                 interfaces: Vec::new(),
+                effect_declarations: Vec::new(),
                 implementations: Vec::new(),
                 definitions: vec![definition],
                 span: self.span,
@@ -3997,6 +3998,7 @@ mod tests {
                 declaration_order: Vec::new(),
                 type_declarations: Vec::new(),
                 interfaces: Vec::new(),
+                effect_declarations: Vec::new(),
                 implementations: Vec::new(),
                 definitions: Vec::new(),
 

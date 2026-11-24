@@ -18,7 +18,7 @@ use crate::{
     module::ModuleId,
     parser::{
         ConcreteElement, ConcreteNode, ConcreteTree, NodeKind, STRUCTURAL_DEPTH_LIMIT,
-        parse_with_budget, source_structural_weight,
+        parse_effect_headers, parse_with_budget, source_structural_weight,
     },
     resolved::{ResolvedNominalDeclarationKind, ResolvedRegistry},
     source::{Origin, SourceFile, SourceId, Span},
@@ -73,7 +73,14 @@ struct EffectCoordinate {
     span: Span,
     name: Span,
     foreign: Option<SymbolCoordinate>,
+    interface_header: Option<InterfaceEffectHeader>,
     callable: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct InterfaceEffectHeader {
+    public: bool,
+    parameter_count: usize,
 }
 
 struct ParameterCoordinate {
@@ -164,10 +171,28 @@ impl AdmittedEffectCoordinates {
         effects
             .try_reserve_exact(sources.len())
             .map_err(|_| resource())?;
-        let origins = HashMap::new();
+        let mut origins = HashMap::new();
         for source in sources {
             match source {
                 crate::resolve::EffectSource::Foreign { .. } => effects.push(None),
+                crate::resolve::EffectSource::Interface(declaration) => {
+                    let coordinate = EffectCoordinate {
+                        origin: declaration.span,
+                        span: declaration.span,
+                        name: declaration.name.span,
+                        foreign: None,
+                        interface_header: Some(InterfaceEffectHeader {
+                            public: declaration.public,
+                            parameter_count: declaration.parameters.len(),
+                        }),
+                        callable: None,
+                    };
+                    origins.try_reserve(1).map_err(|_| resource())?;
+                    if origins.insert(coordinate.origin, effects.len()).is_some() {
+                        return Err(registry_error());
+                    }
+                    effects.push(Some(coordinate));
+                }
             }
         }
         // Pay the weak source anchor and the shared record before retaining them.
@@ -249,13 +274,16 @@ fn ordinal(value: usize) -> Result<u32, ValidationError> {
     u32::try_from(value).map_err(|_| registry())
 }
 
-fn syntax(source: &SourceFile, work: &mut TypeWorkBudget) -> Result<ConcreteTree, ValidationError> {
+fn syntax(
+    source: &SourceFile,
+    work: &mut TypeWorkBudget,
+    parse: fn(crate::lexer::Lexed, &mut SyntaxBudget) -> ConcreteTree,
+) -> Result<ConcreteTree, ValidationError> {
     // The byte scan and the retained syntax share the caller's cumulative
     // allowance. Return spent syntax before examining any result or tree.
     charge(work, source.text().len())?;
     let mut loan = SyntaxBudget::loan(work.remaining());
-    let parsed =
-        lex_with_budget(source, &mut loan).map(|lexed| parse_with_budget(lexed, &mut loan));
+    let parsed = lex_with_budget(source, &mut loan).map(|lexed| parse(lexed, &mut loan));
     charge(work, loan.consumed())?;
     let tree = parsed.map_err(|_| registry())?;
     if tree.resource_failure().is_some() {
@@ -1028,7 +1056,23 @@ impl DeclarationCoordinates {
         source: &SourceFile,
         work: &mut TypeWorkBudget,
     ) -> Result<Self, ValidationError> {
-        let tree = syntax(source, work)?;
+        let tree = syntax(source, work, parse_with_budget)?;
+        Self::from_tree(source, &tree, work)
+    }
+
+    pub(super) fn interface_effect_headers(
+        source: &SourceFile,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ValidationError> {
+        let tree = syntax(source, work, parse_effect_headers)?;
+        Self::from_tree(source, &tree, work)
+    }
+
+    fn from_tree(
+        source: &SourceFile,
+        tree: &ConcreteTree,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ValidationError> {
         let root = tree.root().ok_or_else(registry)?;
         let tokens = tree.tokens();
         let mut result = Self { ..Self::default() };
@@ -1100,6 +1144,42 @@ impl DeclarationCoordinates {
                     push(&mut result.nominals, coordinate, work)?;
                 }
 
+                NodeKind::EffectDeclaration => {
+                    let origin = span(node, tokens, work)?;
+                    charge(work, node.children.len())?;
+                    let mut public = false;
+                    let mut parameter_count = 0;
+                    for child in &node.children {
+                        match child {
+                            ConcreteElement::Token(index)
+                                if tokens[*index].kind == TokenKind::Pub =>
+                            {
+                                public = true;
+                            }
+                            ConcreteElement::Node(parameters)
+                                if parameters.kind == NodeKind::TypeParameters =>
+                            {
+                                charge(work, parameters.children.len())?;
+                                parameter_count = parameters.children.iter().filter(|child| {
+                                    matches!(child, ConcreteElement::Node(parameter) if parameter.kind == NodeKind::TypeParameter)
+                                }).count();
+                            }
+                            _ => {}
+                        }
+                    }
+                    let coordinate = EffectCoordinate {
+                        origin,
+                        span: origin,
+                        name: name(node, tokens, work)?,
+                        foreign: None,
+                        interface_header: Some(InterfaceEffectHeader {
+                            public,
+                            parameter_count,
+                        }),
+                        callable: None,
+                    };
+                    push(&mut result.effects, coordinate, work)?;
+                }
                 NodeKind::ForeignLibrary => {
                     result.library(node, tokens, ordinal(next_library)?, &mut next_binder, work)?;
                     next_library = next_library.checked_add(1).ok_or_else(resource)?;
@@ -1265,6 +1345,7 @@ impl DeclarationCoordinates {
                     origin,
                     span: origin,
                     name: name(child, tokens, work)?,
+                    interface_header: None,
                     foreign: Some(SymbolCoordinate {
                         library,
                         member,
@@ -1317,6 +1398,26 @@ impl DeclarationCoordinates {
         authenticate_effect_coordinate(module, source, effect, expected, coordinate, work)
     }
 
+    pub(super) fn authenticate_interface_effect_header(
+        &self,
+        module: ModuleId,
+        source: &SourceFile,
+        effect: &crate::resolved::ResolvedEffectDeclaration,
+        work: &mut TypeWorkBudget,
+    ) -> Result<(), ValidationError> {
+        charge(work, 1)?;
+        let origin = original_span(&effect.origin, work)?;
+        let expected = *self
+            .effect_origins
+            .get(&origin)
+            .ok_or_else(registry_error)?;
+        let coordinate = &self.effects[expected];
+        if coordinate.interface_header.is_none() {
+            return Err(registry_error());
+        }
+        authenticate_effect_coordinate(module, source, effect, expected, coordinate, work)
+    }
+
     fn nominal(
         &self,
         origin: Span,
@@ -1339,6 +1440,11 @@ fn authenticate_effect_coordinate(
     if effect.id != EffectId::new(module, ordinal(expected)?)
         || effect.span != coordinate.span
         || effect.native_contract.is_some() != coordinate.foreign.is_some()
+        || coordinate.interface_header.is_some_and(|header| {
+            effect.public != header.public
+                || effect.parameters.len() != header.parameter_count
+                || !effect.operations.is_empty()
+        })
         || !same_name(source, coordinate.name, &effect.spelling, work)?
     {
         return Err(registry_error());
@@ -2505,6 +2611,7 @@ mod tests {
             public: library.public,
             spelling: symbol.name.text.clone(),
             parameters: native_parameters.clone().into_boxed_slice(),
+            interface_contract: None,
             native_contract: None,
             operations: Box::new([ResolvedEffectOperation {
                 id: OperationId::new(effect_id, 0),
@@ -2566,6 +2673,7 @@ mod tests {
             span: name.span,
         };
         let checked = CheckedGlobalScheme {
+            fixed_effects: None,
             authored_requirement_count: None,
             capture: Default::default(),
             binder: callable.name.id,

@@ -2821,6 +2821,30 @@ impl<F: CoreOperationFamily> CoreBuilder<F> {
         })
     }
 
+    pub(crate) fn replace_checked_variable(
+        &mut self,
+        id: NodeId,
+        former: BinderId,
+        binder: BinderId,
+    ) -> Result<(), BuildError> {
+        self.charge_rebuild_work(1)?;
+        if self.arena != Some(id.arena()) {
+            return Err(BuildError::InvalidNodeId);
+        }
+        let node = self
+            .nodes
+            .get_mut(id.index()?)
+            .ok_or(BuildError::InvalidNodeId)?;
+        let Some(PureExprKind::Variable(variable)) = F::pure_mut(&mut node.kind) else {
+            return Err(BuildError::InvalidPayload);
+        };
+        if variable.binder() != former {
+            return Err(BuildError::InvalidPayload);
+        }
+        *variable = VariableNode::new(binder);
+        Ok(())
+    }
+
     /// Inventories every generated binder in one retained source-check arena.
     /// The ordered scan makes relocation independent of hash iteration order.
     pub(crate) fn fragment_generated_binders(

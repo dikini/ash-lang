@@ -811,6 +811,7 @@ where
         .into_argument_inner())
 }
 
+#[derive(Debug)]
 pub(crate) struct IterativeArgumentOwner(Option<KindedArgument>);
 impl IterativeArgumentOwner {
     pub(crate) fn new(argument: KindedArgument) -> Self {

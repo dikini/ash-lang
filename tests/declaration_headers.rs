@@ -216,17 +216,27 @@ fn keyword_metanames_are_confined_to_declaration_captures_and_template_reads() {
 }
 
 #[test]
-fn declaration_headers_accept_fixed_type_and_pattern_captures() {
+fn syntax_headers_accept_type_captures_and_confine_patterns_to_declarations() {
     let forms = include_str!("../docs/design/macros/fixtures/declarations/forms.ash");
     let start = forms
         .find("pub syntax declaration: (make_identity)")
         .unwrap();
     let end = start + forms[start..].find("\n}\n").unwrap() + "\n}\n".len();
-    for (text, expected) in [
-        (&forms[start..end], SurfaceSyntaxCaptureKind::Type),
+    for (text, category, capture) in [
+        (
+            &forms[start..end],
+            SurfaceSyntaxCategory::Declaration,
+            SurfaceSyntaxCaptureKind::Type,
+        ),
         (
             include_str!("../docs/design/macros/fixtures/captures/binder_forms.ash"),
+            SurfaceSyntaxCategory::Declaration,
             SurfaceSyntaxCaptureKind::Pattern,
+        ),
+        (
+            "pub syntax ordinary $value:type then $body:expr => {\n    $body\n}\n",
+            SurfaceSyntaxCategory::Expression,
+            SurfaceSyntaxCaptureKind::Type,
         ),
     ] {
         let (source, tree) = parsed(text);
@@ -236,13 +246,15 @@ fn declaration_headers_accept_fixed_type_and_pattern_captures() {
             tree.parse_diagnostics()
         );
         let module = project_module(&source, &tree).unwrap();
-        assert!(module.syntax_declarations[0].matcher.iter().any(|part| {
-            matches!(part, SurfaceSyntaxMatcherPart::Capture { kind, .. } if *kind == expected)
+        let declaration = &module.syntax_declarations[0];
+        assert_eq!(declaration.category, category);
+        assert!(declaration.matcher.iter().any(|part| {
+            matches!(part, SurfaceSyntaxMatcherPart::Capture { kind, .. } if *kind == capture)
         }));
     }
     for text in [
-        "pub syntax ordinary $value:type then $body:expr => { $body }\n",
-        "pub syntax ordinary $value:pattern then $body:expr => { $body }\n",
+        "pub syntax ordinary $value:type $body:expr => {\n    $body\n}\n",
+        "pub syntax ordinary $value:pattern then $body:expr => {\n    $body\n}\n",
     ] {
         let (_, tree) = parsed(text);
         assert!(!tree.parse_diagnostics().is_empty(), "accepted {text:?}");

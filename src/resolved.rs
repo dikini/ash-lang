@@ -157,6 +157,10 @@ pub struct Binder {
 /// A resolved occurrence site.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedOccurrence {
+    pub(crate) fixed_arguments: Option<Arc<[crate::interface::EvidenceSubstitution]>>,
+    pub(crate) fixed_call_site: Option<BinderId>,
+    /// Exact interface instantiation of a compiler-lowered operation.
+    pub(crate) effect_method: Option<Arc<ResolvedEffectMethod>>,
     /// Typed identity selected by lexical scope.
     pub term: ResolvedTermName,
     /// Exact source spelling at this occurrence.
@@ -688,6 +692,7 @@ impl Drop for ResolvedModule {
 /// One fully checked local global scheme retained for linking and exports.
 #[derive(Debug, Eq, PartialEq)]
 pub struct CheckedGlobalScheme {
+    pub(crate) fixed_effects: Option<Arc<FixedEffectCallable>>,
     // When present, this prefix supplied the source binders and inference roots.
     pub(crate) authored_requirement_count: Option<usize>,
     pub(crate) capture: crate::core::capture::CaptureValueSummary,
@@ -7905,7 +7910,7 @@ impl ExportSummary {
         for (position, effect) in self.effects.iter().enumerate() {
             if self.effect_positions.get(&effect.id) != Some(&position)
                 || (named_effects.contains(&effect.id) && !effect.public)
-                || effect.operations.is_empty()
+                || effect.operations.is_empty() != effect.interface_contract.is_some()
             {
                 {
                     return Err(ResolvedBuildFailure::InvalidState);
@@ -9650,6 +9655,7 @@ impl ExportSummary {
                             .charge(1 + checked.spelling.len())
                             .map_err(|()| ResolvedBuildFailure::TypeResource)?;
                         let original = Arc::new(CheckedGlobalScheme {
+                            fixed_effects: checked.fixed_effects.clone(),
                             authored_requirement_count: checked.authored_requirement_count,
                             capture: capture
                                 .clone_with_budget(type_work)
@@ -10028,10 +10034,15 @@ impl ExportSummary {
         constraint_work
             .charge(retained_fact_count)
             .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
+        let effect_interface_count = summary
+            .effects
+            .iter()
+            .filter(|effect| effect.interface_contract.is_some())
+            .count();
         let interface_reference_count = summary
             .terms
             .values()
-            .try_fold(0usize, |count, exported| {
+            .try_fold(effect_interface_count, |count, exported| {
                 count.checked_add(exported.scheme.requirements.len())
             })
             .and_then(|count| {
@@ -10066,6 +10077,19 @@ impl ExportSummary {
                 .map_err(|()| ResolvedBuildFailure::ConstraintResource)?;
             let mut referenced_interfaces = HashSet::new();
             let mut referenced_interface_order = Vec::new();
+            for contract in summary
+                .effects
+                .iter()
+                .filter_map(|effect| effect.interface_contract.as_ref())
+            {
+                retain_hidden_interface_reference(
+                    contract.backing.interface.id,
+                    &summary.interface_positions,
+                    &mut referenced_interfaces,
+                    &mut referenced_interface_order,
+                    constraint_work,
+                )?;
+            }
             for fact in &summary.interfaces {
                 for implication in &fact.implications {
                     retain_hidden_interface_reference(
@@ -10650,6 +10674,15 @@ impl ExportSummary {
             let mut referenced_effects = HashSet::new();
             let mut effect_capture_visits = crate::core::capture::CaptureGraphVisits::default();
             for exported in summary.terms.values() {
+                if let Some(fixed) = exported
+                    .publication
+                    .as_ref()
+                    .and_then(|fact| fact.fixed_effects.as_ref())
+                {
+                    collect_effect_identities(&fixed.source.ty, &mut referenced_effects, type_work)
+                        .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+                }
+
                 if effect_capture_visits
                     .visit(&exported.capture, type_work)
                     .map_err(|()| ResolvedBuildFailure::TypeResource)?
@@ -10726,6 +10759,16 @@ impl ExportSummary {
                 }
             }
             for effect in &summary.effects {
+                if let Some(contract) = &effect.interface_contract {
+                    for argument in &contract.backing.arguments {
+                        collect_argument_effect_identities(
+                            &argument.ty,
+                            &mut referenced_effects,
+                            type_work,
+                        )
+                        .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+                    }
+                }
                 for operation in &effect.operations {
                     collect_effect_identities(
                         &operation.annotation.ty,
@@ -10832,6 +10875,16 @@ impl ExportSummary {
                 // Newly retained operation signatures can expose further private
                 // effects. Close that inventory before authenticating any row.
                 for effect in &summary.effects[first_new..] {
+                    if let Some(contract) = &effect.interface_contract {
+                        for argument in &contract.backing.arguments {
+                            collect_argument_effect_identities(
+                                &argument.ty,
+                                &mut referenced_effects,
+                                type_work,
+                            )
+                            .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+                        }
+                    }
                     for operation in &effect.operations {
                         collect_effect_identities(
                             &operation.annotation.ty,
@@ -10867,6 +10920,16 @@ impl ExportSummary {
         // Public effect schemes need hidden nominal kinds even when a facade
         // does not select the result-family names or their constructors.
         for effect in &summary.effects {
+            if let Some(contract) = &effect.interface_contract {
+                for argument in &contract.backing.arguments {
+                    collect_argument_nominal_identities(
+                        &argument.ty,
+                        &mut referenced_nominals,
+                        type_work,
+                    )
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+                }
+            }
             for operation in &effect.operations {
                 collect_nominal_identities(
                     &operation.annotation.ty,
@@ -10878,6 +10941,15 @@ impl ExportSummary {
         }
         let mut nominal_capture_visits = crate::core::capture::CaptureGraphVisits::default();
         for exported in summary.terms.values() {
+            if let Some(fixed) = exported
+                .publication
+                .as_ref()
+                .and_then(|fact| fact.fixed_effects.as_ref())
+            {
+                collect_nominal_identities(&fixed.source.ty, &mut referenced_nominals, type_work)
+                    .map_err(|()| ResolvedBuildFailure::TypeResource)?;
+            }
+
             if nominal_capture_visits
                 .visit(&exported.capture, type_work)
                 .map_err(|()| ResolvedBuildFailure::TypeResource)?
@@ -17787,6 +17859,7 @@ impl ExportedGlobal {
         }
         let mut work = TypeWorkBudget::unbounded();
         self.publication = Some(Arc::new(CheckedGlobalScheme {
+            fixed_effects: None,
             authored_requirement_count: None,
             binder: self.binder,
             spelling: String::new(),
@@ -17806,6 +17879,7 @@ impl ImportedGlobalScheme {
         }
         let mut work = TypeWorkBudget::unbounded();
         self.publication = Some(Arc::new(CheckedGlobalScheme {
+            fixed_effects: None,
             authored_requirement_count: None,
             binder: self.binder,
             spelling: String::new(),
@@ -17970,6 +18044,7 @@ pub(crate) fn clone_resolved_effect_with_budget(
     }
     let origin = clone_effect_origin_with_budget(&effect.origin, budget)?;
     Ok(ResolvedEffectDeclaration {
+        interface_contract: effect.interface_contract.as_ref().map(Arc::clone),
         native_contract: effect.native_contract.as_ref().map(Arc::clone),
         id: effect.id,
         public: effect.public,
@@ -18337,6 +18412,8 @@ pub struct ResolvedInterfaceDeclaration {
 /// One module-owned effect API after name resolution.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedEffectDeclaration {
+    /// Source-only interface contract. Its methods lower to ordinary calls.
+    pub interface_contract: Option<Arc<ResolvedInterfaceEffect>>,
     /// Original source-native contract, shared with the exact registry table.
     /// Ordinary effects and the retained manifest experiment carry no source contract.
     pub native_contract: Option<Arc<crate::foreign::checked_source::CheckedForeignSymbol>>,
@@ -18348,13 +18425,85 @@ pub struct ResolvedEffectDeclaration {
     pub spelling: String,
     /// Ordered ordinary type parameters.
     pub parameters: Box<[ResolvedTypeVariable]>,
-    /// Operations in declaration order; parsed APIs are nonempty.
-    /// The sealed compiler-synthesized NativeHost builtin is the sole empty API.
+    /// Operations in declaration order for effects executed by Core.
     pub operations: Box<[ResolvedEffectOperation]>,
     /// Causal declaration provenance.
     pub origin: Origin,
     /// Complete declaration span.
     pub span: Span,
+}
+
+/// Mapping from a source effect's row and installation types to ordinary evidence.
+#[derive(Debug, Eq, PartialEq)]
+pub struct ResolvedInterfaceEffect {
+    /// Handler type and answer type, in source clause order.
+    pub installation_parameters: [ResolvedTypeVariable; 2],
+    /// Interface and argument mapping after source name resolution.
+    pub backing: ResolvedInterfaceApplication,
+    /// The backing methods in declaration order and their continuation mode.
+    pub methods: Box<[(MethodId, EffectMethodMode)]>,
+}
+
+impl Drop for ResolvedInterfaceEffect {
+    fn drop(&mut self) {
+        for argument in std::mem::take(&mut self.backing.arguments).into_vec() {
+            argument.discard_iteratively();
+        }
+    }
+}
+
+/// A known exact requirement and its interface application before installation.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedEffectRequirement {
+    pub(crate) key: crate::types::EffectInstance,
+    pub(crate) arguments: Box<[crate::types::KindedArgument]>,
+}
+
+impl Drop for ResolvedEffectRequirement {
+    fn drop(&mut self) {
+        for argument in std::mem::take(&mut self.arguments).into_vec() {
+            crate::types::discard_kinded_argument_iteratively(argument);
+        }
+    }
+}
+
+/// An operation request and its original source type arguments.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedEffectMethod {
+    pub(crate) requirement: Arc<ResolvedEffectRequirement>,
+    pub(crate) mode: EffectMethodMode,
+    pub(crate) installation: [TypeVariableId; 2],
+    pub(crate) written: Box<[ResolvedOwnerArgument]>,
+}
+
+impl Drop for ResolvedEffectMethod {
+    fn drop(&mut self) {
+        for argument in std::mem::take(&mut self.written).into_vec() {
+            argument.discard_iteratively();
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct FixedEffectCallable {
+    pub(crate) source: ResolvedType,
+    pub(crate) slots: Box<[Arc<ResolvedEffectRequirement>]>,
+    pub(crate) parameters: Box<[TypeVariableId]>,
+}
+
+impl Drop for FixedEffectCallable {
+    fn drop(&mut self) {
+        discard_type_iteratively(std::mem::replace(&mut self.source.ty, Type::Unit));
+    }
+}
+
+/// Whether a source effect method receives the delimited continuation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EffectMethodMode {
+    /// The method returns the handler's answer immediately.
+    Abortive,
+    /// The method receives the continuation and can resume the computation.
+    Resumable,
 }
 
 /// One resolved signature-only operation local to its owning effect.
@@ -18722,6 +18871,7 @@ pub struct ResolvedEquationalGlobal {
 /// A resolved external interface.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedExternalInterface {
+    pub(crate) fixed_effects: Option<Arc<FixedEffectCallable>>,
     /// Global definition site.
     pub name: Binder,
     /// Declared resolved type.
@@ -18817,6 +18967,8 @@ pub enum ResolvedPatternKind {
     Unit,
     /// A structural tuple pattern.
     Tuple(Vec<ResolvedPattern>),
+    /// An installed handler domain with one shared slot or one slot per effect.
+    HandlerTuple(Vec<ResolvedPattern>),
     /// A constructor identity and optional payload pattern.
     Constructor {
         /// Resolved constructor identity.
@@ -18907,7 +19059,8 @@ pub(crate) fn lexical_method_capture_occurrences<'a>(
                     bound.try_reserve(1).map_err(|_| ())?;
                     bound.insert(binder.id);
                 }
-                ResolvedPatternKind::Tuple(elements) => {
+                ResolvedPatternKind::Tuple(elements)
+                | ResolvedPatternKind::HandlerTuple(elements) => {
                     budget.charge(elements.len())?;
                     pending.try_reserve(elements.len()).map_err(|_| ())?;
                     pending.extend(elements);
@@ -19163,10 +19316,142 @@ pub struct ResolvedMatchArm {
 /// A resolved unary application.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedApplicationExpr {
+    /// Awaiting elaboration into an ordinary call with a handler argument.
+    pub(crate) effect: Option<ResolvedEffectApplication>,
     /// Resolved function position.
     pub function: Box<ResolvedExpr>,
     /// Resolved argument position.
     pub argument: Box<ResolvedExpr>,
+}
+
+/// Source application forms and the call routes consumed by ordinary checking.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ResolvedEffectApplication {
+    Request,
+    Call(Box<[Arc<ResolvedEffectRequirement>]>),
+    DeferredCall(Arc<ResolvedDeferredCall>),
+    RoutedCall(Arc<ResolvedRoutedCall>),
+    Handle(Box<ResolvedHandlerPlan>),
+}
+
+/// A call whose source arguments must determine its exact keys.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedDeferredCall {
+    pub(crate) callable: Arc<FixedEffectCallable>,
+    pub(crate) candidates: Vec<Arc<ResolvedEffectRequirement>>,
+    pub(crate) discover_keys: bool,
+}
+
+/// The lexical routes available to an occurrence after continuation lowering.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedRoutedCall {
+    pub(crate) keys: ResolvedCallKeys,
+    pub(crate) scopes: Vec<ResolvedCallRouteScope>,
+}
+
+/// Lexical exact routes followed by one installation's checked predicates.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedCallRouteScope {
+    pub(crate) handlers: Vec<(Arc<ResolvedEffectRequirement>, ResolvedOccurrence)>,
+    pub(crate) predicates: Vec<Arc<ResolvedCallPredicateSlot>>,
+}
+
+/// Ordered keys for handler arguments in a lowered application.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ResolvedCallKeys {
+    Instantiated {
+        site: BinderId,
+        callable: Arc<FixedEffectCallable>,
+    },
+    Known(Box<[Arc<ResolvedEffectRequirement>]>),
+    Request(Arc<ResolvedEffectRequirement>),
+}
+
+impl ResolvedCallKeys {
+    pub(crate) fn requirements(&self) -> &[Arc<ResolvedEffectRequirement>] {
+        match self {
+            Self::Instantiated { callable, .. } => &callable.slots,
+            Self::Known(keys) => keys,
+            Self::Request(key) => std::slice::from_ref(key),
+        }
+    }
+}
+
+/// An exact key's payload template in the effect declaration's parameters.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedCallPredicateCandidate {
+    pub(crate) effect: crate::types::EffectId,
+    pub(crate) parameters: Box<[TypeVariableId]>,
+    pub(crate) payload: Option<Arc<ResolvedHandlerPayload>>,
+}
+
+/// A predicate whose exact key is established by an ordinary fixed call.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedCallPredicate {
+    pub(crate) candidates: Vec<ResolvedCallPredicateCandidate>,
+    pub(crate) span: Span,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedCallPredicateSlot {
+    pub(crate) predicate: Arc<ResolvedCallPredicate>,
+    pub(crate) handler: ResolvedOccurrence,
+}
+
+/// Checked exact keys for an installation and the requirements it forwards.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedHandlerPlan {
+    pub(crate) slots: Vec<Vec<crate::types::EffectInstance>>,
+    pub(crate) payloads: Vec<Arc<ResolvedHandlerPayload>>,
+    pub(crate) predicates: Vec<ResolvedHandlerPredicate>,
+    pub(crate) call_predicates: Vec<Arc<ResolvedCallPredicate>>,
+    pub(crate) continuation: bool,
+    pub(crate) allow_shared: bool,
+    pub(crate) forwarded: Vec<Arc<ResolvedEffectRequirement>>,
+    pub(crate) possible_forwarding: Vec<Arc<ResolvedEffectRequirement>>,
+    pub(crate) forwarded_calls: Vec<Arc<ResolvedDeferredCall>>,
+    pub(crate) require_presence: Vec<Arc<ResolvedEffectRequirement>>,
+}
+
+/// One predicate's candidates, indexed by the installation's candidate keys.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedHandlerPredicate {
+    pub(crate) candidates: Vec<(usize, Option<Arc<ResolvedHandlerPayload>>)>,
+    pub(crate) span: Span,
+}
+
+/// Lexical aliases for exact keys whose runner slot depends on checked types.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedHandlerSelection {
+    pub(crate) predicates: Vec<ResolvedHandlerPredicate>,
+    pub(crate) keys: Vec<ResolvedHandlerAlias>,
+    pub(crate) slots: Vec<BinderId>,
+    pub(crate) call_slots: Vec<Arc<ResolvedCallPredicateSlot>>,
+}
+
+/// A route to a lexical handler, optionally with an exact-key presence check.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedHandlerAlias {
+    pub(crate) binder: BinderId,
+    pub(crate) fallback: Option<BinderId>,
+    pub(crate) require_presence: Option<Span>,
+}
+
+/// A payload predicate constraint whose installation type is checked with the runner.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedHandlerPayload {
+    pub(crate) slot: usize,
+    pub(crate) installation: [TypeVariableId; 2],
+    pub(crate) payload: Type,
+    pub(crate) annotation: Type,
+    pub(crate) span: Span,
+}
+
+impl Drop for ResolvedHandlerPayload {
+    fn drop(&mut self) {
+        discard_type_iteratively(std::mem::replace(&mut self.payload, Type::Unit));
+        discard_type_iteratively(std::mem::replace(&mut self.annotation, Type::Unit));
+    }
 }
 
 /// A resolved binary expression.
@@ -19183,6 +19468,11 @@ pub struct ResolvedBinaryExpr {
 /// A resolved anonymous function expression.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedFunctionExpr {
+    /// Contextual tuple checking is used for inserted continuations.
+    pub(crate) handler_generated: bool,
+    /// Installation type constraints on the generated body argument.
+    pub(crate) handler_payloads: Vec<Arc<ResolvedHandlerPayload>>,
+    pub(crate) handler_selection: Option<Arc<ResolvedHandlerSelection>>,
     /// Unary domain pattern.
     pub pattern: ResolvedPattern,
     /// Resolved braced body.
@@ -19416,7 +19706,9 @@ fn discard_resolved_body_work(
             ResolvedPatternKind::Wildcard
             | ResolvedPatternKind::Boolean(_)
             | ResolvedPatternKind::Unit => {}
-            ResolvedPatternKind::Tuple(elements) => patterns.extend(elements),
+            ResolvedPatternKind::Tuple(elements) | ResolvedPatternKind::HandlerTuple(elements) => {
+                patterns.extend(elements)
+            }
             ResolvedPatternKind::Constructor {
                 occurrence,
                 payload,
@@ -19617,6 +19909,7 @@ mod tests {
                     }
                 };
                 let mut originals = ResolvedEffectBuffer(vec![ResolvedEffectDeclaration {
+                    interface_contract: None,
                     native_contract: None,
                     id: effect_id,
                     public: false,
@@ -19983,6 +20276,9 @@ mod tests {
         let occurrence = |ordinal, spelling: &str, start| ResolvedExpr {
             diagnostic: None,
             kind: ResolvedExprKind::Occurrence(ResolvedOccurrence {
+                fixed_arguments: None,
+                fixed_call_site: None,
+                effect_method: None,
                 term: ResolvedTermName::Global(BinderId::resolved(module, ordinal)),
                 spelling: spelling.to_owned(),
                 origin: Origin::Source(
@@ -20130,6 +20426,9 @@ mod tests {
         let body = || ResolvedExpr {
             diagnostic: None,
             kind: ResolvedExprKind::Occurrence(ResolvedOccurrence {
+                fixed_arguments: None,
+                fixed_call_site: None,
+                effect_method: None,
                 term: ResolvedTermName::Global(BinderId::resolved(module, 0)),
                 spelling: "x".to_owned(),
                 origin: Origin::Source(span),
@@ -23729,6 +24028,7 @@ mod tests {
         )
         .with_type_parameters(vec![(nominal, vec![parameter])])
         .with_effects(vec![ResolvedEffectDeclaration {
+            interface_contract: None,
             native_contract: None,
             id: effect,
             public: false,
@@ -24004,6 +24304,7 @@ mod tests {
             .collect::<Vec<_>>();
         let global_binder = BinderId::resolved(module, 0);
         let global_scheme = CheckedGlobalScheme {
+            fixed_effects: None,
             authored_requirement_count: None,
             capture: crate::core::capture::CaptureValueSummary::default(),
             binder: global_binder,
@@ -24378,6 +24679,7 @@ mod tests {
             span: Span,
         ) -> CheckedGlobalScheme {
             CheckedGlobalScheme {
+                fixed_effects: None,
                 authored_requirement_count: None,
                 capture: crate::core::capture::CaptureValueSummary::default(),
                 binder: owner,
@@ -24536,6 +24838,7 @@ mod tests {
         let span = modules[0].span;
         let empty_owner = BinderId::resolved(module, 2);
         modules[0].schemes.push(CheckedGlobalScheme {
+            fixed_effects: None,
             authored_requirement_count: None,
             capture: crate::core::capture::CaptureValueSummary::default(),
             binder: empty_owner,
@@ -26100,6 +26403,7 @@ mod tests {
         let span = summary.interfaces[0].span;
         let effect_parameter = TypeVariableId::resolved(summary.module, 2);
         summary.effects.push(ResolvedEffectDeclaration {
+            interface_contract: None,
             native_contract: None,
             id: effect,
             public: false,
@@ -29866,6 +30170,7 @@ mod tests {
         let definition = CheckedDefinition::new(ResolvedDefinition {
             kind: ResolvedDefinitionKind::Equational(ResolvedEquationalGlobal {
                 interface: ResolvedExternalInterface {
+                    fixed_effects: None,
                     name: binder.clone(),
                     annotation: ResolvedType {
                         ty: Type::Unit,
@@ -30083,6 +30388,7 @@ mod tests {
                         body = ResolvedExpr {
                             diagnostic: None,
                             kind: ResolvedExprKind::Apply(ResolvedApplicationExpr {
+                                effect: None,
                                 function: Box::new(ResolvedExpr {
                                     diagnostic: None,
                                     kind: ResolvedExprKind::Unit,
@@ -30115,6 +30421,7 @@ mod tests {
                     definitions: vec![ResolvedDefinition {
                         kind: ResolvedDefinitionKind::Equational(ResolvedEquationalGlobal {
                             interface: ResolvedExternalInterface {
+                                fixed_effects: None,
                                 name: Binder {
                                     id: binder_id,
                                     spelling: "raw_deep".into(),
@@ -30154,6 +30461,7 @@ mod tests {
                 let definition = CheckedDefinition::new(ResolvedDefinition {
                     kind: ResolvedDefinitionKind::Equational(ResolvedEquationalGlobal {
                         interface: ResolvedExternalInterface {
+                            fixed_effects: None,
                             name: Binder {
                                 id: binder_id,
                                 spelling: "deep".into(),
@@ -30459,6 +30767,7 @@ mod tests {
                     span,
                 });
                 let checked = [CheckedGlobalScheme {
+                    fixed_effects: None,
                     authored_requirement_count: None,
                     capture: crate::core::capture::CaptureValueSummary::default(),
                     binder,
@@ -31210,6 +31519,7 @@ mod tests {
                     deep = Type::Function(Box::new(Type::Unit), Box::new(deep));
                 }
                 let checked = [CheckedGlobalScheme {
+                    fixed_effects: None,
                     authored_requirement_count: None,
                     capture: crate::core::capture::CaptureValueSummary::default(),
                     binder,
@@ -31348,6 +31658,7 @@ mod tests {
                     span: value_span,
                 });
                 let checked = [CheckedGlobalScheme {
+                    fixed_effects: None,
                     authored_requirement_count: None,
                     capture: crate::core::capture::CaptureValueSummary::default(),
                     binder,
@@ -31685,6 +31996,7 @@ mod tests {
             span: global_span,
         });
         let checked_globals = [CheckedGlobalScheme {
+            fixed_effects: None,
             authored_requirement_count: None,
             capture: crate::core::capture::CaptureValueSummary::default(),
             binder,

@@ -687,8 +687,8 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/core/transform.rs::$fn_rebuild_pattern_in_context::Task.Visit.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/transform.rs::$fn_rebuild_pattern_in_context::Task.FinishTuple.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
     kind_site!("src/core/transform.rs::$fn_rebuild_pattern_in_context::Task.FinishConstructor.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
-    kind_site!("src/elaborate.rs::$fn_check_newtype_representation_cycles::$block_178_1::Value.Argument.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
-    kind_site!("src/elaborate.rs::$fn_check_newtype_representation_cycles::$block_178_1::Value.Type.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
+    kind_site!("src/elaborate.rs::$fn_check_newtype_representation_cycles::$block_188_1::Value.Argument.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
+    kind_site!("src/elaborate.rs::$fn_check_newtype_representation_cycles::$block_188_1::Value.Type.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
     kind_site!("src/build/image.rs::ArgumentBuffer.0", FieldBuildTypeOwned),
     kind_site!("src/build/image.rs::DecodedRow.value", FieldBuildTypeOwned),
     kind_site!("src/build/image.rs::Decoder.decoded_rows", FieldBuildTypeOwned),
@@ -1053,7 +1053,7 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/types/owner_arguments.rs::StructuralValue.0", FieldTransientCarrierRetentionPreservedCarrierTypeOperationTypeTransientWork),
     // Complete tagged arguments and rows retain their physical owners.
     kind_site!("src/elaborate.rs::ModuleBodyChecking.facts", FieldProviderGlobalsMixed),
-    kind_site!("src/elaborate.rs::ModuleBodyChecking.globals", FieldProviderGlobalsMixed, Owned),
+    kind_site!("src/elaborate.rs::ModuleBodyChecking.globals", FieldProviderGlobalsMixed),
     kind_site!("src/evidence.rs::PreflightedEvidencePublication.publication", FieldMixedTransientCarrierRetentionPreservedCarrierEvidenceSelectionEvidenceTypeEvidenceTreeAndTransientWork),
     kind_site!("src/types.rs::TemplateRowReplacements.inference_rows", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
     kind_site!("src/core/dialect.rs::MethodEvidenceDomain.source_parameters", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree),
@@ -1418,7 +1418,7 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::ElaborationTask.Synthesize.expression", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
     kind_site!("src/elaborate.rs::ElaborationTask.FinishTuple.elements", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
     kind_site!("src/elaborate.rs::ElaborationTaskBuffer.0", FieldMixedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTreeAndTransientWork),
-    kind_site!("src/elaborate.rs::CoreElaborator.base_context", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::CoreElaborator.base_context", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Mixed),
     kind_site!("src/elaborate.rs::CoreElaborator.current_implementation_method", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::CoreElaborator.builder", FieldMixedTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeCoreTreeAndRegistryTree),
     kind_site!("src/elaborate.rs::CoreElaborator.expected_effect_rows", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
@@ -1498,7 +1498,7 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/elaborate.rs::PreparedFinalBinder.checked", FieldCheckedCarrierRetentionPreservedCarrierElaborationInferenceTypeCheckedTree, Borrowed),
     kind_site!("src/elaborate.rs::PreparedFinalBinder.lowered", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Borrowed),
     kind_site!("src/elaborate.rs::PreparedGlobals.binders", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
-    kind_site!("src/elaborate.rs::PreparedGlobals.context", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::PreparedGlobals.context", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Mixed),
     kind_site!("src/elaborate.rs::PreparedGlobals.globals", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::PreparedGlobals.quantifiers", FieldTransientDeclaredKindDeclaredElaborationInferenceTypeTransientWork),
     kind_site!("src/elaborate.rs::ProvenancedType.ty", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
@@ -1830,7 +1830,7 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/resolved.rs::ResolvedEffectInstance.instance", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedEffectOperation.annotation", FieldResolvedValueTypeValueResolutionResolutionTypeResolvedTree),
     kind_site!("src/resolved.rs::ResolvedEquationalGlobal.equations", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
-    kind_site!("src/resolved.rs::ResolvedEquationalGlobal.interface", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
+    kind_site!("src/resolved.rs::ResolvedEquationalGlobal.interface", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedExpr.kind", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedExprKind.Add.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
     kind_site!("src/resolved.rs::ResolvedExprKind.Apply.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
@@ -2154,6 +2154,116 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/evidence_validation.rs::ModuleEvidenceInputs.schemes", FieldBorrowedTransientCarrierRetentionPreservedCarrierEvidenceValidationEvidenceTypeResolvedTree),
     kind_site!("src/interface.rs::EvidencePlanRelocations.plans", FieldSharedTransientCarrierRetentionPreservedCarrierEvidenceSelectionEvidenceTypeEvidenceTree),
     kind_site!("src/types.rs::SubstitutionRoot.Row.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierTypeOperationTypeTypeTree),
+    // Interface-backed effect syntax, resolved routes, and checked call preparation.
+    kind_site!("src/elaborate.rs::CoreElaborator.fixed_call_instances", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::CoreElaborator.pending_fixed_handlers", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Mixed),
+    kind_site!("src/elaborate.rs::CoreElaborator.pending_fixed_presence", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Shared),
+    kind_site!("src/elaborate.rs::ElaborationTask.AfterApplicationFunction.fixed_route", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
+    kind_site!("src/elaborate.rs::ElaborationTask.CheckFunction.handler_payloads", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
+    kind_site!("src/elaborate.rs::ElaborationTask.CheckFunction.handler_selection", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
+    kind_site!("src/elaborate.rs::ElaborationTask.FinishFixedCallArguments.answer", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::ElaborationTask.FinishFixedCallArguments.domain", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::ElaborationTask.FinishFixedCallArguments.elements", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
+    kind_site!("src/elaborate.rs::ElaborationTask.FinishFixedCallArguments.route", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
+    kind_site!("src/elaborate.rs::FixedCallArguments.$alias", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::FunctionCheck.handler_payloads", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
+    kind_site!("src/elaborate.rs::FunctionCheck.handler_selection", FieldBorrowedResolvedCarrierRetentionPreservedCarrierElaborationInferenceTypeResolvedTree),
+    kind_site!("src/elaborate.rs::PendingFixedHandler.answer", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::PendingFixedHandler.candidates", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Mixed),
+    kind_site!("src/elaborate.rs::PendingFixedHandler.handler", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::PendingFixedHandler.key", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::PendingHandlerCandidate.route", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Shared),
+    kind_site!("src/elaborate.rs::PendingHandlerCandidate.ty", FieldTransientValueTypeValueElaborationInferenceTypeTransientWork),
+    kind_site!("src/elaborate.rs::PendingHandlerCheck.Predicate.0", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Shared),
+    kind_site!("src/elaborate.rs::PendingHandlerPresence.check", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Shared),
+    kind_site!("src/elaborate.rs::PendingHandlerRoute.Exact.requirement", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Shared),
+    kind_site!("src/elaborate.rs::PendingHandlerRoute.Predicate.slot", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Shared),
+    kind_site!("src/elaborate.rs::TypeContext.handler_call_keys", FieldTransientCarrierRetentionPreservedCarrierElaborationInferenceTypeTransientWork, Shared),
+    kind_site!("src/parser/project.rs::ExpressionTask.FinishHandle.effects", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/parser/project.rs::ExpressionTask.FinishHandle.matching", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/parser/project.rs::ExpressionTask.FinishPerform.effect", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/parser/project.rs::ExpressionTask.FinishSyntaxInvocation.captures", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/parser/project.rs::ModuleProjection.effect_declarations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/resolve.rs::Resolver.fixed_available", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
+    kind_site!("src/resolve.rs::Resolver.fixed_callables", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve.rs::Resolver.local_effect_contracts", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve/effect_handlers.rs::EffectContract.$alias", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve/effect_handlers.rs::HandlerSlots.call_predicates", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve/effect_handlers.rs::HandlerSlots.keys", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
+    kind_site!("src/resolve/effect_handlers.rs::HandlerSlots.payloads", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve/effect_handlers.rs::HandlerSlots.predicates", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve/effect_handlers.rs::Lowering.predicate_scopes", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve/effect_handlers.rs::Lowering.resolver", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Borrowed),
+    kind_site!("src/resolve/effect_handlers.rs::Lowering.slots", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork),
+    kind_site!("src/resolve/effect_handlers.rs::Next.$alias", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Mixed),
+    kind_site!("src/resolve/effect_handlers.rs::PredicateScope.slots", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve/effect_handlers.rs::Requests.calls_without_keys", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve/effect_handlers.rs::Requests.operations", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve/effect_handlers.rs::Requests.possible", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Shared),
+    kind_site!("src/resolve/effect_handlers.rs::ResultExpr.$alias", FieldTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeTransientWork, Mixed),
+    kind_site!("src/resolve/foreign.rs::EffectSource.Interface.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierResolutionResolutionTypeSurfaceTree),
+    kind_site!("src/resolved.rs::CheckedGlobalScheme.fixed_effects", FieldSummaryCarrierRetentionPreservedCarrierElaborationInferenceTypeSummaryTree, Shared),
+    kind_site!("src/resolved.rs::FixedEffectCallable.slots", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::FixedEffectCallable.source", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
+    kind_site!("src/resolved.rs::ResolvedApplicationExpr.effect", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
+    kind_site!("src/resolved.rs::ResolvedCallKeys.Instantiated.callable", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedCallKeys.Known.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedCallKeys.Request.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedCallPredicate.candidates", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedCallPredicateCandidate.payload", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedCallPredicateSlot.handler", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedCallPredicateSlot.predicate", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedCallRouteScope.handlers", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedCallRouteScope.predicates", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedDeferredCall.callable", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedDeferredCall.candidates", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedEffectApplication.Call.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedEffectApplication.DeferredCall.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedEffectApplication.Handle.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Mixed),
+    kind_site!("src/resolved.rs::ResolvedEffectApplication.RoutedCall.0", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedEffectDeclaration.interface_contract", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedEffectMethod.requirement", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedEffectMethod.written", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
+    kind_site!("src/resolved.rs::ResolvedEffectRequirement.arguments", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
+    kind_site!("src/resolved.rs::ResolvedEffectRequirement.key", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
+    kind_site!("src/resolved.rs::ResolvedExternalInterface.fixed_effects", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedFunctionExpr.handler_payloads", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedFunctionExpr.handler_selection", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedHandlerPayload.annotation", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
+    kind_site!("src/resolved.rs::ResolvedHandlerPayload.payload", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
+    kind_site!("src/resolved.rs::ResolvedHandlerPlan.call_predicates", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedHandlerPlan.forwarded", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedHandlerPlan.forwarded_calls", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedHandlerPlan.payloads", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedHandlerPlan.possible_forwarding", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedHandlerPlan.predicates", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedHandlerPlan.require_presence", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedHandlerPlan.slots", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
+    kind_site!("src/resolved.rs::ResolvedHandlerPredicate.candidates", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedHandlerSelection.call_slots", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedHandlerSelection.predicates", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedInterfaceEffect.backing", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
+    kind_site!("src/resolved.rs::ResolvedInterfaceEffect.installation_parameters", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree),
+    kind_site!("src/resolved.rs::ResolvedOccurrence.effect_method", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedOccurrence.fixed_arguments", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedRoutedCall.keys", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/resolved.rs::ResolvedRoutedCall.scopes", FieldResolvedCarrierRetentionPreservedCarrierResolutionResolutionTypeResolvedTree, Shared),
+    kind_site!("src/surface.rs::SurfaceEffectDeclaration.backing", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceEffectDeclaration.parameters", FieldSurfaceDeclaredKindDeclaredProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceEffectMatch.payload", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceExprKind.Handle.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/surface.rs::SurfaceExprKind.Perform.0", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/surface.rs::SurfaceExternalInterface.fixed_effects", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceFixedEffects.answer", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceFixedEffects.slots", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceHandle.body", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/surface.rs::SurfaceHandle.effects", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceHandle.matching", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfaceHandle.runner", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/surface.rs::SurfaceModule.effect_declarations", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfacePerform.effect", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree),
+    kind_site!("src/surface.rs::SurfacePerform.payload", FieldSurfaceCarrierRetentionPreservedCarrierProjectionProjectionSurfaceTree, Mixed),
+    kind_site!("src/syntax.rs::OwnedSyntax.Capture.0", FieldBorrowedTransientCarrierRetentionPreservedCarrierModuleStagingProjectionSurfaceTree),
 ];
 
 #[rustfmt::skip]
@@ -3108,6 +3218,12 @@ const METHOD_PARAMETER_CARRIERS: &[MethodParameterCarrier] = &[
         "src/elaborate.rs",
         ELABORATE_SOURCE,
         "struct ActiveEvidenceBinder"
+    ),
+    method_parameter_carrier!(
+        "occurrence.owner_evidence_marker",
+        "src/elaborate.rs",
+        ELABORATE_SOURCE,
+        "struct OwnerEvidenceMarker"
     ),
     method_parameter_carrier!(
         "core_authentication.polymorphic_evidence_producer",
@@ -8006,6 +8122,9 @@ fn is_allowed_private_core_method_evidence_identifier(path: &str, identifier: &s
                 "evidence_validation"
                     | "ValidatedInterfaceProgram"
                     | "implementation_facts"
+                    | "interface_headers"
+                    | "interface_effect_headers"
+                    | "authenticate_interface_effect_header"
                 // Canonical owner authentication; no runtime selection.
                     | "LexicalEvidenceId"
 
@@ -10564,6 +10683,25 @@ fn assert_no_destructive_backing_field_bypass(
 
 #[test]
 fn current_source_exposes_only_one_source_pipeline() {
+    let tokens = rust_code_tokens(PARSER_EXPORTS);
+    let full_body = [
+        "finish_module",
+        "(",
+        "checkpoint",
+        ",",
+        "syntax_budget",
+        ",",
+        "source",
+        ",",
+        "syntax",
+        ",",
+        "grammar",
+        ":",
+        ":",
+        "module_body",
+        ",",
+        ")",
+    ];
     assert!(
         !DRIVER_SOURCE.contains("run_source("),
         "the current driver must not retain the historical file-result pipeline"
@@ -10594,7 +10732,10 @@ fn current_source_exposes_only_one_source_pipeline() {
                 .contains("parse_module_header(tokens, lexical_diagnostics, syntax_budget)")
             && PARSER_EXPORTS.contains("finish_module_from_checkpoint(checkpoint, syntax_budget)")
             && PARSER_EXPORTS.contains("grammar::module_header(&mut parser);")
-            && PARSER_EXPORTS.contains("grammar::module_body(&mut parser);"),
+            && tokens
+                .windows(full_body.len())
+                .any(|window| window == full_body)
+            && PARSER_EXPORTS.contains("body(&mut parser);"),
         "the public parser must enter the staged declarations-only module grammar"
     );
     assert!(

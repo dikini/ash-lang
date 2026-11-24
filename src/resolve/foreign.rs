@@ -11,8 +11,8 @@ use crate::{
     },
     source::Span,
     surface::{
-        SurfaceForeignMember, SurfaceForeignSymbol, SurfaceModule, SurfaceName, SurfaceType,
-        SurfaceTypeParameter,
+        SurfaceDeclarationIndex, SurfaceEffectDeclaration, SurfaceForeignMember,
+        SurfaceForeignSymbol, SurfaceModule, SurfaceName, SurfaceType, SurfaceTypeParameter,
     },
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
@@ -22,6 +22,7 @@ pub(super) struct PreparedLibrarySource {
 }
 #[derive(Clone, Copy)]
 pub(crate) enum EffectSource<'a> {
+    Interface(&'a SurfaceEffectDeclaration),
     Foreign {
         public: bool,
         symbol: &'a SurfaceForeignSymbol,
@@ -40,36 +41,42 @@ impl EffectSource<'_> {
     pub(super) fn name(&self) -> &SurfaceName {
         match self {
             Self::Foreign { symbol, .. } => &symbol.name,
+            Self::Interface(declaration) => &declaration.name,
         }
     }
 
     pub(super) fn parameters(&self) -> &[SurfaceTypeParameter] {
         match self {
             Self::Foreign { symbol, .. } => symbol.type_parameters.as_deref().unwrap_or(&[]),
+            Self::Interface(declaration) => &declaration.parameters,
         }
     }
 
     pub(super) fn public(&self) -> bool {
         match self {
             Self::Foreign { public, .. } => *public,
+            Self::Interface(declaration) => declaration.public,
         }
     }
 
     pub(super) fn span(&self) -> Span {
         match self {
             Self::Foreign { symbol, .. } => symbol.span,
+            Self::Interface(declaration) => declaration.span,
         }
     }
 
     pub(super) fn origin_span(&self) -> Span {
         match self {
             Self::Foreign { symbol, .. } => symbol.span,
+            Self::Interface(declaration) => declaration.span,
         }
     }
 
     pub(super) fn operation_count(&self) -> usize {
         match self {
             Self::Foreign { .. } => 1,
+            Self::Interface(_) => 0,
         }
     }
 
@@ -81,7 +88,7 @@ impl EffectSource<'_> {
                 annotation: &symbol.ty,
                 span: symbol.span,
             }),
-            Self::Foreign { .. } => None,
+            Self::Foreign { .. } | Self::Interface(_) => None,
         }
     }
 }
@@ -141,6 +148,9 @@ impl Resolver<'_, '_> {
         surface: &SurfaceModule,
     ) -> Result<Vec<PreparedLibrarySource>, ResolveError> {
         let mut result = Vec::new();
+        if surface.foreign_libraries.is_empty() {
+            return Ok(result);
+        }
         result
             .try_reserve_exact(surface.foreign_libraries.len())
             .map_err(|_| {
@@ -150,7 +160,24 @@ impl Resolver<'_, '_> {
                     "foreign declaration storage exhausted",
                 )
             })?;
-        for library in &surface.foreign_libraries {
+        let mut next_effect = 0usize;
+        for declaration in &surface.declaration_order {
+            let library = match *declaration {
+                SurfaceDeclarationIndex::Effect(_) => {
+                    next_effect += 1;
+                    continue;
+                }
+                SurfaceDeclarationIndex::ForeignLibrary(index) => {
+                    surface.foreign_libraries.get(index).ok_or_else(|| {
+                        error(
+                            ResolveReason::InternalState,
+                            surface.span,
+                            "invalid foreign declaration index",
+                        )
+                    })?
+                }
+                _ => continue,
+            };
             let prepared = match prepare_foreign_library_with_budget(
                 self.module,
                 library,
@@ -182,10 +209,7 @@ impl Resolver<'_, '_> {
                     ));
                 }
             };
-            let start = result
-                .iter()
-                .map(|p: &PreparedLibrarySource| p.prepared.symbols().len())
-                .sum::<usize>();
+            let start = next_effect;
             let end = start.checked_add(prepared.symbols().len()).ok_or_else(|| {
                 error(
                     ResolveReason::TypeResourceExhausted,
@@ -193,6 +217,7 @@ impl Resolver<'_, '_> {
                     "foreign operation count overflow",
                 )
             })?;
+            next_effect = end;
             result.push(PreparedLibrarySource {
                 prepared: Arc::new(prepared),
                 effects: start..end,
@@ -320,7 +345,47 @@ impl Resolver<'_, '_> {
         surface: &'a SurfaceModule,
     ) -> Result<Vec<EffectSource<'a>>, ResolveError> {
         let mut sources = Vec::new();
-        for library in &surface.foreign_libraries {
+        if surface.effect_declarations.is_empty() && surface.foreign_libraries.is_empty() {
+            return Ok(sources);
+        }
+        for declaration in &surface.declaration_order {
+            let library = match *declaration {
+                SurfaceDeclarationIndex::Effect(index) => {
+                    let source = surface.effect_declarations.get(index).ok_or_else(|| {
+                        error(
+                            ResolveReason::InternalState,
+                            surface.span,
+                            "invalid effect declaration index",
+                        )
+                    })?;
+                    self.type_work.charge(1).map_err(|()| {
+                        error(
+                            ResolveReason::TypeResourceExhausted,
+                            source.span,
+                            "effect source work exhausted",
+                        )
+                    })?;
+                    sources.try_reserve(1).map_err(|_| {
+                        error(
+                            ResolveReason::TypeResourceExhausted,
+                            source.span,
+                            "effect source storage exhausted",
+                        )
+                    })?;
+                    sources.push(EffectSource::Interface(source));
+                    continue;
+                }
+                SurfaceDeclarationIndex::ForeignLibrary(index) => {
+                    surface.foreign_libraries.get(index).ok_or_else(|| {
+                        error(
+                            ResolveReason::InternalState,
+                            surface.span,
+                            "invalid foreign declaration index",
+                        )
+                    })?
+                }
+                _ => continue,
+            };
             for member in &library.members {
                 self.type_work.charge(1).map_err(|()| {
                     error(
@@ -478,6 +543,10 @@ pub(super) fn retain_module_declaration_order(
                 surface.span,
                 work,
             )?;
+            if let SurfaceDeclarationIndex::Effect(_) = *declaration {
+                ordinary[0] = ResolvedDeclarationIndex::Effect(next_effect);
+                next_effect += 1;
+            }
             if let SurfaceDeclarationIndex::Global(_) = *declaration {
                 ordinary[0] = ResolvedDeclarationIndex::Global(next_global);
                 next_global = next_global.checked_add(1).ok_or_else(|| {

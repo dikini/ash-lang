@@ -1356,6 +1356,25 @@ where
     )
 }
 
+/// Matches the type positions of a fixed effect key against an installed key.
+pub(crate) fn match_fixed_key_types(
+    parameters: &[TypeVariableId],
+    candidate: &[&Type],
+    goal: &[&Type],
+    constraints: &mut InterfaceConstraintBudget,
+    types: &mut TypeWorkBudget,
+) -> Result<Option<Box<[EvidenceSubstitution]>>, HeadMatchFailure> {
+    match_implementation_head_with(
+        parameters.iter().copied(),
+        candidate,
+        goal,
+        constraints,
+        types,
+        true,
+        |_, _, _, _| Ok(()),
+    )
+}
+
 fn match_implementation_head_with<I, F>(
     candidate_parameters: I,
     candidate: &[&Type],
@@ -1573,7 +1592,10 @@ fn validate_match_type(
             .map_err(|()| HeadMatchFailure::ConstraintResource)?;
         if let Some(function) = ty.function_view() {
             let effects = function.effects();
-            if effects.is_some_and(|effects| effects.tail().is_some()) {
+            if let Some(tail) = effects.and_then(crate::types::EffectRow::tail)
+                && (candidate_parameters.is_some()
+                    || !matches!(tail.variable(), crate::types::EffectRowVariable::Rigid(_)))
+            {
                 return Err(HeadMatchFailure::InvalidState);
             }
             budget
@@ -1583,7 +1605,12 @@ fn validate_match_type(
                 .try_reserve(2)
                 .map_err(|_| HeadMatchFailure::ConstraintResource)?;
             if let Some(effects) = effects {
-                for member in effects.known().iter().rev() {
+                for member in effects
+                    .known()
+                    .iter()
+                    .chain(effects.tail().into_iter().flat_map(|tail| tail.lacks()))
+                    .rev()
+                {
                     if extend_owner_type_children_with_charge(
                         member.arguments(),
                         &mut pending,
@@ -1695,6 +1722,22 @@ fn match_types_equal(
         if let (Some(left_function), Some(right_function)) =
             (left.function_view(), right.function_view())
         {
+            if left_function
+                .effects()
+                .and_then(crate::types::EffectRow::tail)
+                .is_some()
+                || right_function
+                    .effects()
+                    .and_then(crate::types::EffectRow::tail)
+                    .is_some()
+            {
+                if !same_type_with_constraint_budget(left, right, budget)
+                    .map_err(|()| HeadMatchFailure::ConstraintResource)?
+                {
+                    return Ok(false);
+                }
+                continue;
+            }
             let _effect_pairs = match (left_function.effects(), right_function.effects()) {
                 (None, None) => 0,
                 (Some(left_effects), Some(right_effects))

@@ -489,6 +489,7 @@ pub(crate) fn structural_weight(node: &ConcreteNode) -> usize {
         | NodeKind::ScopeExpression
         | NodeKind::QualifiedType
         | NodeKind::FunctionExpression
+        | NodeKind::SyntaxSuffixInvocation { .. }
         | NodeKind::UnresolvedInfixExpression
         | NodeKind::EqualityExpression
         | NodeKind::AdditiveExpression
@@ -500,6 +501,7 @@ pub(crate) fn structural_weight(node: &ConcreteNode) -> usize {
         | NodeKind::TemplateGeneratorClause
         | NodeKind::SyntaxMatchedGroup
         | NodeKind::SyntaxMatchedRepeat
+        | NodeKind::ExpressionSyntaxRepeat(_)
         | NodeKind::ParenthesizedExpression
         | NodeKind::ParenthesizedType
         | NodeKind::ParenthesizedKind => 1,
@@ -618,6 +620,7 @@ fn validate_shallow_shape(
                 || shape.peek_node_is(NodeKind::TypeDeclaration)
                 || shape.peek_node_is(NodeKind::NewtypeDeclaration)
                 || shape.peek_node_is(NodeKind::InterfaceDeclaration)
+                || shape.peek_node_is(NodeKind::EffectDeclaration)
                 || shape.peek_node_is(NodeKind::ImplementationDeclaration)
                 || shape.peek_node_is(NodeKind::SyntaxDeclaration)
                 || shape.peek_node_is(NodeKind::DeclarationSyntaxInvocation)
@@ -636,7 +639,14 @@ fn validate_shallow_shape(
             let declaration = is_declaration_syntax(node, tokens);
             let derive = is_derive_syntax(node, tokens);
             let infix = is_infix_syntax(node, tokens);
-            if infix {
+            if operand_first_syntax(node, tokens).is_some() {
+                shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(name) if name == "operand_first" || name == "suffix"))?;
+                shape.token(&TokenKind::LeftParen)?;
+                shape.token_matching(|kind| {
+                    matches!(kind, TokenKind::Identifier(_) | TokenKind::With)
+                })?;
+                shape.token(&TokenKind::RightParen)?;
+            } else if infix {
                 shape.token_matching(
                     |kind| matches!(kind, TokenKind::Identifier(name) if name == "infix"),
                 )?;
@@ -652,7 +662,12 @@ fn validate_shallow_shape(
                 shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(name) if name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)))?;
                 shape.token(&TokenKind::RightParen)?;
             } else {
-                shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(_)))?;
+                shape.token_matching(|kind| {
+                    matches!(kind, TokenKind::Identifier(_) | TokenKind::With)
+                })?;
+            }
+            if operand_first_syntax(node, tokens) == Some(true) {
+                shape.infix_capture()?;
             }
             if infix {
                 shape.infix_capture()?;
@@ -674,7 +689,7 @@ fn validate_shallow_shape(
                     }
                     shape.node(NodeKind::SyntaxCapture)?;
                 }
-            } else if declaration && shape.peek_node_is(NodeKind::SyntaxMatcherSequence) {
+            } else if shape.peek_node_is(NodeKind::SyntaxMatcherSequence) {
                 shape.node(NodeKind::SyntaxMatcherSequence)?;
             } else {
                 while !shape.peek_token_is(&TokenKind::FatArrow) {
@@ -683,8 +698,7 @@ fn validate_shallow_shape(
                         && shape.peek_node().is_some_and(|capture| {
                             direct_tokens(capture, tokens).any(|token| matches!(token.kind, TokenKind::UpperIdentifier(_)))
                                 || direct_tokens(capture, tokens).last().is_some_and(|token| {
-                                    matches!(&token.kind, TokenKind::Type)
-                                        || matches!(&token.kind, TokenKind::Identifier(name) if name == "pattern" || name == "declaration")
+                                    matches!(&token.kind, TokenKind::Identifier(name) if name == "pattern" || name == "declaration")
                                 })
                         })
                     {
@@ -851,12 +865,14 @@ fn validate_shallow_shape(
             shape.token(&TokenKind::Colon)?;
             shape.token_matching(
                 |kind| matches!(kind, TokenKind::Type)
-                    || matches!(kind, TokenKind::Identifier(name) if name == "expr" || name == "ident" || name == "pattern" || name == "declaration"),
+                    || matches!(kind, TokenKind::Identifier(name) if name == "expr" || name == "ident" || name == "block" || name == "pattern" || name == "declaration"),
             )?;
         }
         NodeKind::SyntaxMatcherSequence => {
             if !node.children.iter().any(|element| matches!(element,
-                ConcreteElement::Node(child) if matches!(child.kind, NodeKind::SyntaxMatcherGroup | NodeKind::SyntaxMatcherRepeat)))
+                ConcreteElement::Node(child) if matches!(child.kind, NodeKind::SyntaxMatcherGroup | NodeKind::SyntaxMatcherRepeat)
+                    || child.kind == NodeKind::SyntaxCapture && direct_tokens(child, tokens).last()
+                        .is_some_and(|token| matches!(&token.kind, TokenKind::Identifier(kind) if kind == "block"))))
             {
                 return malformed(InternalReason::UnexpectedShape);
             }
@@ -878,10 +894,18 @@ fn validate_shallow_shape(
             shape.token(&TokenKind::LeftParen)?;
             matcher_shape_items(&mut shape, Some(&TokenKind::RightParen), false)?;
             shape.token(&TokenKind::RightParen)?;
-            if !shape.peek_token_is(&TokenKind::Star) && !shape.peek_token_is(&TokenKind::Plus) {
+            if !shape.peek_token_is(&TokenKind::Star)
+                && !shape.peek_token_is(&TokenKind::Plus)
+                && !shape.peek_token_is(&TokenKind::Question)
+            {
                 shape.token_matching(matcher_separator)?;
             }
-            shape.token_matching(|kind| matches!(kind, TokenKind::Star | TokenKind::Plus))?;
+            shape.token_matching(|kind| {
+                matches!(
+                    kind,
+                    TokenKind::Star | TokenKind::Plus | TokenKind::Question
+                )
+            })?;
         }
         NodeKind::SyntaxInvocation if is_infix_invocation(node) => {
             shape.node(NodeKind::SyntaxArgument)?;
@@ -896,14 +920,21 @@ fn validate_shallow_shape(
             })?;
             shape.node(NodeKind::SyntaxArgument)?;
         }
-        NodeKind::SyntaxInvocation | NodeKind::DeclarationSyntaxInvocation => {
-            shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(_)))?;
+        NodeKind::SyntaxInvocation
+        | NodeKind::SyntaxSuffixInvocation { .. }
+        | NodeKind::DeclarationSyntaxInvocation => {
+            if matches!(node.kind, NodeKind::SyntaxSuffixInvocation { .. }) {
+                shape.node(NodeKind::SyntaxArgument)?;
+            }
+            shape.token_matching(|kind| {
+                matches!(kind, TokenKind::Identifier(_) | TokenKind::With)
+            })?;
             while shape.position < shape.children.len() {
                 if shape.peek_node_is(NodeKind::SyntaxArgument) {
                     if node.kind == NodeKind::SyntaxInvocation
                         && shape.peek_node().is_some_and(|argument| {
                             child_nodes(argument).any(|child| {
-                                matches!(child.kind, NodeKind::Type | NodeKind::Pattern)
+                                child.kind == NodeKind::Pattern
                                     || is_capturable_declaration(child.kind)
                             })
                         })
@@ -911,9 +942,12 @@ fn validate_shallow_shape(
                         return malformed(InternalReason::UnexpectedShape);
                     }
                     shape.node(NodeKind::SyntaxArgument)?;
-                } else if node.kind == NodeKind::DeclarationSyntaxInvocation
-                    && (shape.peek_node_is(NodeKind::SyntaxMatchedGroup)
-                        || shape.peek_node_is(NodeKind::SyntaxMatchedRepeat))
+                } else if shape.peek_node_is(NodeKind::SyntaxMatchedGroup)
+                    || shape.peek_node().is_some_and(|node| {
+                        matches!(node.kind, NodeKind::ExpressionSyntaxRepeat(_))
+                    })
+                    || node.kind == NodeKind::DeclarationSyntaxInvocation
+                        && shape.peek_node_is(NodeKind::SyntaxMatchedRepeat)
                 {
                     shape.any_node()?;
                 } else {
@@ -934,7 +968,7 @@ fn validate_shallow_shape(
             matched_shape_items(&mut shape, Some(&close))?;
             shape.token(&close)?;
         }
-        NodeKind::SyntaxMatchedRepeat => {
+        NodeKind::SyntaxMatchedRepeat | NodeKind::ExpressionSyntaxRepeat(_) => {
             while shape.position < shape.children.len() {
                 if shape.peek_node_is(NodeKind::SyntaxMatchedIteration) {
                     shape.node(NodeKind::SyntaxMatchedIteration)?;
@@ -1039,10 +1073,10 @@ fn validate_shallow_shape(
         NodeKind::ImportItem => {
             if is_syntax_import_item(node, tokens) {
                 shape.token(&TokenKind::SyntaxKeyword)?;
-                shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(name) if name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)))?;
+                shape.token_matching(|kind| *kind == TokenKind::With || matches!(kind, TokenKind::Identifier(name) if name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)))?;
                 if shape.peek_token_is(&TokenKind::As) {
                     shape.token(&TokenKind::As)?;
-                    shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(name) if name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)))?;
+                    shape.token_matching(|kind| *kind == TokenKind::With || matches!(kind, TokenKind::Identifier(name) if name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)))?;
                 }
             } else if shape.peek_token_is(&TokenKind::Impl) {
                 shape.token(&TokenKind::Impl)?;
@@ -1157,6 +1191,28 @@ fn validate_shallow_shape(
                 }
                 shape.token(&TokenKind::RightParen)?;
             }
+        }
+        NodeKind::EffectDeclaration => {
+            shape.optional_token(&TokenKind::Pub)?;
+            shape.token_matching(
+                |kind| matches!(kind, TokenKind::Identifier(word) if word == "effect"),
+            )?;
+            shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
+            if shape.peek_node_is(NodeKind::TypeParameters) {
+                shape.node(NodeKind::TypeParameters)?;
+            }
+            shape.token_matching(
+                |kind| matches!(kind, TokenKind::Identifier(word) if word == "handler"),
+            )?;
+            shape.token(&TokenKind::Less)?;
+            shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
+            shape.token(&TokenKind::Comma)?;
+            shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
+            shape.token(&TokenKind::Greater)?;
+            shape.token_matching(
+                |kind| matches!(kind, TokenKind::Identifier(word) if word == "uses"),
+            )?;
+            shape.node(NodeKind::InterfaceApplication)?;
         }
         NodeKind::InterfaceDeclaration => {
             shape.optional_token(&TokenKind::Pub)?;
@@ -1290,6 +1346,29 @@ fn validate_shallow_shape(
             if shape.peek_node_is(NodeKind::WhereClause) {
                 shape.node(NodeKind::WhereClause)?;
             }
+            shape.optional_token(&TokenKind::LineEnd)?;
+            if shape.peek_node_is(NodeKind::FixedEffectContract) {
+                shape.node(NodeKind::FixedEffectContract)?;
+            }
+        }
+        NodeKind::FixedEffectContract => {
+            shape.token(&TokenKind::Using)?;
+            shape.token(&TokenKind::LeftParen)?;
+            shape.node(NodeKind::FixedEffectSlot)?;
+            while shape.peek_token_is(&TokenKind::Comma) {
+                shape.token(&TokenKind::Comma)?;
+                shape.node(NodeKind::FixedEffectSlot)?;
+            }
+            shape.token(&TokenKind::RightParen)?;
+            shape.token_matching(
+                |kind| matches!(kind, TokenKind::Identifier(word) if word == "answering"),
+            )?;
+            shape.node(NodeKind::Type)?;
+        }
+        NodeKind::FixedEffectSlot => {
+            shape.node(NodeKind::EffectInstance)?;
+            shape.token(&TokenKind::Colon)?;
+            shape.node(NodeKind::Type)?;
         }
         NodeKind::Equation => {
             shape.node(NodeKind::Binder)?;
@@ -1420,10 +1499,11 @@ fn validate_shallow_shape(
                 || shape.peek_node_is(NodeKind::TemplateSplice)
                 || shape.peek_node_is(NodeKind::EscapeCaptureRead)
                 || shape.peek_node_is(NodeKind::QuoteHole)
+                || shape.peek_node_is(NodeKind::EffectRequest)
+                || shape.peek_node_is(NodeKind::EffectHandler)
+                || shape.peek_node_is(NodeKind::ParenthesizedExpression)
             {
                 shape.any_node()?;
-            } else if shape.peek_node_is(NodeKind::ParenthesizedExpression) {
-                shape.node(NodeKind::ParenthesizedExpression)?;
             } else if shape.peek_node_is(NodeKind::QualifiedName) {
                 shape.node(NodeKind::QualifiedName)?;
             } else {
@@ -1564,8 +1644,72 @@ fn validate_shallow_shape(
             }
             shape.token(&TokenKind::RightBrace)?;
         }
-        NodeKind::EffectInstance => {
+        NodeKind::EffectRequest => {
+            shape.token_matching(
+                |kind| matches!(kind, TokenKind::Identifier(word) if word == "perform"),
+            )?;
+            shape.node(NodeKind::EffectInstance)?;
+            shape.token(&TokenKind::Dot)?;
+            shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(_)))?;
+            shape.node(NodeKind::ParenthesizedExpression)?;
+        }
+        NodeKind::EffectHandler => {
+            shape.token_matching(
+                |kind| matches!(kind, TokenKind::Identifier(word) if word == "handle"),
+            )?;
+            if shape.peek_token_is(&TokenKind::LeftParen) {
+                shape.token(&TokenKind::LeftParen)?;
+                shape.node(NodeKind::EffectInstance)?;
+                while shape.peek_token_is(&TokenKind::Comma) {
+                    shape.token(&TokenKind::Comma)?;
+                    shape.node(NodeKind::EffectInstance)?;
+                }
+                shape.token(&TokenKind::RightParen)?;
+                shape.optional_token(&TokenKind::LineEnd)?;
+            }
+            if shape.peek_token_matches(
+                |kind| matches!(kind, TokenKind::Identifier(word) if word == "matching"),
+            ) {
+                shape.token_matching(
+                    |kind| matches!(kind, TokenKind::Identifier(word) if word == "matching"),
+                )?;
+                shape.token(&TokenKind::LeftParen)?;
+                shape.node(NodeKind::EffectMatch)?;
+                while shape.peek_token_is(&TokenKind::Comma) {
+                    shape.token(&TokenKind::Comma)?;
+                    shape.node(NodeKind::EffectMatch)?;
+                }
+                shape.token(&TokenKind::RightParen)?;
+                shape.optional_token(&TokenKind::LineEnd)?;
+            }
+            shape.token(&TokenKind::Using)?;
+            if shape.peek_token_matches(
+                |kind| matches!(kind, TokenKind::Identifier(word) if word == "continuation"),
+            ) {
+                shape.token_matching(
+                    |kind| matches!(kind, TokenKind::Identifier(word) if word == "continuation"),
+                )?;
+            }
+            shape.node(NodeKind::ParenthesizedExpression)?;
+            shape.node(NodeKind::Block)?;
+        }
+        NodeKind::EffectMatch => {
             if shape.peek_node_is(NodeKind::QualifiedName) {
+                shape.node(NodeKind::QualifiedName)?;
+            } else {
+                shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
+            }
+            shape.token(&TokenKind::Dot)?;
+            shape.token_matching(|kind| matches!(kind, TokenKind::Identifier(_)))?;
+            if shape.peek_token_is(&TokenKind::Colon) {
+                shape.token(&TokenKind::Colon)?;
+                shape.node(NodeKind::Type)?;
+            }
+        }
+        NodeKind::EffectInstance => {
+            if shape.peek_token_is(&TokenKind::IntType) {
+                shape.token(&TokenKind::IntType)?;
+            } else if shape.peek_node_is(NodeKind::QualifiedName) {
                 shape.node(NodeKind::QualifiedName)?;
             } else {
                 shape.token_matching(|kind| matches!(kind, TokenKind::UpperIdentifier(_)))?;
@@ -1712,6 +1856,7 @@ fn matcher_separator(kind: &TokenKind) -> bool {
             | TokenKind::FatArrow
             | TokenKind::Star
             | TokenKind::Plus
+            | TokenKind::Question
             | TokenKind::LineEnd
             | TokenKind::LeftParen
             | TokenKind::RightParen
@@ -1769,6 +1914,7 @@ fn matched_shape_items(
                 NodeKind::SyntaxArgument
                     | NodeKind::SyntaxMatchedGroup
                     | NodeKind::SyntaxMatchedRepeat
+                    | NodeKind::ExpressionSyntaxRepeat(_)
             )
         }) {
             shape.any_node()?;
@@ -1830,6 +1976,16 @@ impl<'a> ShapeCursor<'a> {
                 | ConcreteElement::Error(_),
             )
             | None => None,
+        }
+    }
+
+    fn peek_token_matches(&self, predicate: impl FnOnce(&TokenKind) -> bool) -> bool {
+        match self.children.get(self.position) {
+            Some(ConcreteElement::Token(index)) => self
+                .tokens
+                .get(*index)
+                .is_some_and(|token| predicate(&token.kind)),
+            _ => false,
         }
     }
 
@@ -1970,6 +2126,7 @@ struct ModuleProjection {
     declaration_order: Vec<SurfaceDeclarationIndex>,
     type_declarations: Vec<SurfaceTypeDeclaration>,
     interfaces: Vec<SurfaceInterfaceDeclaration>,
+    effect_declarations: Vec<crate::surface::SurfaceEffectDeclaration>,
     implementations: Vec<SurfaceImplementation>,
     definitions: Vec<SurfaceDefinition>,
 }
@@ -2008,6 +2165,7 @@ impl ModuleProjection {
             declaration_order,
             type_declarations,
             interfaces,
+            effect_declarations,
             implementations,
             definitions,
         } = self;
@@ -2053,6 +2211,10 @@ impl ModuleProjection {
                 declaration_order.push(SurfaceDeclarationIndex::Interface(interfaces.len()));
                 interfaces.push(project_interface_declaration(source, child, tokens)?);
             }
+            NodeKind::EffectDeclaration => {
+                declaration_order.push(SurfaceDeclarationIndex::Effect(effect_declarations.len()));
+                effect_declarations.push(project_effect_declaration(source, child, tokens)?);
+            }
             NodeKind::ImplementationDeclaration => {
                 declaration_order.push(SurfaceDeclarationIndex::Implementation(
                     implementations.len(),
@@ -2076,6 +2238,7 @@ impl ModuleProjection {
             declaration_order,
             type_declarations,
             interfaces,
+            effect_declarations,
             implementations,
             definitions,
         } = self;
@@ -2086,6 +2249,7 @@ impl ModuleProjection {
             declaration_order,
             type_declarations,
             interfaces,
+            effect_declarations,
             implementations,
             definitions,
             span,
@@ -2172,9 +2336,10 @@ fn project_syntax_declaration(
     let derive = is_derive_syntax(child, tokens);
     let declaration_output = declaration || derive;
     let infix = is_infix_syntax(child, tokens);
+    let suffix = operand_first_syntax(child, tokens);
     let (name_index, header_width) = if declaration_output {
         (5, 7)
-    } else if infix {
+    } else if infix || suffix.is_some() {
         (4, 6)
     } else {
         (2, 3)
@@ -2191,6 +2356,25 @@ fn project_syntax_declaration(
     } else {
         Vec::new()
     };
+    if suffix == Some(true) && extended.is_some() {
+        let operand = child_nodes(child)
+            .find(|node| node.kind == NodeKind::SyntaxCapture)
+            .ok_or(ProjectionError::MalformedTree(
+                InternalReason::UnexpectedShape,
+            ))?;
+        let name = direct_tokens(operand, tokens)
+            .nth(1)
+            .ok_or(ProjectionError::MalformedTree(
+                InternalReason::UnexpectedShape,
+            ))?;
+        matcher.insert(
+            0,
+            SurfaceSyntaxMatcherPart::Capture {
+                name: surface_name(name)?,
+                kind: SurfaceSyntaxCaptureKind::Expression,
+            },
+        );
+    }
     let mut prefix = 0;
     for element in child.children.iter().filter(|_| extended.is_none()) {
         match element {
@@ -2339,6 +2523,8 @@ fn project_syntax_declaration(
         },
         name: surface_name(name)?,
         infix,
+        operand_first: suffix.is_some(),
+        suffix_only: suffix == Some(true),
         matcher,
         implementation,
         template_contents,
@@ -2356,8 +2542,9 @@ fn syntax_capture_kind(
 ) -> Result<SurfaceSyntaxCaptureKind, ProjectionError> {
     match kind {
         TokenKind::Identifier(kind) if kind == "expr" => Ok(SurfaceSyntaxCaptureKind::Expression),
+        TokenKind::Identifier(kind) if kind == "block" => Ok(SurfaceSyntaxCaptureKind::Block),
         TokenKind::Identifier(kind) if kind == "ident" => Ok(SurfaceSyntaxCaptureKind::Identifier),
-        TokenKind::Type if declaration => Ok(SurfaceSyntaxCaptureKind::Type),
+        TokenKind::Type => Ok(SurfaceSyntaxCaptureKind::Type),
         TokenKind::Identifier(kind) if declaration && kind == "pattern" => {
             Ok(SurfaceSyntaxCaptureKind::Pattern)
         }
@@ -2369,12 +2556,17 @@ fn syntax_capture_kind(
 }
 
 fn extended_matcher(child: &ConcreteNode) -> Option<&ConcreteNode> {
-    match child.children.get(7) {
-        Some(ConcreteElement::Node(node)) if node.kind == NodeKind::SyntaxMatcherSequence => {
-            Some(node)
-        }
-        _ => None,
+    if child.kind != NodeKind::SyntaxDeclaration {
+        return None;
     }
+    [3, 6, 7]
+        .into_iter()
+        .find_map(|index| match child.children.get(index) {
+            Some(ConcreteElement::Node(node)) if node.kind == NodeKind::SyntaxMatcherSequence => {
+                Some(node)
+            }
+            _ => None,
+        })
 }
 
 fn matcher_token<'a>(
@@ -2501,6 +2693,7 @@ fn project_matcher_items(
                     let operator = matcher_token(&container.children[len - 1], tokens)?;
                     SurfaceMatcherContainerKind::Repeat {
                         one_or_more: operator.kind == TokenKind::Plus,
+                        at_most_one: operator.kind == TokenKind::Question,
                         separator,
                     }
                 };
@@ -2676,12 +2869,19 @@ fn project_staged_source_child_with_quotes(
         return Err(ProjectionError::MalformedTree(InternalReason::UnexpectedShape).into());
     }
     let name = direct_tokens(child, &tokens)
-        .nth(5)
+        .nth(if is_declaration_syntax(child, &tokens) {
+            5
+        } else if operand_first_syntax(child, &tokens).is_some() {
+            4
+        } else {
+            2
+        })
         .ok_or(ProjectionError::MalformedTree(
             InternalReason::UnexpectedShape,
         ))?;
     let name_length = match &name.kind {
         TokenKind::Identifier(text) => text.len(),
+        TokenKind::With => "with".len(),
         _ => return Err(ProjectionError::MalformedTree(InternalReason::UnexpectedShape).into()),
     };
     // Declaration name and source-span walk; matcher and template reserve
@@ -4622,6 +4822,7 @@ fn charge_structured_items<'a>(
                                 )?;
                             }
                             SurfaceSyntaxCaptureKind::Expression
+                            | SurfaceSyntaxCaptureKind::Block
                             | SurfaceSyntaxCaptureKind::Pattern => {
                                 expression_pattern = true;
                                 let value = if *kind == SurfaceSyntaxCaptureKind::Pattern {
@@ -4732,6 +4933,7 @@ fn charge_structured_items<'a>(
                             }
                             SurfaceMatcherContainerKind::Repeat {
                                 one_or_more,
+                                at_most_one,
                                 separator,
                             } if matched.kind == NodeKind::SyntaxMatchedRepeat => {
                                 let inner_slots =
@@ -4740,7 +4942,8 @@ fn charge_structured_items<'a>(
                                 budget.charge_units(matched.children.len().saturating_mul(4))?;
                                 let iterations = matched.children.iter().filter(|element| matches!(element,
                                     ConcreteElement::Node(node) if node.kind == NodeKind::SyntaxMatchedIteration)).count();
-                                if *one_or_more && iterations == 0 {
+                                if *one_or_more && iterations == 0 || *at_most_one && iterations > 1
+                                {
                                     return Err(ProjectionError::MalformedTree(
                                         InternalReason::UnexpectedShape,
                                     )
@@ -4927,7 +5130,7 @@ fn charge_declaration_invocation(
                     has_type_or_identifier = true;
                     has_other_capture = true;
                 }
-                SurfaceSyntaxCaptureKind::Expression => {
+                SurfaceSyntaxCaptureKind::Expression | SurfaceSyntaxCaptureKind::Block => {
                     has_expression = true;
                     has_other_capture = true;
                 }
@@ -5849,7 +6052,11 @@ fn charge_composed_projection_with_expression(
         let owner_edge = if expression_pattern {
             match (parent, node.kind) {
                 (
-                    Some(NodeKind::SyntaxInvocation | NodeKind::UnresolvedInfixExpression),
+                    Some(
+                        NodeKind::SyntaxInvocation
+                        | NodeKind::SyntaxSuffixInvocation { .. }
+                        | NodeKind::UnresolvedInfixExpression,
+                    ),
                     NodeKind::SyntaxArgument,
                 ) => 1,
                 (Some(NodeKind::TypeParameters), NodeKind::TypeParameter) => 1,
@@ -6106,7 +6313,7 @@ fn charge_composed_projection_with_expression(
                     }
                     match tokens.originals.and_then(|originals| originals.get(index)) {
                         Some(crate::syntax::MacroOutputNode::ForwardedType(capture, _)) => {
-                            if !in_type {
+                            if !in_type && node.kind != NodeKind::EffectInstance {
                                 return Err(ProjectionError::MalformedTree(
                                     InternalReason::UnexpectedShape,
                                 )
@@ -6142,10 +6349,13 @@ fn charge_composed_projection_with_expression(
                                 )) =>
                         {
                             bridge |= if new_expression_copy {
-                                crate::syntax::charge_new_expression_copy(
-                                    &capture.expression,
+                                crate::syntax::charge_protected_expression_copy(
+                                    capture,
                                     depth,
-                                    false,
+                                    matches!(
+                                        original,
+                                        crate::syntax::MacroOutputNode::Expression(..)
+                                    ),
                                     budget,
                                 )
                             } else {
@@ -6232,6 +6442,7 @@ fn charge_composed_projection_with_expression(
                                             | NodeKind::Pattern
                                             | NodeKind::ConstructorPattern
                                             | NodeKind::SyntaxInvocation
+                                            | NodeKind::SyntaxSuffixInvocation { .. }
                                             | NodeKind::SyntaxArgument
                                             | NodeKind::TypeDeclaration
                                             | NodeKind::NewtypeDeclaration
@@ -6754,6 +6965,35 @@ fn project_implementation(
     })
 }
 
+fn project_effect_declaration(
+    source: &SourceFile,
+    node: &ConcreteNode,
+    tokens: &ProjectionTokens<'_>,
+) -> Result<crate::surface::SurfaceEffectDeclaration, ProjectionError> {
+    require_kind(node, NodeKind::EffectDeclaration)?;
+    let mut names = direct_tokens(node, tokens).filter(ProjectionToken::is_upper_identifier);
+    let missing = ProjectionError::MalformedTree(InternalReason::UnexpectedShape);
+    let name = surface_name(names.next().ok_or(missing)?)?;
+    let handler = surface_name(names.next().ok_or(missing)?)?;
+    let answer = surface_name(names.next().ok_or(missing)?)?;
+    let backing = project_interface_application(
+        source,
+        only_child_of_kind(node, NodeKind::InterfaceApplication)?,
+        tokens,
+    )?;
+    Ok(crate::surface::SurfaceEffectDeclaration {
+        public: direct_tokens(node, tokens).any(|token| token.kind == TokenKind::Pub),
+        name,
+        parameters: project_optional_type_parameters(source, node, tokens)?
+            .unwrap_or_default()
+            .into_boxed_slice(),
+        handler,
+        answer,
+        backing,
+        span: node_span(source, node, tokens)?,
+    })
+}
+
 fn project_interface_declaration(
     source: &SourceFile,
     node: &ConcreteNode,
@@ -7015,6 +7255,9 @@ fn project_import_item(
     }
     let syntax = is_syntax_import_item(node, tokens);
     let mut names = direct_tokens(node, tokens).filter(|token| {
+        if syntax && token.kind == TokenKind::With {
+            return true;
+        }
         matches!(
             token.kind,
             TokenKind::Identifier(_) | TokenKind::UpperIdentifier(_)
@@ -7084,6 +7327,24 @@ fn is_infix_invocation(node: &ConcreteNode) -> bool {
         && matches!(node.children.as_slice(),
             [ConcreteElement::Node(left), ConcreteElement::Token(_), ConcreteElement::Node(right)]
                 if left.kind == NodeKind::SyntaxArgument && right.kind == NodeKind::SyntaxArgument)
+}
+
+fn operand_first_syntax<T: ProjectionTokenSource + ?Sized>(
+    node: &ConcreteNode,
+    tokens: &T,
+) -> Option<bool> {
+    let mut direct = direct_tokens(node, tokens).skip(2);
+    let TokenKind::Identifier(marker) = &direct.next()?.token.kind else {
+        return None;
+    };
+    if direct.next()?.kind != TokenKind::LeftParen {
+        return None;
+    }
+    match marker.as_str() {
+        "operand_first" => Some(false),
+        "suffix" => Some(true),
+        _ => None,
+    }
 }
 
 fn is_infix_syntax<T: ProjectionTokenSource + ?Sized>(node: &ConcreteNode, tokens: &T) -> bool {
@@ -7307,6 +7568,13 @@ fn project_definition(
             }
             SurfaceDefinitionKind::Equational(EquationalGlobal {
                 interface: SurfaceExternalInterface {
+                    fixed_effects: optional_child_of_kind(
+                        interface,
+                        NodeKind::FixedEffectContract,
+                    )?
+                    .map(|clause| project_fixed_effects(source, clause, tokens))
+                    .transpose()?
+                    .map(Box::new),
                     name: interface_name,
                     type_parameters: project_optional_type_parameters(source, interface, tokens)?,
                     annotation: interface_type,
@@ -7936,7 +8204,7 @@ fn capture_template_contents(
         &Default::default(),
         Some(&escapes),
         Some(&generators),
-        declaration,
+        true,
     )
     .map(|(contents, _)| {
         (
@@ -8034,6 +8302,7 @@ fn make_template_escape_adapter(
         public: false,
         kind: SurfaceDefinitionKind::Equational(EquationalGlobal {
             interface: SurfaceExternalInterface {
+                fixed_effects: None,
                 name: name.clone(),
                 type_parameters: Some(Vec::new()),
                 annotation,
@@ -8207,7 +8476,9 @@ fn capture_contents_with_escapes(
                 node.kind,
             )
         {
-            if node.kind == NodeKind::SyntaxInvocation && !is_infix_invocation(node) {
+            if matches!(node.kind, NodeKind::SyntaxSuffixInvocation { .. })
+                || node.kind == NodeKind::SyntaxInvocation && !is_infix_invocation(node)
+            {
                 TokenRole::QuoteMatcher
             } else {
                 TokenRole::QuoteData
@@ -8973,7 +9244,8 @@ fn project_structured_items<'a>(
                                     argument, tokens, originals,
                                 )?)
                             }
-                            SurfaceSyntaxCaptureKind::Expression => {
+                            SurfaceSyntaxCaptureKind::Expression
+                            | SurfaceSyntaxCaptureKind::Block => {
                                 let expression = child_nodes(argument)
                                     .find(|child| is_expression_kind(child.kind))
                                     .ok_or(ProjectionError::MalformedTree(
@@ -9309,7 +9581,7 @@ fn project_selected_declaration_invocation_node_inner(
                     prefix_edge = capture.name.span;
                     captures.push(SurfaceSyntaxCapture::Identifier(capture));
                 }
-                SurfaceSyntaxCaptureKind::Expression => {
+                SurfaceSyntaxCaptureKind::Expression | SurfaceSyntaxCaptureKind::Block => {
                     let expression = child_nodes(argument)
                         .find(|child| is_expression_kind(child.kind))
                         .ok_or(ProjectionError::MalformedTree(
@@ -10232,7 +10504,9 @@ fn project_expression_with_escape_reads(
         }
         match task {
             ExpressionTask::Visit(node) => match node.kind {
-                NodeKind::SyntaxInvocation | NodeKind::UnresolvedInfixExpression => {
+                NodeKind::SyntaxInvocation
+                | NodeKind::SyntaxSuffixInvocation { .. }
+                | NodeKind::UnresolvedInfixExpression => {
                     let index = node
                         .children
                         .iter()
@@ -10293,9 +10567,36 @@ fn project_expression_with_escape_reads(
                     let mut captures = Vec::new();
                     let mut expressions = Vec::new();
                     let mut contents = Vec::new();
-                    for argument in
-                        child_nodes(node).filter(|child| child.kind == NodeKind::SyntaxArgument)
-                    {
+                    let mut arguments = child_nodes(node);
+                    let operand = matches!(
+                        node.kind,
+                        NodeKind::SyntaxSuffixInvocation { operand_last: true }
+                    )
+                    .then(|| arguments.next())
+                    .flatten();
+                    let layout =
+                        capture_layout(arguments.chain(operand), tokens.expression_budget)?;
+                    let mut repetitions = Vec::new();
+                    let mut column = 0usize;
+                    let mut pending = layout;
+                    pending.reverse();
+                    while let Some(capture) = pending.pop() {
+                        let argument = match capture {
+                            CaptureLayout::Argument(argument) => argument,
+                            CaptureLayout::Repeated(values) => {
+                                let count = values.len();
+                                push_scratch!(&mut pending, CaptureLayout::RepeatEnd(count));
+                                for capture in values.into_iter().rev() {
+                                    push_scratch!(&mut pending, capture);
+                                }
+                                continue;
+                            }
+                            CaptureLayout::RepeatEnd(count) => {
+                                push_scratch!(&mut repetitions, (column, count));
+                                continue;
+                            }
+                        };
+                        column += 1;
                         if let Some(expression) =
                             child_nodes(argument).find(|child| is_expression_kind(child.kind))
                         {
@@ -10316,6 +10617,19 @@ fn project_expression_with_escape_reads(
                                 type_facts.push(contains_type);
                             }
                             push_scratch!(&mut contents, content);
+                        } else if let Some(ty) = optional_child_of_kind(argument, NodeKind::Type)? {
+                            let contents = capture_contents(source, ty, tokens, original_nodes)?;
+                            let contents = match contents.as_slice() {
+                                [crate::syntax::MacroOutputNode::ForwardedType(capture, _)] => {
+                                    std::sync::Arc::clone(&capture.contents)
+                                }
+                                _ => contents.into(),
+                            };
+                            let capture = SurfaceSyntaxCapture::Type(SurfaceTypeCapture {
+                                ty: project_type(source, ty, tokens)?,
+                                contents,
+                            });
+                            push_scratch!(&mut captures, Some(capture));
                         } else {
                             let mut capture = project_syntax_identifier_capture(
                                 argument,
@@ -10330,12 +10644,16 @@ fn project_expression_with_escape_reads(
                                 });
                                 add_projection_frames(location, None, Some(frames));
                             }
-                            push_scratch!(&mut captures, Some(capture));
+                            push_scratch!(
+                                &mut captures,
+                                Some(SurfaceSyntaxCapture::Identifier(capture))
+                            );
                         }
                     }
                     push_task!(ExpressionTask::FinishSyntaxInvocation {
                         name,
                         captures,
+                        repetitions,
                         contents,
                         span: node_span(source, node, tokens)?,
                     });
@@ -10480,6 +10798,91 @@ fn project_expression_with_escape_reads(
                     );
                     push_task!(ExpressionTask::Visit(scrutinee));
                 }
+                NodeKind::EffectRequest => {
+                    let effect = project_effect_instance(
+                        source,
+                        only_child_of_kind(node, NodeKind::EffectInstance)?,
+                        tokens,
+                    )?;
+                    let operation = direct_tokens(node, tokens).last().ok_or(
+                        ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                    )?;
+                    push_task!(ExpressionTask::FinishPerform {
+                        effect,
+                        operation: surface_name(operation)?,
+                        span: node_span(source, node, tokens)?,
+                    });
+                    push_task!(ExpressionTask::Visit(only_child_of_kind(
+                        node,
+                        NodeKind::ParenthesizedExpression
+                    )?));
+                }
+                NodeKind::EffectHandler => {
+                    let mut effects = Vec::new();
+                    for child in
+                        child_nodes(node).filter(|child| child.kind == NodeKind::EffectInstance)
+                    {
+                        if let Some(capture) = forwarded_effect_selector(child, tokens)
+                            && let SurfaceTypeKind::Tuple(entries) = &capture.ty.kind
+                        {
+                            for entry in entries {
+                                push_scratch!(&mut effects, effect_from_type(entry, false)?);
+                            }
+                        } else {
+                            push_scratch!(
+                                &mut effects,
+                                project_effect_instance(source, child, tokens)?
+                            );
+                        }
+                    }
+                    let matching = child_nodes(node)
+                        .filter(|child| child.kind == NodeKind::EffectMatch)
+                        .map(|child| {
+                            let missing =
+                                ProjectionError::MalformedTree(InternalReason::UnexpectedShape);
+                            let interface = if let Some(name) =
+                                optional_child_of_kind(child, NodeKind::QualifiedName)?
+                            {
+                                SurfaceReference::Qualified(project_qualified_name(
+                                    source, name, tokens,
+                                )?)
+                            } else {
+                                let name = direct_tokens(child, tokens)
+                                    .find(ProjectionToken::is_upper_identifier)
+                                    .ok_or(missing)?;
+                                SurfaceReference::Unqualified(surface_name(name)?)
+                            };
+                            let operation = direct_tokens(child, tokens)
+                                .find(|token| matches!(token.kind, TokenKind::Identifier(_)))
+                                .ok_or(missing)?;
+                            Ok(crate::surface::SurfaceEffectMatch {
+                                interface,
+                                operation: surface_name(operation)?,
+                                payload: optional_child_of_kind(child, NodeKind::Type)?
+                                    .map(|ty| project_type(source, ty, tokens))
+                                    .transpose()?,
+                                span: node_span(source, child, tokens)?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, ProjectionError>>()?;
+                    let continuation = direct_tokens(node, tokens).any(|token| {
+                        matches!(&token.kind, TokenKind::Identifier(word) if word == "continuation")
+                    });
+                    push_task!(ExpressionTask::FinishHandle {
+                        effects,
+                        matching,
+                        continuation,
+                        span: node_span(source, node, tokens)?,
+                    });
+                    push_task!(ExpressionTask::Visit(only_child_of_kind(
+                        node,
+                        NodeKind::Block
+                    )?));
+                    push_task!(ExpressionTask::Visit(only_child_of_kind(
+                        node,
+                        NodeKind::ParenthesizedExpression
+                    )?));
+                }
                 NodeKind::ScopeExpression => {
                     let identity = direct_tokens(node, tokens)
                         .find(ProjectionToken::is_upper_identifier)
@@ -10497,7 +10900,14 @@ fn project_expression_with_escape_reads(
                 }
 
                 NodeKind::PrimaryExpression => {
-                    if let [ConcreteElement::Token(index)] = node.children.as_slice()
+                    if let Some(form) = child_nodes(node).find(|child| {
+                        matches!(
+                            child.kind,
+                            NodeKind::EffectRequest | NodeKind::EffectHandler
+                        )
+                    }) {
+                        push_task!(ExpressionTask::Visit(form));
+                    } else if let [ConcreteElement::Token(index)] = node.children.as_slice()
                         && let Some(
                             crate::syntax::MacroOutputNode::Expression(capture, _)
                             | crate::syntax::MacroOutputNode::ForwardedExpression(capture, _),
@@ -10758,6 +11168,7 @@ fn project_expression_with_escape_reads(
             ExpressionTask::FinishSyntaxInvocation {
                 name,
                 captures,
+                repetitions,
                 contents,
                 span,
             } => {
@@ -10793,7 +11204,7 @@ fn project_expression_with_escape_reads(
                 let infix = crate::lexer::InfixOperator::from_spelling(&name.text).is_some();
                 let captures = collect_expression_scratch(
                     captures.into_iter().map(|capture| match capture {
-                        Some(name) => Ok(SurfaceSyntaxCapture::Identifier(name)),
+                        Some(capture) => Ok(capture),
                         None => {
                             let mut expression = expressions.next().ok_or(
                                 ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
@@ -10833,6 +11244,37 @@ fn project_expression_with_escape_reads(
                     }),
                     tokens.expression_budget,
                 )?;
+                let captures = if repetitions.is_empty() {
+                    captures
+                } else {
+                    let mut assembled = Vec::new();
+                    let mut leaves = captures.into_iter();
+                    let mut cursor = 0;
+                    for (end, count) in repetitions {
+                        reserve_expression_scratch(
+                            &mut assembled,
+                            end - cursor + 1,
+                            tokens.expression_budget,
+                        )?;
+                        assembled.extend(leaves.by_ref().take(end - cursor));
+                        cursor = end;
+                        let start = assembled.len().checked_sub(count).ok_or(
+                            ProjectionError::MalformedTree(InternalReason::UnexpectedShape),
+                        )?;
+                        charge_expression_move(count, tokens.expression_budget)?;
+                        let values = assembled.split_off(start);
+                        assembled.push(SurfaceSyntaxCapture::Repeated(std::sync::Arc::new(
+                            SurfaceRepeatedCapture { values },
+                        )));
+                    }
+                    reserve_expression_scratch(
+                        &mut assembled,
+                        leaves.len(),
+                        tokens.expression_budget,
+                    )?;
+                    assembled.extend(leaves);
+                    assembled
+                };
                 type_facts.truncate(facts_start);
                 push_result!(SurfaceExpr {
                     diagnostic: None,
@@ -10881,6 +11323,52 @@ fn project_expression_with_escape_reads(
                     diagnostic: None,
                     kind: SurfaceExprKind::Tuple(elements),
                     span,
+                });
+            }
+            ExpressionTask::FinishPerform {
+                effect,
+                operation,
+                span,
+            } => {
+                let payload = projected.pop().ok_or(ProjectionError::MalformedTree(
+                    InternalReason::UnexpectedShape,
+                ))?;
+                push_result!(SurfaceExpr {
+                    kind: SurfaceExprKind::Perform(Box::new(crate::surface::SurfacePerform {
+                        effect,
+                        operation,
+                        payload
+                    })),
+                    span,
+                    diagnostic: None
+                });
+            }
+            ExpressionTask::FinishHandle {
+                effects,
+                matching,
+                continuation,
+                span,
+            } => {
+                let Some(SurfaceExpr {
+                    kind: SurfaceExprKind::Block(body),
+                    ..
+                }) = projected.pop()
+                else {
+                    return malformed(InternalReason::UnexpectedShape);
+                };
+                let runner = projected.pop().ok_or(ProjectionError::MalformedTree(
+                    InternalReason::UnexpectedShape,
+                ))?;
+                push_result!(SurfaceExpr {
+                    kind: SurfaceExprKind::Handle(Box::new(crate::surface::SurfaceHandle {
+                        effects,
+                        matching,
+                        continuation,
+                        runner,
+                        body
+                    })),
+                    span,
+                    diagnostic: None
                 });
             }
             ExpressionTask::FinishMatch { arms, span } => {
@@ -11115,7 +11603,63 @@ fn project_expression_with_escape_reads(
     ))
 }
 
+enum CaptureLayout<'a> {
+    Argument(&'a ConcreteNode),
+    Repeated(Vec<Self>),
+    RepeatEnd(usize),
+}
+
+fn capture_layout<'a>(
+    arguments: impl Iterator<Item = &'a ConcreteNode>,
+    budget: Option<&std::cell::RefCell<&mut crate::syntax_resource::SyntaxBudget>>,
+) -> Result<Vec<CaptureLayout<'a>>, ProjectionError> {
+    let mut layout = Vec::new();
+    for argument in arguments {
+        match argument.kind {
+            NodeKind::SyntaxArgument => {
+                reserve_expression_scratch(&mut layout, 1, budget)?;
+                layout.push(CaptureLayout::Argument(argument));
+            }
+            NodeKind::SyntaxMatchedGroup => {
+                let items = capture_layout(child_nodes(argument), budget)?;
+                reserve_expression_scratch(&mut layout, items.len(), budget)?;
+                layout.extend(items);
+            }
+            NodeKind::ExpressionSyntaxRepeat(arity) => {
+                let mut columns = Vec::new();
+                reserve_expression_scratch(&mut columns, arity, budget)?;
+                columns.resize_with(arity, Vec::new);
+                for row in child_nodes(argument) {
+                    let values = capture_layout(child_nodes(row), budget)?;
+                    if values.len() != arity {
+                        return malformed(InternalReason::UnexpectedShape);
+                    }
+                    for (column, value) in columns.iter_mut().zip(values) {
+                        reserve_expression_scratch(column, 1, budget)?;
+                        column.push(value);
+                    }
+                }
+                reserve_expression_scratch(&mut layout, arity, budget)?;
+                layout.extend(columns.into_iter().map(CaptureLayout::Repeated));
+            }
+            _ => return malformed(InternalReason::UnexpectedShape),
+        }
+    }
+    Ok(layout)
+}
+
 enum ExpressionTask<'a> {
+    FinishPerform {
+        effect: SurfaceEffectInstance,
+        operation: SurfaceName,
+        span: Span,
+    },
+    FinishHandle {
+        effects: Vec<SurfaceEffectInstance>,
+        matching: Vec<crate::surface::SurfaceEffectMatch>,
+        continuation: bool,
+        span: Span,
+    },
     FinishScope {
         identity: SurfaceName,
         span: Span,
@@ -11137,7 +11681,8 @@ enum ExpressionTask<'a> {
     },
     FinishSyntaxInvocation {
         name: SurfaceName,
-        captures: Vec<Option<SurfaceIdentifierCapture>>,
+        captures: Vec<Option<SurfaceSyntaxCapture>>,
+        repetitions: Vec<(usize, usize)>,
         contents: Vec<Vec<crate::syntax::MacroOutputNode>>,
         span: Span,
     },
@@ -11656,6 +12201,7 @@ fn surface_name(token: ProjectionToken<'_>) -> Result<SurfaceName, ProjectionErr
         _ => {}
     }
     let text = match &token.kind {
+        TokenKind::With => "with".to_owned(),
         TokenKind::Identifier(text) | TokenKind::UpperIdentifier(text) => text.clone(),
         _ => return malformed(InternalReason::UnexpectedShape),
     };
@@ -12465,6 +13011,104 @@ fn project_type_inner(
     ))
 }
 
+fn project_fixed_effects(
+    source: &SourceFile,
+    node: &ConcreteNode,
+    tokens: &ProjectionTokens<'_>,
+) -> Result<crate::surface::SurfaceFixedEffects, ProjectionError> {
+    let slots = child_nodes(node)
+        .filter(|child| child.kind == NodeKind::FixedEffectSlot)
+        .map(|slot| {
+            Ok((
+                project_effect_instance(
+                    source,
+                    only_child_of_kind(slot, NodeKind::EffectInstance)?,
+                    tokens,
+                )?,
+                project_type(source, only_child_of_kind(slot, NodeKind::Type)?, tokens)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(crate::surface::SurfaceFixedEffects {
+        slots,
+        answer: project_type(source, only_child_of_kind(node, NodeKind::Type)?, tokens)?,
+        span: node_span(source, node, tokens)?,
+    })
+}
+
+fn forwarded_effect_selector<'a>(
+    node: &ConcreteNode,
+    tokens: &'a ProjectionTokens<'_>,
+) -> Option<&'a SurfaceTypeCapture> {
+    let Some(ConcreteElement::Token(index)) = node.children.first() else {
+        return None;
+    };
+    match tokens.originals?.get(index)? {
+        crate::syntax::MacroOutputNode::ForwardedType(capture, _) => Some(capture),
+        _ => None,
+    }
+}
+
+fn effect_from_type(
+    ty: &SurfaceType,
+    admission_placeholder: bool,
+) -> Result<SurfaceEffectInstance, ProjectionError> {
+    let (effect, arguments) = match &ty.kind {
+        SurfaceTypeKind::Named(effect) => (effect.clone(), Vec::new()),
+        SurfaceTypeKind::Application {
+            constructor,
+            arguments,
+        } => (constructor.clone(), arguments.clone()),
+        // Template admission uses a unit placeholder with empty contents.
+        SurfaceTypeKind::Unit if admission_placeholder => {
+            let name = SurfaceName {
+                text: "Effect".to_owned(),
+                span: ty.span,
+                introduction: 0,
+                introduced_at: None,
+                written: false,
+                diagnostic: None,
+            };
+            (SurfaceReference::Unqualified(name), Vec::new())
+        }
+        _ => return malformed(InternalReason::UnexpectedShape),
+    };
+    Ok(SurfaceEffectInstance {
+        effect,
+        arguments,
+        span: ty.span,
+    })
+}
+
+fn project_effect_instance(
+    source: &SourceFile,
+    node: &ConcreteNode,
+    tokens: &ProjectionTokens<'_>,
+) -> Result<SurfaceEffectInstance, ProjectionError> {
+    if let Some(capture) = forwarded_effect_selector(node, tokens) {
+        return effect_from_type(&capture.ty, capture.contents.is_empty());
+    }
+    let effect = if let Some(name) = optional_child_of_kind(node, NodeKind::QualifiedName)? {
+        SurfaceReference::Qualified(project_qualified_name(source, name, tokens)?)
+    } else {
+        let name = direct_tokens(node, tokens)
+            .find(ProjectionToken::is_upper_identifier)
+            .ok_or(ProjectionError::MalformedTree(
+                InternalReason::UnexpectedShape,
+            ))?;
+        SurfaceReference::Unqualified(surface_name(name)?)
+    };
+    let arguments = child_nodes(node)
+        .filter(|child| matches!(child.kind, NodeKind::Type | NodeKind::EffectRow))
+        .map(|child| project_type(source, child, tokens))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SurfaceEffectInstance {
+        effect,
+        arguments,
+        span: node_span(source, node, tokens)?,
+    })
+}
+
 fn project_effect_row(
     source: &SourceFile,
     node: &ConcreteNode,
@@ -12638,6 +13282,7 @@ const fn is_expression_kind(kind: NodeKind) -> bool {
         NodeKind::Block
             | NodeKind::ScopeExpression
             | NodeKind::SyntaxInvocation
+            | NodeKind::SyntaxSuffixInvocation { .. }
             | NodeKind::FunctionExpression
             | NodeKind::MatchExpression
             | NodeKind::TupleExpression
@@ -12743,10 +13388,14 @@ fn descendant_edge_span(
 fn descendant_edge_index(node: &ConcreteNode, from_back: bool) -> Result<usize, ProjectionError> {
     let mut current = node;
     loop {
+        let has_extent = |child: &&ConcreteElement| {
+            !matches!(child, ConcreteElement::Node(node)
+                if matches!(node.kind, NodeKind::ExpressionSyntaxRepeat(_)) && node.children.is_empty())
+        };
         let child = if from_back {
-            current.children.last()
+            current.children.iter().rfind(has_extent)
         } else {
-            current.children.first()
+            current.children.iter().find(has_extent)
         }
         .ok_or(ProjectionError::MalformedTree(
             InternalReason::UnexpectedShape,
@@ -17115,6 +17764,8 @@ mod tests {
             SurfaceExprKind::Function(_) => "function",
             SurfaceExprKind::Match(_) => "match",
             SurfaceExprKind::Scope(_) => "scope",
+            SurfaceExprKind::Perform(_) => "perform",
+            SurfaceExprKind::Handle(_) => "handle",
         }
     }
 

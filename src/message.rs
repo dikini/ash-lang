@@ -1021,6 +1021,12 @@ messages! {
     recursive_application => "recursive-application" {},
     /// This expression combines effect rows that have no most general union.
     effect_row_union => "effect-row-union" {},
+    effect_row_missing_fixed_slot => "effect-row-missing-fixed-slot" {},
+    effect_handler_no_match => "effect-handler-no-match" {},
+    effect_handler_ambiguous => "effect-handler-ambiguous" {},
+    effect_handler_duplicate => "effect-handler-duplicate" {},
+    effect_handler_absent => "effect-handler-absent" {},
+    effect_handler_no_route => "effect-handler-no-route" {},
     effect_row_exclusion => "effect-row-exclusion" {},
     effect_row_exclusion_contract => "effect-row-exclusion-contract" {},
     /// This function would require an infinite effect row.
@@ -1099,6 +1105,44 @@ messages! {
     first_effect_instance => "first-effect-instance" {},
     /// An operation signature requires a pure outer arrow, with no explicit row.
     resolve_operation_shape => "resolve-operation-shape" {},
+    /// The interface backing the effect does not declare the named operation.
+    resolve_unknown_effect_operation => "resolve-unknown-effect-operation" { name: &'a str = "missing" },
+    /// A method has an incompatible type when used to back an effect.
+    resolve_backing_method_shape => "resolve-backing-method-shape" { name: &'a str = "raise" },
+    /// A method that backs an effect declares local type parameters.
+    resolve_backing_method_type_parameters => "resolve-backing-method-type-parameters" { name: &'a str = "raise" },
+    /// The offending backing method's signature.
+    resolve_backing_method_declaration => "resolve-backing-method-declaration" {},
+    resolve_effect_missing_backing_interface => "resolve-effect-missing-backing-interface" {},
+    resolve_effect_effect_arity => "resolve-effect-effect-arity" {},
+    resolve_effect_fixed_outer_arrow => "resolve-effect-fixed-outer-arrow" {},
+    resolve_effect_unknown_fixed_slot => "resolve-effect-unknown-fixed-slot" {},
+    resolve_effect_duplicate_fixed_slot => "resolve-effect-duplicate-fixed-slot" {},
+    resolve_effect_missing_fixed_slot => "resolve-effect-missing-fixed-slot" {},
+    resolve_effect_uninstalled_call => "resolve-effect-uninstalled-call" {},
+    resolve_effect_fixed_equation_pattern => "resolve-effect-fixed-equation-pattern" {},
+    resolve_effect_uninstalled_request => "resolve-effect-uninstalled-request" {},
+    resolve_effect_effect_arguments => "resolve-effect-effect-arguments" {},
+    resolve_effect_duplicate_selection => "resolve-effect-duplicate-selection" {},
+    resolve_effect_plain_runner_residual => "resolve-effect-plain-runner-residual" {},
+    resolve_effect_predicate_without_candidate => "resolve-effect-predicate-without-candidate" {},
+    resolve_effect_absent_selection => "resolve-effect-absent-selection" {},
+    resolve_effect_predicate_selection => "resolve-effect-predicate-selection" {},
+    resolve_effect_predicate_coverage => "resolve-effect-predicate-coverage" {},
+    resolve_effect_duplicate_predicate_selection => "resolve-effect-duplicate-predicate-selection" {},
+    resolve_effect_missing_predicate_interface => "resolve-effect-missing-predicate-interface" {},
+    resolve_effect_missing_payload_slot => "resolve-effect-missing-payload-slot" {},
+    resolve_effect_unfixed_function_request => "resolve-effect-unfixed-function-request" {},
+    resolve_effect_unfixed_function_call => "resolve-effect-unfixed-function-call" {},
+    resolve_effect_unfixed_function_forwarding => "resolve-effect-unfixed-function-forwarding" {},
+    resolve_effect_no_lexical_handler => "resolve-effect-no-lexical-handler" {},
+    resolve_effect_callable_boundary => "resolve-effect-callable-boundary" {},
+    resolve_effect_duplicate_installation_binders => "resolve-effect-duplicate-installation-binders" {},
+    resolve_effect_repeated_row_binder => "resolve-effect-repeated-row-binder" {},
+    resolve_effect_private_backing_interface => "resolve-effect-private-backing-interface" {},
+    resolve_effect_unavailable_backing_interface => "resolve-effect-unavailable-backing-interface" {},
+    resolve_effect_backing_interface_arity => "resolve-effect-backing-interface-arity" {},
+    resolve_effect_private_argument_type => "resolve-effect-private-argument-type" {},
     /// An interface occupies a value-type position.
     syntax_invalid_transformer => "syntax-invalid-transformer" {},
     /// A transformer explicitly rejected its input.

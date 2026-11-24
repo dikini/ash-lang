@@ -22,8 +22,8 @@ use crate::{
         SurfaceBlock, SurfaceDefinition, SurfaceDefinitionKind, SurfaceEffectInstance,
         SurfaceEffectRow, SurfaceEquation, SurfaceExpr, SurfaceExprKind, SurfaceImportSelection,
         SurfaceInterfaceApplication, SurfaceKind, SurfaceKindKind, SurfaceLocalDeclaration,
-        SurfaceModule, SurfacePattern, SurfacePatternKind, SurfaceType, SurfaceTypeDeclaration,
-        SurfaceTypeKind, SurfaceTypeParameter,
+        SurfaceModule, SurfacePattern, SurfacePatternKind, SurfaceSyntaxCapture, SurfaceType,
+        SurfaceTypeDeclaration, SurfaceTypeKind, SurfaceTypeParameter,
     },
 };
 
@@ -141,6 +141,12 @@ fn seed_module<'a>(
     }
     pending.extend(module.type_declarations.iter().map(Visit::Nominal));
     pending.extend(module.definitions.iter().map(Visit::Definition));
+    features.nodes += module.effect_declarations.len();
+    for effect in &module.effect_declarations {
+        features.binders += 2;
+        pending.extend(effect.parameters.iter().map(Visit::Parameter));
+        pending.push(Visit::Application(&effect.backing, false));
+    }
     features.interfaces += module.interfaces.len();
     features.nodes += module.interfaces.len();
     for interface in &module.interfaces {
@@ -201,6 +207,14 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                             pending.extend(parameters.iter().map(Visit::Parameter));
                         }
                         pending.push(Visit::Type(&global.interface.annotation, 1));
+                        if let Some(fixed) = &global.interface.fixed_effects {
+                            features.nodes += 1 + fixed.slots.len();
+                            for (effect, handler) in &fixed.slots {
+                                pending.push(Visit::Effect(effect, 1));
+                                pending.push(Visit::Type(handler, 1));
+                            }
+                            pending.push(Visit::Type(&fixed.answer, 1));
+                        }
                         pending.extend(
                             global
                                 .interface
@@ -285,6 +299,24 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
             Visit::Expr(expression, scope) => {
                 features.expressions += 1;
                 match &expression.kind {
+                    SurfaceExprKind::Perform(request) => {
+                        pending.push(Visit::Effect(&request.effect, 1));
+                        pending.push(Visit::Expr(&request.payload, scope));
+                    }
+                    SurfaceExprKind::Handle(handler) => {
+                        pending.extend(
+                            handler
+                                .effects
+                                .iter()
+                                .map(|effect| Visit::Effect(effect, 1)),
+                        );
+                        features.nodes += handler.matching.len();
+                        pending.extend(handler.matching.iter().filter_map(|selector| {
+                            selector.payload.as_ref().map(|ty| Visit::Type(ty, 1))
+                        }));
+                        pending.push(Visit::Expr(&handler.runner, scope));
+                        pending.push(Visit::Block(&handler.body, scope));
+                    }
                     SurfaceExprKind::String(value) => {
                         features.literal_string_bytes += value.len();
                     }
@@ -295,11 +327,23 @@ fn walk<'a>(features: &mut Features, pending: &mut Vec<Visit<'a>>) {
                     | SurfaceExprKind::Name(_)
                     | SurfaceExprKind::TemplateSplice(_) => {}
                     SurfaceExprKind::SyntaxInvocation { captures, .. } => {
-                        for capture in captures {
-                            if let crate::surface::SurfaceSyntaxCapture::Expression(expression) =
-                                capture
-                            {
-                                pending.push(Visit::Expr(&expression.expression, scope));
+                        let mut captured = captures.iter().collect::<Vec<_>>();
+                        while let Some(capture) = captured.pop() {
+                            match capture {
+                                SurfaceSyntaxCapture::Expression(expression) => {
+                                    pending.push(Visit::Expr(&expression.expression, scope));
+                                }
+                                SurfaceSyntaxCapture::Type(ty) => {
+                                    pending.push(Visit::Type(&ty.ty, 1));
+                                }
+                                SurfaceSyntaxCapture::Pattern(pattern) => {
+                                    pending.push(Visit::Pattern(&pattern.pattern));
+                                }
+                                SurfaceSyntaxCapture::Repeated(group) => {
+                                    captured.extend(&group.values);
+                                }
+                                SurfaceSyntaxCapture::Identifier(_)
+                                | SurfaceSyntaxCapture::Declaration(_) => {}
                             }
                         }
                     }

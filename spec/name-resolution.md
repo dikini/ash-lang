@@ -146,6 +146,15 @@ Source region acquisition, allocation selection and `@builtin.regions` are not
 admitted. Ordinary managed construction supplies no importable allocator,
 provider, access value or release authority.
 
+### Interface-backed effect identities
+
+An interface-backed effect declaration binds a fresh module-owned effect name
+in the shared type, interface, and effect namespace. The row parameter list
+determines the effect's arity. The `handler<H, A>` clause binds two additional
+type names for the `uses` application. The backing interface and its methods
+keep their ordinary identities. Imports, aliases, and re-exports retain the
+defining effect identity and resolved correspondence.
+
 ### Source foreign-library identities
 
 A foreign library introduces a defining library identity without a nested source
