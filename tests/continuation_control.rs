@@ -557,22 +557,53 @@ fn interface_backed_effects_work_in_imported_rows() {
 }
 
 #[test]
-fn interface_backed_effect_rejects_an_ordinary_method_of_the_wrong_shape() {
+fn malformed_effect_backing_methods_report_the_use_and_method() {
+    use ash::presentation::{compile_file_diagnostics, write_json};
+
+    let local = "interface IFail<H, E, A> {\n    raise : (H, E) -> Int\n}\n";
+    let imported = "pub interface IFail<H, E, A> {\n    raise<X> : (H, (E, X)) -> A\n}\n";
+    let backing = "IFail<H, E, A>";
     let fixture = Fixture::new();
-    fixture.write(
-        "entry.ash",
-        concat!(
-            "interface IFail<H, E, A> {\n    raise : (H, E) -> Int\n}\n",
-            "effect Failure<E> handler<H, A> uses IFail<H, E, A>\n",
-            "main : Unit -> Int\n",
-            "main _ = 42\n",
+    fixture.write("contract.ash", imported);
+    for (prefix, method_source, method_file, cause) in [
+        (local, local, "entry.ash", "backing_method_shape"),
+        (
+            "import contract (IFail)\n",
+            imported,
+            "contract.ash",
+            "backing_method_type_parameters",
         ),
-    );
-    let Err(ash::driver::FileFailure::Pipeline(failure)) = compile_path(fixture.configuration())
-    else {
-        panic!("the effect contract must fail source checking");
-    };
-    assert_eq!(failure.failure().reason_code(), "effect.interface-contract");
+    ] {
+        let source = format!(
+            "{prefix}effect Failure<E> handler<H, A> uses {backing}\nmain : Unit -> Int\nmain _ = 42\n"
+        );
+        fixture.write("entry.ash", &source);
+        let failure =
+            compile_path(fixture.configuration()).expect_err("the effect contract must fail");
+        assert_eq!(failure.reason_code(), "effect.interface-contract");
+        let diagnostics = compile_file_diagnostics(&failure).expect("present both source labels");
+        let mut output = Vec::new();
+        write_json(&mut output, &diagnostics[0]).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(
+            json["facts"],
+            serde_json::json!([{"name": "name", "kind": "identifier", "value": "raise"}])
+        );
+        let [application, method] = json["labels"].as_array().unwrap().as_slice() else {
+            panic!("expected the use and the offending method");
+        };
+        let uses = source.rfind(backing).unwrap();
+        assert_eq!(application["relationship"], cause);
+        assert!(application["path"].as_str().unwrap().ends_with("entry.ash"));
+        assert_eq!(application["byte_start"], uses);
+        assert_eq!(application["byte_end"], uses + backing.len());
+        let name = method_source.find("raise").unwrap();
+        let end = name + method_source[name..].find('\n').unwrap();
+        assert_eq!(method["relationship"], "backing_method_declaration");
+        assert!(method["path"].as_str().unwrap().ends_with(method_file));
+        assert_eq!(method["byte_start"], name);
+        assert_eq!(method["byte_end"], end);
+    }
 }
 
 #[test]

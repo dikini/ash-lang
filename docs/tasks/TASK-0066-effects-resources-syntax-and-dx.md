@@ -438,12 +438,26 @@ expansion-frame paths to render the new message. A file-driver regression
 checks the operation token, invocation in the calling file, and imported
 `with` definition in JSON. It previously failed at presentation with
 `Unsupported`. CLI checks also cover an unknown selector operation
-and short output in English and Bulgarian. A malformed backing method
-still needs presentation support.
+and short output in English and Bulgarian.
 
 The frozen run passed strict library Clippy and 176 focused tests,
 including the locale catalogues, diagnostic presentation, imported
 macros, and all 74 continuation tests.
+
+### Backing method diagnostics
+
+An effect declaration checks method types after substituting its `uses`
+arguments. An incompatible shape and a method-local type parameter have
+separate diagnostic causes under `effect.interface-contract`. The primary
+label marks the application in the `uses` clause. The related label marks
+the method signature in its defining file. The file-driver regression
+checks both labels for a local shape failure and an imported method with
+type parameters. Both cases previously reached the presentation fallback.
+
+The CLI rendered both causes in English and Bulgarian. Retaining the
+method name uses the existing resolver work budget for diagnostic names.
+The frozen run passed strict library Clippy and 176 focused tests, including
+all 74 continuation tests.
 
 A connected review and fresh full verification remain required before
 integration.

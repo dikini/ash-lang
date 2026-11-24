@@ -874,6 +874,8 @@ enum ResolveContext {
     Effect,
     ExportedEffect,
     EffectOperation,
+    BackingMethodShape,
+    BackingMethodTypeParameters,
     PrivateExport,
     MissingExport,
     MissingModuleAlias,
@@ -1129,10 +1131,16 @@ impl ResolveError {
             ResolveReason::EffectOperationShape => {
                 return Some((self.message()?, "effect_operation_signature"));
             }
-            ResolveReason::InterfaceEffectContract
-                if self.0.context == Some(ResolveContext::EffectOperation) =>
-            {
-                return Some((self.message()?, "effect_operation"));
+            ResolveReason::InterfaceEffectContract => {
+                let relationship = match self.0.context {
+                    Some(ResolveContext::EffectOperation) => "effect_operation",
+                    Some(ResolveContext::BackingMethodShape) => "backing_method_shape",
+                    Some(ResolveContext::BackingMethodTypeParameters) => {
+                        "backing_method_type_parameters"
+                    }
+                    _ => return None,
+                };
+                return Some((self.message()?, relationship));
             }
             ResolveReason::InvalidSyntaxTransformer => {
                 return Some((self.message()?, "syntax_transformer"));
@@ -1185,6 +1193,15 @@ impl ResolveError {
     ) -> Option<(crate::message::Message<'_>, &'static str)> {
         if index == 0 {
             match self.0.context {
+                Some(
+                    ResolveContext::BackingMethodShape
+                    | ResolveContext::BackingMethodTypeParameters,
+                ) => {
+                    return Some((
+                        crate::message::Message::resolve_backing_method_declaration(),
+                        "backing_method_declaration",
+                    ));
+                }
                 Some(ResolveContext::InfixSyntaxConflict { implicit: true }) => {
                     return Some((
                         crate::message::Message::implicit_operator_import(),
@@ -1254,6 +1271,8 @@ impl ResolveError {
             None
             | Some(
                 ResolveContext::PrivateExport
+                | ResolveContext::BackingMethodShape
+                | ResolveContext::BackingMethodTypeParameters
                 | ResolveContext::MissingExport
                 | ResolveContext::MissingModuleAlias
                 | ResolveContext::SyntaxNameReservation
@@ -1477,6 +1496,12 @@ impl ResolveError {
             }
             ResolveContext::EffectOperation => {
                 crate::message::Message::resolve_unknown_effect_operation(name)
+            }
+            ResolveContext::BackingMethodShape => {
+                crate::message::Message::resolve_backing_method_shape(name)
+            }
+            ResolveContext::BackingMethodTypeParameters => {
+                crate::message::Message::resolve_backing_method_type_parameters(name)
             }
             ResolveContext::PrivateExport => crate::message::Message::resolve_private_export(name),
             ResolveContext::MissingExport => crate::message::Message::resolve_missing_export(name),
@@ -15203,7 +15228,9 @@ fn lookup_error(
         ResolveContext::Constructor => ResolveReason::UnknownConstructor,
         ResolveContext::Interface => ResolveReason::UnknownInterface,
         ResolveContext::Effect | ResolveContext::ExportedEffect => ResolveReason::UnknownEffect,
-        ResolveContext::EffectOperation => ResolveReason::InterfaceEffectContract,
+        ResolveContext::EffectOperation
+        | ResolveContext::BackingMethodShape
+        | ResolveContext::BackingMethodTypeParameters => ResolveReason::InterfaceEffectContract,
         ResolveContext::MixedTypeRowRoles => ResolveReason::TypeKind,
         ResolveContext::SyntaxNameReservation | ResolveContext::InfixSyntaxConflict { .. } => {
             ResolveReason::ImportConflict

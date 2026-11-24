@@ -1107,6 +1107,12 @@ messages! {
     resolve_operation_shape => "resolve-operation-shape" {},
     /// The interface backing the effect does not declare the named operation.
     resolve_unknown_effect_operation => "resolve-unknown-effect-operation" { name: &'a str = "missing" },
+    /// A method has an incompatible type when used to back an effect.
+    resolve_backing_method_shape => "resolve-backing-method-shape" { name: &'a str = "raise" },
+    /// A method that backs an effect declares local type parameters.
+    resolve_backing_method_type_parameters => "resolve-backing-method-type-parameters" { name: &'a str = "raise" },
+    /// The offending backing method's signature.
+    resolve_backing_method_declaration => "resolve-backing-method-declaration" {},
     /// An interface occupies a value-type position.
     syntax_invalid_transformer => "syntax-invalid-transformer" {},
     /// A transformer explicitly rejected its input.

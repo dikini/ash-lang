@@ -1,10 +1,14 @@
-use super::{ResolveError, ResolveReason, Resolver, error};
+use super::{
+    ResolveContext, ResolveError, ResolveReason, Resolver, error, try_clone_resolution_string,
+};
 use crate::{
+    diagnostic::{Diagnostic, SourceLabel},
     resolved::{EffectMethodMode, ResolvedInterfaceEffect},
     surface::SurfaceEffectDeclaration,
     types::{
-        IterativeTypeOwner, Kind, KindedArgument, Type, clone_effect_row_with_budget,
-        same_type_with_budget, substitute_type_and_row_variables_borrowed_with,
+        IterativeTypeOwner, Kind, KindedArgument, Type, TypeWorkBudget,
+        clone_effect_row_with_budget, same_type_with_budget,
+        substitute_type_and_row_variables_borrowed_with,
     },
 };
 use std::{collections::HashMap, sync::Arc};
@@ -15,11 +19,12 @@ impl Resolver<'_, '_> {
         source: &SurfaceEffectDeclaration,
     ) -> Result<Arc<ResolvedInterfaceEffect>, ResolveError> {
         let invalid = |span, message| error(ResolveReason::InterfaceEffectContract, span, message);
+        let resource_message = "interface-backed effect resolution exceeded its type-work budget";
         let exhausted = || {
             error(
                 ResolveReason::TypeResourceExhausted,
                 source.span,
-                "interface-backed effect resolution exceeded its type-work budget",
+                resource_message,
             )
         };
         if source.handler.text == source.answer.text {
@@ -86,6 +91,8 @@ impl Resolver<'_, '_> {
                 interface.methods.iter().map(|method| {
                     (
                         method.id,
+                        method.spelling.as_str(),
+                        method.span,
                         &method.annotation.ty,
                         method.type_parameters.is_empty(),
                     )
@@ -95,6 +102,8 @@ impl Resolver<'_, '_> {
                 interface.methods.iter().map(|method| {
                     (
                         method.id,
+                        method.spelling.as_str(),
+                        method.span,
                         &method.value_type,
                         method.type_parameters.is_empty(),
                     )
@@ -133,18 +142,43 @@ impl Resolver<'_, '_> {
         operations
             .try_reserve_exact(method_count)
             .map_err(|_| exhausted())?;
-        for (method, ty, monomorphic) in methods {
-            let malformed = || {
-                invalid(
+        for (method, name, declaration, ty, monomorphic) in methods {
+            let malformed = |work: &mut TypeWorkBudget| {
+                let (context, message) = if monomorphic {
+                    (
+                        ResolveContext::BackingMethodShape,
+                        "each backing method must have shape (H, P) -> A or (H, P, Q -> A) -> A",
+                    )
+                } else {
+                    (
+                        ResolveContext::BackingMethodTypeParameters,
+                        "a backing method cannot declare type parameters",
+                    )
+                };
+                if work.charge(name.len()).is_err() {
+                    return exhausted();
+                }
+                let found = match try_clone_resolution_string(
+                    name,
                     source.backing.span,
-                    "each backing method must have shape (H, P) -> A or (H, P, Q -> A) -> A",
-                )
+                    resource_message,
+                ) {
+                    Ok(found) => found,
+                    Err(failure) => return failure,
+                };
+                let mut diagnostic = Diagnostic::new(
+                    ResolveReason::InterfaceEffectContract,
+                    SourceLabel::new(source.backing.span, message),
+                );
+                diagnostic.found = Some(found);
+                diagnostic.related.push(SourceLabel::new(
+                    declaration,
+                    "the backing method is declared here",
+                ));
+                ResolveError::new(diagnostic, Some(context))
             };
             if !monomorphic {
-                return Err(invalid(
-                    source.backing.span,
-                    "a backing method cannot declare type parameters",
-                ));
+                return Err(malformed(&mut self.type_work));
             }
             let substituted = IterativeTypeOwner::new(
                 substitute_type_and_row_variables_borrowed_with(
@@ -154,31 +188,35 @@ impl Resolver<'_, '_> {
                     |amount| self.type_work.charge(amount).map_err(|()| exhausted()),
                     exhausted,
                 )?
-                .map_err(|_| malformed())?,
+                .map_err(|_| malformed(&mut self.type_work))?,
             );
-            let function = substituted.function_view().ok_or_else(malformed)?;
+            let function = substituted
+                .function_view()
+                .ok_or_else(|| malformed(&mut self.type_work))?;
             let Type::Tuple(fields) = function.domain() else {
-                return Err(malformed());
+                return Err(malformed(&mut self.type_work));
             };
             let mode = match fields.as_ref() {
                 [_, _] => EffectMethodMode::Abortive,
                 [_, _, next] => {
-                    let next = next.function_view().ok_or_else(malformed)?;
+                    let next = next
+                        .function_view()
+                        .ok_or_else(|| malformed(&mut self.type_work))?;
                     if !same_type_with_budget(next.value(), &answer, &mut self.type_work)
                         .map_err(|()| exhausted())?
                     {
-                        return Err(malformed());
+                        return Err(malformed(&mut self.type_work));
                     }
                     EffectMethodMode::Resumable
                 }
-                _ => return Err(malformed()),
+                _ => return Err(malformed(&mut self.type_work)),
             };
             if !same_type_with_budget(&fields[0], &handler, &mut self.type_work)
                 .map_err(|()| exhausted())?
                 || !same_type_with_budget(function.value(), &answer, &mut self.type_work)
                     .map_err(|()| exhausted())?
             {
-                return Err(malformed());
+                return Err(malformed(&mut self.type_work));
             }
             operations.push((method, mode));
         }
