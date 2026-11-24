@@ -58,6 +58,7 @@ pub(crate) fn declaration(module: ModuleId, span: Span) -> ResolvedEffectDeclara
         span,
     };
     ResolvedEffectDeclaration {
+        interface_contract: None,
         native_contract: None,
         id,
         public: true,

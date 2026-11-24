@@ -10884,6 +10884,8 @@ impl Decoder<'_> {
             });
         }
         Ok(ResolvedEffectDeclaration {
+            // The ordinary backing interface is a source-checking contract.
+            interface_contract: None,
             native_contract: None,
             id,
             public: record.public,

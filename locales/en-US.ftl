@@ -133,6 +133,7 @@ entry-open-result = The result type of `main` must be fully determined, with no 
 entry-constrained = The entry point `main` must require no interface evidence from its caller.
 entry-module = This is the entry module.
 effect-row-union = This expression combines effect rows that have no most general union.
+effect-row-missing-fixed-slot = This ordinary call requires an interface-backed effect without a fixed handler slot.
 method-implicit-parameters = Method type parameters must be explicitly declared in the method's parameter list.
 method-missing-interface-parameter = This method type must mention every interface parameter.
 method-missing-determinant = This method type must mention every determining interface parameter.

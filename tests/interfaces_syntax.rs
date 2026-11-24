@@ -32,6 +32,30 @@ fn assert_projection_refused(source: &SourceFile, tree: &ash::parser::ConcreteTr
     );
 }
 
+#[test]
+fn interface_backed_effect_keeps_row_and_handler_binders_distinct() {
+    let (source, tree) = parse_tree("pub effect Choice<C> handler<H, A> uses IChoice<H, C, A>\n");
+    assert!(
+        tree.parse_diagnostics().is_empty(),
+        "{:?}",
+        tree.parse_diagnostics()
+    );
+    let module = project_module(&source, &tree).expect("projected effect declaration");
+    let [effect] = module.effect_declarations.as_slice() else {
+        panic!("exactly one effect declaration");
+    };
+    assert!(effect.public);
+    assert_eq!(effect.name.text, "Choice");
+    assert_eq!(effect.parameters[0].name.text, "C");
+    assert_eq!(effect.handler.text, "H");
+    assert_eq!(effect.answer.text, "A");
+    assert_eq!(effect.backing.arguments.len(), 3);
+    assert_eq!(
+        module.declaration_order,
+        [SurfaceDeclarationIndex::Effect(0)]
+    );
+}
+
 fn first_node_of_kind(
     node: &ash::parser::ConcreteNode,
     kind: NodeKind,

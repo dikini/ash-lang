@@ -36,6 +36,8 @@ pub(super) enum PrimaryForm {
     UpperIdentifier,
     Parenthesized,
     SyntaxQuote,
+    EffectRequest,
+    EffectHandler,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -156,6 +158,8 @@ const CURRENT_ASH_DIALECT: ParserDialect = ParserDialect {
             PrimaryForm::Float,
             PrimaryForm::String,
             PrimaryForm::Boolean,
+            PrimaryForm::EffectRequest,
+            PrimaryForm::EffectHandler,
             PrimaryForm::Identifier,
             PrimaryForm::Qualified,
             PrimaryForm::UpperIdentifier,
@@ -534,6 +538,7 @@ fn starts_module_declaration(parser: &Parser<'_>) -> bool {
         || starts_usage_declaration(parser)
         || parser.selected_declaration_syntax().is_some()
         || foreign::starts_library(parser)
+        || starts_effect_declaration(parser)
         || parser.at(&TokenKind::Type)
         || parser.at(&TokenKind::Newtype)
         || parser.at(&TokenKind::Interface)
@@ -597,6 +602,8 @@ fn module_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
             && matches!(parser.nth(1), Some(TokenKind::Type | TokenKind::Opaque))
     {
         type_declaration(parser)
+    } else if starts_effect_declaration(parser) {
+        effect_declaration(parser)
     } else if parser.at(&TokenKind::Interface)
         || parser.at(&TokenKind::Pub) && matches!(parser.nth(1), Some(TokenKind::Interface))
     {
@@ -673,15 +680,17 @@ fn syntax_declaration(parser: &mut Parser<'_>) {
     let mut names = std::collections::HashSet::new();
     let mut previous_capture = false;
     let mut final_expression = false;
+    let mut extended = false;
     while !matches!(
         parser.current(),
         Some(TokenKind::FatArrow | TokenKind::LineEnd | TokenKind::EndOfFile) | None
     ) {
-        if declaration
-            && (matches!(
-                parser.current(),
-                Some(TokenKind::LeftParen | TokenKind::LeftBrace)
-            ) || parser.at(&TokenKind::Dollar) && parser.nth(1) == Some(&TokenKind::LeftParen))
+        if matches!(
+            parser.current(),
+            Some(TokenKind::LeftParen | TokenKind::LeftBrace)
+        ) || declaration
+            && parser.at(&TokenKind::Dollar)
+            && parser.nth(1) == Some(&TokenKind::LeftParen)
         {
             let length = parser.events.len();
             let extra = length
@@ -713,8 +722,23 @@ fn syntax_declaration(parser: &mut Parser<'_>) {
             }
             let mut extended_names = Vec::with_capacity(names.len());
             extended_names.extend(std::mem::take(&mut names));
-            let _ =
-                syntax_matcher_items(parser, &mut extended_names, None, false, previous_capture);
+            let (_, _, last_capture, _, _) = syntax_matcher_items(
+                parser,
+                &mut extended_names,
+                None,
+                false,
+                previous_capture,
+                declaration,
+            );
+            let ends_in_expression = last_capture
+                && matches!(
+                    parser.tokens.get(parser.position.saturating_sub(1)).map(|token| &token.kind),
+                    Some(TokenKind::Identifier(name)) if name == "expr"
+                );
+            if !declaration && (!ends_in_expression || extended_names.is_empty()) {
+                parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
+            }
+            extended = true;
             parser.finish();
             break;
         }
@@ -744,7 +768,7 @@ fn syntax_declaration(parser: &mut Parser<'_>) {
             final_expression =
                 matches!(parser.current(), Some(TokenKind::Identifier(name)) if name == "expr");
             if matches!(parser.current(), Some(TokenKind::Identifier(name)) if name == "expr" || name == "ident" || declaration && (name == "pattern" || name == "declaration"))
-                || declaration && parser.at(&TokenKind::Type)
+                || parser.at(&TokenKind::Type)
             {
                 let _ = parser.bump();
             } else {
@@ -769,7 +793,7 @@ fn syntax_declaration(parser: &mut Parser<'_>) {
             final_expression = false;
         }
     }
-    if !declaration && (!previous_capture || !final_expression || names.is_empty()) {
+    if !declaration && !extended && (!previous_capture || !final_expression || names.is_empty()) {
         parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
     }
     syntax_declaration_body(parser, declaration, declaration);
@@ -983,6 +1007,7 @@ fn syntax_matcher_items(
     closing: Option<TokenKind>,
     braces: bool,
     mut previous_capture: bool,
+    declaration: bool,
 ) -> (bool, bool, bool, MatcherStarts, PendingMatcherRepeats) {
     let mut nullable = true;
     let mut first_capture = false;
@@ -1012,6 +1037,9 @@ fn syntax_matcher_items(
         let mut part_pending = PendingMatcherRepeats::new();
         let mut repeat = None;
         if parser.at(&TokenKind::Dollar) && parser.nth(1) == Some(&TokenKind::LeftParen) {
+            if !declaration {
+                parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
+            }
             if !parser.enter_structure() {
                 break;
             }
@@ -1023,7 +1051,14 @@ fn syntax_matcher_items(
             let _ = parser.bump(); // $
             let _ = parser.bump(); // (
             let (body_nullable, body_first_capture, body_last_capture, body_first, body_pending) =
-                syntax_matcher_items(parser, names, Some(TokenKind::RightParen), false, false);
+                syntax_matcher_items(
+                    parser,
+                    names,
+                    Some(TokenKind::RightParen),
+                    false,
+                    false,
+                    declaration,
+                );
             let _ = parser.expect(&TokenKind::RightParen, ExpectedForm::RightParen);
             let mut separator = None;
             if !matches!(parser.current(), Some(TokenKind::Star | TokenKind::Plus)) {
@@ -1098,7 +1133,14 @@ fn syntax_matcher_items(
             } else {
                 TokenKind::RightParen
             };
-            let _ = syntax_matcher_items(parser, names, Some(end.clone()), is_brace, false);
+            let _ = syntax_matcher_items(
+                parser,
+                names,
+                Some(end.clone()),
+                is_brace,
+                false,
+                declaration,
+            );
             let expected = if is_brace {
                 ExpectedForm::RightBrace
             } else {
@@ -1152,7 +1194,11 @@ fn syntax_matcher_items(
                     names.push(name);
                 }
             }
-            expect_declaration_metaname(parser);
+            if declaration {
+                expect_declaration_metaname(parser);
+            } else {
+                expect_lower_identifier(parser);
+            }
             let _ = parser.expect(&TokenKind::Colon, ExpectedForm::Colon);
             let kind = match parser.current() {
                 Some(TokenKind::Identifier(name)) if name == "expr" => {
@@ -1161,10 +1207,10 @@ fn syntax_matcher_items(
                 Some(TokenKind::Identifier(name)) if name == "ident" => {
                     Some(crate::surface::SurfaceSyntaxCaptureKind::Identifier)
                 }
-                Some(TokenKind::Identifier(name)) if name == "pattern" => {
+                Some(TokenKind::Identifier(name)) if declaration && name == "pattern" => {
                     Some(crate::surface::SurfaceSyntaxCaptureKind::Pattern)
                 }
-                Some(TokenKind::Identifier(name)) if name == "declaration" => {
+                Some(TokenKind::Identifier(name)) if declaration && name == "declaration" => {
                     Some(crate::surface::SurfaceSyntaxCaptureKind::Declaration)
                 }
                 Some(TokenKind::Type) => Some(crate::surface::SurfaceSyntaxCaptureKind::Type),
@@ -1865,6 +1911,48 @@ fn consume_to_line_or_brace(parser: &mut Parser<'_>) {
     }
 }
 
+fn starts_effect_declaration(parser: &Parser<'_>) -> bool {
+    let offset = usize::from(parser.at(&TokenKind::Pub));
+    matches!(parser.nth(offset), Some(TokenKind::Identifier(name)) if name == "effect")
+        && matches!(parser.nth(offset + 1), Some(TokenKind::UpperIdentifier(_)))
+}
+
+fn effect_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
+    parser.start(NodeKind::EffectDeclaration);
+    if parser.at(&TokenKind::Pub) {
+        let _ = parser.bump();
+    }
+    let _ = parser.bump(); // effect
+    expect_upper_identifier(parser);
+    if parser.at(&TokenKind::Less) {
+        let outcome = type_parameters(parser, TypeParameterOwnerBoundary::Interface);
+        if outcome.stops_declaration() {
+            parser.finish();
+            return outcome;
+        }
+    }
+    let recovery = parser.pending_recovery_count();
+    for word in ["handler", "uses"] {
+        if !matches!(parser.current(), Some(TokenKind::Identifier(name)) if name == word) {
+            report_pending_expected(parser, ExpectedForm::Identifier);
+            break;
+        }
+        let _ = parser.bump();
+        if word == "handler" {
+            let _ = parser.expect(&TokenKind::Less, ExpectedForm::Type);
+            expect_upper_identifier(parser);
+            let _ = parser.expect(&TokenKind::Comma, ExpectedForm::Comma);
+            expect_upper_identifier(parser);
+            let _ = parser.expect(&TokenKind::Greater, ExpectedForm::Greater);
+        } else {
+            let _ = interface_application(parser);
+        }
+    }
+    recover_pending_header(parser, recovery, HeaderRecoveryBoundary::LineEnd);
+    parser.finish();
+    TypeParametersOutcome::Complete
+}
+
 fn interface_declaration(parser: &mut Parser<'_>) -> TypeParametersOutcome {
     parser.start(NodeKind::InterfaceDeclaration);
     if parser.at(&TokenKind::Pub) {
@@ -2447,6 +2535,14 @@ fn equational_global(parser: &mut Parser<'_>) -> TypeParametersOutcome {
     if parser.at(&TokenKind::Where) {
         where_clause(parser, HeaderRecoveryBoundary::LineEnd);
     }
+    if parser.at(&TokenKind::Using)
+        || parser.at(&TokenKind::LineEnd) && parser.nth(1) == Some(&TokenKind::Using)
+    {
+        if parser.at(&TokenKind::LineEnd) {
+            let _ = parser.bump();
+        }
+        fixed_effect_contract(parser);
+    }
     parser.finish();
     expect_header_line_end(parser);
 
@@ -2461,6 +2557,31 @@ fn equational_global(parser: &mut Parser<'_>) -> TypeParametersOutcome {
     }
     parser.finish();
     TypeParametersOutcome::Complete
+}
+
+fn fixed_effect_contract(parser: &mut Parser<'_>) {
+    parser.start(NodeKind::FixedEffectContract);
+    let _ = parser.expect(&TokenKind::Using, ExpectedForm::Identifier);
+    let _ = parser.expect(&TokenKind::LeftParen, ExpectedForm::LeftParen);
+    loop {
+        parser.start(NodeKind::FixedEffectSlot);
+        effect_instance(parser);
+        let _ = parser.expect(&TokenKind::Colon, ExpectedForm::Colon);
+        type_expression(parser);
+        parser.finish();
+        if !parser.at(&TokenKind::Comma) {
+            break;
+        }
+        let _ = parser.bump();
+    }
+    let _ = parser.expect(&TokenKind::RightParen, ExpectedForm::RightParen);
+    if contextual_word(parser, "answering") {
+        let _ = parser.bump();
+    } else {
+        parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
+    }
+    type_expression(parser);
+    parser.finish();
 }
 
 fn expect_header_line_end(parser: &mut Parser<'_>) {
@@ -3115,6 +3236,7 @@ fn declaration_capture(parser: &mut Parser<'_>) {
     }
     if parser.selected_declaration_syntax().is_some()
         || starts_syntax_declaration(parser)
+        || starts_effect_declaration(parser)
         || !starts_module_declaration(parser)
     {
         parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
@@ -3921,9 +4043,8 @@ fn effect_row(parser: &mut Parser<'_>) {
 
 fn effect_instance(parser: &mut Parser<'_>) {
     parser.start(NodeKind::EffectInstance);
-    if parser
-        .nth(1)
-        .is_some_and(|kind| matches!(kind, TokenKind::Dot))
+    if parser.nth(1) == Some(&TokenKind::Dot)
+        && matches!(parser.nth(2), Some(TokenKind::UpperIdentifier(_)))
     {
         qualified_name(parser, true);
     } else {
@@ -3932,6 +4053,129 @@ fn effect_instance(parser: &mut Parser<'_>) {
     if parser.at(&TokenKind::Less) {
         type_arguments(parser);
     }
+    parser.finish();
+}
+
+pub(super) fn starts_effect_request(parser: &Parser<'_>) -> bool {
+    matches!(parser.current(), Some(TokenKind::Identifier(word)) if word == "perform")
+        && matches!(parser.nth(1), Some(TokenKind::UpperIdentifier(_)))
+        && matches!(parser.nth(2), Some(TokenKind::Dot | TokenKind::Less))
+}
+
+pub(super) fn starts_effect_handler(parser: &Parser<'_>) -> bool {
+    if !matches!(parser.current(), Some(TokenKind::Identifier(word)) if word == "handle") {
+        return false;
+    }
+    let predicates_only =
+        matches!(parser.nth(1), Some(TokenKind::Identifier(word)) if word == "matching");
+    let opening = if predicates_only { 2 } else { 1 };
+    if parser.nth(opening) != Some(&TokenKind::LeftParen)
+        || !matches!(parser.nth(opening + 1), Some(TokenKind::UpperIdentifier(_)))
+    {
+        return false;
+    }
+    let mut depth = 1usize;
+    for offset in opening + 1.. {
+        match parser.nth(offset) {
+            Some(TokenKind::LeftParen) => depth += 1,
+            Some(TokenKind::RightParen) => {
+                depth -= 1;
+                if depth == 0 {
+                    let next = offset
+                        + 1
+                        + usize::from(parser.nth(offset + 1) == Some(&TokenKind::LineEnd));
+                    return parser.nth(next) == Some(&TokenKind::Using)
+                        || !predicates_only
+                            && matches!(parser.nth(next), Some(TokenKind::Identifier(word)) if word == "matching");
+                }
+            }
+            Some(TokenKind::EndOfFile) | None => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn contextual_word(parser: &Parser<'_>, expected: &str) -> bool {
+    matches!(parser.current(), Some(TokenKind::Identifier(word)) if word == expected)
+}
+
+pub(super) fn effect_request(parser: &mut Parser<'_>) {
+    parser.start(NodeKind::EffectRequest);
+    let _ = parser.bump();
+    effect_instance(parser);
+    let _ = parser.expect(&TokenKind::Dot, ExpectedForm::Identifier);
+    if matches!(parser.current(), Some(TokenKind::Identifier(_))) {
+        let _ = parser.bump();
+    } else {
+        parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
+    }
+    if parser.at(&TokenKind::LeftParen) {
+        expression::parse_parenthesized(parser);
+    } else {
+        parser.report(ParseReason::ExpectedForm, ExpectedForm::LeftParen);
+    }
+    parser.finish();
+}
+
+pub(super) fn effect_handler(parser: &mut Parser<'_>) {
+    parser.start(NodeKind::EffectHandler);
+    let _ = parser.bump();
+    if parser.at(&TokenKind::LeftParen) {
+        let _ = parser.bump();
+        effect_instance(parser);
+        while parser.at(&TokenKind::Comma) {
+            let _ = parser.bump();
+            effect_instance(parser);
+        }
+        let _ = parser.expect(&TokenKind::RightParen, ExpectedForm::RightParen);
+        if parser.at(&TokenKind::LineEnd) {
+            let _ = parser.bump();
+        }
+    }
+    if contextual_word(parser, "matching") {
+        let _ = parser.bump();
+        let _ = parser.expect(&TokenKind::LeftParen, ExpectedForm::LeftParen);
+        loop {
+            parser.start(NodeKind::EffectMatch);
+            if parser.nth(1) == Some(&TokenKind::Dot)
+                && matches!(parser.nth(2), Some(TokenKind::UpperIdentifier(_)))
+            {
+                qualified_name(parser, true);
+            } else {
+                expect_upper_identifier(parser);
+            }
+            let _ = parser.expect(&TokenKind::Dot, ExpectedForm::Identifier);
+            if matches!(parser.current(), Some(TokenKind::Identifier(_))) {
+                let _ = parser.bump();
+            } else {
+                parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
+            }
+            if parser.at(&TokenKind::Colon) {
+                let _ = parser.bump();
+                type_expression(parser);
+            }
+            parser.finish();
+            if !parser.at(&TokenKind::Comma) {
+                break;
+            }
+            let _ = parser.bump();
+        }
+        let _ = parser.expect(&TokenKind::RightParen, ExpectedForm::RightParen);
+        if parser.at(&TokenKind::LineEnd) {
+            let _ = parser.bump();
+        }
+    }
+    let _ = parser.expect(&TokenKind::Using, ExpectedForm::Identifier);
+    if contextual_word(parser, "continuation") {
+        let _ = parser.bump();
+    }
+    if parser.at(&TokenKind::LeftParen) {
+        expression::parse_parenthesized(parser);
+    } else {
+        parser.report(ParseReason::ExpectedForm, ExpectedForm::LeftParen);
+    }
+    block(parser);
     parser.finish();
 }
 

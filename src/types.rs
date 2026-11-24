@@ -3881,7 +3881,6 @@ pub(crate) fn substitute_kinded_argument_with(
     .map(|result| result.map(|value| value.into_argument().expect("argument substitution root")))
 }
 
-#[cfg(test)]
 pub(crate) fn substitute_kinded_argument_borrowed_with(
     argument: &KindedArgument,
     replacements: &HashMap<TypeVariableId, &Type>,

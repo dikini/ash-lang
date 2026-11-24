@@ -45,6 +45,18 @@ generated hosts require the matching Rust toolchain and cached dependencies.
 [prepare](https://www.sqlite.org/c3ref/prepare.html) also require output-pointer
 slots. Output-pointer storage and foreign text readback remain open.
 
+## Standard continuation libraries
+
+Set `--root std=libraries/std` to use the ordinary Ash implementations.
+[`@std.choice`](std/choice.ash) defines `Choice`, `IChoice`, and its alternatives
+collection. [`@std.search`](std/search.ash) supplies `depth_first`,
+`breadth_first`, and `a_star`. The [route fixture](../tests/fixtures/std-search/entry.ash)
+runs one imported recursive search under all three policies.
+[`@std.exception`](std/exception.ash) defines `Exception`, `IException`,
+`Outcome`, and `run_exception_to`. These modules use explicit handlers and
+continuations. [CP-0042](../docs/proposals/CP-0042-interface-backed-effects-and-handlers.md)
+covers the source effect and handler syntax.
+
 ## Machine numerics
 
 Import `@builtin.machine` for explicit scalar conversions and access to

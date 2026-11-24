@@ -793,6 +793,7 @@ enum RecursionLabel {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum EffectRowCause {
+    MissingFixedSlot,
     Union,
     InfiniteFunction,
     FunctionMismatch,
@@ -878,6 +879,10 @@ impl TypeDiagnostic {
                 return None;
             };
             let (message, failure) = match cause {
+                EffectRowCause::MissingFixedSlot => (
+                    crate::message::Message::effect_row_missing_fixed_slot(),
+                    "missing-fixed-slot",
+                ),
                 EffectRowCause::Union => (crate::message::Message::effect_row_union(), "union"),
 
                 EffectRowCause::InfiniteFunction => (
@@ -1189,6 +1194,7 @@ impl From<UsefulnessError> for TypeError {
 /// Monomorphic types assigned to resolved binder identities.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct TypeContext {
+    handler_aliases: HashMap<BinderId, BinderId>,
     binders: HashMap<BinderId, TypeFact>,
 }
 
@@ -1202,6 +1208,7 @@ impl Clone for TypeContext {
         #[cfg(test)]
         TYPE_CONTEXT_CLONES.with(|clones| clones.set(clones.get() + 1));
         Self {
+            handler_aliases: self.handler_aliases.clone(),
             binders: self.binders.clone(),
         }
     }
@@ -2198,6 +2205,9 @@ impl TypeContext {
     }
 
     fn remove_and_discard(&mut self, binder: BinderId) -> bool {
+        if self.handler_aliases.remove(&binder).is_some() {
+            return true;
+        }
         let Some(fact) = self.binders.remove(&binder) else {
             return false;
         };
@@ -6346,6 +6356,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 value_type: body,
             };
             checked.0.push(CheckedGlobalScheme {
+                fixed_effects: match &definition.kind {
+                    ResolvedDefinitionKind::Equational(global) => {
+                        global.interface.fixed_effects.clone()
+                    }
+                    _ => None,
+                },
                 authored_requirement_count: None,
                 capture: crate::core::capture::CaptureValueSummary::default(),
                 binder: name.id,
@@ -7902,6 +7918,22 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     &mut self.type_work,
                 )?,
             );
+            if let Some(operation) = &occurrence.effect_method {
+                let handler =
+                    crate::types::KindedArgument::TypeArg(self.fresh_inference(&Kind::Type, span)?);
+                let answer =
+                    crate::types::KindedArgument::TypeArg(self.fresh_inference(&Kind::Type, span)?);
+                let expected = InterfaceApplication::new_kinded(
+                    interface,
+                    crate::resolve::effect_handlers::substitute_arguments(
+                        &operation.requirement.arguments.iter().collect::<Vec<_>>(),
+                        operation.installation.into_iter().zip([&handler, &answer]),
+                        &mut self.type_work,
+                    )
+                    .map_err(|()| type_resource())?,
+                );
+                self.unify_interface_applications(&expected, &application, span)?;
+            }
             let mut retained_method_arguments = Vec::new();
             self.type_work
                 .charge(method_arguments.len())
@@ -15690,9 +15722,31 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         span: Span,
         context: &TypeContext,
     ) -> Result<TypedNode, TypeError> {
+        let binder = context
+            .handler_aliases
+            .get(&binder)
+            .copied()
+            .unwrap_or(binder);
         let fact = context.fact(binder).ok_or_else(invalid_state)?;
         let rigid = self.monomorphic_recursive.contains(&binder);
         let (ty, arguments, row_arguments) = self.instantiate(fact, rigid, span)?;
+        if let Some(pins) = &occurrence.fixed_arguments {
+            let types = fact
+                .quantified
+                .iter()
+                .filter(|(_, kind)| *kind != Kind::EffectRow);
+            for ((parameter, _), actual) in types.zip(&arguments) {
+                if let Some(pin) = pins.iter().find(|pin| pin.parameter() == *parameter) {
+                    self.unify(actual, pin.argument()).map_err(|failure| match failure {
+                        UnificationFailure::Resource => type_resource(),
+                        UnificationFailure::RowExclusion => row_exclusion_error(span, None),
+                        _ => inference_failure(TypeReason::Argument, span,
+                            "the callable instantiation disagrees with its installed effect key"),
+                    })?;
+                }
+            }
+        }
+
         let ty = IterativeTypeOwner::new(ty);
 
         let arguments = OwnedTypeBuffer(arguments);
@@ -16732,7 +16786,13 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     span: expression.span,
                 });
                 for (element, ty) in elements.iter().zip(types).rev() {
-                    if !checks_literal_in_tuple(element, ty, &mut self.type_work)? {
+                    let inserted_continuation = matches!(
+                        &element.kind,
+                        ResolvedExprKind::Function(function) if function.handler_generated
+                    );
+                    if !inserted_continuation
+                        && !checks_literal_in_tuple(element, ty, &mut self.type_work)?
+                    {
                         tasks.push(ElaborationTask::Synthesize {
                             expression: element,
                             cause: None,
@@ -17605,6 +17665,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         expected_result: Option<(ProvenancedType, CheckKind)>,
         tasks: &mut ElaborationTaskBuffer<'a>,
     ) -> Result<(), TypeError> {
+        if application.effect.is_some() {
+            return Err(invalid_state());
+        }
+
         let expected_result =
             expected_result.map(|(ty, kind)| (ProvenancedTypeOwner::new(ty), kind));
         let quote_site = self.quote_site_for(&application.function)?;
@@ -17812,6 +17876,41 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         quote_site: Option<usize>,
     ) -> Result<TypedNode, TypeError> {
         let function = TypedNodeOwner::new(function);
+
+        if self
+            .registry
+            .effects()
+            .iter()
+            .any(|effect| effect.interface_contract.is_some())
+        {
+            let instantiated = IterativeTypeOwner::new(self.zonk(&function.ty)?);
+            let registry = &self.registry;
+            let requires_slot = crate::types::visit_type_structure_with_budget(
+                &instantiated,
+                &mut self.type_work,
+                |node, _| {
+                    Ok(match node {
+                        crate::types::TypeStructureNode::Type(Type::EffectfulFunction(
+                            _,
+                            result,
+                        )) => result.effects().known().iter().any(|instance| {
+                            registry
+                                .effect(instance.effect())
+                                .is_some_and(|effect| effect.interface_contract.is_some())
+                        }),
+                        _ => false,
+                    })
+                },
+            )
+            .map_err(|()| type_resource())?;
+            if requires_slot {
+                return Err(effect_row_failure(
+                    EffectRowCause::MissingFixedSlot,
+                    whole_span,
+                    "this ordinary call requires an interface-backed effect without a fixed handler slot",
+                ));
+            }
+        }
 
         let codomain = ProvenancedTypeOwner::new(codomain);
         let ProvenancedType {
@@ -19709,7 +19808,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 }
                 CorePatternKind::Unit
             }
-            ResolvedPatternKind::Tuple(patterns) => {
+            ResolvedPatternKind::Tuple(patterns) | ResolvedPatternKind::HandlerTuple(patterns) => {
                 if matches!(&*expected, Type::Inference(_)) {
                     self.type_work
                         .charge(patterns.len().saturating_add(1))
@@ -19737,7 +19836,40 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         &self.registry,
                     ));
                 };
-                if patterns.len() != types.len() {
+                let shared = matches!(pattern.kind, ResolvedPatternKind::HandlerTuple(_))
+                    && types.len() == 2;
+                if shared {
+                    let (first, rest) = patterns.split_first().ok_or_else(invalid_state)?;
+                    let (_, aliases) = rest.split_last().ok_or_else(invalid_state)?;
+                    let ResolvedPatternKind::Binder(handler) = &first.kind else {
+                        return Err(invalid_state());
+                    };
+                    self.type_work
+                        .charge(aliases.len())
+                        .map_err(|()| type_resource())?;
+                    context
+                        .handler_aliases
+                        .try_reserve(aliases.len())
+                        .map_err(|_| type_resource())?;
+                    binders
+                        .try_reserve(aliases.len())
+                        .map_err(|_| type_resource())?;
+                    for alias in aliases {
+                        let ResolvedPatternKind::Binder(alias) = &alias.kind else {
+                            return Err(invalid_state());
+                        };
+                        if context
+                            .handler_aliases
+                            .insert(alias.id, handler.id)
+                            .is_some()
+                        {
+                            return Err(invalid_state());
+                        }
+                        binders.push(alias.id);
+                    }
+                }
+                let fields = if shared { 2 } else { patterns.len() };
+                if fields != types.len() {
                     return Err(pattern_mismatch(
                         pattern.span,
                         &expected,
@@ -19747,9 +19879,14 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 }
                 let mut checked = CorePatternBuffer(Vec::new());
                 checked
-                    .try_reserve(patterns.len())
+                    .try_reserve(fields)
                     .map_err(|_| TypeError::Internal(ElaborationFailure::TypeResourceExhausted))?;
-                for (pattern, ty) in patterns.iter().zip(types) {
+                let selected = patterns
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| !shared || *index == 0 || *index + 1 == patterns.len())
+                    .map(|(_, pattern)| pattern);
+                for (pattern, ty) in selected.zip(types) {
                     let outcome =
                         self.check_core_pattern(pattern, ty, context, binders, binder_reason)?;
                     rebuild_expected |= outcome.inference_changed;
@@ -24914,6 +25051,8 @@ fn link_checked_modules<M: std::borrow::Borrow<CheckedModule>>(
     let function = ResolvedExpr {
         diagnostic: None,
         kind: ResolvedExprKind::Occurrence(crate::resolved::ResolvedOccurrence {
+            fixed_arguments: None,
+            effect_method: None,
             term: crate::resolved::ResolvedTermName::Global(main.binder),
             spelling: main.spelling.clone(),
             origin: main.origin.clone(),
@@ -24929,6 +25068,7 @@ fn link_checked_modules<M: std::borrow::Borrow<CheckedModule>>(
         ResolvedExpr {
             diagnostic: None,
             kind: ResolvedExprKind::Apply(crate::resolved::ResolvedApplicationExpr {
+                effect: None,
                 function: Box::new(function),
                 argument: Box::new(ResolvedExpr {
                     diagnostic: None,
@@ -31178,7 +31318,10 @@ fn collect_pattern_binders(
     while let Some(pattern) = patterns.pop() {
         match &pattern.kind {
             crate::resolved::ResolvedPatternKind::Binder(binder) => binders.push(binder.id),
-            crate::resolved::ResolvedPatternKind::Tuple(elements) => patterns.extend(elements),
+            crate::resolved::ResolvedPatternKind::Tuple(elements)
+            | crate::resolved::ResolvedPatternKind::HandlerTuple(elements) => {
+                patterns.extend(elements)
+            }
             crate::resolved::ResolvedPatternKind::Constructor { payload, .. } => {
                 if let Some(payload) = payload {
                     patterns.push(payload);
@@ -31469,6 +31612,7 @@ mod tests {
         let binder = BinderId::resolved(ModuleId::new(0), 0);
         crate::resolved::ResolvedEquationalGlobal {
             interface: ResolvedExternalInterface {
+                fixed_effects: None,
                 name: Binder {
                     id: binder,
                     spelling: "value".into(),
@@ -39125,6 +39269,8 @@ mod tests {
                 let expression = ResolvedExpr {
                     diagnostic: None,
                     kind: ResolvedExprKind::Occurrence(crate::resolved::ResolvedOccurrence {
+                        fixed_arguments: None,
+                        effect_method: None,
                         term: crate::resolved::ResolvedTermName::Global(binder),
                         spelling: "deep".to_owned(),
                         origin: Origin::Source(span),
@@ -40030,6 +40176,8 @@ mod tests {
                 let expression = ResolvedExpr {
                     diagnostic: None,
                     kind: ResolvedExprKind::Occurrence(crate::resolved::ResolvedOccurrence {
+                        fixed_arguments: None,
+                        effect_method: None,
                         term: crate::resolved::ResolvedTermName::Global(binder),
                         spelling: "ambiguous".to_owned(),
                         origin: Origin::Source(span),
@@ -40203,6 +40351,8 @@ mod tests {
                 let occurrence = || ResolvedExpr {
                     diagnostic: None,
                     kind: ResolvedExprKind::Occurrence(crate::resolved::ResolvedOccurrence {
+                        fixed_arguments: None,
+                        effect_method: None,
                         term: crate::resolved::ResolvedTermName::Global(binder),
                         spelling: "deep".to_owned(),
                         origin: Origin::Source(span),
@@ -41960,6 +42110,7 @@ mod tests {
                 ResolvedRegistry::default()
                     .with_additional_type_variables(vec![parameter.clone()])
                     .with_effects(vec![crate::resolved::ResolvedEffectDeclaration {
+                        interface_contract: None,
                         native_contract: None,
                         id: effect,
                         public: false,

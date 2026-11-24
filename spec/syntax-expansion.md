@@ -25,14 +25,17 @@ pub syntax if $condition:expr then $yes:expr else $no:expr => {
 The braces form the resulting block expression. A procedural declaration uses
 `=> using transformer`, where `transformer` is an ordinary global in the
 defining module. Each syntax name begins with a lowercase letter and is not a
-reserved word. An expression matcher occupies one logical line and contains
-literal tokens and uniquely named `expr` or `ident` captures. It contains at
+reserved word. Outside braced groups, an expression matcher occupies one
+logical line. It contains literals, balanced groups, and uniquely named
+`expr`, `ident`, or `type` captures. It contains at
 least one capture, ends in an expression capture, and places a literal between
 adjacent captures. Expression matchers have no repetition, alternatives,
 optional items, or parser callbacks. A literal is matched by token kind and
 spelling. A literal `!!!` or `|>` matches one token. Write separated punctuation
 in both the matcher and the invocation when matching separate tokens.
-Groups, logical line ends, `$`, and `=>` are not matcher literals.
+Groups match their delimiters and the nested matcher. Braced groups may
+match logical line ends. Delimiters, line ends, `$`, and `=>` have their own
+matcher roles.
 
 An infix declaration gives a public selection name to one of `+`, `*`, `/`, `==`,
 `!!!`, or `|>`. It declares two distinct `expr` captures, one on each side.
@@ -75,7 +78,9 @@ the template is unused.
 A non-final expression capture stops at its next matcher literal at the
 current expression level. Complete nested invocations consume their own
 separators first. An identifier capture consumes one identifier and requires
-its following literal. The final expression capture extends to the enclosing
+its following literal. A type capture parses one type at its matcher boundary.
+Splicing it into a type position preserves its parsed shape and caller context.
+The final expression capture extends to the enclosing
 expression boundary. Invocations have the loose prefix precedence described
 in [syntax](syntax.md#precedence-and-associativity); parenthesize one used as
 an application or infix operand. Once a selected syntax name is encountered,

@@ -254,6 +254,7 @@ pub(crate) fn declaration(
         });
     }
     Ok(ResolvedEffectDeclaration {
+        interface_contract: None,
         native_contract: None,
         id,
         public: true,

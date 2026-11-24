@@ -75,6 +75,252 @@ fn owned_fixture() -> Fixture {
     fixture
 }
 
+fn run_std_example(example: &str) -> String {
+    run_std_fixture(&format!("std-search/{example}"))
+}
+
+fn run_std_fixture(example: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let program = compile_path(RunConfiguration {
+        entry: root.join("tests/fixtures").join(example),
+        roots: ModuleRoots::new([("std", root.join("libraries/std"))]).unwrap(),
+    })
+    .unwrap();
+    execute(&program).unwrap().value_display().to_owned()
+}
+
+#[test]
+fn memory_handler_lowers_to_ordinary_method_calls() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "entry.ash",
+        include_str!("fixtures/interface-effects/memory.ash"),
+    );
+    assert_eq!(fixture.observe(), "42");
+}
+
+#[test]
+fn handled_operands_run_left_to_right() {
+    let fixture = Fixture::new();
+    let memory = include_str!("fixtures/interface-effects/memory.ash");
+    let (declarations, _) = memory.split_once("main : Unit -> Int").unwrap();
+    fixture.write("entry.ash", &format!("{declarations}{}", concat!(
+        "main : Unit -> Int\n",
+        "main () = handle (Memory<Slot, Int>) using (run_memory (Store 0)) {\n",
+        "    let slot = perform Memory<Slot, Int>.allocate (40)\n",
+        "    let (old, ()) = (perform Memory<Slot, Int>.read (slot), perform Memory<Slot, Int>.write ((slot, 42)))\n",
+        "    old + perform Memory<Slot, Int>.read (slot)\n}\n",
+    )));
+    assert_eq!(fixture.observe(), "82");
+}
+
+#[test]
+fn handler_predicate_selects_exact_payload_and_forwards_the_other_effect() {
+    assert_eq!(run_std_fixture("interface-effects/forward.ash"), "Err(42)");
+}
+
+#[test]
+fn explicitly_grouped_effects_can_share_a_handler() {
+    assert_eq!(run_std_fixture("interface-effects/shared.ash"), "Err(42)");
+}
+
+#[test]
+fn an_exact_list_uses_the_handler_slot_count_from_the_runner() {
+    let fixture = Fixture::new();
+    let memory = include_str!("fixtures/interface-effects/memory.ash")
+        .replace(
+            "type Store = Store(Int)",
+            "effect Other<Ref, T> handler<H, A> uses IMemory<H, Ref, T, A>\n\ntype Store = Store(Int)",
+        )
+        .replace("handle (Memory<Slot, Int>)", "handle (Memory<Slot, Int>, Other<Slot, Int>)")
+        .replace("perform Memory<Slot, Int>.write", "perform Other<Slot, Int>.write");
+    fixture.write("entry.ash", &memory);
+    assert_eq!(fixture.observe(), "42");
+
+    let separate = memory
+        .replace(
+            "main : Unit -> Int",
+            concat!(
+                "run_two<R> : Store -> ((Store, Store, R -> Store -> R) -> Store -> R) -> R\n",
+                "run_two initial body = body (initial, initial, finish) initial\n\n",
+                "main : Unit -> Int",
+            ),
+        )
+        .replace("using (run_memory", "using (run_two");
+    fixture.write("entry.ash", &separate);
+    assert_eq!(fixture.observe(), "42");
+}
+
+#[test]
+fn an_abortive_request_still_checks_the_skipped_suffix() {
+    let fixture = Fixture::new();
+    fixture.write("entry.ash", concat!(
+        "interface IFailure<H, A> {\n    fail : (H, Unit) -> A\n}\n",
+        "effect Failure handler<H, A> uses IFailure<H, A>\n",
+        "impl IFailure<Unit -> Int, Int> {\n    fail (on_error, value) = on_error value\n}\n",
+        "fallback : Unit -> Int\nfallback () = 42\n",
+        "identity : Int -> Int\nidentity n = n\n",
+        "run : ((Unit -> Int, Int -> Int) -> Int) -> Int\nrun body = body (fallback, identity)\n",
+        "main : Unit -> Int\nmain () = handle (Failure) using (run) {\n",
+        "    let _ = perform Failure.fail (())\n",
+        "    identity true\n}\n",
+    ));
+    let failure = match compile_path(fixture.configuration()) {
+        Err(failure) => failure,
+        Ok(_) => panic!("the skipped suffix must still type-check"),
+    };
+    assert_eq!(failure.reason_code(), "type.argument");
+}
+
+#[test]
+fn memory_handler_rejects_a_mismatched_payload_and_an_absent_key() {
+    let fixture = Fixture::new();
+    let memory = include_str!("fixtures/interface-effects/memory.ash");
+    fixture.write(
+        "entry.ash",
+        &memory.replace("allocate (40)", "allocate (true)"),
+    );
+    let failure = match compile_path(fixture.configuration()) {
+        Err(failure) => failure,
+        Ok(_) => panic!("a Bool payload must not satisfy Memory<Slot, Int>"),
+    };
+    assert_eq!(failure.reason_code(), "type.argument");
+    fixture.write(
+        "entry.ash",
+        &memory.replace("handle (Memory<Slot, Int>)", "handle (Memory<Slot, Bool>)"),
+    );
+    let failure = match compile_path(fixture.configuration()) {
+        Err(failure) => failure,
+        Ok(_) => panic!("the selected instance is absent from the body"),
+    };
+    assert_eq!(failure.reason_code(), "effect.interface-contract");
+}
+
+#[test]
+fn interface_backed_effects_work_in_imported_rows() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "contract.ash",
+        "pub interface IFail<H, E, A> {\n    raise : (H, E) -> A\n}\n",
+    );
+    fixture.write(
+        "effects.ash",
+        concat!(
+            "import contract (IFail)\n",
+            "pub type ReadProblem = Missing\n",
+            "pub effect Failure<E> handler<H, A> uses IFail<H, E, A>\n",
+            "pub effect Other handler<H, A> uses IFail<H, ReadProblem, A>\n",
+        ),
+    );
+    fixture.write(
+        "facade.ash",
+        "pub import effects (Failure, Other as ReadFailure)\n",
+    );
+    fixture.write(
+        "entry.ash",
+        concat!(
+            "import facade (Failure, ReadFailure)\n",
+            "value : Unit -> Int ! {Failure<Int>, ReadFailure}\n",
+            "value _ = 42\n",
+            "main : Unit -> Int\n",
+            "main _ = 42\n",
+        ),
+    );
+    assert_eq!(fixture.observe(), "42");
+}
+
+#[test]
+fn interface_backed_effect_rejects_an_ordinary_method_of_the_wrong_shape() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "entry.ash",
+        concat!(
+            "interface IFail<H, E, A> {\n    raise : (H, E) -> Int\n}\n",
+            "effect Failure<E> handler<H, A> uses IFail<H, E, A>\n",
+            "main : Unit -> Int\n",
+            "main _ = 42\n",
+        ),
+    );
+    let Err(ash::driver::FileFailure::Pipeline(failure)) = compile_path(fixture.configuration())
+    else {
+        panic!("the effect contract must fail source checking");
+    };
+    assert_eq!(failure.failure().reason_code(), "effect.interface-contract");
+}
+
+#[test]
+fn standard_search_runs_one_imported_recursive_body_with_three_strategies() {
+    assert_eq!(
+        run_std_example("entry.ash"),
+        concat!(
+            "(Solution(Route(HallExit, 5, Via(Via(FromStart, Hall), HallExit))), ",
+            "Solution(Route(TollExit, 20, Via(FromStart, TollExit))), ",
+            "Solution(Route(GardenExit, 2, Via(FromStart, GardenExit))))",
+        )
+    );
+}
+
+#[test]
+fn fixed_import_keeps_both_slots_when_their_keys_become_equal() {
+    assert_eq!(
+        run_std_fixture("interface-effects/coalesced.ash"),
+        "(42, 42)"
+    );
+}
+
+#[test]
+fn fixed_clause_rejects_missing_duplicate_and_extra_slots() {
+    let fixture = Fixture::new();
+    let declarations = concat!(
+        "interface IFailure<H, A> {\n    fail : (H, Unit) -> A\n}\n",
+        "effect First handler<H, A> uses IFailure<H, A>\n",
+        "effect Second handler<H, A> uses IFailure<H, A>\n",
+        "effect Other handler<H, A> uses IFailure<H, A>\n",
+        "probe : Unit -> Int ! {First, Second}\n",
+    );
+    for slots in [
+        "First : Unit -> Int",
+        "First : Unit -> Int, First : Unit -> Int",
+        "First : Unit -> Int, Other : Unit -> Int",
+    ] {
+        fixture.write("entry.ash", &format!(
+            "{declarations}using ({slots}) answering Int\nprobe () = 42\nmain : Unit -> Int\nmain () = 42\n"
+        ));
+        let failure = match compile_path(fixture.configuration()) {
+            Err(failure) => failure,
+            Ok(_) => panic!("the slot list must exactly cover the custom requirements"),
+        };
+        assert_eq!(failure.reason_code(), "effect.interface-contract");
+    }
+}
+
+#[test]
+fn ordinary_row_tail_cannot_add_a_custom_callback_slot() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "entry.ash",
+        concat!(
+            "interface IFailure<H, A> {\n    fail : (H, Unit) -> A\n}\n",
+            "effect Failure handler<H, A> uses IFailure<H, A>\n",
+            "keep<R : EffectRow> : (Unit -> Int ! {| R}) -> Int\n",
+            "keep _ = 42\n",
+            "callback : Unit -> Int ! {Failure}\n",
+            "callback () = 42\n",
+            "main : Unit -> Int\nmain () = keep callback\n",
+        ),
+    );
+    let failure = match compile_path(fixture.configuration()) {
+        Err(failure) => failure,
+        Ok(_) => panic!("an ordinary callback layout must not acquire a custom slot"),
+    };
+    assert_eq!(failure.reason_code(), "effect.row-union-ambiguous");
+}
+
+#[test]
+fn standard_exception_runner_passes_success_and_failure_to_finish() {
+    assert_eq!(run_std_example("exception.ash"), "(6, 10)");
+}
+
 #[test]
 fn owned_successor_replay_and_yielded_search_pruning_check_through_opaque_methods() {
     let fixture = owned_fixture();

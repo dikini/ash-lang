@@ -681,6 +681,7 @@ mod scoped_contract_tests {
         );
         let effect_id = EffectId::new(module, 0);
         let effect = ResolvedEffectDeclaration {
+            interface_contract: None,
             native_contract: None,
             id: effect_id,
             public: true,

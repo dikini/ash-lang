@@ -318,6 +318,8 @@ mod tests {
         ResolvedExpr {
             diagnostic: None,
             kind: ResolvedExprKind::Occurrence(ResolvedOccurrence {
+                fixed_arguments: None,
+                effect_method: None,
                 term,
                 spelling: "value".into(),
                 origin: Origin::Source(span),
@@ -333,6 +335,7 @@ mod tests {
         ResolvedDefinition {
             kind: ResolvedDefinitionKind::Equational(ResolvedEquationalGlobal {
                 interface: ResolvedExternalInterface {
+                    fixed_effects: None,
                     name: Binder {
                         id: binder,
                         spelling: "main".into(),
@@ -632,6 +635,7 @@ mod tests {
                     body = ResolvedExpr {
                         diagnostic: None,
                         kind: ResolvedExprKind::Apply(ResolvedApplicationExpr {
+                            effect: None,
                             function: Box::new(ResolvedExpr {
                                 diagnostic: None,
                                 kind: ResolvedExprKind::Unit,

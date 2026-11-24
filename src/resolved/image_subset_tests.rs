@@ -67,6 +67,7 @@ fn ordinary_effect_registry() -> ResolvedRegistry {
                 origin: Origin::Source(span),
                 span,
             }]),
+            interface_contract: None,
             native_contract: None,
             origin: Origin::Source(span),
             span,

@@ -7087,6 +7087,7 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             |effect| Ok((effect.id.module(), effect.id.declaration())),
             |amount| self.charge_type_work(amount),
         )?;
+        let mut interface_headers = HashMap::new();
         for effect in effects {
             self.charge_type_work(
                 effect
@@ -7134,9 +7135,35 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
             // exact within each defining module.
             self.charge_type_work(1)?;
             let expected = next_declaration.entry(module).or_insert(0);
-            let invalid_operations = effect.operations.is_empty();
+            if effect.operations.is_empty() {
+                let source = expected_source
+                    .and_then(|source| self.sources.get(&source))
+                    .ok_or_else(|| ValidationError::new(ValidationReason::Registry, None))?;
+                let mut work = TypeWorkBudget::with_limit(
+                    self.type_work_limit.saturating_sub(self.type_work.get()),
+                );
+                let authenticated = (|| {
+                    self.charge_type_work(1)?;
+                    if !interface_headers.contains_key(&module) {
+                        interface_headers
+                            .try_reserve(1)
+                            .map_err(|_| ValidationError::new(ValidationReason::Resource, None))?;
+                    }
+                    let coordinates = match interface_headers.entry(module) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(source_declarations::DeclarationCoordinates::from_source(
+                                source, &mut work,
+                            )?)
+                        }
+                    };
+                    coordinates
+                        .authenticate_interface_effect_header(module, source, effect, &mut work)
+                })();
+                self.charge_type_work(work.used())?;
+                authenticated?;
+            }
             if effect.id.declaration() != *expected
-                || invalid_operations
                 || !valid_upper_spelling(&effect.spelling)
                 || !origin_depth_within_limit(&effect.origin)
                 || self.program.registry.effect(effect.id) != Some(effect)
@@ -13658,6 +13685,7 @@ mod tests {
         let effect = crate::types::EffectId::new(module, 0);
         let registry = crate::resolved::ResolvedRegistry::default().with_effects(vec![
             ResolvedEffectDeclaration {
+                interface_contract: None,
                 native_contract: None,
                 id: effect,
                 public: false,

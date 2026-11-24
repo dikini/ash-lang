@@ -1124,6 +1124,33 @@ fn charge_owned_syntax(
                 copy_entries!(1, work);
                 selected_location!(expression.diagnostic.as_deref(), depth, work, budget)?;
                 match &expression.kind {
+                    SurfaceExprKind::Perform(request) => {
+                        let child = type_depth(depth, 1)?;
+                        selected_reference!(&request.effect.effect, child, inner_work, budget)?;
+                        selected_name!(&request.operation, child, inner_work, budget)?;
+                        for argument in &request.effect.arguments {
+                            selected_type!(argument, child, inner_work, budget)?;
+                        }
+                        push!(OwnedSyntax::Expression(&request.payload), child, inner_work);
+                    }
+                    SurfaceExprKind::Handle(handler) => {
+                        let child = type_depth(depth, 1)?;
+                        for effect in &handler.effects {
+                            selected_reference!(&effect.effect, child, inner_work, budget)?;
+                            for argument in &effect.arguments {
+                                selected_type!(argument, child, inner_work, budget)?;
+                            }
+                        }
+                        for predicate in &handler.matching {
+                            selected_reference!(&predicate.interface, child, inner_work, budget)?;
+                            selected_name!(&predicate.operation, child, inner_work, budget)?;
+                            if let Some(payload) = &predicate.payload {
+                                selected_type!(payload, child, inner_work, budget)?;
+                            }
+                        }
+                        push!(OwnedSyntax::Expression(&handler.runner), child, inner_work);
+                        push!(OwnedSyntax::Block(&handler.body), child, inner_work);
+                    }
                     SurfaceExprKind::TemplateSplice(name) => {
                         selected_name!(name, depth, inner_work, budget)?;
                     }
@@ -3938,6 +3965,7 @@ pub(crate) fn generator_adapter_definition(
         span,
         kind: SurfaceDefinitionKind::Equational(EquationalGlobal {
             interface: SurfaceExternalInterface {
+                fixed_effects: None,
                 name: adapter.clone(),
                 type_parameters: Some(Vec::new()),
                 annotation,
@@ -4694,6 +4722,7 @@ impl SyntaxOwnerBindings {
                 Arc::clone(existing)
             } else {
                 Arc::new(CheckedGlobalScheme {
+                    fixed_effects: checked.fixed_effects.clone(),
                     authored_requirement_count: None,
                     binder: checked.binder,
                     spelling: checked.spelling.clone(),
@@ -4969,8 +4998,12 @@ pub(crate) fn validate_template_syntax(
     contexts: &SyntaxContexts,
 ) -> Result<(), crate::parser::MacroParseFailure> {
     let mut admission_budget = (declaration.category
-        != crate::surface::SurfaceSyntaxCategory::Expression)
-        .then(SyntaxBudget::default);
+        != crate::surface::SurfaceSyntaxCategory::Expression
+        || declaration
+            .matcher
+            .iter()
+            .any(|part| matches!(part, SurfaceSyntaxMatcherPart::Container(_))))
+    .then(SyntaxBudget::default);
     validate_template_syntax_inner(declaration, source, contexts, admission_budget.as_mut())
 }
 
@@ -5383,7 +5416,9 @@ fn validate_template_syntax_inner(
                     (name, kind)
                 }
                 SurfaceSyntaxMatcherPart::Container(container) => {
-                    if !declaration_output {
+                    if !declaration_output
+                        && matches!(&container.kind, SurfaceMatcherContainerKind::Repeat { .. })
+                    {
                         return Err(MacroParseFailure::Invalid);
                     }
                     let next = type_depth(depth, 1).map_err(resource)?;

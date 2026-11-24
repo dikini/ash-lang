@@ -120,6 +120,8 @@ pub enum NodeKind {
     ConstructorDeclaration,
     /// A method-only interface declaration.
     InterfaceDeclaration,
+    /// An interface-backed effect declaration.
+    EffectDeclaration,
     /// One signature-only method in an interface.
     InterfaceMethod,
     /// One trailing nonempty `where` clause.
@@ -134,6 +136,8 @@ pub enum NodeKind {
     EquationalGlobal,
     /// An external name and type interface.
     ExternalInterface,
+    FixedEffectContract,
+    FixedEffectSlot,
     /// An equation head and body.
     Equation,
     /// An inline operational global definition.
@@ -152,6 +156,9 @@ pub enum NodeKind {
     FunctionExpression,
     /// One generative lexical Scope binder and its body.
     ScopeExpression,
+    EffectRequest,
+    EffectHandler,
+    EffectMatch,
     /// A structured match expression.
     MatchExpression,
     /// One line-delimited match arm.
@@ -1561,7 +1568,12 @@ fn parse_macro_tree_with_expression_scratch(
             MacroOutputNode::ForwardedType(capture, origin) => {
                 if !position.is_declarations()
                     && !type_output
-                    && !matches!(position, MacroOutputPosition::HostExpressionFragment)
+                    && !matches!(
+                        position,
+                        MacroOutputPosition::Expression
+                            | MacroOutputPosition::ExpressionTemplateAdmission
+                            | MacroOutputPosition::HostExpressionFragment
+                    )
                 {
                     return Err(MacroParseFailure::Invalid);
                 }

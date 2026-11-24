@@ -469,6 +469,14 @@ equality or operation order. Rendering orders known members canonically by exact
 identity and structural arguments; that presentation order has no semantic
 effect.
 
+An interface-backed effect declares a complete application in its `uses`
+clause. Check its argument kinds in the scope of the row parameters and the
+two distinct installation parameters `H` and `A`, both of kind `Type`. The
+backing methods have no method-local type parameters. After substituting the
+application arguments, each method has shape `(H, P) -> A` or
+`(H, P, Q -> A) -> A`. The method shape records whether the operation is
+abortive or resumable, respectively.
+
 The following rules form effect instances, rows, and computation types.
 `distinct_exact` compares the resolved identity and all zonked arguments.
 `lacks(R)` is the set of instances known absent from the row variable `R`.
@@ -635,6 +643,41 @@ bad value = value
 main : Unit -> Unit
 main () = ()
 ```
+
+### Local interface-backed requests and handlers
+
+A request contributes its exact effect instance. The resolved backing method
+checks the payload. A resumable operation gives the request its reply type
+and receives the continuation. An abortive operation checks the source result
+in context and skips the continuation at runtime.
+
+An exact handler selector chooses known requirements by resolved identity and
+arguments. A predicate chooses by the backing method and any specified payload
+type. Predicates have one matching known instance each, or one predicate
+covers an explicit group through a shared slot. Reject missing, ambiguous, or
+duplicate selections. The runner domain determines whether an exact list
+shares one slot or supplies each instance a separate slot.
+
+The handler discharges the selected requirements from the body. A plain runner has
+type `((H, T -> A) -> A) -> B` for one slot. The continuation-taking form adds
+a first parameter `B -> A` and returns `A`. It can forward a known custom
+requirement to an enclosing installation. The runner expression is in the
+surrounding handler scope. Ordinary checks govern generated calls, captures,
+and implementation evidence.
+
+### Fixed effectful callable signatures
+
+A fixed clause on an equational signature gives one handler type per known
+interface-backed requirement of the outer arrow and one common answer type.
+The source scheme retains its row. The ordinary entry takes the handler slots
+in clause order, the source argument, and the success continuation. Its type
+retains the direct-style requirements of the outer arrow.
+
+Publication retains the source scheme, the checked ordinary entry scheme, and
+the ordered exact keys. A call passes the installed handler for each key.
+Equal keys after instantiation retain their separate slots, so the ordinary
+usage rules check each use of the shared value. A fixed callable can also be
+formed as an ordinary value with its lowered callable type.
 
 ### Row lifting for existing expression rules
 

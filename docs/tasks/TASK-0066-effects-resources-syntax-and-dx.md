@@ -1,15 +1,17 @@
 # TASK-0066: Effects and Resources Syntax Sugar and DX
 
 - ID: `TASK-0066`
-- Status: planned, pending a separate source proposal
+- Status: active for the CP-0042 slice
 - Related: [TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md),
   [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md),
   [syntax and DX design](../design/effects-resources/effect-interface-elaboration-proposal.md),
   [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md),
-  [DN-0062](../design/DN-0062-hygienic-surface-macros.md).
+  [DN-0062](../design/DN-0062-hygienic-surface-macros.md),
+  [DN-0070](../design/DN-0070-interface-backed-effects-and-handlers.md),
+  [CP-0042](../proposals/CP-0042-interface-backed-effects-and-handlers.md).
 
-> The user authorized separating this follow-up from the joint base. This task
-> is a planning record, not semantic authority or an implementation launch.
+> The user authorized the CP-0042 implementation in the DN-0070 worktree.
+> The proposal is the authority for the bounded source change.
 
 ## Dependencies
 
@@ -18,24 +20,20 @@ It exposes ordinary callable, interface, lexical service, dependency and
 completion contracts. Source sugar must expand to valid ordinary expressions
 under those contracts.
 
-Before implementation, accept a separate source change proposal covering exact
-syntax, expansions, semantic delta, compatibility/migration and DX evidence.
-Production sugar must target the accepted, verified ordinary operations.
+CP-0042 supplies the source transition. Production sugar targets the
+verified ordinary operations and existing Core validation.
 
-Future macros are a comparison, not an assumed dependency. Accepted,
-unimplemented [CP-0033](../proposals/CP-0033-hygienic-expression-syntax.md) covers
-expression syntax, not declaration or whole-function CPS expansion. Any
-additional category or compiler interface needs its own agreed contract.
+Use existing hygienic expression expansion for the library forms. CP-0042
+specifies the additional matcher features and checked compiler target.
 
 ## Work
 
 1. Specify effect and selected resource conveniences as syntax-directed forms
    over the same explicit base. Give complete ordinary target signatures and
    bodies, lexical service selection and continuation/completion boundaries.
-2. State expansion input/output categories, regions, calls, nested functions
-   and opaque callback treatment. Eligibility uses syntax and lexical syntax
-   bindings, not inferred types, type failures, callee bodies or future callers.
-   Exact marker syntax remains open; no opt-in or opt-out is selected.
+2. Preserve syntax categories, lexical bindings, and provenance during macro
+   expansion. Use checked effect identities and callable layouts in the
+   compiler's later lowering step.
 3. Preserve one form and one contract per function. State deliberate source
    restrictions, handler-context changes and effect-declaration formation;
    compare useful lost programs rather than preserving them through workers.
@@ -52,27 +50,83 @@ additional category or compiler interface needs its own agreed contract.
 
 ## Progress
 
-Created on 2026-11-05 at the user's request to split syntax sugar and DX from
-the base implementation. TASK-0066 was the next unused task ID in the working
-tree and all local Git history at allocation. No source proposal, syntax choice,
-implementation branch, agent or product verification is launched by this record.
-Next owner: the planning chat after the shared base contracts are concrete.
+### CP-0042 delivery checks
 
-### Acceptance to establish on the follow-up path
+Use one product writer and Cargo job in `codex/dn-0070`. Run the ordinary
+runners through the public file driver before attaching the syntax. Use
+the existing shared Cargo target directory for compatible artifacts.
 
-- [ ] A separate source proposal and reviewed plan are accepted over the
-  demonstrated base, with explicit compatibility and semantic changes.
-- [ ] Paired sugar/manual programs use the same ordinary base contracts and
-  establish required behavior, construction, scope and completion correspondence.
-- [ ] Syntax-directed regions and nesting/call rules preserve one function
-  form; mismatches reject without type-directed conversion fallback.
-- [ ] One-versus-two expansion and unchanged manual CPS preserve structure,
-  contracts, binder identities and source origins, including imports.
-- [ ] Source-oriented errors identify the actual operand, clause, call or
-  resource operation and its contract without exposing unexplained generated
-  obligations; ordinary manual code retains ordinary diagnostics.
-- [ ] Required current-source migrations, Core validation, regression checks,
-  specification updates, independent review and agreed gates pass.
+1. Configure `std` and run the shared route body with three policies and the
+   exception callback through current Ash.
+2. Connect the source registry, checker, and lowering. Run an effect request
+   through a handler and independently validated ordinary Core. Check exact
+   identity and imported fixed signatures.
+3. Run the same examples through block and suffix macros. Check grouped
+   catch, open tails, and nested forwarding.
+4. Run the separately compiled recursive search under all three handlers.
+   Verify route costs `5`, `20`, and `2` through its published contract.
+5. Review the connected candidate and run the full pinned verification gate
+   before integration.
+
+The artifact boundary is source syntax and resolved registry identity into
+the checker, checked signatures and slot keys into the importer, and
+ordinary typed functions and calls into Core. Each producer retains
+source provenance and rejects an unsupported contract before publication.
+The compiler path remains the unmeasured part of the delivery estimate.
+
+The ordinary library checkpoint is demonstrated. The configured `std`
+root loads the search and exception modules through the public driver.
+The same imported recursive body gives costs `5`, `20`, and `2`. The
+exception runner passes both branches to its finish callback. Both
+fixtures first failed with `module.not-found` and now execute.
+
+Named expression templates now support protected type captures and
+balanced matcher groups. The caller-defined nested type fixture and the
+parenthesized and braced group fixture both return `42`. The focused
+continuation, expression macro, declaration matcher, type capture, and
+operand-first suites passed 135 tests.
+The library unit suite passed 1,812 tests in the same Cargo invocation.
+The integrated source-effect verification remains a separate gate.
+
+Source declarations now bind exact interface-backed identities. The checker
+retains the `uses` application, classifies backing methods, and admits the
+effect in rows across imports. `std.Choice` and `std.Exception` declare
+their abstract effects. Invalid backing shapes fail in source resolution.
+The declaration fixture uses both effects through a renamed re-export. A
+separate driver probe checks a row with source effects on both sides of
+a foreign declaration. A standalone build with a source effect row runs
+and returns `42`. The worktree passes 1,812 unit tests and 239 focused
+integration tests.
+
+The compiler forms now lower local requests through ordinary interface
+calls. The Memory fixture allocates, writes, and reads through one installed
+runner. The same Memory implementation reaches the existing private image
+metadata limit in a standalone build, including the ordinary continuation
+version without an effect declaration. The exception fixtures check payload
+selection, shared slots, and forwarding to an enclosing installation. The
+compiler checks a continuation
+skipped by an abortive request with the ordinary type checker.
+
+Local selection uses explicit requests and their known forwarded keys.
+Payload predicates use the backing types available from the effect instance.
+Predicates that need the runner’s handler or answer type still need
+type-directed selection.
+
+The separately checked route module publishes one fixed recursive entry.
+The client uses it under DFS, BFS, and `A*` and observes the route costs
+`5`, `20`, and `2`. The `A*` case stores the fixed callable in a local
+binding first. A separate import checks that two polymorphic slots keep
+their argument positions when both become the same exact key. Ordinary
+calls cannot gain a custom callback slot through a row-tail substitution.
+Generic slot selection uses exact keys available in the lexical scope.
+Several possible keys require type-directed disambiguation. Fixed
+equations take one source argument pattern, which can be a tuple.
+Library handler macros remain open.
+
+The local handler tests verify the Memory result `42`, operand order,
+shared and separate runner slots, exact payload selection, nested forwarding,
+and source errors. The worktree passes 1,812 unit tests and 249 focused
+integration tests after the fixed callable changes.
 
 ## Verification
 

@@ -1356,6 +1356,25 @@ where
     )
 }
 
+/// Matches the type positions of a fixed effect key against an installed key.
+pub(crate) fn match_fixed_key_types(
+    parameters: &[TypeVariableId],
+    candidate: &[&Type],
+    goal: &[&Type],
+    constraints: &mut InterfaceConstraintBudget,
+    types: &mut TypeWorkBudget,
+) -> Result<Option<Box<[EvidenceSubstitution]>>, HeadMatchFailure> {
+    match_implementation_head_with(
+        parameters.iter().copied(),
+        candidate,
+        goal,
+        constraints,
+        types,
+        true,
+        |_, _, _, _| Ok(()),
+    )
+}
+
 fn match_implementation_head_with<I, F>(
     candidate_parameters: I,
     candidate: &[&Type],

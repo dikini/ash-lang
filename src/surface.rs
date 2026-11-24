@@ -25,6 +25,8 @@ pub struct SurfaceModule {
     pub type_declarations: Vec<SurfaceTypeDeclaration>,
     /// Interface declarations in source order.
     pub interfaces: Vec<SurfaceInterfaceDeclaration>,
+    /// Source interface-backed effect declarations in source order.
+    pub effect_declarations: Vec<SurfaceEffectDeclaration>,
     /// Implementation declarations in source order.
     pub implementations: Vec<SurfaceImplementation>,
     /// Global definitions in source order.
@@ -157,6 +159,8 @@ pub enum SurfaceDeclarationIndex {
     Type(usize),
     /// An interface declaration.
     Interface(usize),
+    /// An interface-backed effect declaration.
+    Effect(usize),
     /// A global definition.
     Global(usize),
     /// An implementation declaration.
@@ -307,6 +311,25 @@ pub struct SurfaceInterfaceDeclaration {
     pub span: Span,
 }
 
+/// One source interface-backed effect declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SurfaceEffectDeclaration {
+    /// Whether the effect is exported.
+    pub public: bool,
+    /// The new effect name.
+    pub name: SurfaceName,
+    /// Parameters that appear in an effect row.
+    pub parameters: Box<[SurfaceTypeParameter]>,
+    /// The handler type binder.
+    pub handler: SurfaceName,
+    /// The answer type binder.
+    pub answer: SurfaceName,
+    /// The backing interface and its argument mapping.
+    pub backing: SurfaceInterfaceApplication,
+    /// The complete declaration span.
+    pub span: Span,
+}
+
 /// One optional source determination edge on an interface declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SurfaceInterfaceDetermination {
@@ -389,6 +412,8 @@ pub struct EquationalGlobal {
 /// One external name and type interface.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SurfaceExternalInterface {
+    /// Fixed handler types and answer type for an effectful outer arrow.
+    pub fixed_effects: Option<Box<SurfaceFixedEffects>>,
     /// The declared global name.
     pub name: SurfaceName,
     /// The optional complete explicit type-parameter list.
@@ -399,6 +424,14 @@ pub struct SurfaceExternalInterface {
     pub requirements: Vec<SurfaceRequirement>,
     /// The complete interface span.
     pub span: Span,
+}
+
+/// The handler types in published slot order and their common answer type.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SurfaceFixedEffects {
+    pub(crate) slots: Vec<(SurfaceEffectInstance, SurfaceType)>,
+    pub(crate) answer: SurfaceType,
+    pub(crate) span: Span,
 }
 
 /// One equation head and body.
@@ -471,6 +504,10 @@ pub struct SurfaceExpr {
 /// The closed Ash expression family.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SurfaceExprKind {
+    /// A request for one operation of an exact source effect instance.
+    Perform(Box<SurfacePerform>),
+    /// A lexical installation of an ordinary effect runner.
+    Handle(Box<SurfaceHandle>),
     /// An expression capture referenced from a syntax template.
     TemplateSplice(SurfaceName),
     /// An imported expression syntax invocation awaiting expansion.
@@ -510,6 +547,33 @@ pub enum SurfaceExprKind {
     Scope(Box<SurfaceScopeExpr>),
     /// A structured total match.
     Match(SurfaceMatchExpr),
+}
+
+/// The qualified operation and one strict payload.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SurfacePerform {
+    pub(crate) effect: SurfaceEffectInstance,
+    pub(crate) operation: SurfaceName,
+    pub(crate) payload: SurfaceExpr,
+}
+
+/// The handler selectors, runner expression, and protected body.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SurfaceHandle {
+    pub(crate) effects: Vec<SurfaceEffectInstance>,
+    pub(crate) matching: Vec<SurfaceEffectMatch>,
+    pub(crate) continuation: bool,
+    pub(crate) runner: SurfaceExpr,
+    pub(crate) body: SurfaceBlock,
+}
+
+/// A backing method selector with an optional exact payload type.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SurfaceEffectMatch {
+    pub(crate) interface: SurfaceReference,
+    pub(crate) operation: SurfaceName,
+    pub(crate) payload: Option<SurfaceType>,
+    pub(crate) span: Span,
 }
 
 /// One invocation's captured syntax.

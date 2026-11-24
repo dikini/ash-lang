@@ -1021,6 +1021,7 @@ messages! {
     recursive_application => "recursive-application" {},
     /// This expression combines effect rows that have no most general union.
     effect_row_union => "effect-row-union" {},
+    effect_row_missing_fixed_slot => "effect-row-missing-fixed-slot" {},
     effect_row_exclusion => "effect-row-exclusion" {},
     effect_row_exclusion_contract => "effect-row-exclusion-contract" {},
     /// This function would require an infinite effect row.
