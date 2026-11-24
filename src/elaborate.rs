@@ -18282,9 +18282,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         context: &mut TypeContext,
     ) -> Result<TypedNode, TypeError> {
         let no_route = || handler_selection_failure(HandlerSelectionCause::NoRoute, span);
-        if self.function_has_scoped_contract()? {
-            return Err(no_route());
-        }
         let mut candidates = Vec::new();
         for (scope_index, scope) in route.scopes.iter().enumerate() {
             for (requirement, occurrence) in &scope.handlers {
@@ -18345,8 +18342,33 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             }
         }
         let first = candidates.first().ok_or_else(no_route)?;
+        self.type_work
+            .charge(candidates.len().saturating_mul(2))
+            .map_err(|()| type_resource())?;
+        let fixed_binder = candidates
+            .iter()
+            .all(|candidate| candidate.binder == first.binder);
+        // A known binder contributes its actual capture even while its key is open.
+        // A replaceable binder is safe only when early closure facts ignore its identity.
+        if !fixed_binder
+            && (self.function_has_scoped_contract()?
+                || candidates.iter().any(|candidate| {
+                    !matches!(
+                        &*candidate.ty,
+                        Type::Unit
+                            | Type::Bool
+                            | Type::Int
+                            | Type::Bytes
+                            | Type::String
+                            | Type::Function(_, _)
+                    )
+                }))
+        {
+            return Err(no_route());
+        }
         let ty = IterativeTypeOwner::new(self.clone_type(types.0)?);
-        let core_type = self.pure_core_type(&ty)?;
+        // Record the known capture type without feeding it back into key inference.
+        let core_type = self.pure_core_type(if fixed_binder { &first.ty } else { &ty })?;
         let origin = Origin::Generated {
             cause: Box::new(Origin::Source(span)),
             reason: GeneratedReason::BindingLowering,
@@ -18389,18 +18411,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     ) -> Result<IterativeTypeOwner, TypeError> {
         let fact = context.fact(binder).ok_or_else(invalid_state)?;
         let ty = IterativeTypeOwner::new(self.zonk(&fact.ty)?);
-        // Every possible replacement contributes the same unrestricted,
-        // support-free capture during early closure checking.
         if !fact.quantified.is_empty()
-            || !matches!(
-                &*ty,
-                Type::Unit
-                    | Type::Bool
-                    | Type::Int
-                    | Type::Bytes
-                    | Type::String
-                    | Type::Function(_, _)
-            )
             || !collect_unsolved_inference(&ty, &mut self.type_work)
                 .map_err(|()| type_resource())?
                 .is_empty()
@@ -18559,11 +18570,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 .ok_or_else(invalid_state)?
                 .restore_lexical_head(current_scope);
             proof?;
-            self.builder.replace_checked_variable(
-                pending.node,
-                pending.candidates[0].binder,
-                candidate.binder,
-            )?;
+            let original = pending.candidates[0].binder;
+            if original != candidate.binder {
+                self.builder
+                    .replace_checked_variable(pending.node, original, candidate.binder)?;
+            }
             if let PendingHandlerRoute::Exact { aliases, .. } = &candidate.route {
                 for alias in aliases {
                     if let Some((_, used)) = context.handler_presence.get_mut(alias) {

@@ -688,6 +688,38 @@ fn late_predicates_share_observations_and_forward_to_outer_handlers() {
 }
 
 #[test]
+fn a_shared_scoped_handler_can_receive_an_interface_determined_key() {
+    let fixture = Fixture::new();
+    let source = include_str!("fixtures/interface-effects/determined_shared_scope.ash");
+    fixture.write("entry.ash", source);
+    assert_eq!(fixture.observe(), "(41, 41)");
+
+    let uninstalled = source
+        .replace("impl Convert<Int, Bool>", "impl Convert<Int, String>")
+        .replace("convert _ = true", "convert _ = \"uninstalled\"");
+    let split = source
+        .replace(
+            "((Handler, Int -> Int) -> Int)",
+            "((Handler, Handler, Int -> Int) -> Int)",
+        )
+        .replace(
+            "body (Handler(41), finish)",
+            "body (Handler(41), Handler(42), finish)",
+        );
+    for source in [uninstalled, split] {
+        fixture.write("entry.ash", &source);
+        let failure = compile_path(fixture.configuration())
+            .expect_err("the deferred scope requires a compatible shared handler");
+        assert!(matches!(
+            failure.pipeline_failure(),
+            Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+                if diagnostic.reason == TypeReason::HandlerSelection
+                    && diagnostic.primary.message() == "the requested effect has no lexical handler after selection"
+        ));
+    }
+}
+
+#[test]
 fn determined_keys_still_require_the_exact_installation() {
     let fixture = Fixture::new();
     fixture.write(

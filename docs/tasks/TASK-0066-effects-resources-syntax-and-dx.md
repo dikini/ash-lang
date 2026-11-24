@@ -337,12 +337,30 @@ control rejects two predicates that select the same late key.
 The frozen run passed strict library Clippy, 1,812 unit tests, and 540
 integration tests, including all 71 continuation tests.
 
+### Deferred keys with a known handler binder
+
+If every candidate names the same settled binder, emit that ordinary
+variable with its actual Core type before checking the closure. The
+call retains its ordinary expected field type while interface
+determination settles the key. The evidence owner then checks the
+chosen key, slot type, and installation evidence.
+
+The fixture installs one nominal handler for two exact keys inside a
+lexical Scope. Both match branches return `41`. The controls reject an
+uninstalled key and a scoped runner that supplies distinct binders.
+The eager and late predicate ambiguity control still reports both keys.
+A CLI probe also runs an indexed `Handler<S>` with exact and typed
+predicate selectors.
+
+The frozen run passed strict library Clippy, 1,812 unit tests, and 541
+integration tests, including all 72 continuation tests.
+
 ### Remaining checker work
 
-Deferred routing still requires settled handler types with unrestricted,
-support-free captures. If a late choice can change capture qualification
-or scoped authority, the checker needs to settle that choice before
-checking the dependent closure facts.
+A late choice between different binders still requires unrestricted,
+support-free captures and cannot participate in inferred scoped authority.
+Where a late choice can alter the closure facts, the checker needs the
+actual binder before checking those facts.
 
 A connected review and fresh full verification remain required before
 integration.
