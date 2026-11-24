@@ -252,6 +252,7 @@ resolve-identity-exhausted = Ash изчерпа пространството о�
 resolve-duplicate-effect = Този ред от ефекти съдържа една и съща инстанция на ефект повече от веднъж.
 first-effect-instance = Първото срещане на тази инстанция на ефект е тук.
 resolve-operation-shape = Операция на ефект изисква външна функционална стрелка без явен ред от ефекти.
+resolve-unknown-effect-operation = Свързаният интерфейс не декларира операцията `{ $name }`.
 syntax-invalid-transformer = Преобразувателят на синтаксис трябва да е локална мономорфна функция Input -> MacroResult само с допустими ефекти.
 syntax-expansion-rejected = Преобразувателят на синтаксис отхвърли извикването: { $detail }
 syntax-transformer-failed = Преобразувателят на синтаксис не успя: { $cause }

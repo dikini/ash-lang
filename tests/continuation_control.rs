@@ -111,6 +111,62 @@ fn memory_handler_macros_preserve_the_same_body() {
 }
 
 #[test]
+fn unknown_effect_operation_reports_its_source_and_imported_with_frames() {
+    use ash::presentation::{compile_file_diagnostics, write_json};
+
+    let example = "interface-effects/memory_syntax.ash";
+    let source = include_str!("fixtures/interface-effects/memory_syntax.ash").replacen(
+        "perform Memory<Slot, Int>.allocate",
+        "perform Memory<Slot, Int>.missing",
+        1,
+    );
+    let fixture = Fixture::new();
+    fixture.write("entry.ash", &source);
+    let failure = compile_path(RunConfiguration {
+        entry: fixture.0.join("entry.ash"),
+        roots: std_fixture(example).roots,
+    })
+    .expect_err("the backing interface has no missing operation");
+    assert_eq!(failure.reason_code(), "effect.interface-contract");
+    let diagnostics = compile_file_diagnostics(&failure).expect("present the operation diagnostic");
+    let mut json = Vec::new();
+    write_json(&mut json, &diagnostics[0]).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(
+        json["facts"],
+        serde_json::json!([
+            {"name": "name", "kind": "identifier", "value": "missing"},
+            {"name": "lookup_scope", "kind": "lookup-scope", "value": "effect-operation"},
+        ])
+    );
+    let labels = json["labels"].as_array().unwrap();
+    let operation = source.find("missing").unwrap();
+    assert_eq!(labels[0]["relationship"], "effect_operation");
+    assert!(labels[0]["path"].as_str().unwrap().ends_with("entry.ash"));
+    assert_eq!(labels[0]["byte_start"], operation);
+    assert_eq!(labels[0]["byte_end"], operation + "missing".len());
+    let invocation = labels
+        .iter()
+        .find(|label| label["relationship"] == "syntax_invocation")
+        .unwrap();
+    assert!(invocation["path"].as_str().unwrap().ends_with("entry.ash"));
+    assert_eq!(
+        invocation["byte_start"],
+        source.find("with Memory<Slot, Int>").unwrap()
+    );
+    let definition = labels
+        .iter()
+        .find(|label| label["relationship"] == "syntax_definition")
+        .unwrap();
+    assert!(
+        definition["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("libraries/std/effects.ash")
+    );
+}
+
+#[test]
 fn exception_handler_macros_wrap_values_and_run_the_error_branch() {
     assert_eq!(
         run_std_fixture("interface-effects/exception_syntax.ash"),

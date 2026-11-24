@@ -1105,6 +1105,8 @@ messages! {
     first_effect_instance => "first-effect-instance" {},
     /// An operation signature requires a pure outer arrow, with no explicit row.
     resolve_operation_shape => "resolve-operation-shape" {},
+    /// The interface backing the effect does not declare the named operation.
+    resolve_unknown_effect_operation => "resolve-unknown-effect-operation" { name: &'a str = "missing" },
     /// An interface occupies a value-type position.
     syntax_invalid_transformer => "syntax-invalid-transformer" {},
     /// A transformer explicitly rejected its input.

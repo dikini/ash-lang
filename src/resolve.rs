@@ -873,6 +873,7 @@ enum ResolveContext {
     Interface,
     Effect,
     ExportedEffect,
+    EffectOperation,
     PrivateExport,
     MissingExport,
     MissingModuleAlias,
@@ -1128,6 +1129,11 @@ impl ResolveError {
             ResolveReason::EffectOperationShape => {
                 return Some((self.message()?, "effect_operation_signature"));
             }
+            ResolveReason::InterfaceEffectContract
+                if self.0.context == Some(ResolveContext::EffectOperation) =>
+            {
+                return Some((self.message()?, "effect_operation"));
+            }
             ResolveReason::InvalidSyntaxTransformer => {
                 return Some((self.message()?, "syntax_transformer"));
             }
@@ -1244,6 +1250,7 @@ impl ResolveError {
             Some(ResolveContext::Interface) => Some("interface"),
             Some(ResolveContext::Effect) => Some("effect"),
             Some(ResolveContext::ExportedEffect) => Some("exported-effect"),
+            Some(ResolveContext::EffectOperation) => Some("effect-operation"),
             None
             | Some(
                 ResolveContext::PrivateExport
@@ -1467,6 +1474,9 @@ impl ResolveError {
             ResolveContext::Effect => crate::message::Message::resolve_unknown_effect(name),
             ResolveContext::ExportedEffect => {
                 crate::message::Message::resolve_unexported_effect(name)
+            }
+            ResolveContext::EffectOperation => {
+                crate::message::Message::resolve_unknown_effect_operation(name)
             }
             ResolveContext::PrivateExport => crate::message::Message::resolve_private_export(name),
             ResolveContext::MissingExport => crate::message::Message::resolve_missing_export(name),
@@ -15193,6 +15203,7 @@ fn lookup_error(
         ResolveContext::Constructor => ResolveReason::UnknownConstructor,
         ResolveContext::Interface => ResolveReason::UnknownInterface,
         ResolveContext::Effect | ResolveContext::ExportedEffect => ResolveReason::UnknownEffect,
+        ResolveContext::EffectOperation => ResolveReason::InterfaceEffectContract,
         ResolveContext::MixedTypeRowRoles => ResolveReason::TypeKind,
         ResolveContext::SyntaxNameReservation | ResolveContext::InfixSyntaxConflict { .. } => {
             ResolveReason::ImportConflict

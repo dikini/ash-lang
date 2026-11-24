@@ -430,13 +430,20 @@ when a tuple field still needs interface determination. The eager control
 returns `41`. The refusal occurs before effect selection and follows the
 existing complete-metadata requirement for inferred Scope authority.
 
-### Remaining diagnostic work
+### Unknown operation diagnostics
 
-An unknown operation under imported `with` reports
-`effect.interface-contract`. The resolver retains the operation span.
-The JSON presenter falls back to developer details and emits no source
-or expansion labels. Cover the presented operation span and imported
-macro frames when checking the proposal's provenance requirement.
+The resolver retains the unknown operation's name and origin under
+`effect.interface-contract`. The presenter uses its existing locale and
+expansion-frame paths to render the new message. A file-driver regression
+checks the operation token, invocation in the calling file, and imported
+`with` definition in JSON. It previously failed at presentation with
+`Unsupported`. CLI checks also cover an unknown selector operation
+and short output in English and Bulgarian. A malformed backing method
+still needs presentation support.
+
+The frozen run passed strict library Clippy and 176 focused tests,
+including the locale catalogues, diagnostic presentation, imported
+macros, and all 74 continuation tests.
 
 A connected review and fresh full verification remain required before
 integration.

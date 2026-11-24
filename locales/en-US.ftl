@@ -251,6 +251,7 @@ resolve-identity-exhausted = Ash exhausted its identifier space for { $space ->
 resolve-duplicate-effect = This effect row contains the same effect instance more than once.
 first-effect-instance = The first occurrence of this effect instance is here.
 resolve-operation-shape = An effect operation needs an outer function arrow without an explicit effect row.
+resolve-unknown-effect-operation = The backing interface does not declare the operation `{ $name }`.
 syntax-invalid-transformer = The syntax transformer must be a local monomorphic Input -> MacroResult function with only permitted effects.
 syntax-expansion-rejected = Syntax transformer rejected the invocation: { $detail }
 syntax-transformer-failed = The syntax transformer failed: { $cause }

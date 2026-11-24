@@ -1,4 +1,6 @@
-use super::{ResolveError, ResolveReason, Resolver, error};
+use super::{
+    ResolveContext, ResolveError, ResolveReason, Resolver, contextual_unknown_name, error,
+};
 use crate::{
     interface::{EvidenceSlot, EvidenceSubstitution, InterfaceId, MethodId, match_fixed_key_types},
     resolved::{
@@ -15,7 +17,7 @@ use crate::{
     source::{GeneratedReason, Origin, Span},
     surface::{
         FunctionType, SurfaceEffectInstance, SurfaceExternalInterface, SurfaceFixedEffects,
-        SurfaceHandle, SurfacePerform, SurfaceType, SurfaceTypeKind,
+        SurfaceHandle, SurfaceName, SurfacePerform, SurfaceType, SurfaceTypeKind,
     },
     types::{EffectId, EffectInstance, KindedArgument, Type, TypeVariableId},
 };
@@ -50,24 +52,23 @@ impl Resolver<'_, '_> {
     }
 
     fn operation_method(
-        &self,
+        &mut self,
         contract: &ResolvedInterfaceEffect,
-        spelling: &str,
-        span: Span,
+        operation: &SurfaceName,
     ) -> Result<(MethodId, EffectMethodMode), ResolveError> {
         let interface = contract.backing.interface.id;
         let method = if interface.module() == self.module {
             self.resolved_interfaces.0[interface.declaration() as usize]
                 .methods
                 .iter()
-                .find(|method| method.spelling == spelling)
+                .find(|method| method.spelling == operation.text)
                 .map(|method| method.id)
         } else {
             self.imported.interface(interface).and_then(|interface| {
                 interface
                     .methods
                     .iter()
-                    .find(|method| method.spelling == spelling)
+                    .find(|method| method.spelling == operation.text)
                     .map(|method| method.id)
             })
         };
@@ -80,9 +81,14 @@ impl Resolver<'_, '_> {
                     .copied()
             })
             .ok_or_else(|| {
-                invalid(
-                    span,
+                contextual_unknown_name(
+                    ResolveReason::InterfaceEffectContract,
+                    ResolveContext::EffectOperation,
+                    operation.span,
                     "the backing interface does not declare this operation",
+                    operation,
+                    &self.diagnostic_frames,
+                    &mut self.type_work,
                 )
             })
     }
@@ -584,8 +590,7 @@ impl Resolver<'_, '_> {
     ) -> Result<ResolvedExpr, ResolveError> {
         let (key, (contract, parameters), written) = self.handler_effect(&source.effect)?;
         let written = super::ResolvedOwnerOccurrenceBuffer(written.into_vec());
-        let (method, mode) =
-            self.operation_method(&contract, &source.operation.text, source.operation.span)?;
+        let (method, mode) = self.operation_method(&contract, &source.operation)?;
         if self.resolving_handler == 0 {
             return Err(invalid(
                 span,
@@ -869,11 +874,7 @@ impl Resolver<'_, '_> {
                 if contract.backing.interface.id != interface {
                     continue;
                 }
-                let (method, _) = self.operation_method(
-                    &contract,
-                    &selector.operation.text,
-                    selector.operation.span,
-                )?;
+                let (method, _) = self.operation_method(&contract, &selector.operation)?;
                 let payload = if let Some(annotation) = &annotation {
                     // The effect's row arguments are supplied by checking each call.
                     let payload = self.handler_payload_type(
@@ -975,11 +976,7 @@ impl Resolver<'_, '_> {
                 if contract.backing.interface.id != interface {
                     continue;
                 }
-                let (method, _) = self.operation_method(
-                    &contract,
-                    &selector.operation.text,
-                    selector.operation.span,
-                )?;
+                let (method, _) = self.operation_method(&contract, &selector.operation)?;
                 let mut constraint = None;
                 if let Some(annotation) = &annotation {
                     let payload = self.handler_payload_type(
