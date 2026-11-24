@@ -77,5 +77,30 @@ mixed_keys () = handle (Exception<Bool>) using (run_plain) {
     }
 }
 
-main : Unit -> (Int, Int, Int, Int)
-main () = (closed (), key_only true, key_only false, mixed_keys ())
+plain_exact : Bool -> Int
+plain_exact branch = handle (Exception<Int>) using (run_outer) {
+    match branch {
+        true => {
+            let plain = handle (Exception<Bool>) using (run_plain) {
+                answer ()
+            }
+            let nested : Unit -> Int = fn (_) {
+                handle (Exception<Bool>) using continuation (run_open) {
+                    answer ()
+                }
+            }
+            newtype Local = Local(Unit)
+            with Read<Local> {
+                get _ = handle (Exception<Bool>) using continuation (run_open) {
+                    answer ()
+                }
+            }
+            let _ = answer ()
+            plain + nested () + get (Local(()))
+        }
+        false => perform Exception<Int>.raise (41)
+    }
+}
+
+main : Unit -> (Int, Int, Int, Int, Int, Int)
+main () = (closed (), key_only true, key_only false, mixed_keys (), plain_exact true, plain_exact false)

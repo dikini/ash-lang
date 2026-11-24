@@ -394,6 +394,27 @@ also accepts the eager key while rejecting the late choice.
 The frozen run passed strict library Clippy, 1,812 unit tests, and 542
 integration tests, including all 73 continuation tests.
 
+### Exact candidates at closed handler boundaries
+
+A plain runner body, an ordinary function, and a lexical evidence method
+start with a fresh handler candidate scope. Resolution hides the surrounding
+exact candidates alongside the surrounding predicates. A plain runner's own
+exact list stays visible in its body, and its runner expression resolves in
+the surrounding scope. A continuation-taking handler can still forward
+enclosing candidates from its current scope.
+
+The file-driver regression puts an exact Boolean installation inside an
+exact integer installation in each of the three closed forms. A generic
+fixed call gets its key from the inner list. The other branch exercises the
+outer integer handler. A generic call after the closed bodies checks that
+the outer candidate is visible again. Before the fix, the plain variant
+failed with `effect.handler-selection` and the two callable variants
+attempted to forward through a closed body.
+
+The frozen resolver run passed strict library Clippy, 1,812 unit tests,
+and 542 integration tests. The continuation suite was rerun with the
+explicit restoration check.
+
 ### Remaining checker work
 
 A late choice that can change closure qualification or scoped authority
@@ -408,6 +429,14 @@ An ordinary local function in a lexical Scope reproduces the same failure
 when a tuple field still needs interface determination. The eager control
 returns `41`. The refusal occurs before effect selection and follows the
 existing complete-metadata requirement for inferred Scope authority.
+
+### Remaining diagnostic work
+
+An unknown operation under imported `with` reports
+`effect.interface-contract`. The resolver retains the operation span.
+The JSON presenter falls back to developer details and emits no source
+or expansion labels. Cover the presented operation span and imported
+macro frames when checking the proposal's provenance requirement.
 
 A connected review and fresh full verification remain required before
 integration.

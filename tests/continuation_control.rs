@@ -915,7 +915,7 @@ fn enclosing_exact_key_does_not_pin_a_nested_predicates_generic_call() {
 fn exact_key_inference_survives_predicates_and_closed_scopes() {
     assert_eq!(
         run_std_fixture("interface-effects/fixed_candidate_inference.ash"),
-        "(42, 42, 41, 43)"
+        "(42, 42, 41, 43, 126, 41)"
     );
 }
 

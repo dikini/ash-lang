@@ -284,6 +284,21 @@ impl Resolver<'_, '_> {
         Ok(())
     }
 
+    pub(super) fn hide_handler_candidates(&mut self, start: usize) -> (usize, Vec<InterfaceId>) {
+        (
+            std::mem::replace(&mut self.fixed_available_start, start),
+            std::mem::take(&mut self.fixed_predicate_interfaces),
+        )
+    }
+
+    pub(super) fn restore_handler_candidates(
+        &mut self,
+        (start, predicates): (usize, Vec<InterfaceId>),
+    ) {
+        self.fixed_available_start = start;
+        self.fixed_predicate_interfaces = predicates;
+    }
+
     pub(super) fn fixed_source_call(
         &mut self,
         function: &mut ResolvedExpr,
@@ -299,6 +314,7 @@ impl Resolver<'_, '_> {
             ));
         }
 
+        let start = self.fixed_available_start;
         let mut slots = Vec::new();
         let mut pins = Vec::<EvidenceSubstitution>::new();
         let mut discover_keys = false;
@@ -307,7 +323,7 @@ impl Resolver<'_, '_> {
                 key_parameters(&slot.key, &callable.parameters, &mut self.type_work)
                     .map_err(|()| resource(span))?;
             if (parameters.is_empty() && !has_row_parameter)
-                || self.fixed_available.contains(&slot.key)
+                || self.fixed_available[start..].contains(&slot.key)
             {
                 slots.push(Arc::clone(slot));
                 continue;
@@ -318,7 +334,7 @@ impl Resolver<'_, '_> {
                 continue;
             }
             // A predicate may handle a different instance from the exact candidates.
-            if !self.fixed_available.is_empty() && !self.fixed_predicate_interfaces.is_empty() {
+            if start < self.fixed_available.len() && !self.fixed_predicate_interfaces.is_empty() {
                 self.type_work
                     .charge(self.fixed_predicate_interfaces.len())
                     .map_err(|()| resource(span))?;
@@ -333,8 +349,7 @@ impl Resolver<'_, '_> {
                 }
             }
             let mut chosen = None;
-            for key in self
-                .fixed_available
+            for key in self.fixed_available[start..]
                 .iter()
                 .rev()
                 .filter(|key| key.effect() == slot.key.effect())
@@ -450,14 +465,13 @@ impl Resolver<'_, '_> {
         discover_keys: bool,
         span: Span,
     ) -> Result<ResolvedEffectApplication, ResolveError> {
+        let available = &self.fixed_available[self.fixed_available_start..];
         let mut candidates = Vec::<Arc<ResolvedEffectRequirement>>::new();
         for slot in &callable.slots {
             let (parameters, has_row_parameter) =
                 key_parameters(&slot.key, &callable.parameters, &mut self.type_work)
                     .map_err(|()| resource(span))?;
-            if (parameters.is_empty() && !has_row_parameter)
-                || self.fixed_available.contains(&slot.key)
-            {
+            if (parameters.is_empty() && !has_row_parameter) || available.contains(&slot.key) {
                 self.type_work
                     .charge(candidates.len().saturating_add(1))
                     .map_err(|()| resource(span))?;
@@ -467,8 +481,7 @@ impl Resolver<'_, '_> {
                 }
                 continue;
             }
-            for key in self
-                .fixed_available
+            for key in available
                 .iter()
                 .filter(|key| key.effect() == slot.key.effect())
             {
@@ -667,8 +680,7 @@ impl Resolver<'_, '_> {
                 .map_err(|_| resource(selector.span))?;
             interfaces.push(self.interface_reference(&selector.interface)?.id);
         }
-        let enclosing_predicates =
-            (!source.continuation).then(|| std::mem::take(&mut self.fixed_predicate_interfaces));
+        let enclosing = (!source.continuation).then(|| self.hide_handler_candidates(fixed_scope));
         let predicate_scope = self.fixed_predicate_interfaces.len();
         if selected.is_empty() {
             self.fixed_predicate_interfaces
@@ -681,8 +693,8 @@ impl Resolver<'_, '_> {
         self.resolving_handler -= 1;
         self.fixed_available.truncate(fixed_scope);
         self.fixed_predicate_interfaces.truncate(predicate_scope);
-        if let Some(enclosing) = enclosing_predicates {
-            self.fixed_predicate_interfaces = enclosing;
+        if let Some(enclosing) = enclosing {
+            self.restore_handler_candidates(enclosing);
         }
         let body = block_expression(body?);
         let mut lowering = Lowering {
