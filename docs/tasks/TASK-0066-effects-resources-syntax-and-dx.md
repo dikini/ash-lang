@@ -376,6 +376,24 @@ different settled types accepts eager routing and rejects the late case.
 The frozen run passed strict library Clippy, 1,812 unit tests, and 541
 integration tests, including all 72 continuation tests.
 
+### Late choices between fields of one runner parameter
+
+The checker records the parameter that introduces each actual handler
+binding. Fields of one parameter are bound or free together. When their
+settled types are equal, retargeting a late use preserves the permissions
+and support that the handler contributes to closure typing. The evidence
+owner still installs the selected variable before final Core checks.
+
+The new scoped file-driver fixture checks two `Handler<A>` values that
+retain `support(A)`. Eager and interface-determined calls return
+`(41, 42)` in both slot orders. A different-type control returns
+`(41, 42)` with an eager key and rejects the late key. A CLI control
+places identical supported fields in separate nested installations and
+also accepts the eager key while rejecting the late choice.
+
+The frozen run passed strict library Clippy, 1,812 unit tests, and 542
+integration tests, including all 73 continuation tests.
+
 ### Remaining checker work
 
 A late choice that can change closure qualification or scoped authority
@@ -386,6 +404,10 @@ Inferred scoped continuations can still need resolved call metadata during
 authority inference. A CLI probe with a generated match join returns
 `(41, 42)` with an eager key and reports `type.value-usage` when the
 call inside that join needs late interface determination.
+An ordinary local function in a lexical Scope reproduces the same failure
+when a tuple field still needs interface determination. The eager control
+returns `41`. The refusal occurs before effect selection and follows the
+existing complete-metadata requirement for inferred Scope authority.
 
 A connected review and fresh full verification remain required before
 integration.

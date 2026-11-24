@@ -1253,6 +1253,7 @@ pub struct TypeContext {
     handler_aliases: HashMap<BinderId, Option<BinderId>>,
     handler_presence: HashMap<BinderId, (Span, bool)>,
     handler_call_keys: HashMap<BinderId, (Span, Option<Arc<crate::types::EffectInstance>>)>,
+    handler_parameters: HashMap<BinderId, BinderId>,
     binders: HashMap<BinderId, TypeFact>,
 }
 
@@ -1269,6 +1270,7 @@ impl Clone for TypeContext {
             handler_aliases: self.handler_aliases.clone(),
             handler_presence: self.handler_presence.clone(),
             handler_call_keys: self.handler_call_keys.clone(),
+            handler_parameters: self.handler_parameters.clone(),
             binders: self.binders.clone(),
         }
     }
@@ -2265,6 +2267,9 @@ impl TypeContext {
     }
 
     fn remove_and_discard(&mut self, binder: BinderId) -> bool {
+        if !self.handler_parameters.is_empty() {
+            self.handler_parameters.remove(&binder);
+        }
         if self.handler_aliases.remove(&binder).is_some() {
             return true;
         }
@@ -18348,18 +18353,35 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let fixed_binder = candidates
             .iter()
             .all(|candidate| candidate.binder == first.binder);
-        // Scope authority examines actual Core variable types before routing settles.
-        // Equal unrestricted, support-free types contribute the same facts even if
-        // routing changes which binding is free in a generated closure.
         let scoped_choice = !fixed_binder && self.function_has_scoped_contract()?;
-        if !fixed_binder {
+        let same_parameter = !fixed_binder
+            && context
+                .handler_parameters
+                .get(&first.binder)
+                .is_some_and(|parameter| {
+                    candidates.iter().skip(1).all(|candidate| {
+                        context.handler_parameters.get(&candidate.binder) == Some(parameter)
+                    })
+                });
+        let same_type = (scoped_choice || same_parameter)
+            && candidates
+                .iter()
+                .skip(1)
+                .try_fold(true, |equal, candidate| {
+                    Ok::<_, TypeError>(
+                        equal
+                            && same_type_with_budget(&first.ty, &candidate.ty, &mut self.type_work)
+                                .map_err(|()| type_resource())?,
+                    )
+                })?;
+        if scoped_choice && !same_type {
+            return Err(no_route());
+        }
+        // Fields of one parameter are bound or free together. Identical fields
+        // contribute the same closure facts even when they retain support.
+        let same_capture = same_parameter && same_type;
+        if !fixed_binder && !same_capture {
             for candidate in &candidates {
-                if scoped_choice
-                    && !same_type_with_budget(&first.ty, &candidate.ty, &mut self.type_work)
-                        .map_err(|()| type_resource())?
-                {
-                    return Err(no_route());
-                }
                 let usage = crate::core::usage::permissions(
                     &self.registry,
                     &candidate.ty,
@@ -18386,7 +18408,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         }
         let ty = IterativeTypeOwner::new(self.clone_type(types.0)?);
         // Record the known Core type without feeding it back into key inference.
-        let core_type = self.pure_core_type(if fixed_binder || scoped_choice {
+        let core_type = self.pure_core_type(if fixed_binder || scoped_choice || same_capture {
             &first.ty
         } else {
             &ty
@@ -21659,6 +21681,22 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 } = domain.into_inner();
                 (binder, Some(pattern), Some(domain_ty), None)
             };
+        if handler_selection.is_some() {
+            self.type_work
+                .charge(pattern_binders.len())
+                .map_err(|()| type_resource())?;
+            context
+                .handler_parameters
+                .try_reserve(pattern_binders.len())
+                .map_err(|_| type_resource())?;
+            for &binder in &pattern_binders {
+                if context.fact(binder).is_some() {
+                    context
+                        .handler_parameters
+                        .insert(binder, parameter_binder.id());
+                }
+            }
+        }
         let origin = Origin::Generated {
             cause: Box::new(presentation.into_inner()),
             reason: GeneratedReason::FunctionLowering,

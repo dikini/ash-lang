@@ -732,6 +732,45 @@ fn scoped_handlers_with_a_common_type_receive_interface_determined_keys() {
 }
 
 #[test]
+fn late_selection_can_retarget_supported_slots_of_one_runner_parameter() {
+    let fixture = Fixture::new();
+    let source = include_str!("fixtures/interface-effects/determined_supported_slots.ash");
+    let reversed = source
+        .replace(
+            "handle (Pass<Bool>, Pass<Int>)",
+            "handle (Pass<Int>, Pass<Bool>)",
+        )
+        .replace(
+            "Handler(((), 41)), Handler(((), 42))",
+            "Handler(((), 42)), Handler(((), 41))",
+        );
+    for source in [source, &reversed] {
+        fixture.write("entry.ash", &source.replace("convert (1)", "true"));
+        assert_eq!(fixture.observe(), "(41, 42)");
+        fixture.write("entry.ash", source);
+        assert_eq!(fixture.observe(), "(41, 42)");
+    }
+
+    let distinct = source
+        .replace(
+            "Handler<Unit>, Handler<Unit>",
+            "Handler<Unit>, Handler<Int>",
+        )
+        .replace("Handler<A>, Handler<A>", "Handler<A>, Handler<Int>")
+        .replace("Handler(((), 42))", "Handler((0, 42))");
+    fixture.write("entry.ash", &distinct.replace("convert (1)", "true"));
+    assert_eq!(fixture.observe(), "(41, 42)");
+    fixture.write("entry.ash", &distinct);
+    let failure =
+        compile_path(fixture.configuration()).expect_err("the candidate capture types differ");
+    assert!(matches!(
+        failure.pipeline_failure(),
+        Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+            if diagnostic.reason == TypeReason::HandlerSelection
+    ));
+}
+
+#[test]
 fn determined_keys_still_require_the_exact_installation() {
     let fixture = Fixture::new();
     fixture.write(
