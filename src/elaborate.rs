@@ -18098,34 +18098,13 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             } else {
                 Cow::Borrowed(&slot.key)
             };
-            self.type_work
-                .charge(route.handlers.len())
-                .map_err(|()| type_resource())?;
-            let installed = route
-                .handlers
-                .iter()
-                .find(|(candidate, _)| candidate.key == *key)
-                .map(|(_, handler)| handler);
-            let handler = if let Some(handler) = installed
-                && (route.predicates.is_empty()
-                    || self
-                        .resolve_handler_alias(
-                            handler.global_binder().ok_or_else(invalid_state)?,
-                            context,
-                            false,
-                        )?
-                        .is_some())
-            {
-                handler
-            } else {
-                self.select_fixed_call_predicate(
-                    &route.predicates,
-                    &key,
-                    (handler_type, &answer),
-                    span,
-                    context,
-                )?
-            };
+            let handler = self.select_fixed_call_handler(
+                route,
+                &key,
+                (handler_type, &answer),
+                span,
+                context,
+            )?;
             components.push(self.synthesize_global_occurrence(
                 handler.global_binder().ok_or_else(invalid_state)?,
                 handler,
@@ -18178,9 +18157,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Ok(EffectInstance::new_kinded(key.effect(), arguments))
     }
 
-    fn select_fixed_call_predicate<'a>(
+    fn select_fixed_call_handler<'a>(
         &mut self,
-        predicates: &'a [Arc<crate::resolved::ResolvedCallPredicateSlot>],
+        route: &'a crate::resolved::ResolvedRoutedCall,
         key: &crate::types::EffectInstance,
         types: (&Type, &Type),
         span: Span,
@@ -18188,7 +18167,6 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     ) -> Result<&'a crate::resolved::ResolvedOccurrence, TypeError> {
         use crate::types::TypeStructureNode;
 
-        let (handler_type, answer) = types;
         for argument in key.arguments() {
             let unresolved = crate::types::visit_argument_structure_with_budget(
                 argument,
@@ -18212,6 +18190,41 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 ));
             }
         }
+        for scope in &route.scopes {
+            self.type_work
+                .charge(scope.handlers.len().saturating_add(1))
+                .map_err(|()| type_resource())?;
+            if let Some((_, handler)) = scope.handlers.iter().find(|(entry, _)| &entry.key == key)
+                && self
+                    .resolve_handler_alias(
+                        handler.global_binder().ok_or_else(invalid_state)?,
+                        context,
+                        false,
+                    )?
+                    .is_some()
+            {
+                return Ok(handler);
+            }
+            if let Some(handler) =
+                self.select_fixed_call_predicate(&scope.predicates, key, types, context)?
+            {
+                return Ok(handler);
+            }
+        }
+        Err(handler_selection_failure(
+            HandlerSelectionCause::NoRoute,
+            span,
+        ))
+    }
+
+    fn select_fixed_call_predicate<'a>(
+        &mut self,
+        predicates: &'a [Arc<crate::resolved::ResolvedCallPredicateSlot>],
+        key: &crate::types::EffectInstance,
+        types: (&Type, &Type),
+        context: &mut TypeContext,
+    ) -> Result<Option<&'a crate::resolved::ResolvedOccurrence>, TypeError> {
+        let (handler_type, answer) = types;
         let mut selected = None;
         for slot in predicates {
             self.type_work
@@ -18260,8 +18273,9 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 ));
             }
         }
-        let (slot, binder, inferred_payload) = selected
-            .ok_or_else(|| handler_selection_failure(HandlerSelectionCause::NoRoute, span))?;
+        let Some((slot, binder, inferred_payload)) = selected else {
+            return Ok(None);
+        };
         if let Some((payload, template)) = inferred_payload {
             let handler = &context.fact(binder).ok_or_else(invalid_state)?.ty;
             self.unify(handler, handler_type)
@@ -18284,7 +18298,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             let key = clone_effect_instance_with_budget(key, &mut self.type_work)?;
             *observed = Some(Arc::new(key));
         }
-        Ok(&slot.handler)
+        Ok(Some(&slot.handler))
     }
 
     fn check_fixed_call_evidence(

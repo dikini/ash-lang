@@ -19346,6 +19346,12 @@ pub(crate) struct ResolvedDeferredCall {
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct ResolvedRoutedCall {
     pub(crate) keys: ResolvedCallKeys,
+    pub(crate) scopes: Vec<ResolvedCallRouteScope>,
+}
+
+/// Lexical exact routes followed by one installation's checked predicates.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedCallRouteScope {
     pub(crate) handlers: Vec<(Arc<ResolvedEffectRequirement>, ResolvedOccurrence)>,
     pub(crate) predicates: Vec<Arc<ResolvedCallPredicateSlot>>,
 }
@@ -19403,6 +19409,7 @@ pub(crate) struct ResolvedHandlerPlan {
     pub(crate) allow_shared: bool,
     pub(crate) forwarded: Vec<Arc<ResolvedEffectRequirement>>,
     pub(crate) possible_forwarding: Vec<Arc<ResolvedEffectRequirement>>,
+    pub(crate) forwarded_calls: Vec<Arc<ResolvedDeferredCall>>,
     pub(crate) require_presence: Vec<Arc<ResolvedEffectRequirement>>,
 }
 

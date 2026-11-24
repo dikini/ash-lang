@@ -658,16 +658,16 @@ forwarded by nested installations. For a payload that depends on the
 installation, check it at the handler and answer types supplied by the runner.
 Each predicate selects one matching known instance or covers an explicit group
 through a shared slot. Reject missing, ambiguous, or duplicate selections.
-The runner domain
-determines whether an exact list shares one slot or supplies each instance a
-separate slot.
+The runner domain determines whether an exact list shares one slot or supplies
+each instance a separate slot.
 
-The handler discharges the selected requirements from the body. A plain runner has
-type `((H, T -> A) -> A) -> B` for one slot. The continuation-taking form adds
-a first parameter `B -> A` and returns `A`. It can forward a known custom
-requirement to an enclosing installation. The runner expression is in the
-surrounding handler scope. Ordinary checks govern generated calls, captures,
-and implementation evidence.
+The handler discharges the selected requirements from the body. A plain runner
+has type `((H, T -> A) -> A) -> B` for one slot. The continuation-taking form
+adds a first parameter `B -> A` and returns `A`. It forwards a known residual
+custom requirement to the nearest enclosing installation that selects it.
+A nested installation contributes only its forwarded requirements to enclosing
+predicates. The runner expression is in the surrounding handler scope.
+Ordinary checks govern generated calls, captures, and implementation evidence.
 
 ### Fixed effectful callable signatures
 

@@ -233,13 +233,32 @@ On frozen inputs, strict library Clippy and 1,812 unit tests and 378
 integration tests passed. The integration run included all 58 continuation
 tests, the effect row and runtime suites, and native preparation.
 
+### Forwarding between checked predicate groups
+
+A continuation-taking installation keeps enclosing lexical routes. Each
+checked key tries the nearest exact bindings and predicate group before
+any enclosing routes. Only the selected binder records a key. A plain
+runner or a source function value closes the surrounding routing scope.
+
+The imported fixed-choice fixture returns `(40, 42)` with a bare outer
+predicate and a typed inner predicate. The controls reject two distinct
+keys reaching the bare predicate and a key leaving a plain runner. A
+second fixture checks routing from a typed predicate to an enclosing
+exact key and that provisional requirements inside a closed function
+stay inside that function.
+
+Strict library Clippy passed on the frozen candidate. The regression run
+passed 1,812 unit and 398 integration tests, including all 62 continuation
+tests and the capture, usage, scoped evidence, and native preparation suites.
+
 ### Remaining checker work
 
-A predicate group whose keys are discovered during checking still needs to
-supply every unhandled custom requirement reaching that group. Separately
-planned inner and outer groups cannot yet use an undiscovered key as their
-forwarding boundary. The existing outward route does cover a bare enclosing
-predicate over a nested installation whose candidate keys are known.
+Replacing the outer bare selector in the fixed-choice fixture with
+`Exception<Bool>` still rejects the inner `Int` predicate. The resolver
+pins both generic slots to the sole exact candidate before checking the
+call arguments. The source argument types should determine the keys
+when an intervening predicate can select a different instance of that
+effect.
 
 A call such as `choose(true, convert(1), 42)` can need interface determination
 to establish a key. The `Convert<Int, Bool>` probe reaches lookup before

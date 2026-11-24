@@ -612,6 +612,75 @@ fn bare_predicates_share_selection_across_requests_and_generic_calls() {
 }
 
 #[test]
+fn nested_checked_calls_forward_to_the_surrounding_predicate() {
+    assert_eq!(
+        run_std_fixture("interface-effects/nested_fixed_choice.ash"),
+        "(40, 42)"
+    );
+}
+
+#[test]
+fn a_plain_predicate_runner_does_not_forward_checked_calls() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "fixed_choice.ash",
+        include_str!("fixtures/interface-effects/fixed_choice.ash"),
+    );
+    let source = include_str!("fixtures/interface-effects/nested_fixed_choice.ash")
+        .replace("using continuation (run_inner)", "using (run_closed)")
+        .replace(
+            "    handle matching (IException.raise : Int)",
+            "    let _ = choose (branch, true, false)\n    handle matching (IException.raise : Int)",
+        );
+    fixture.write("entry.ash", &source);
+    let mut configuration = std_fixture("interface-effects/nested_fixed_choice.ash");
+    configuration.entry = fixture.0.join("entry.ash");
+    let failure = compile_path(configuration)
+        .expect_err("a plain runner cannot forward the other fixed call key");
+    assert!(matches!(
+        failure.pipeline_failure(),
+        Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+            if diagnostic.reason == TypeReason::HandlerSelection
+                && diagnostic.primary.message() == "the requested effect has no lexical handler after selection"
+    ));
+}
+
+#[test]
+fn outer_predicate_rejects_two_distinct_forwarded_keys() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "fixed_choice.ash",
+        include_str!("fixtures/interface-effects/fixed_choice.ash"),
+    );
+    let source = include_str!("fixtures/interface-effects/nested_fixed_choice.ash").replace(
+        "        choose (branch, true, 42)",
+        "        match branch {
+            true => choose (true, true, 42)
+            false => choose (true, (), 42)
+        }",
+    );
+    fixture.write("entry.ash", &source);
+    let mut configuration = std_fixture("interface-effects/nested_fixed_choice.ash");
+    configuration.entry = fixture.0.join("entry.ash");
+    let failure = compile_path(configuration)
+        .expect_err("each forwarded key reaches the same outer predicate");
+    assert!(matches!(
+        failure.pipeline_failure(),
+        Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+            if diagnostic.reason == TypeReason::HandlerSelection
+                && diagnostic.primary.message() == "the handler predicate matches more than one effect at the runner's types"
+    ));
+}
+
+#[test]
+fn checked_predicates_respect_fixed_keys_and_closed_functions() {
+    assert_eq!(
+        run_std_fixture("interface-effects/closed_nested_fixed_choice.ash"),
+        "(50, 50, 42)"
+    );
+}
+
+#[test]
 fn checked_call_establishes_the_runner_type_used_by_a_payload_predicate() {
     let fixture = Fixture::new();
     fixture.write(

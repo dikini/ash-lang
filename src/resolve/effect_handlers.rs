@@ -4,12 +4,13 @@ use crate::{
     resolved::{
         Binder, EffectMethodMode, FixedEffectCallable, ResolvedApplicationExpr, ResolvedBinding,
         ResolvedBlock, ResolvedCallKeys, ResolvedCallPredicate, ResolvedCallPredicateCandidate,
-        ResolvedCallPredicateSlot, ResolvedDeferredCall, ResolvedEffectApplication,
-        ResolvedEffectMethod, ResolvedEffectRequirement, ResolvedExpr, ResolvedExprKind,
-        ResolvedFunctionExpr, ResolvedHandlerAlias, ResolvedHandlerPayload, ResolvedHandlerPlan,
-        ResolvedHandlerPredicate, ResolvedHandlerSelection, ResolvedInterfaceEffect,
-        ResolvedLocalDeclaration, ResolvedOccurrence, ResolvedOwnerArgument, ResolvedPattern,
-        ResolvedPatternKind, ResolvedRoutedCall, ResolvedTermName,
+        ResolvedCallPredicateSlot, ResolvedCallRouteScope, ResolvedDeferredCall,
+        ResolvedEffectApplication, ResolvedEffectMethod, ResolvedEffectRequirement, ResolvedExpr,
+        ResolvedExprKind, ResolvedFunctionExpr, ResolvedHandlerAlias, ResolvedHandlerPayload,
+        ResolvedHandlerPlan, ResolvedHandlerPredicate, ResolvedHandlerSelection,
+        ResolvedInterfaceEffect, ResolvedLocalDeclaration, ResolvedOccurrence,
+        ResolvedOwnerArgument, ResolvedPattern, ResolvedPatternKind, ResolvedRoutedCall,
+        ResolvedTermName,
     },
     source::{GeneratedReason, Origin, Span},
     surface::{
@@ -469,8 +470,7 @@ impl Resolver<'_, '_> {
         let mut lowering = Lowering {
             resolver: self,
             slots: Vec::new(),
-            call_slots: Vec::new(),
-            call_slot_base: 0,
+            predicate_scopes: Vec::new(),
             depth: 0,
             span,
         };
@@ -603,23 +603,34 @@ impl Resolver<'_, '_> {
         let mut lowering = Lowering {
             resolver: self,
             slots: Vec::new(),
-            call_slots: Vec::new(),
-            call_slot_base: 0,
+            predicate_scopes: Vec::new(),
             depth: 0,
             span,
         };
-        let requirements = lowering.requests(&body)?;
-        let slots = if requirements.calls_without_keys.is_empty() {
+        let mut requirements = lowering.requests(&body)?;
+        let slots = if requirements.calls_without_keys.is_empty() || !selected.is_empty() {
+            for candidate in requirements
+                .calls_without_keys
+                .iter()
+                .flat_map(|call| &call.candidates)
+            {
+                lowering
+                    .resolver
+                    .type_work
+                    .charge(selected.len().saturating_add(1))
+                    .map_err(|()| resource(span))?;
+                if selected.contains(&candidate.key) {
+                    requirements
+                        .possible
+                        .try_reserve(1)
+                        .map_err(|_| resource(span))?;
+                    requirements.possible.push(Arc::clone(candidate));
+                }
+            }
             lowering
                 .resolver
                 .handler_slots(selected, source, &requirements, span)?
         } else {
-            if !selected.is_empty() || source.matching.is_empty() {
-                return Err(invalid(
-                    span,
-                    "the generic call's keys cannot yet be combined with this handler selection",
-                ));
-            }
             HandlerSlots {
                 call_predicates: lowering
                     .resolver
@@ -665,22 +676,16 @@ impl Resolver<'_, '_> {
                 }
             }
         }
-        let mut possible_forwarding: Vec<_> = if slots.call_predicates.is_empty() {
-            requirements
-                .possible
-                .into_iter()
-                .filter(|candidate| coverage(&candidate.key) != Some(true))
-                .collect()
-        } else {
-            // The checker observes only the keys that reach this predicate group.
-            Vec::new()
-        };
+        let mut possible_forwarding: Vec<_> = requirements
+            .possible
+            .into_iter()
+            .filter(|candidate| coverage(&candidate.key) != Some(true))
+            .collect();
         let mut forwarded = Vec::new();
         for operation in requirements.operations {
             match coverage(&operation.key) {
                 None if slots.call_predicates.is_empty() => forwarded.push(operation),
-                None => {}
-                Some(false) => possible_forwarding.push(operation),
+                None | Some(false) => possible_forwarding.push(operation),
                 Some(true) => {}
             }
         }
@@ -706,6 +711,11 @@ impl Resolver<'_, '_> {
                         allow_shared: source.matching.is_empty(),
                         forwarded,
                         possible_forwarding,
+                        forwarded_calls: if source.continuation {
+                            requirements.calls_without_keys
+                        } else {
+                            Vec::new()
+                        },
                         require_presence,
                     },
                 ))),
@@ -1197,11 +1207,15 @@ struct Requests {
     needs_lowering: bool,
 }
 
+struct PredicateScope {
+    static_base: usize,
+    slots: Vec<Arc<ResolvedCallPredicateSlot>>,
+}
+
 struct Lowering<'resolver, 'state, 'inputs> {
     resolver: &'resolver mut Resolver<'state, 'inputs>,
     slots: Vec<(EffectInstance, Binder)>,
-    call_slots: Vec<Arc<ResolvedCallPredicateSlot>>,
-    call_slot_base: usize,
+    predicate_scopes: Vec<PredicateScope>,
     depth: usize,
     span: Span,
 }
@@ -1276,7 +1290,8 @@ impl Lowering<'_, '_, '_> {
                         Some(ResolvedEffectApplication::Handle(plan)) => {
                             if under_function
                                 && (!plan.forwarded.is_empty()
-                                    || !plan.possible_forwarding.is_empty())
+                                    || (plan.call_predicates.is_empty()
+                                        && !plan.possible_forwarding.is_empty()))
                             {
                                 return Err(invalid(
                                     expression.span,
@@ -1284,10 +1299,15 @@ impl Lowering<'_, '_, '_> {
                                 ));
                             }
                             requests.needs_lowering = true;
-                            requests.operations.extend(plan.forwarded.iter().cloned());
-                            requests
-                                .possible
-                                .extend(plan.possible_forwarding.iter().cloned());
+                            if !under_function {
+                                requests.operations.extend(plan.forwarded.iter().cloned());
+                                requests
+                                    .possible
+                                    .extend(plan.possible_forwarding.iter().cloned());
+                                requests
+                                    .calls_without_keys
+                                    .extend(plan.forwarded_calls.iter().cloned());
+                            }
                             push!(&application.function);
                             continue;
                         }
@@ -1355,7 +1375,7 @@ impl Lowering<'_, '_, '_> {
                     .expect("resolved request")
                     .clone();
                 let mut arguments = Vec::new();
-                let route = if self.call_slots.is_empty() {
+                let route = if self.predicate_scopes.is_empty() {
                     let handler = self.local_handler(&method.requirement.key).ok_or_else(|| {
                         invalid(span, "the requested effect has no handler in this boundary")
                     })?;
@@ -1484,7 +1504,7 @@ impl Lowering<'_, '_, '_> {
             ),
             ResolvedExprKind::Function(mut source) => {
                 let slots = std::mem::take(&mut self.slots);
-                let call_slots = std::mem::take(&mut self.call_slots);
+                let predicates = std::mem::take(&mut self.predicate_scopes);
                 let lowered = self.lower_block(
                     source.body.declarations.into_iter(),
                     *source.body.result,
@@ -1492,7 +1512,7 @@ impl Lowering<'_, '_, '_> {
                     Box::new(|_, value| Ok(value)),
                 );
                 self.slots = slots;
-                self.call_slots = call_slots;
+                self.predicate_scopes = predicates;
                 let ResolvedExprKind::Block(body) = lowered?.kind else {
                     unreachable!("lowered function body is a block");
                 };
@@ -1571,11 +1591,9 @@ impl Lowering<'_, '_, '_> {
     }
 
     fn active_static_base(&self) -> usize {
-        if self.call_slots.is_empty() {
-            0
-        } else {
-            self.call_slot_base
-        }
+        self.predicate_scopes
+            .last()
+            .map_or(0, |scope| scope.static_base)
     }
 
     fn local_handler(&self, key: &EffectInstance) -> Option<&Binder> {
@@ -1613,28 +1631,45 @@ impl Lowering<'_, '_, '_> {
         candidates: Option<&[Arc<ResolvedEffectRequirement>]>,
         span: Span,
     ) -> Result<ResolvedEffectApplication, ResolveError> {
-        let mut handlers = Vec::new();
-        for candidate in candidates.unwrap_or_else(|| keys.requirements()) {
-            self.resolver
-                .type_work
-                .charge(self.slots.len().saturating_add(1))
-                .map_err(|()| resource(span))?;
-            if let Some(handler) = self.local_handler(&candidate.key) {
-                handlers.try_reserve(1).map_err(|_| resource(span))?;
-                handlers.push((Arc::clone(candidate), variable_occurrence(handler, span)));
+        let candidates = candidates.unwrap_or_else(|| keys.requirements());
+        let mut scopes = Vec::new();
+        let mut end = self.slots.len();
+        let boundaries = self
+            .predicate_scopes
+            .iter()
+            .rev()
+            .map(|scope| (scope.static_base, scope.slots.as_slice()))
+            .chain(std::iter::once((0, &[][..])));
+        for (start, predicates) in boundaries {
+            let exact = &self.slots[start..end];
+            end = start;
+            let mut handlers = Vec::new();
+            for candidate in candidates {
+                self.resolver
+                    .type_work
+                    .charge(exact.len().saturating_add(1))
+                    .map_err(|()| resource(span))?;
+                if let Some((_, handler)) =
+                    exact.iter().rev().find(|(key, _)| key == &candidate.key)
+                {
+                    handlers.try_reserve(1).map_err(|_| resource(span))?;
+                    handlers.push((Arc::clone(candidate), variable_occurrence(handler, span)));
+                }
+            }
+            if !handlers.is_empty() || !predicates.is_empty() {
+                self.resolver
+                    .type_work
+                    .charge(predicates.len().saturating_add(1))
+                    .map_err(|()| resource(span))?;
+                scopes.try_reserve(1).map_err(|_| resource(span))?;
+                scopes.push(ResolvedCallRouteScope {
+                    handlers,
+                    predicates: predicates.to_vec(),
+                });
             }
         }
-        self.resolver
-            .type_work
-            .charge(self.call_slots.len())
-            .map_err(|()| resource(span))?;
-        let predicates = self.call_slots.clone();
         Ok(ResolvedEffectApplication::RoutedCall(Arc::new(
-            ResolvedRoutedCall {
-                keys,
-                handlers,
-                predicates,
-            },
+            ResolvedRoutedCall { keys, scopes },
         )))
     }
 
@@ -1648,14 +1683,10 @@ impl Lowering<'_, '_, '_> {
     ) -> ResultExpr {
         // A plain runner has no continuation through which its body can forward.
         let enclosing = (!plan.continuation).then(|| std::mem::take(&mut self.slots));
-        let enclosing_calls = (!plan.continuation || !plan.call_predicates.is_empty())
-            .then(|| std::mem::take(&mut self.call_slots));
+        let enclosing_predicates =
+            (!plan.continuation).then(|| std::mem::take(&mut self.predicate_scopes));
         let previous = self.slots.len();
-        let previous_calls = self.call_slots.len();
-        let previous_call_slot_base = self.call_slot_base;
-        if !plan.call_predicates.is_empty() {
-            self.call_slot_base = previous;
-        }
+        let previous_scopes = self.predicate_scopes.len();
         let mut patterns = Vec::new();
         let mut handlers = Vec::new();
         let mut selection = ResolvedHandlerSelection {
@@ -1670,9 +1701,21 @@ impl Lowering<'_, '_, '_> {
                 handler: variable_occurrence(&handler, predicate.span),
                 predicate,
             });
-            self.call_slots.push(Arc::clone(&route));
             selection.call_slots.push(route);
             patterns.push(pattern(handler, span));
+        }
+        if !selection.call_slots.is_empty() {
+            self.resolver
+                .type_work
+                .charge(selection.call_slots.len().saturating_add(1))
+                .map_err(|()| resource(span))?;
+            self.predicate_scopes
+                .try_reserve(1)
+                .map_err(|_| resource(span))?;
+            self.predicate_scopes.push(PredicateScope {
+                static_base: previous,
+                slots: selection.call_slots.clone(),
+            });
         }
         let deferred = !selection.predicates.is_empty();
         let count = if deferred {
@@ -1731,13 +1774,12 @@ impl Lowering<'_, '_, '_> {
             Box::new(move |_, value| Ok(apply(variable(&done, span), value, span))),
         );
         self.slots.truncate(previous);
-        self.call_slots.truncate(previous_calls);
-        self.call_slot_base = previous_call_slot_base;
+        self.predicate_scopes.truncate(previous_scopes);
         if let Some(slots) = enclosing {
             self.slots = slots;
         }
-        if let Some(call_slots) = enclosing_calls {
-            self.call_slots = call_slots;
+        if let Some(predicates) = enclosing_predicates {
+            self.predicate_scopes = predicates;
         }
         let parameter = if plan.allow_shared && patterns.len() > 2 {
             ResolvedPatternKind::HandlerTuple(patterns)
@@ -1888,10 +1930,10 @@ impl Lowering<'_, '_, '_> {
         let span = value.span;
         let source = std::mem::replace(value, expression(ResolvedExprKind::Unit, span));
         let slots = std::mem::take(&mut self.slots);
-        let call_slots = std::mem::take(&mut self.call_slots);
+        let predicates = std::mem::take(&mut self.predicate_scopes);
         let lowered = self.lower(source, Box::new(|_, value| Ok(value)));
         self.slots = slots;
-        self.call_slots = call_slots;
+        self.predicate_scopes = predicates;
         *value = lowered?;
         Ok(())
     }
