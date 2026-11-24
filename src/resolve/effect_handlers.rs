@@ -4,9 +4,11 @@ use crate::{
     resolved::{
         Binder, EffectMethodMode, FixedEffectCallable, ResolvedApplicationExpr, ResolvedBinding,
         ResolvedBlock, ResolvedEffectApplication, ResolvedEffectMethod, ResolvedEffectRequirement,
-        ResolvedExpr, ResolvedExprKind, ResolvedFunctionExpr, ResolvedHandlerPayload,
-        ResolvedHandlerPlan, ResolvedInterfaceEffect, ResolvedLocalDeclaration, ResolvedOccurrence,
-        ResolvedOwnerArgument, ResolvedPattern, ResolvedPatternKind, ResolvedTermName,
+        ResolvedExpr, ResolvedExprKind, ResolvedFunctionExpr, ResolvedHandlerAlias,
+        ResolvedHandlerPayload, ResolvedHandlerPlan, ResolvedHandlerPredicate,
+        ResolvedHandlerSelection, ResolvedInterfaceEffect, ResolvedLocalDeclaration,
+        ResolvedOccurrence, ResolvedOwnerArgument, ResolvedPattern, ResolvedPatternKind,
+        ResolvedTermName,
     },
     source::{GeneratedReason, Origin, Span},
     surface::{
@@ -18,7 +20,12 @@ use crate::{
 use std::{collections::HashMap, sync::Arc};
 
 pub(super) type EffectContract = (Arc<ResolvedInterfaceEffect>, Box<[TypeVariableId]>);
-type HandlerSlots = (Vec<Vec<EffectInstance>>, Vec<Arc<ResolvedHandlerPayload>>);
+#[derive(Default)]
+struct HandlerSlots {
+    keys: Vec<Vec<EffectInstance>>,
+    payloads: Vec<Arc<ResolvedHandlerPayload>>,
+    predicates: Vec<ResolvedHandlerPredicate>,
+}
 
 impl Resolver<'_, '_> {
     fn effect_contract(&self, id: EffectId, span: Span) -> Result<EffectContract, ResolveError> {
@@ -533,30 +540,82 @@ impl Resolver<'_, '_> {
             span,
         };
         let requirements = lowering.requests(&body)?;
-        let (slots, payloads) =
-            lowering
-                .resolver
-                .handler_slots(selected, source, &requirements.operations, span)?;
-        let forwarded: Vec<_> = requirements
-            .operations
+        let slots = lowering
+            .resolver
+            .handler_slots(selected, source, &requirements, span)?;
+        let partial = !slots.predicates.is_empty() && slots.predicates.len() < slots.keys.len();
+        let coverage = |key: &EffectInstance| {
+            slots.keys.iter().position(|group| group.contains(key)).map(|index| {
+                !partial || slots.predicates.iter().any(|predicate| {
+                    matches!(predicate.candidates.as_slice(), [(candidate, _)] if *candidate == index)
+                })
+            })
+        };
+        let mut require_presence = Vec::new();
+        if !requirements.possible.is_empty() {
+            for key in slots.keys.iter().flatten() {
+                if coverage(key) != Some(true) {
+                    continue;
+                }
+                lowering
+                    .resolver
+                    .type_work
+                    .charge(
+                        requirements
+                            .possible
+                            .len()
+                            .saturating_add(requirements.operations.len()),
+                    )
+                    .map_err(|()| resource(span))?;
+                if let Some(candidate) =
+                    requirements.possible.iter().find(|entry| &entry.key == key)
+                    && !requirements
+                        .operations
+                        .iter()
+                        .any(|entry| &entry.key == key)
+                {
+                    require_presence
+                        .try_reserve(1)
+                        .map_err(|_| resource(span))?;
+                    require_presence.push(Arc::clone(candidate));
+                }
+            }
+        }
+        let mut possible_forwarding: Vec<_> = requirements
+            .possible
             .into_iter()
-            .filter(|operation| !slots.iter().flatten().any(|key| *key == operation.key))
+            .filter(|candidate| coverage(&candidate.key) != Some(true))
             .collect();
-        if !source.continuation && !forwarded.is_empty() {
-            return Err(invalid(
-                span,
-                "the ordinary runner must handle every custom effect in its body",
-            ));
+        let mut forwarded = Vec::new();
+        for operation in requirements.operations {
+            match coverage(&operation.key) {
+                None => forwarded.push(operation),
+                Some(false) => possible_forwarding.push(operation),
+                Some(true) => {}
+            }
+        }
+        if !source.continuation {
+            if !forwarded.is_empty() {
+                return Err(invalid(
+                    span,
+                    "the ordinary runner must handle every custom effect in its body",
+                ));
+            }
+            // The checker rejects any unselected request that would cross this boundary.
+            possible_forwarding.clear();
         }
         let application = expression(
             ResolvedExprKind::Apply(ResolvedApplicationExpr {
                 effect: Some(ResolvedEffectApplication::Handle(Box::new(
                     ResolvedHandlerPlan {
-                        slots,
-                        payloads,
+                        slots: slots.keys,
+                        payloads: slots.payloads,
+                        predicates: slots.predicates,
                         continuation: source.continuation,
                         allow_shared: source.matching.is_empty(),
                         forwarded,
+                        possible_forwarding,
+                        require_presence,
                     },
                 ))),
                 function: Box::new(runner),
@@ -575,44 +634,50 @@ impl Resolver<'_, '_> {
         &mut self,
         exact: Vec<EffectInstance>,
         source: &SurfaceHandle,
-        operations: &[Arc<ResolvedEffectRequirement>],
+        requirements: &Requests,
         span: Span,
     ) -> Result<HandlerSlots, ResolveError> {
         let mut known = Vec::new();
-        for operation in operations {
-            if !known
-                .iter()
-                .any(|other: &&ResolvedEffectRequirement| other.key == operation.key)
+        for (operation, possible) in requirements
+            .operations
+            .iter()
+            .map(|op| (op, false))
+            .chain(requirements.possible.iter().map(|op| (op, true)))
+        {
+            if (exact.is_empty() || exact.contains(&operation.key))
+                && !known
+                    .iter()
+                    .any(|(other, _): &(&ResolvedEffectRequirement, bool)| {
+                        other.key == operation.key
+                    })
             {
-                known.push(operation.as_ref());
+                known.push((operation.as_ref(), possible));
             }
         }
-        if exact
-            .iter()
-            .any(|key| !known.iter().any(|operation| &operation.key == key))
-        {
+        if !exact.is_empty() && exact.len() != known.len() {
             return Err(invalid(
                 span,
                 "the handler selects an effect absent from its body",
             ));
         }
         if source.matching.is_empty() {
-            return Ok((exact.into_iter().map(|key| vec![key]).collect(), Vec::new()));
+            return Ok(HandlerSlots {
+                keys: exact.into_iter().map(|key| vec![key]).collect(),
+                ..HandlerSlots::default()
+            });
         }
-        let mut slots = Vec::new();
-        let mut constraints = Vec::new();
-        for selector in &source.matching {
+
+        let mut predicates = Vec::new();
+        let mut deferred_at = None;
+        for (slot, selector) in source.matching.iter().enumerate() {
             let interface = self.interface_reference(&selector.interface)?.id;
-            let payload = selector
+            let annotation = selector
                 .payload
                 .as_ref()
                 .map(|ty| self.resolve_type_mode(ty, false))
                 .transpose()?;
-            let mut matched = Vec::new();
-            for candidate in &known {
-                if !exact.is_empty() && !exact.contains(&candidate.key) {
-                    continue;
-                }
+            let mut candidates = Vec::new();
+            for (key, (candidate, _)) in known.iter().enumerate() {
                 let (contract, _) = self.effect_contract(candidate.key.effect(), span)?;
                 if contract.backing.interface.id != interface {
                     continue;
@@ -622,7 +687,8 @@ impl Resolver<'_, '_> {
                     &selector.operation.text,
                     selector.operation.span,
                 )?;
-                if let Some(annotation) = &payload {
+                let mut constraint = None;
+                if let Some(annotation) = &annotation {
                     let payload =
                         self.handler_payload_type(method, &candidate.arguments, selector.span)?;
                     let installation = contract
@@ -641,18 +707,15 @@ impl Resolver<'_, '_> {
                     .map_err(|()| resource(selector.span))?;
                     if dependent {
                         self.type_work
-                            .charge(2)
+                            .charge(1)
                             .map_err(|()| resource(selector.span))?;
-                        constraints
-                            .try_reserve(1)
-                            .map_err(|_| resource(selector.span))?;
                         let annotation = crate::types::clone_type_with_budget(
                             &annotation.ty,
                             &mut self.type_work,
                         )
                         .map_err(|()| resource(selector.span))?;
-                        constraints.push(Arc::new(ResolvedHandlerPayload {
-                            slot: slots.len(),
+                        constraint = Some(Arc::new(ResolvedHandlerPayload {
+                            slot,
                             installation,
                             payload: payload.into_inner(),
                             annotation,
@@ -668,41 +731,128 @@ impl Resolver<'_, '_> {
                         continue;
                     }
                 }
+                self.type_work
+                    .charge(1)
+                    .map_err(|()| resource(selector.span))?;
+                candidates
+                    .try_reserve(1)
+                    .map_err(|_| resource(selector.span))?;
+                candidates.push((key, constraint));
+            }
+            if exact.is_empty()
+                && candidates.len() > 1
+                && candidates.iter().any(|(key, _)| known[*key].1)
+            {
+                return Err(invalid(
+                    selector.span,
+                    "a predicate needs an exact list when a nested handler may discharge a candidate",
+                ));
+            }
+            let shared =
+                source.matching.len() == 1 && !exact.is_empty() && candidates.len() == exact.len();
+            if !shared && candidates.len() != 1 {
+                let can_defer =
+                    candidates.len() > 1 && candidates.iter().any(|(_, payload)| payload.is_some());
+                if !can_defer {
+                    return Err(invalid(
+                        selector.span,
+                        "the handler predicate must select exactly one known effect",
+                    ));
+                }
+                deferred_at.get_or_insert(selector.span);
+            }
+            self.type_work
+                .charge(1)
+                .map_err(|()| resource(selector.span))?;
+            predicates
+                .try_reserve(1)
+                .map_err(|_| resource(selector.span))?;
+            predicates.push(ResolvedHandlerPredicate {
+                candidates,
+                span: selector.span,
+            });
+        }
+        if let Some(at) = deferred_at {
+            let mut keys = Vec::new();
+            let mut ordinals = HashMap::new();
+            for predicate in &mut predicates {
+                for (key, _) in &mut predicate.candidates {
+                    self.type_work
+                        .charge(1)
+                        .map_err(|()| resource(predicate.span))?;
+                    let ordinal = if let Some(ordinal) = ordinals.get(key) {
+                        *ordinal
+                    } else {
+                        self.type_work
+                            .charge(2)
+                            .map_err(|()| resource(predicate.span))?;
+                        keys.try_reserve(1).map_err(|_| resource(predicate.span))?;
+                        ordinals
+                            .try_reserve(1)
+                            .map_err(|_| resource(predicate.span))?;
+                        let ordinal = keys.len();
+                        ordinals.insert(*key, ordinal);
+                        keys.push(vec![
+                            crate::types::clone_effect_instance_with_budget(
+                                &known[*key].0.key,
+                                &mut self.type_work,
+                            )
+                            .map_err(|()| resource(predicate.span))?,
+                        ]);
+                        ordinal
+                    };
+                    *key = ordinal;
+                }
+            }
+            if keys.len() < predicates.len()
+                || keys.len() > predicates.len() && (!exact.is_empty() || !source.continuation)
+            {
+                return Err(invalid(
+                    at,
+                    "the handler predicate must select exactly one known effect",
+                ));
+            }
+            if !exact.is_empty() && keys.len() != exact.len() {
+                return Err(invalid(
+                    span,
+                    "handler predicates must cover the exact effect list",
+                ));
+            }
+            return Ok(HandlerSlots {
+                keys,
+                predicates,
+                ..HandlerSlots::default()
+            });
+        }
+        let mut slots = HandlerSlots::default();
+        let mut selected = std::collections::HashSet::new();
+        for predicate in predicates {
+            let mut matched = Vec::new();
+            for (key, payload) in predicate.candidates {
+                if !selected.insert(key) {
+                    return Err(invalid(
+                        predicate.span,
+                        "two handler predicates select the same effect",
+                    ));
+                }
+                slots.payloads.extend(payload);
                 matched.push(
                     crate::types::clone_effect_instance_with_budget(
-                        &candidate.key,
+                        &known[key].0.key,
                         &mut self.type_work,
                     )
                     .map_err(|()| resource(span))?,
                 );
             }
-            let shared =
-                source.matching.len() == 1 && !exact.is_empty() && matched.len() == exact.len();
-            if !shared && matched.len() != 1 {
-                return Err(invalid(
-                    selector.span,
-                    "the handler predicate must select exactly one known effect",
-                ));
-            }
-            if matched.iter().any(|key| {
-                slots
-                    .iter()
-                    .any(|slot: &Vec<EffectInstance>| slot.contains(key))
-            }) {
-                return Err(invalid(
-                    selector.span,
-                    "two handler predicates select the same effect",
-                ));
-            }
-            slots.push(matched);
+            slots.keys.push(matched);
         }
-        if !exact.is_empty() && slots.iter().map(Vec::len).sum::<usize>() != exact.len() {
+        if !exact.is_empty() && selected.len() != exact.len() {
             return Err(invalid(
                 span,
                 "handler predicates must cover the exact effect list",
             ));
         }
-        Ok((slots, constraints))
+        Ok(slots)
     }
 
     fn handler_payload_type(
@@ -855,6 +1005,7 @@ type Next<'a> = Box<dyn FnOnce(&mut Lowering<'_, '_, '_>, ResolvedExpr) -> Resul
 #[derive(Default)]
 struct Requests {
     operations: Vec<Arc<ResolvedEffectRequirement>>,
+    possible: Vec<Arc<ResolvedEffectRequirement>>,
     needs_lowering: bool,
 }
 
@@ -919,7 +1070,10 @@ impl Lowering<'_, '_, '_> {
                             requests.operations.extend(slots.iter().cloned());
                         }
                         Some(ResolvedEffectApplication::Handle(plan)) => {
-                            if under_function && !plan.forwarded.is_empty() {
+                            if under_function
+                                && (!plan.forwarded.is_empty()
+                                    || !plan.possible_forwarding.is_empty())
+                            {
                                 return Err(invalid(
                                     expression.span,
                                     "a handler in a function value cannot forward through an unfixed callable",
@@ -927,6 +1081,9 @@ impl Lowering<'_, '_, '_> {
                             }
                             requests.needs_lowering = true;
                             requests.operations.extend(plan.forwarded.iter().cloned());
+                            requests
+                                .possible
+                                .extend(plan.possible_forwarding.iter().cloned());
                             push!(&application.function);
                             continue;
                         }
@@ -1201,13 +1358,60 @@ impl Lowering<'_, '_, '_> {
         span: Span,
         next: Next<'_>,
     ) -> ResultExpr {
+        // A plain runner has no continuation through which its body can forward.
+        let enclosing = (!plan.continuation).then(|| std::mem::take(&mut self.slots));
         let previous = self.slots.len();
         let mut patterns = Vec::new();
-        for keys in plan.slots {
+        let mut handlers = Vec::new();
+        let mut selection = ResolvedHandlerSelection {
+            predicates: plan.predicates,
+            keys: Vec::new(),
+            slots: Vec::new(),
+        };
+        let deferred = !selection.predicates.is_empty();
+        let count = if deferred {
+            selection.predicates.len()
+        } else {
+            plan.slots.len()
+        };
+        for _ in 0..count {
             let handler = self.binder("handler", span)?;
             patterns.push(pattern(handler.clone(), span));
-            self.slots
-                .extend(keys.into_iter().map(|key| (key, handler.clone())));
+            handlers.push(handler);
+        }
+        if deferred {
+            selection
+                .slots
+                .extend(handlers.iter().map(|handler| handler.id));
+        }
+        for (slot, keys) in plan.slots.into_iter().enumerate() {
+            for key in keys {
+                let require_presence = plan
+                    .require_presence
+                    .iter()
+                    .any(|candidate| candidate.key == key);
+                let route = if deferred || require_presence {
+                    let route = self.binder("effect", span)?;
+                    let fallback = if deferred {
+                        self.slots[..previous]
+                            .iter()
+                            .rev()
+                            .find(|(candidate, _)| candidate == &key)
+                            .map(|(_, handler)| handler.id)
+                    } else {
+                        Some(handlers[slot].id)
+                    };
+                    selection.keys.push(ResolvedHandlerAlias {
+                        binder: route.id,
+                        fallback,
+                        require_presence: require_presence.then_some(span),
+                    });
+                    route
+                } else {
+                    handlers[slot].clone()
+                };
+                self.slots.push((key, route));
+            }
         }
         let done = self.binder("return", span)?;
         patterns.push(pattern(done.clone(), span));
@@ -1221,6 +1425,9 @@ impl Lowering<'_, '_, '_> {
             Box::new(move |_, value| Ok(apply(variable(&done, span), value, span))),
         );
         self.slots.truncate(previous);
+        if let Some(enclosing) = enclosing {
+            self.slots = enclosing;
+        }
         let parameter = if plan.allow_shared && patterns.len() > 2 {
             ResolvedPatternKind::HandlerTuple(patterns)
         } else {
@@ -1229,6 +1436,9 @@ impl Lowering<'_, '_, '_> {
         let mut body = function(parameter, result?, span);
         if let ResolvedExprKind::Function(function) = &mut body.kind {
             function.handler_payloads = plan.payloads;
+            if !selection.keys.is_empty() {
+                function.handler_selection = Some(Arc::new(selection));
+            }
         }
         if plan.continuation {
             let value = self.binder("handled", span)?;
@@ -1478,6 +1688,7 @@ fn function(parameter: ResolvedPatternKind, body: ResolvedExpr, span: Span) -> R
         ResolvedExprKind::Function(ResolvedFunctionExpr {
             handler_generated: true,
             handler_payloads: Vec::new(),
+            handler_selection: None,
             pattern: ResolvedPattern {
                 kind: parameter,
                 span,

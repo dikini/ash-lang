@@ -136,10 +136,33 @@ pub enum TypeReason {
     LocalNominalEscape,
 
     /// Stored resource dependency proof is not available in this increment.
+    /// A checked handler predicate or lexical effect route failed.
+    HandlerSelection,
     /// An effect-row union has no unqualified principal result.
     AmbiguousEffectRow,
     /// A row substitution contains an instance excluded from its tail.
     EffectRowExclusion,
+}
+
+fn handler_payload_error(failure: UnificationFailure, span: Span) -> TypeError {
+    match failure {
+        UnificationFailure::Mismatch => inference_failure(
+            TypeReason::Argument,
+            span,
+            "the installed handler does not match this payload predicate",
+        ),
+        UnificationFailure::Infinite => inference_failure(
+            TypeReason::InfiniteType,
+            span,
+            "this payload predicate would require an infinite installation type",
+        ),
+        UnificationFailure::RowExclusion => row_exclusion_error(span, None),
+        UnificationFailure::Kind { context, span } => {
+            TypeError::Internal(ElaborationFailure::Kind { context, span })
+        }
+        UnificationFailure::Resource => type_resource(),
+        UnificationFailure::Invariant => invalid_state(),
+    }
 }
 
 /// Projects source computation arrows onto the predecessor pure-Core type
@@ -571,6 +594,7 @@ impl fmt::Display for TypeReason {
             }
             Self::LocalNominalEscape => formatter.write_str("type.local-nominal-escape"),
 
+            Self::HandlerSelection => formatter.write_str("effect.handler-selection"),
             Self::AmbiguousEffectRow => formatter.write_str("effect.row-union-ambiguous"),
             Self::EffectRowExclusion => formatter.write_str("effect.row-exclusion"),
         }
@@ -781,6 +805,7 @@ enum TypeDiagnosticContext {
     EquationArity(EquationArityCause),
 
     EffectRow(EffectRowCause),
+    HandlerSelection(HandlerSelectionCause),
 
     PolymorphicRecursion([Option<RecursionLabel>; 2]),
 }
@@ -798,6 +823,15 @@ enum EffectRowCause {
     InfiniteFunction,
     FunctionMismatch,
     FunctionOutsideDeclared,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HandlerSelectionCause {
+    NoMatch,
+    Ambiguous,
+    Duplicate,
+    Absent,
+    NoRoute,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -872,6 +906,28 @@ impl TypeDiagnostic {
             message.relationship = "match_value";
             message.minimum_related = 1;
             return Some(message);
+        }
+
+        if let TypeDiagnosticContext::HandlerSelection(cause) = self.context {
+            use crate::message::Message;
+            let (message, failure) = match cause {
+                HandlerSelectionCause::NoMatch => (Message::effect_handler_no_match(), "no-match"),
+                HandlerSelectionCause::Ambiguous => {
+                    (Message::effect_handler_ambiguous(), "ambiguous")
+                }
+                HandlerSelectionCause::Duplicate => {
+                    (Message::effect_handler_duplicate(), "duplicate")
+                }
+                HandlerSelectionCause::Absent => (Message::effect_handler_absent(), "absent"),
+                HandlerSelectionCause::NoRoute => (Message::effect_handler_no_route(), "no-route"),
+            };
+            return Some(TypeSourceMessage {
+                message,
+                relationship: "handler_selection",
+                fact: Some(("handler_failure", failure)),
+                fact_kind: "effect-handler-failure",
+                minimum_related: 0,
+            });
         }
 
         if self.reason == TypeReason::AmbiguousEffectRow {
@@ -1194,7 +1250,8 @@ impl From<UsefulnessError> for TypeError {
 /// Monomorphic types assigned to resolved binder identities.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct TypeContext {
-    handler_aliases: HashMap<BinderId, BinderId>,
+    handler_aliases: HashMap<BinderId, Option<BinderId>>,
+    handler_presence: HashMap<BinderId, (Span, bool)>,
     binders: HashMap<BinderId, TypeFact>,
 }
 
@@ -1209,6 +1266,7 @@ impl Clone for TypeContext {
         TYPE_CONTEXT_CLONES.with(|clones| clones.set(clones.get() + 1));
         Self {
             handler_aliases: self.handler_aliases.clone(),
+            handler_presence: self.handler_presence.clone(),
             binders: self.binders.clone(),
         }
     }
@@ -15007,6 +15065,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 {
                     return Err(invalid_state());
                 }
+                if !context.handler_presence.is_empty() {
+                    for binder in &pattern_binders {
+                        if let Some((at, false)) = context.handler_presence.remove(binder) {
+                            return Err(handler_selection_failure(
+                                HandlerSelectionCause::Absent,
+                                at,
+                            ));
+                        }
+                    }
+                }
                 self.remove_pattern_binders(context, &pattern_binders)?;
                 if infer_effects && !body.effects.is_empty() {
                     let effects = self.zonk_effect_row(&body.effects)?;
@@ -15624,6 +15692,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 ElaborationTask::CheckFunction {
                     ambient_rows,
                     handler_payloads,
+                    handler_selection,
                     parameter,
                     domain,
                     codomain,
@@ -15640,6 +15709,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     FunctionCheck {
                         ambient_rows,
                         handler_payloads,
+                        handler_selection,
                         parameter,
                         domain,
                         codomain,
@@ -15722,13 +15792,21 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         binder: BinderId,
         occurrence: &crate::resolved::ResolvedOccurrence,
         span: Span,
-        context: &TypeContext,
+        context: &mut TypeContext,
     ) -> Result<TypedNode, TypeError> {
-        let binder = context
-            .handler_aliases
-            .get(&binder)
-            .copied()
-            .unwrap_or(binder);
+        let mut binder = binder;
+        while let Some(target) = context.handler_aliases.get(&binder).copied() {
+            self.type_work.charge(1).map_err(|()| type_resource())?;
+            if let Some((_, used)) = context.handler_presence.get_mut(&binder) {
+                *used = true;
+            }
+            let target = target
+                .ok_or_else(|| handler_selection_failure(HandlerSelectionCause::NoRoute, span))?;
+            if target >= binder {
+                return Err(invalid_state());
+            }
+            binder = target;
+        }
         let fact = context.fact(binder).ok_or_else(invalid_state)?;
         let rigid = self.monomorphic_recursive.contains(&binder);
         let (ty, arguments, row_arguments) = self.instantiate(fact, rigid, span)?;
@@ -16817,7 +16895,13 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             }
             ResolvedExprKind::Apply(application) => {
                 let expected = ProvenancedTypeOwner::new(expected);
-                if application_has_direct_float_literal(&application.argument, &mut self.type_work)?
+                if matches!(&application.argument.kind,
+                    ResolvedExprKind::Function(function)
+                        if function.handler_selection.is_some() || !function.handler_payloads.is_empty())
+                    || application_has_direct_float_literal(
+                        &application.argument,
+                        &mut self.type_work,
+                    )?
                 {
                     self.schedule_application(
                         application,
@@ -16870,6 +16954,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 tasks.push(ElaborationTask::CheckFunction {
                     ambient_rows,
                     handler_payloads: &function.handler_payloads,
+                    handler_selection: function.handler_selection.as_deref(),
                     parameter: &function.pattern,
                     domain,
                     codomain,
@@ -19863,7 +19948,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         };
                         if context
                             .handler_aliases
-                            .insert(alias.id, handler.id)
+                            .insert(alias.id, Some(handler.id))
                             .is_some()
                         {
                             return Err(invalid_state());
@@ -20264,6 +20349,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         tasks.push(ElaborationTask::CheckFunction {
             ambient_rows: HashMap::new(),
             handler_payloads: &function.handler_payloads,
+            handler_selection: function.handler_selection.as_deref(),
             parameter: &function.pattern,
             domain: ProvenancedType {
                 ty: domain_ty.into_inner(),
@@ -20283,14 +20369,79 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Ok(())
     }
 
+    fn specialize_handler_payload(
+        &mut self,
+        predicate: &crate::resolved::ResolvedHandlerPayload,
+        handler: &Type,
+        answer: &Type,
+    ) -> Result<IterativeTypeOwner, TypeError> {
+        use crate::types::{IterativeArgumentOwner, KindedArgument};
+
+        let types = [
+            IterativeArgumentOwner::new(KindedArgument::TypeArg(self.clone_type(handler)?)),
+            IterativeArgumentOwner::new(KindedArgument::TypeArg(self.clone_type(answer)?)),
+        ];
+        let template = IterativeArgumentOwner::new(KindedArgument::TypeArg(
+            self.clone_type(&predicate.payload)?,
+        ));
+        let mut substituted = crate::resolve::effect_handlers::substitute_arguments(
+            &[&template],
+            predicate
+                .installation
+                .into_iter()
+                .zip(types.iter().map(|ty| &**ty)),
+            &mut self.type_work,
+        )
+        .map_err(|()| type_resource())?
+        .into_vec();
+        let payload = IterativeArgumentOwner::new(substituted.pop().ok_or_else(invalid_state)?);
+        match payload.into_inner() {
+            KindedArgument::TypeArg(payload) => Ok(IterativeTypeOwner::new(payload)),
+            KindedArgument::RowArg(_) => Err(invalid_state()),
+        }
+    }
+
+    fn require_handler_payload(
+        &mut self,
+        predicate: &crate::resolved::ResolvedHandlerPayload,
+        handler: &Type,
+        answer: &Type,
+    ) -> Result<(), TypeError> {
+        let payload = self.specialize_handler_payload(predicate, handler, answer)?;
+        self.unify(&payload, &predicate.annotation)
+            .map_err(|failure| handler_payload_error(failure, predicate.span))
+    }
+
+    fn handler_payload_matches(
+        &mut self,
+        predicate: &crate::resolved::ResolvedHandlerPayload,
+        handler: &Type,
+        answer: &Type,
+    ) -> Result<bool, TypeError> {
+        let payload = self.specialize_handler_payload(predicate, handler, answer)?;
+        let mut types = Vec::new();
+        let mut rows = Vec::new();
+        let marker = self.inference_variables.len();
+        let next = self.next_inference;
+        let result = self.unify_recorded(&payload, &predicate.annotation, &mut types, &mut rows);
+        self.rollback_unification_to(&mut types, &mut rows, 0, 0, marker, next);
+        match result {
+            Ok(()) => Ok(true),
+            Err(
+                UnificationFailure::Mismatch
+                | UnificationFailure::Infinite
+                | UnificationFailure::RowExclusion,
+            ) => Ok(false),
+            Err(failure) => Err(handler_payload_error(failure, predicate.span)),
+        }
+    }
+
     fn check_handler_payloads(
         &mut self,
         predicates: &[Arc<crate::resolved::ResolvedHandlerPayload>],
         domain: &Type,
         answer: &Type,
     ) -> Result<(), TypeError> {
-        use crate::types::KindedArgument;
-
         let domain = IterativeTypeOwner::new(self.zonk(domain)?);
         let Type::Tuple(fields) = domain.unqualified_shape() else {
             return Err(invalid_state());
@@ -20298,52 +20449,109 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         for predicate in predicates {
             self.type_work.charge(1).map_err(|()| type_resource())?;
             let handler = fields.get(predicate.slot).ok_or_else(invalid_state)?;
-            let types = [
-                crate::types::IterativeArgumentOwner::new(KindedArgument::TypeArg(
-                    self.clone_type(handler)?,
-                )),
-                crate::types::IterativeArgumentOwner::new(KindedArgument::TypeArg(
-                    self.clone_type(answer)?,
-                )),
-            ];
-            let template = crate::types::IterativeArgumentOwner::new(KindedArgument::TypeArg(
-                self.clone_type(&predicate.payload)?,
-            ));
-            let mut substituted = crate::resolve::effect_handlers::substitute_arguments(
-                &[&template],
-                predicate
-                    .installation
-                    .into_iter()
-                    .zip(types.iter().map(|ty| &**ty)),
-                &mut self.type_work,
-            )
-            .map_err(|()| type_resource())?
-            .into_vec();
-            let payload = crate::types::IterativeArgumentOwner::new(
-                substituted.pop().ok_or_else(invalid_state)?,
-            );
-            let KindedArgument::TypeArg(payload) = &*payload else {
-                return Err(invalid_state());
-            };
-            self.unify(payload, &predicate.annotation)
-                .map_err(|failure| match failure {
-                    UnificationFailure::Mismatch => inference_failure(
-                        TypeReason::Argument,
-                        predicate.span,
-                        "the installed handler does not match this payload predicate",
-                    ),
-                    UnificationFailure::Infinite => inference_failure(
-                        TypeReason::InfiniteType,
-                        predicate.span,
-                        "this payload predicate would require an infinite installation type",
-                    ),
-                    UnificationFailure::RowExclusion => row_exclusion_error(predicate.span, None),
-                    UnificationFailure::Kind { context, span } => {
-                        TypeError::Internal(ElaborationFailure::Kind { context, span })
+            self.require_handler_payload(predicate, handler, answer)?;
+        }
+        Ok(())
+    }
+
+    fn select_handler_slots(
+        &mut self,
+        selection: &crate::resolved::ResolvedHandlerSelection,
+        domain: &Type,
+        answer: &Type,
+        context: &mut TypeContext,
+        binders: &mut Vec<BinderId>,
+    ) -> Result<(), TypeError> {
+        let domain = IterativeTypeOwner::new(self.zonk(domain)?);
+        let Type::Tuple(fields) = domain.unqualified_shape() else {
+            return Err(invalid_state());
+        };
+        let key_count = selection.keys.len();
+        let slot_count = selection.predicates.len();
+        self.type_work
+            .charge(key_count.saturating_mul(3).saturating_add(slot_count))
+            .map_err(|()| type_resource())?;
+        context
+            .handler_aliases
+            .try_reserve(key_count)
+            .map_err(|_| type_resource())?;
+        binders
+            .try_reserve(key_count)
+            .map_err(|_| type_resource())?;
+        let mut targets = vec![None; key_count];
+        let mut pending = vec![true; slot_count];
+        let mut remaining = slot_count;
+        while remaining != 0 {
+            let before = remaining;
+            let mut ambiguity = None;
+            for (slot, predicate) in selection.predicates.iter().enumerate() {
+                self.type_work.charge(1).map_err(|()| type_resource())?;
+                if !pending[slot] {
+                    continue;
+                }
+                let handler = fields.get(slot).ok_or_else(invalid_state)?;
+                let mut matches = None;
+                let mut multiple = false;
+                for (key, constraint) in &predicate.candidates {
+                    self.type_work.charge(1).map_err(|()| type_resource())?;
+                    if let Some(constraint) = constraint
+                        && !self.handler_payload_matches(constraint, handler, answer)?
+                    {
+                        continue;
                     }
-                    UnificationFailure::Resource => type_resource(),
-                    UnificationFailure::Invariant => invalid_state(),
-                })?;
+                    if matches.replace((*key, constraint)).is_some() {
+                        ambiguity.get_or_insert(predicate.span);
+                        multiple = true;
+                        break;
+                    }
+                }
+                if multiple {
+                    continue;
+                }
+                let Some((key, constraint)) = matches else {
+                    return Err(handler_selection_failure(
+                        HandlerSelectionCause::NoMatch,
+                        predicate.span,
+                    ));
+                };
+                if let Some(constraint) = constraint {
+                    self.require_handler_payload(constraint, handler, answer)?;
+                }
+                let binder = *selection.slots.get(slot).ok_or_else(invalid_state)?;
+                let target = targets.get_mut(key).ok_or_else(invalid_state)?;
+                if target.replace(binder).is_some() {
+                    return Err(handler_selection_failure(
+                        HandlerSelectionCause::Duplicate,
+                        predicate.span,
+                    ));
+                }
+                pending[slot] = false;
+                remaining -= 1;
+            }
+            if remaining == before {
+                return Err(handler_selection_failure(
+                    HandlerSelectionCause::Ambiguous,
+                    ambiguity.ok_or_else(invalid_state)?,
+                ));
+            }
+        }
+        for (route, target) in selection.keys.iter().zip(targets) {
+            if context
+                .handler_aliases
+                .insert(route.binder, target.or(route.fallback))
+                .is_some()
+            {
+                return Err(invalid_state());
+            }
+            if let Some(at) = route.require_presence {
+                self.type_work.charge(1).map_err(|()| type_resource())?;
+                context
+                    .handler_presence
+                    .try_reserve(1)
+                    .map_err(|_| type_resource())?;
+                context.handler_presence.insert(route.binder, (at, false));
+            }
+            binders.push(route.binder);
         }
         Ok(())
     }
@@ -20358,6 +20566,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let FunctionCheck {
             ambient_rows,
             handler_payloads,
+            handler_selection,
             parameter,
             domain,
             codomain,
@@ -20403,7 +20612,16 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         if !handler_payloads.is_empty() {
             self.check_handler_payloads(handler_payloads, &domain.ty, &codomain.ty)?;
         }
-        if inference_changed || !handler_payloads.is_empty() {
+        if let Some(selection) = handler_selection {
+            self.select_handler_slots(
+                selection,
+                &domain.ty,
+                &codomain.ty,
+                context,
+                &mut pattern_binders,
+            )?;
+        }
+        if inference_changed || !handler_payloads.is_empty() || handler_selection.is_some() {
             let zonked = self.zonk(&domain.ty)?;
             domain.replace_type(zonked);
             if !domain.provenance.aligns(&domain.ty) {
@@ -25301,6 +25519,7 @@ enum ElaborationTask<'a> {
     CheckFunction {
         ambient_rows: HashMap<TypeVariableId, EffectRow>,
         handler_payloads: &'a [Arc<crate::resolved::ResolvedHandlerPayload>],
+        handler_selection: Option<&'a crate::resolved::ResolvedHandlerSelection>,
         parameter: &'a ResolvedPattern,
         domain: ProvenancedType,
         codomain: ProvenancedType,
@@ -25578,6 +25797,7 @@ enum SynthesisCause {
 struct FunctionCheck<'a> {
     ambient_rows: HashMap<TypeVariableId, EffectRow>,
     handler_payloads: &'a [Arc<crate::resolved::ResolvedHandlerPayload>],
+    handler_selection: Option<&'a crate::resolved::ResolvedHandlerSelection>,
     parameter: &'a ResolvedPattern,
     domain: ProvenancedType,
     codomain: ProvenancedType,
@@ -30960,6 +31180,28 @@ fn effect_row_failure(cause: EffectRowCause, span: Span, message: &str) -> TypeE
             SourceLabel::new(span, message),
         ),
         context: TypeDiagnosticContext::EffectRow(cause),
+    }))
+}
+
+fn handler_selection_failure(cause: HandlerSelectionCause, span: Span) -> TypeError {
+    let detail = match cause {
+        HandlerSelectionCause::NoMatch => {
+            "the handler predicate matches no effect at the runner's types"
+        }
+        HandlerSelectionCause::Ambiguous => {
+            "the handler predicate matches more than one effect at the runner's types"
+        }
+        HandlerSelectionCause::Duplicate => "two handler predicates select the same effect",
+        HandlerSelectionCause::Absent => {
+            "the handler selects an effect absent from its checked body"
+        }
+        HandlerSelectionCause::NoRoute => {
+            "the requested effect has no lexical handler after selection"
+        }
+    };
+    TypeError::Source(Box::new(TypeDiagnostic {
+        diagnostic: Diagnostic::new(TypeReason::HandlerSelection, SourceLabel::new(span, detail)),
+        context: TypeDiagnosticContext::HandlerSelection(cause),
     }))
 }
 
@@ -39591,6 +39833,7 @@ mod tests {
                             infer_effects: false,
                             pending_expected: None,
                             handler_payloads: &[],
+                            handler_selection: None,
                         },
                     ),
                     Err(TypeError::Internal(
@@ -40402,6 +40645,7 @@ mod tests {
                             infer_effects: false,
                             pending_expected: None,
                             handler_payloads: &[],
+                            handler_selection: None,
                         },
                     ),
                     Err(TypeError::Internal(
@@ -40758,7 +41002,12 @@ mod tests {
         );
         let mut elaborator = Elaborator::for_module(&program).unwrap();
         assert!(matches!(
-            elaborator.synthesize_global_occurrence(binder, occurrence, expression.span, &context),
+            elaborator.synthesize_global_occurrence(
+                binder,
+                occurrence,
+                expression.span,
+                &mut context
+            ),
             Err(TypeError::Internal(ElaborationFailure::InvalidState)),
         ));
     }

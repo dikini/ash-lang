@@ -1022,6 +1022,11 @@ messages! {
     /// This expression combines effect rows that have no most general union.
     effect_row_union => "effect-row-union" {},
     effect_row_missing_fixed_slot => "effect-row-missing-fixed-slot" {},
+    effect_handler_no_match => "effect-handler-no-match" {},
+    effect_handler_ambiguous => "effect-handler-ambiguous" {},
+    effect_handler_duplicate => "effect-handler-duplicate" {},
+    effect_handler_absent => "effect-handler-absent" {},
+    effect_handler_no_route => "effect-handler-no-route" {},
     effect_row_exclusion => "effect-row-exclusion" {},
     effect_row_exclusion_contract => "effect-row-exclusion-contract" {},
     /// This function would require an infinite effect row.

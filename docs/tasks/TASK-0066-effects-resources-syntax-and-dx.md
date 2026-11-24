@@ -146,14 +146,36 @@ shared and separate runner slots, exact payload selection, nested forwarding,
 and source errors. The current worktree passes 1,812 unit tests and 304
 focused integration tests, including the declaration and quotation controls.
 
+### Checked payload selection
+
+The resolver retains candidate keys when the runner's types can disambiguate
+a predicate. Ordinary checking binds the selected keys to generated slots in
+predicate order. A singleton predicate can fix a shared inference variable
+before the checker retries an ambiguous predicate. Requests enter ordinary
+evidence, usage and Core validation through the selected binder.
+
+The driver fixtures run groups with and without explicit key lists. They
+cover a generic runner answer and verify that a continuation runner forwards
+an unrelated effect or the unselected candidate to an outer installation.
+An exact outer selector with a provisional key checks that an occurrence
+actually reached it. The shared runner tests preserve the distinction
+between a key that was forwarded and one handled by the inner installation.
+The independent review found that a closed plain runner could still publish
+provisional outward keys. The closure fixture reproduced the rejection.
+Plain runners now keep those keys inside the boundary, and exact selectors
+retain at most one presence check per key.
+
+The frozen regression run passed 1,812 unit tests and 314 integration tests,
+including all 48 continuation tests. The earlier native host run mixed source
+versions and failed its compiler/runtime fingerprint check. The same native
+tests passed on frozen inputs. CLI probes rendered the absent-key diagnostic
+with its source location in English and Bulgarian.
+
 ### Remaining checker work
 
-When several known instances share a backing method and their payload
-types depend on the runner's handler or answer type, their checked types
-must participate in candidate selection. The current resolver requires
-a unique selection before it checks those types. A probe with payloads
-`H` and `A` and a runner fixing `H = Int` and `A = Bool` rejects the
-predicate `: Int` as ambiguous. Naming the first key returns `true`.
+An enclosing bare predicate still needs the checked outward row if it faces
+multiple possible keys from a nested installation. The exact-selector route
+can verify presence by tracking the checked requests to each key.
 
 A separately checked generic callable needs its known slot keys
 instantiated from the ordinary call arguments before lexical lookup. A
@@ -164,12 +186,11 @@ The argument fixes the instance types. The resolver currently reports
 `effect.interface-contract` before it checks the argument. A predicate-only
 installation also lacks an exact candidate until the call is checked.
 
-Retain the known-key requirements through ordinary checking, then give
-the instantiated keys and selected handler slots to the existing CPS
-lowering. Preserve slot order, coalesced usage checks, evidence, the open
-tail, and lexical forwarding. The independent review confirmed the
-phase dependency. A connected review and fresh full verification remain
-required before integration.
+Retain fixed call requirements through ordinary checking and give the
+instantiated keys to lexical routing. Preserve slot order, coalesced usage
+checks, evidence, the open tail, and lexical forwarding. The independent
+review confirmed the phase dependency. A connected review and fresh full
+verification remain required before integration.
 
 ## Verification
 

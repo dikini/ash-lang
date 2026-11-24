@@ -653,9 +653,11 @@ in context and skips the continuation at runtime.
 
 An exact handler selector chooses known requirements by resolved identity and
 arguments. A predicate chooses by the backing method and any specified payload
-type. Predicates have one matching known instance each, or one predicate
-covers an explicit group through a shared slot. Reject missing, ambiguous, or
-duplicate selections. The runner domain determines whether an exact list
+type. For a payload that depends on the installation, check it at the handler
+and answer types supplied by the runner. Predicates have one matching known
+instance each, or one predicate covers an explicit group through a shared
+slot. Reject missing, ambiguous, or duplicate selections. The runner domain
+determines whether an exact list
 shares one slot or supplies each instance a separate slot.
 
 The handler discharges the selected requirements from the body. A plain runner has

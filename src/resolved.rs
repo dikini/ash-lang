@@ -19336,9 +19336,35 @@ pub(crate) enum ResolvedEffectApplication {
 pub(crate) struct ResolvedHandlerPlan {
     pub(crate) slots: Vec<Vec<crate::types::EffectInstance>>,
     pub(crate) payloads: Vec<Arc<ResolvedHandlerPayload>>,
+    pub(crate) predicates: Vec<ResolvedHandlerPredicate>,
     pub(crate) continuation: bool,
     pub(crate) allow_shared: bool,
     pub(crate) forwarded: Vec<Arc<ResolvedEffectRequirement>>,
+    pub(crate) possible_forwarding: Vec<Arc<ResolvedEffectRequirement>>,
+    pub(crate) require_presence: Vec<Arc<ResolvedEffectRequirement>>,
+}
+
+/// One predicate's candidates, indexed by the installation's candidate keys.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedHandlerPredicate {
+    pub(crate) candidates: Vec<(usize, Option<Arc<ResolvedHandlerPayload>>)>,
+    pub(crate) span: Span,
+}
+
+/// Lexical aliases for exact keys whose runner slot depends on checked types.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedHandlerSelection {
+    pub(crate) predicates: Vec<ResolvedHandlerPredicate>,
+    pub(crate) keys: Vec<ResolvedHandlerAlias>,
+    pub(crate) slots: Vec<BinderId>,
+}
+
+/// A route to a lexical handler, optionally with an exact-key presence check.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedHandlerAlias {
+    pub(crate) binder: BinderId,
+    pub(crate) fallback: Option<BinderId>,
+    pub(crate) require_presence: Option<Span>,
 }
 
 /// A payload predicate constraint whose installation type is checked with the runner.
@@ -19376,6 +19402,7 @@ pub struct ResolvedFunctionExpr {
     pub(crate) handler_generated: bool,
     /// Installation type constraints on the generated body argument.
     pub(crate) handler_payloads: Vec<Arc<ResolvedHandlerPayload>>,
+    pub(crate) handler_selection: Option<Arc<ResolvedHandlerSelection>>,
     /// Unary domain pattern.
     pub pattern: ResolvedPattern,
     /// Resolved braced body.

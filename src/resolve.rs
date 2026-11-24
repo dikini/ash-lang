@@ -14195,6 +14195,7 @@ impl Resolver<'_, '_> {
                     kind: ResolvedExprKind::Function(ResolvedFunctionExpr {
                         handler_generated: false,
                         handler_payloads: Vec::new(),
+                        handler_selection: None,
                         pattern: pattern.into_inner(),
                         body,
                     }),

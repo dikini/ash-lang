@@ -305,6 +305,137 @@ fn handler_payload_predicate_uses_the_checked_runner_types() {
 }
 
 #[test]
+fn handler_predicates_use_checked_payloads_in_predicate_order() {
+    let fixture = Fixture::new();
+    let source = include_str!("fixtures/interface-effects/handler_payload_selection.ash");
+    fixture.write("entry.ash", source);
+    assert_eq!(fixture.observe(), "(true, true)");
+
+    fixture.write(
+        "entry.ash",
+        &source.replace("handle (Second, First)", "handle"),
+    );
+    assert_eq!(fixture.observe(), "(true, true)");
+}
+
+#[test]
+fn checked_handler_predicates_forward_an_unrelated_known_key() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "contract.ash",
+        include_str!("fixtures/interface-effects/handler_payload_selection.ash"),
+    );
+    fixture.write(
+        "entry.ash",
+        include_str!("fixtures/interface-effects/handler_payload_forwarding.ash"),
+    );
+    assert_eq!(fixture.observe(), "(true, true, true)");
+}
+
+#[test]
+fn checked_handler_predicate_forwards_only_the_unselected_key() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "contract.ash",
+        include_str!("fixtures/interface-effects/handler_payload_selection.ash"),
+    );
+    let source = include_str!("fixtures/interface-effects/handler_payload_remainder.ash");
+    fixture.write("entry.ash", source);
+    assert_eq!(fixture.observe(), "(true, true)");
+
+    fixture.write(
+        "entry.ash",
+        &source.replace("handle (Second)", "handle (First, Second)"),
+    );
+    let failure = match compile_path(fixture.configuration()) {
+        Err(failure) => failure,
+        Ok(_) => panic!("using a shared outer slot proves only the key actually forwarded"),
+    };
+    assert!(matches!(
+        failure.pipeline_failure(),
+        Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+            if diagnostic.primary.message() == "the handler selects an effect absent from its checked body"
+    ));
+
+    let shared = source
+        .replace("run_first :", "effect Third handler<H, A> uses IFailure<H, H, A>\n\nrun_first :")
+        .replace(
+            "handle (Second) using (run_second) {",
+            "handle (Third, Second) using (run_second) {\n    let _ : Bool = match false {\n        true => perform Third.fail (20)\n        false => true\n    }",
+        );
+    fixture.write("entry.ash", &shared);
+    assert_eq!(fixture.observe(), "(true, true)");
+}
+
+#[test]
+fn plain_runner_keeps_checked_custom_effects_inside_a_function_value() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "contract.ash",
+        include_str!("fixtures/interface-effects/handler_payload_selection.ash"),
+    );
+    fixture.write(
+        "entry.ash",
+        include_str!("fixtures/interface-effects/handler_payload_closure.ash"),
+    );
+    assert_eq!(fixture.observe(), "(true, true)");
+}
+
+#[test]
+fn handler_predicate_constraints_can_determine_a_generic_runner_answer() {
+    let fixture = Fixture::new();
+    let source = include_str!("fixtures/interface-effects/handler_payload_selection.ash")
+        .replace(
+            "run : ((Int, Int, Bool -> Bool) -> Bool) -> Bool",
+            "run<R> : ((Int, Int, R -> R) -> R) -> Unit",
+        )
+        .replace(
+            "run body = body (10, 20, finish)",
+            "run body = {\n    let _ = body (10, 20, finish)\n    ()\n}",
+        )
+        .replace("finish : Bool -> Bool", "finish<R> : R -> R")
+        .replace("select : Bool -> Bool", "select : Bool -> Unit")
+        .replace("main : Unit -> (Bool, Bool)", "main : Unit -> (Unit, Unit)");
+    fixture.write("entry.ash", &source);
+    assert_eq!(fixture.observe(), "((), ())");
+}
+
+#[test]
+fn checked_handler_predicates_reject_no_match_ambiguity_and_duplicate_keys() {
+    let fixture = Fixture::new();
+    let source = include_str!("fixtures/interface-effects/handler_payload_selection.ash");
+    let cases = [
+        (
+            source.replace("IFailure.fail : Int", "IFailure.fail : String"),
+            "the handler predicate matches no effect at the runner's types",
+        ),
+        (
+            source
+                .replace("uses IFailure<H, A, A>", "uses IFailure<H, H, A>")
+                .replace("IFailure.fail : Bool", "IFailure.fail : Int"),
+            "the handler predicate matches more than one effect at the runner's types",
+        ),
+        (
+            source.replace("IFailure.fail : Bool", "IFailure.fail : Int"),
+            "two handler predicates select the same effect",
+        ),
+    ];
+    for (source, message) in cases {
+        fixture.write("entry.ash", &source);
+        let failure = match compile_path(fixture.configuration()) {
+            Err(failure) => failure,
+            Ok(_) => panic!("all handler predicates must select distinct exact keys"),
+        };
+        assert!(matches!(
+            failure.pipeline_failure(),
+            Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+                if diagnostic.reason == TypeReason::HandlerSelection
+                    && diagnostic.primary.message() == message
+        ));
+    }
+}
+
+#[test]
 fn interface_backed_effects_work_in_imported_rows() {
     let fixture = Fixture::new();
     fixture.write(
