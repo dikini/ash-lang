@@ -52,10 +52,20 @@ Set `--root std=libraries/std` to use the ordinary Ash implementations.
 collection. [`@std.search`](std/search.ash) supplies `depth_first`,
 `breadth_first`, and `a_star`. The [route fixture](../tests/fixtures/std-search/entry.ash)
 runs one imported recursive search under all three policies.
+[`@std.effects`](std/effects.ash) exports the block and short `with` forms.
+Import `syntax with` explicitly. Both expand to a checked `handle` with its
+selector, ordinary runner, and protected body. The
+[Memory fixture](../tests/fixtures/interface-effects/memory_syntax.ash)
+uses both forms.
+
 [`@std.exception`](std/exception.ash) defines `Exception`, `IException`,
-`Outcome`, and `run_exception_to`. These modules use explicit handlers and
-continuations. [CP-0042](../docs/proposals/CP-0042-interface-backed-effects-and-handlers.md)
-covers the source effect and handler syntax.
+`Outcome`, and `run_exception_to`. Import `syntax try` and `syntax catch`
+explicitly. The prefix form accepts one catch block and can select exact
+instances or filter by the payload annotation. The short form preserves the
+original error or uses an optional mapper. Both return an `Outcome`, and a
+catch block or mapper runs in the surrounding scope. These forms are
+exercised by the
+[Exception fixture](../tests/fixtures/interface-effects/exception_syntax.ash).
 
 ## Machine numerics
 

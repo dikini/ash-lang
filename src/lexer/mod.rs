@@ -235,6 +235,7 @@ pub(crate) fn lex_with_budget(
     let mut contexts = vec![DelimiterContext::File];
     let mut logical_line_has_token = false;
     let mut declaration_header = DeclarationHeader::None;
+    let mut in_syntax_matcher = false;
     let mut declaration_template_depth = None;
     let mut template_escape_depth = None;
     let mut needs_quote_dependency = false;
@@ -281,6 +282,7 @@ pub(crate) fn lex_with_budget(
                 generator_suffix = GeneratorSuffix::None;
                 if contexts.len() == 1 {
                     declaration_header = DeclarationHeader::None;
+                    in_syntax_matcher = false;
                     generator_header = DeclarationHeader::None;
                 }
             }
@@ -449,6 +451,7 @@ pub(crate) fn lex_with_budget(
             }
             b'!' => single(&mut offset, TokenKind::Bang),
             b';' => single(&mut offset, TokenKind::Semicolon),
+            b'?' if in_syntax_matcher => single(&mut offset, TokenKind::Question),
             b'=' if bytes.get(offset + 1) == Some(&b'=') => {
                 offset += 2;
                 TokenKind::EqualEqual
@@ -491,6 +494,13 @@ pub(crate) fn lex_with_budget(
             }
         };
         let at_file = contexts.len() == 1;
+        if at_file {
+            if generator_header == DeclarationHeader::Pub && kind == TokenKind::SyntaxKeyword {
+                in_syntax_matcher = true;
+            } else if kind == TokenKind::FatArrow {
+                in_syntax_matcher = false;
+            }
+        }
         let previous_is_dollar = tokens
             .last()
             .is_some_and(|previous: &Token| previous.kind == TokenKind::Dollar);

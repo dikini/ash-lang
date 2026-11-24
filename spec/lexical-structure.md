@@ -48,7 +48,8 @@ exponent, or width suffix. Its floating-point width is selected during
 
 The remaining punctuation admitted by Ash is `(`, `)`, `{`, `}`, `<`, `>`,
 `@`, `.`, `:`, `=`, `==`, `+`, `*`, `/`, `->`, `=>`, `!`, `!!!`, `|`, `|>`, `$`,
-and comma. `@` introduces a named module root or a finite type-support bound.
+and comma. Inside a syntax matcher, `?` quantifies an optional group.
+`@` introduces a named module root or a finite type-support bound.
 A period separates module-path segments, a module alias from a qualified
 member, or an effect from one of its operations. In a floating-point
 literal the decimal point separates its two digit sequences. `!` introduces a latent effect row on a computation

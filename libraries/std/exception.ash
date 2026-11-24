@@ -23,3 +23,23 @@ run_exception_to finish body = {
     }
     body (on_error, on_success)
 }
+
+pub syntax try $( $effect:type )? $body:block catch $problem:ident $( : $payload:type )? $recover:block => {
+    let raw = handle $( ($effect) )* matching (IException.raise $( : $payload )*) using continuation (run_exception_to) {
+        $body
+    }
+    match raw {
+        Ok(value) => Ok value
+        Err($problem) => Err $recover
+    }
+}
+
+pub syntax suffix (catch) $body:expr $( $mapper:expr )? => {
+    let raw = handle matching (IException.raise) using continuation (run_exception_to) {
+        $body
+    }
+    match raw {
+        Ok(value) => Ok value
+        Err(problem) => Err ($( $mapper )* problem)
+    }
+}

@@ -3041,6 +3041,7 @@ fn token_kind_name(kind: &TokenKind) -> Option<&'static str> {
         | TokenKind::LeftBrace
         | TokenKind::RightBrace
         | TokenKind::Semicolon
+        | TokenKind::Question
         | TokenKind::EndOfFile => return None,
     })
 }

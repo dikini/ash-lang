@@ -7151,11 +7151,11 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                     }
                     let coordinates = match interface_headers.entry(module) {
                         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(entry) => {
-                            entry.insert(source_declarations::DeclarationCoordinates::from_source(
+                        std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                            source_declarations::DeclarationCoordinates::interface_effect_headers(
                                 source, &mut work,
-                            )?)
-                        }
+                            )?,
+                        ),
                     };
                     coordinates
                         .authenticate_interface_effect_header(module, source, effect, &mut work)

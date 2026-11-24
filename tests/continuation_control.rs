@@ -100,6 +100,38 @@ fn memory_handler_lowers_to_ordinary_method_calls() {
 }
 
 #[test]
+fn memory_handler_macros_preserve_the_same_body() {
+    assert_eq!(
+        run_std_fixture("interface-effects/memory_syntax.ash"),
+        "(42, 42)"
+    );
+}
+
+#[test]
+fn exception_handler_macros_wrap_values_and_run_the_error_branch() {
+    assert_eq!(
+        run_std_fixture("interface-effects/exception_syntax.ash"),
+        "(Err(42), Ok(42), Err(42))"
+    );
+}
+
+#[test]
+fn typed_catch_shares_one_callback_across_exact_effects() {
+    assert_eq!(
+        run_std_fixture("interface-effects/exception_shared_syntax.ash"),
+        "(Err(42), Err(43))"
+    );
+}
+
+#[test]
+fn catch_body_raises_in_the_surrounding_handler_scope() {
+    assert_eq!(
+        run_std_fixture("interface-effects/exception_outward_syntax.ash"),
+        "(Err(true), Err(true))"
+    );
+}
+
+#[test]
 fn handled_operands_run_left_to_right() {
     let fixture = Fixture::new();
     let memory = include_str!("fixtures/interface-effects/memory.ash");

@@ -121,7 +121,13 @@ calls cannot gain a custom callback slot through a row-tail substitution.
 Generic slot selection uses exact keys available in the lexical scope.
 Several possible keys require type-directed disambiguation. Fixed
 equations take one source argument pattern, which can be a tuple.
-Library handler macros remain open.
+The library checkpoint adds the block and short `with` forms in
+`@std.effects` and single-clause `try` and short `catch` in `@std.exception`.
+Both Memory forms return `42`. The exception fixtures exercise explicit and
+inferred selectors, an optional mapper, shared callbacks for two exact
+keys, and outward catch effects through chained suffixes. The macro that
+combines several differently typed catch blocks into one `Outcome` remains
+open.
 
 The local handler tests verify the Memory result `42`, operand order,
 shared and separate runner slots, exact payload selection, nested forwarding,

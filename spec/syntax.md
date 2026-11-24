@@ -44,12 +44,18 @@ absolute_module_path ::= "@" identifier "." identifier { "." identifier } ;
 import_item ::=
     import_name [ "as" import_name ]
   | "impl" upper_identifier
-  | "syntax" identifier [ "as" identifier ] ;
+  | "syntax" syntax_name [ "as" syntax_name ] ;
+syntax_name ::= identifier | "with" ;
 import_name ::= identifier | upper_identifier ;
 
 syntax_declaration ::=
-    "pub" "syntax" identifier matcher_item { matcher_item }
+    "pub" "syntax" syntax_name matcher_item { matcher_item }
       "=>" ( template_block | "using" identifier )
+  | "pub" "syntax" "operand_first" "(" syntax_name ")"
+      { matcher_item } "$" identifier ":" "block"
+      "=>" ( template_block | "using" identifier )
+  | "pub" "syntax" "suffix" "(" syntax_name ")" "$" identifier ":" "expr"
+      { matcher_item } "=>" ( template_block | "using" identifier )
   | "pub" "syntax" "infix" "(" identifier ")"
       "$" identifier ":" "expr" infix_symbol "$" identifier ":" "expr"
       "=>" ( template_block | "using" identifier )
@@ -63,22 +69,25 @@ syntax_declaration ::=
 infix_symbol ::= "+" | "*" | "/" | "==" | "!!!" | "|>" ;
 matcher_item ::=
     matcher_literal
-  | "$" identifier ":" ( "expr" | "ident" | "type" )
+  | "$" identifier ":" ( "expr" | "ident" | "type" | "block" )
   | "(" { matcher_item } ")"
-  | "{" { matcher_item | line_end } "}" ;
+  | "{" { matcher_item | line_end } "}"
+  | "$" "(" { matcher_item } ")"
+      ( "?" | [ repetition_separator ] ( "*" | "+" ) ) ;
 declaration_capture_name ::= identifier | upper_identifier | reserved_word ;
 declaration_matcher_item ::=
     matcher_literal
   | "$" declaration_capture_name ":"
-      ( "ident" | "expr" | "type" | "pattern" | "declaration" )
+      ( "ident" | "expr" | "type" | "block" | "pattern" | "declaration" )
   | "(" { declaration_matcher_item } ")"
   | "{" { declaration_matcher_item | line_end } "}"
   | "$" "(" { declaration_matcher_item } ")"
-      [ repetition_separator ] ( "*" | "+" ) ;
+      ( "?" | [ repetition_separator ] ( "*" | "+" ) ) ;
 template_block ::= "{" { template_element } "}" ;
 template_element ::=
     template_token
   | "$" identifier
+  | "$" "(" { template_element } ")" [ repetition_separator ] ( "*" | "+" )
   | "(" { template_element } ")"
   | "{" { template_element } "}" ;
 declaration_template_block ::= "{" { declaration_template_element } "}" ;
@@ -100,7 +109,7 @@ generator_binding ::=
 generator_name ::= identifier | upper_identifier ;
 generator_seed ::= /expression-with-in-scope-expression-capture-splices/ ;
 step_reference ::= identifier | qualified_term_reference ;
-syntax_invocation ::= identifier syntax_matcher_input ;
+syntax_invocation ::= syntax_name syntax_matcher_input ;
 matcher_literal ::= /one permitted literal token/ ;
 repetition_separator ::= /one permitted non-delimiter token/ ;
 template_token ::= /one token other than a group delimiter or "$"/ ;
@@ -544,12 +553,17 @@ main () = {
 ## Precedence and associativity
 
 From tightest to loosest, the expression levels are juxtaposed application,
-a shared tier for `*` and `/`, `+`, `==`, and a shared tier for `!!!` and
-`|>`. Application, the multiplicative tier, and `+` associate to the left. Equality and the shared tier are non-associative.
+a shared tier for `*` and `/`, `+`, `==`, a shared tier for `!!!` and
+`|>`, and the named suffix tier. Application, the multiplicative tier, and `+`
+associate to the left. Equality and the loose symbolic tier are non-associative.
 Chaining two operators at the same non-associative tier requires parentheses,
 including when the operators have different spellings. For example,
 `a !!! (b |> f)` supplies `a` and the inner invocation to `!!!`. An infix
 spelling requires a [selected syntax declaration](syntax-expansion.md#definitions-and-imports).
+Named suffix syntax associates to the left. Its matcher receives the complete
+expression to the left. Another selected suffix ends an unparenthesized
+expression captured on its right, so `a + b catch f catch` groups as
+`((a + b) catch f) catch`.
 Function arrows associate to the right, so `Int -> Int -> Int` means
 `Int -> (Int -> Int)`.
 

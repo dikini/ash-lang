@@ -263,6 +263,7 @@ pub(super) fn starts_primary(parser: &Parser<'_>) -> bool {
 
 fn starts_primary_in(parser: &Parser<'_>, forms: &[PrimaryForm]) -> bool {
     !parser.at_syntax_name()
+        && parser.selected_suffix_syntax().is_none()
         && !parser.at_syntax_stop()
         && (((parser.in_template || parser.quote_mode != QuoteMode::Ordinary)
             && parser.at(&TokenKind::Dollar))

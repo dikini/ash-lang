@@ -129,6 +129,8 @@ pub enum TokenKind {
     Greater,
     /// `;`, retained so the parser can reject excluded semicolon syntax.
     Semicolon,
+    /// The optional syntax matcher quantifier.
+    Question,
     /// A logical line boundary.
     LineEnd,
     /// The zero-width end of the source file.

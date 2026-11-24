@@ -81,6 +81,8 @@ pub enum NodeKind {
     SyntaxMatchedGroup,
     /// A matched repetition in a declaration syntax invocation.
     SyntaxMatchedRepeat,
+    /// A matched expression repetition with this many capture columns.
+    ExpressionSyntaxRepeat(usize),
     /// One iteration of a matched repetition.
     SyntaxMatchedIteration,
     /// The balanced token contents of an expression syntax template.
@@ -93,6 +95,10 @@ pub enum NodeKind {
     TemplateGeneratorSeed,
     /// One imported expression syntax invocation.
     SyntaxInvocation,
+    /// An operand-first named expression syntax invocation.
+    SyntaxSuffixInvocation {
+        operand_last: bool,
+    },
     /// One imported declaration syntax invocation, awaiting expansion.
     DeclarationSyntaxInvocation,
     /// One protected declaration fragment at a module declaration boundary.
@@ -624,6 +630,23 @@ pub(crate) fn parse_with_budget(lexed: Lexed, syntax_budget: &mut SyntaxBudget) 
         lexical_resource_failure,
     );
     *syntax_budget = retained_budget;
+    tree
+}
+
+pub(crate) fn parse_effect_headers(lexed: Lexed, budget: &mut SyntaxBudget) -> ConcreteTree {
+    let (tokens, diagnostics, _, failure) = lexed.into_parts();
+    if let Some(failure) = failure {
+        return cst::resource_limited(tokens, diagnostics, Vec::new(), failure);
+    }
+    let (checkpoint, retained) = parse_module_header(tokens, diagnostics, budget.clone());
+    let (tree, retained) = finish_module(
+        checkpoint,
+        retained,
+        None,
+        &[],
+        grammar::module_effect_headers,
+    );
+    *budget = retained;
     tree
 }
 
@@ -2260,6 +2283,22 @@ pub(crate) fn finish_module_from_checkpoint_with_syntax(
     source: Option<&SourceFile>,
     syntax: &[crate::syntax::SelectedSyntax],
 ) -> (ConcreteTree, SyntaxBudget) {
+    finish_module(
+        checkpoint,
+        syntax_budget,
+        source,
+        syntax,
+        grammar::module_body,
+    )
+}
+
+fn finish_module(
+    checkpoint: ParserCheckpoint,
+    syntax_budget: SyntaxBudget,
+    source: Option<&SourceFile>,
+    syntax: &[crate::syntax::SelectedSyntax],
+    body: fn(&mut Parser<'_>),
+) -> (ConcreteTree, SyntaxBudget) {
     let ParserCheckpoint {
         tokens,
         lexical_diagnostics,
@@ -2298,7 +2337,7 @@ pub(crate) fn finish_module_from_checkpoint_with_syntax(
         declaration_output_nodes: None,
         syntax_stops: Vec::new(),
     };
-    grammar::module_body(&mut parser);
+    body(&mut parser);
     let Parser {
         events,
         diagnostics,
@@ -2467,6 +2506,13 @@ enum InfixSelection {
 }
 
 impl Parser<'_> {
+    fn forwarded_type(&self, offset: usize) -> Option<&crate::surface::SurfaceTypeCapture> {
+        match self.macro_nodes?.get(&self.position.checked_add(offset)?)? {
+            crate::syntax::MacroOutputNode::ForwardedType(capture, _) => Some(capture),
+            _ => None,
+        }
+    }
+
     fn at_forwarded_declaration(&self) -> bool {
         matches!(
             self.declaration_output_nodes
@@ -2489,6 +2535,23 @@ impl Parser<'_> {
     fn at_upper_identifier(&self) -> bool {
         self.is_admission_identifier()
             || matches!(self.current(), Some(TokenKind::UpperIdentifier(_)))
+    }
+
+    fn selected_named_syntax(&self) -> Option<&crate::syntax::SelectedSyntax> {
+        if let Some(selections) = self.syntax_selections {
+            return selections.get(&self.position);
+        }
+        let name = match self.current()? {
+            TokenKind::Identifier(name) => name.as_str(),
+            TokenKind::With => "with",
+            _ => return None,
+        };
+        self.syntax.iter().find(|syntax| syntax.name == name)
+    }
+
+    fn selected_suffix_syntax(&self) -> Option<&crate::syntax::SelectedSyntax> {
+        self.selected_named_syntax()
+            .filter(|syntax| syntax.declaration.operand_first)
     }
 
     fn at_syntax_name(&self) -> bool {
@@ -2561,16 +2624,10 @@ impl Parser<'_> {
         &self,
         category: crate::surface::SurfaceSyntaxCategory,
     ) -> Option<&crate::syntax::SelectedSyntax> {
-        let selection = if let Some(selections) = self.syntax_selections {
-            selections.get(&self.position)
-        } else {
-            let Some(TokenKind::Identifier(name)) = self.current() else {
-                return None;
-            };
-            self.syntax.iter().find(|syntax| syntax.name == *name)
-        };
-        selection.filter(|syntax| {
-            syntax.declaration.infix.is_none() && syntax.declaration.category == category
+        self.selected_named_syntax().filter(|syntax| {
+            !syntax.declaration.suffix_only
+                && syntax.declaration.infix.is_none()
+                && syntax.declaration.category == category
         })
     }
 
@@ -3042,6 +3099,7 @@ fn retained_token(kind: &TokenKind) -> FoundToken {
         TokenKind::Less => FoundToken::Spelling("<"),
         TokenKind::Greater => FoundToken::Spelling(">"),
         TokenKind::Semicolon => FoundToken::Spelling(";"),
+        TokenKind::Question => FoundToken::Spelling("?"),
         TokenKind::At => FoundToken::Spelling("@"),
         TokenKind::Dollar => FoundToken::Spelling("$"),
         TokenKind::Dot => FoundToken::Spelling("."),

@@ -2190,6 +2190,9 @@ where
                             &checked_syntax_imports,
                             owners,
                         ));
+                        let repeated = captures.iter().any(|capture| {
+                            matches!(capture, crate::surface::SurfaceSyntaxCapture::Repeated(_))
+                        });
                         let evaluated = evaluate_prepared_transformer(
                             entry,
                             selection,
@@ -2199,7 +2202,7 @@ where
                             introduction,
                             TransformerContexts::Shared(Arc::clone(&contexts)),
                             Arc::clone(frame),
-                            None,
+                            repeated.then_some(&mut *loan.budget),
                             None,
                         );
                         return match finish_ordinary_expression_output(
@@ -2210,7 +2213,7 @@ where
                             span,
                             Some(&contexts),
                             frame,
-                            None,
+                            repeated.then_some(loan.budget),
                         ) {
                             Ok(result) => Ok(result),
                             Err(error) => {

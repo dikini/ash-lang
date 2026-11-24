@@ -948,6 +948,7 @@ enum OwnedSyntax<'a> {
     Equation(&'a crate::surface::SurfaceEquation),
     Kind(&'a crate::surface::SurfaceKind),
     Contents(&'a MacroOutputNode),
+    Capture(&'a SurfaceSyntaxCapture),
 }
 
 /// Reserve copying the location/frame produced by the first pattern projection.
@@ -1111,6 +1112,58 @@ fn charge_owned_syntax(
         };
     }
 
+    macro_rules! charge_capture {
+        ($capture:expr, $depth:expr, $work:expr) => {{
+            let capture_depth = $depth;
+            let capture_work = $work;
+            match $capture {
+                SurfaceSyntaxCapture::Identifier(capture) => {
+                    selected_name!(&capture.name, capture_depth, capture_work, budget)?;
+                    if new_expression && matches!(capture_work, TypeWork::Copy { .. }) {
+                        charge_type_origin_copy(&capture.origin, capture_depth, budget)?;
+                    } else {
+                        charge_type_origin(&capture.origin, capture_depth, budget)?;
+                    }
+                }
+                SurfaceSyntaxCapture::Expression(capture) => {
+                    push!(
+                        OwnedSyntax::Expression(&capture.expression),
+                        capture_depth,
+                        capture_work
+                    );
+                    contents!(capture.contents, capture_depth);
+                }
+                SurfaceSyntaxCapture::Pattern(capture) => {
+                    push!(
+                        OwnedSyntax::Pattern(&capture.pattern),
+                        capture_depth,
+                        capture_work
+                    );
+                    contents!(capture.contents, capture_depth);
+                }
+                SurfaceSyntaxCapture::Type(capture) => {
+                    selected_type!(&capture.ty, capture_depth, capture_work, budget)?;
+                    contents!(capture.contents, capture_depth);
+                }
+                SurfaceSyntaxCapture::Repeated(repeated) => {
+                    let element_depth = type_depth(capture_depth, 1)?;
+                    budget.charge()?; // retained Arc
+                    for capture in &repeated.values {
+                        push!(
+                            OwnedSyntax::Capture(capture),
+                            element_depth,
+                            TypeWork::Inspect
+                        );
+                    }
+                }
+                SurfaceSyntaxCapture::Declaration(_) => {
+                    budget.charge()?;
+                    return Ok(None);
+                }
+            }
+        }};
+    }
+
     while let Some((value, depth, work)) = pending.pop() {
         budget.charge()?;
         let inner_work = match work {
@@ -1120,6 +1173,7 @@ fn charge_owned_syntax(
             },
         };
         match value {
+            OwnedSyntax::Capture(capture) => charge_capture!(capture, depth, inner_work),
             OwnedSyntax::Expression(expression) => {
                 copy_entries!(1, work);
                 selected_location!(expression.diagnostic.as_deref(), depth, work, budget)?;
@@ -1233,47 +1287,7 @@ fn charge_owned_syntax(
                         if !captures.is_empty() {
                             let child = type_depth(depth, 1)?;
                             for capture in captures {
-                                match capture {
-                                    SurfaceSyntaxCapture::Identifier(capture) => {
-                                        selected_name!(&capture.name, child, inner_work, budget)?;
-                                        if new_expression
-                                            && matches!(inner_work, TypeWork::Copy { .. })
-                                        {
-                                            charge_type_origin_copy(
-                                                &capture.origin,
-                                                child,
-                                                budget,
-                                            )?;
-                                        } else {
-                                            charge_type_origin(&capture.origin, child, budget)?;
-                                        }
-                                    }
-                                    SurfaceSyntaxCapture::Expression(capture) => {
-                                        push!(
-                                            OwnedSyntax::Expression(&capture.expression),
-                                            child,
-                                            inner_work
-                                        );
-                                        contents!(capture.contents, child);
-                                    }
-                                    SurfaceSyntaxCapture::Pattern(capture) => {
-                                        push!(
-                                            OwnedSyntax::Pattern(&capture.pattern),
-                                            child,
-                                            inner_work
-                                        );
-                                        contents!(capture.contents, child);
-                                    }
-                                    SurfaceSyntaxCapture::Type(capture) => {
-                                        selected_type!(&capture.ty, child, inner_work, budget)?;
-                                        contents!(capture.contents, child);
-                                    }
-                                    SurfaceSyntaxCapture::Declaration(_)
-                                    | SurfaceSyntaxCapture::Repeated(_) => {
-                                        budget.charge()?;
-                                        return Ok(None);
-                                    }
-                                }
+                                charge_capture!(capture, child, inner_work);
                             }
                         }
                     }
@@ -4275,14 +4289,46 @@ impl<'a> SyntaxExpansion<'a> {
             .iter()
             .map(|owner| owner.owner)
             .collect::<Vec<_>>();
+        let repeated = captures
+            .iter()
+            .any(|capture| matches!(capture, SurfaceSyntaxCapture::Repeated(_)));
+        let mut repeated_budget = repeated.then(SyntaxBudget::default);
         let (mut expression, fresh_count) = match &selection.declaration.implementation {
             SurfaceSyntaxImplementation::Template => {
-                let mut contents = selection
+                let template = selection
                     .declaration
                     .template_contents
-                    .as_ref()
-                    .ok_or(invocation)?
-                    .to_vec();
+                    .as_deref()
+                    .ok_or(invocation)?;
+                if let Some(budget) = repeated_budget.as_mut()
+                    && let Err(failure) = charge_template_inner(
+                        template,
+                        &selection.declaration.matcher,
+                        captures,
+                        false,
+                        Some(anchor),
+                        &[],
+                        None,
+                        &[],
+                        budget,
+                    )
+                {
+                    if let crate::parser::MacroParseFailure::Syntax {
+                        diagnostics,
+                        resource,
+                    } = failure
+                    {
+                        self.parse_failure = Some(crate::driver::SyntaxParseFailure {
+                            diagnostics,
+                            resource,
+                            invocation: anchor,
+                            definition: selection.declaration.span,
+                            teardown: None,
+                        });
+                    }
+                    return Err(invocation);
+                }
+                let mut contents = template.to_vec();
                 if let Err(failure) = substitute_contents(
                     &mut contents,
                     &selection.declaration.matcher,
@@ -4344,6 +4390,7 @@ impl<'a> SyntaxExpansion<'a> {
                 let loan = self
                     .syntax_budget
                     .as_deref_mut()
+                    .or(repeated_budget.as_mut())
                     .map(|budget| QuoteExpansionLoan {
                         budget,
                         owners: &mut self.owners,
@@ -5416,11 +5463,6 @@ fn validate_template_syntax_inner(
                     (name, kind)
                 }
                 SurfaceSyntaxMatcherPart::Container(container) => {
-                    if !declaration_output
-                        && matches!(&container.kind, SurfaceMatcherContainerKind::Repeat { .. })
-                    {
-                        return Err(MacroParseFailure::Invalid);
-                    }
                     let next = type_depth(depth, 1).map_err(resource)?;
                     if let Some(budget) = budget.as_deref_mut() {
                         // Pay the entry's eventual inspection/pop and, when
@@ -5477,7 +5519,7 @@ fn validate_template_syntax_inner(
                 }
             }
             let mut capture = match kind {
-                SurfaceSyntaxCaptureKind::Expression => {
+                SurfaceSyntaxCaptureKind::Expression | SurfaceSyntaxCaptureKind::Block => {
                     SurfaceSyntaxCapture::Expression(SurfaceExpressionCapture {
                         contains_protected_type: false,
                         quote_sites: Default::default(),
@@ -6192,7 +6234,9 @@ pub(crate) fn prepare_escape_probes(
                 EscapeReadSource::Generator => SurfaceSyntaxCaptureKind::Expression,
             };
             let spelling = match kind {
-                SurfaceSyntaxCaptureKind::Expression => "ExpressionFragment",
+                SurfaceSyntaxCaptureKind::Expression | SurfaceSyntaxCaptureKind::Block => {
+                    "ExpressionFragment"
+                }
                 SurfaceSyntaxCaptureKind::Identifier => "Identifier",
                 SurfaceSyntaxCaptureKind::Type => "TypeFragment",
                 SurfaceSyntaxCaptureKind::Pattern => "PatternFragment",
@@ -7765,6 +7809,7 @@ mod tests {
             SurfaceMatcherContainer {
                 kind: SurfaceMatcherContainerKind::Repeat {
                     one_or_more: true,
+                    at_most_one: false,
                     separator: None,
                 },
                 body: matcher.to_vec(),

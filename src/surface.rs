@@ -44,6 +44,10 @@ pub struct SurfaceSyntaxDeclaration {
     pub name: SurfaceName,
     /// The fixed infix spelling, when this is an infix declaration.
     pub(crate) infix: Option<crate::lexer::InfixOperator>,
+    /// Whether the last capture can be supplied by a preceding expression.
+    pub(crate) operand_first: bool,
+    /// Whether the declaration requires that preceding operand.
+    pub(crate) suffix_only: bool,
     /// The literal and capture sequence after the syntax name.
     pub matcher: Vec<SurfaceSyntaxMatcherPart>,
     /// The template or checked Ash transformer selected by this declaration.
@@ -130,6 +134,7 @@ pub(crate) enum SurfaceMatcherContainerKind {
     },
     Repeat {
         one_or_more: bool,
+        at_most_one: bool,
         separator: Option<(TokenKind, String)>,
     },
 }
@@ -139,6 +144,8 @@ pub(crate) enum SurfaceMatcherContainerKind {
 pub enum SurfaceSyntaxCaptureKind {
     /// An unexpanded expression fragment.
     Expression,
+    /// A complete braced expression block.
+    Block,
     /// One identifier.
     Identifier,
     /// A complete type fragment.

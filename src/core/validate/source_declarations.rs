@@ -18,7 +18,7 @@ use crate::{
     module::ModuleId,
     parser::{
         ConcreteElement, ConcreteNode, ConcreteTree, NodeKind, STRUCTURAL_DEPTH_LIMIT,
-        parse_with_budget, source_structural_weight,
+        parse_effect_headers, parse_with_budget, source_structural_weight,
     },
     resolved::{ResolvedNominalDeclarationKind, ResolvedRegistry},
     source::{Origin, SourceFile, SourceId, Span},
@@ -274,13 +274,16 @@ fn ordinal(value: usize) -> Result<u32, ValidationError> {
     u32::try_from(value).map_err(|_| registry())
 }
 
-fn syntax(source: &SourceFile, work: &mut TypeWorkBudget) -> Result<ConcreteTree, ValidationError> {
+fn syntax(
+    source: &SourceFile,
+    work: &mut TypeWorkBudget,
+    parse: fn(crate::lexer::Lexed, &mut SyntaxBudget) -> ConcreteTree,
+) -> Result<ConcreteTree, ValidationError> {
     // The byte scan and the retained syntax share the caller's cumulative
     // allowance. Return spent syntax before examining any result or tree.
     charge(work, source.text().len())?;
     let mut loan = SyntaxBudget::loan(work.remaining());
-    let parsed =
-        lex_with_budget(source, &mut loan).map(|lexed| parse_with_budget(lexed, &mut loan));
+    let parsed = lex_with_budget(source, &mut loan).map(|lexed| parse(lexed, &mut loan));
     charge(work, loan.consumed())?;
     let tree = parsed.map_err(|_| registry())?;
     if tree.resource_failure().is_some() {
@@ -1053,7 +1056,23 @@ impl DeclarationCoordinates {
         source: &SourceFile,
         work: &mut TypeWorkBudget,
     ) -> Result<Self, ValidationError> {
-        let tree = syntax(source, work)?;
+        let tree = syntax(source, work, parse_with_budget)?;
+        Self::from_tree(source, &tree, work)
+    }
+
+    pub(super) fn interface_effect_headers(
+        source: &SourceFile,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ValidationError> {
+        let tree = syntax(source, work, parse_effect_headers)?;
+        Self::from_tree(source, &tree, work)
+    }
+
+    fn from_tree(
+        source: &SourceFile,
+        tree: &ConcreteTree,
+        work: &mut TypeWorkBudget,
+    ) -> Result<Self, ValidationError> {
         let root = tree.root().ok_or_else(registry)?;
         let tokens = tree.tokens();
         let mut result = Self { ..Self::default() };
