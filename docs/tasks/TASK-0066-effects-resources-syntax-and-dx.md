@@ -483,6 +483,12 @@ The coalescing control keeps both positions in its successful unrestricted
 call. The affine variant fails the ordinary rule that a restricted value
 cannot instantiate the interface's unrestricted handler parameter.
 
+The workspace gate exposed missing calibration traversal and ownership
+inventory entries. Calibration now visits effect declarations, fixed
+clauses, direct forms, and authored children of grouped macro captures.
+The architecture inventory records the new fields and the source-only
+effect-header authentication boundary.
+
 The connected review covers the final lowering, diagnostics, and
 specification. The pinned full workspace gate and retained tree comparison
 establish the integration checkpoint.
