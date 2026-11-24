@@ -591,8 +591,182 @@ fn bare_catch_preserves_the_open_tail_and_selects_only_known_effects() {
 fn fixed_import_routes_each_key_from_the_checked_source_arguments() {
     assert_eq!(
         run_std_fixture("interface-effects/typed_fixed_choice.ash"),
-        "(41, 42, 41, 43, 42)"
+        "(41, 42, 41, 43, 42, 43, 40)"
     );
+}
+
+#[test]
+fn fixed_import_instantiates_rows_inside_exact_keys() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "row_keys.ash",
+        include_str!("fixtures/interface-effects/nested_row_contract.ash"),
+    );
+    fixture.write(
+        "entry.ash",
+        include_str!("fixtures/interface-effects/nested_row_key.ash"),
+    );
+    assert_eq!(fixture.observe(), "42");
+}
+
+#[test]
+fn fixed_import_routes_an_interface_determined_key() {
+    assert_eq!(
+        run_std_fixture("interface-effects/determined_fixed_choice.ash"),
+        "(41, 41)"
+    );
+}
+
+#[test]
+fn predicates_select_interface_determined_keys() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "fixed_choice.ash",
+        include_str!("fixtures/interface-effects/fixed_choice.ash"),
+    );
+    let source = include_str!("fixtures/interface-effects/determined_fixed_choice.ash")
+        .replace(
+            "(Exception, impl IException)",
+            "(IException, impl IException)",
+        )
+        .replace(
+            "(Exception<Bool>, Exception<Int>)",
+            "matching (IException.raise : Bool, IException.raise : Int)",
+        )
+        .replace(
+            "(Exception<Int>, Exception<Bool>)",
+            "matching (IException.raise : Int, IException.raise : Bool)",
+        );
+    fixture.write("entry.ash", &source);
+    let mut configuration = std_fixture("interface-effects/determined_fixed_choice.ash");
+    configuration.entry = fixture.0.join("entry.ash");
+    let program = compile_path(configuration.clone()).unwrap();
+    assert_eq!(execute(&program).unwrap().value_display(), "(41, 41)");
+
+    fixture.write(
+        "entry.ash",
+        &source
+            .replace("impl Convert<Int, Bool>", "impl Convert<Int, Int>")
+            .replace("convert _ = true", "convert _ = 0"),
+    );
+    let failure = compile_path(configuration).expect_err("no key reaches the Boolean predicate");
+    assert!(matches!(
+        failure.pipeline_failure(),
+        Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+            if diagnostic.reason == TypeReason::HandlerSelection
+                && diagnostic.primary.message() == "the handler predicate matches no effect at the runner's types"
+    ));
+}
+
+#[test]
+fn late_predicates_share_observations_and_forward_to_outer_handlers() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "fixed_choice.ash",
+        include_str!("fixtures/interface-effects/fixed_choice.ash"),
+    );
+    let source = include_str!("fixtures/interface-effects/determined_fixed_predicates.ash");
+    fixture.write("entry.ash", source);
+    let mut configuration = std_fixture("interface-effects/determined_fixed_predicates.ash");
+    configuration.entry = fixture.0.join("entry.ash");
+    let program = compile_path(configuration.clone()).unwrap();
+    assert_eq!(execute(&program).unwrap().value_display(), "(40, 40, 42)");
+
+    fixture.write(
+        "entry.ash",
+        &source
+            .replace("impl Convert<Int, Bool>", "impl Convert<Int, Int>")
+            .replace("convert _ = true", "convert _ = 42"),
+    );
+    let failure = compile_path(configuration).expect_err("the bare predicate sees two keys");
+    assert!(matches!(
+        failure.pipeline_failure(),
+        Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+            if diagnostic.reason == TypeReason::HandlerSelection
+                && diagnostic.primary.message() == "the handler predicate matches more than one effect at the runner's types"
+    ));
+}
+
+#[test]
+fn determined_keys_still_require_the_exact_installation() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "fixed_choice.ash",
+        include_str!("fixtures/interface-effects/fixed_choice.ash"),
+    );
+    let source = include_str!("fixtures/interface-effects/determined_fixed_choice.ash");
+    let mut configuration = std_fixture("interface-effects/determined_fixed_choice.ash");
+    configuration.entry = fixture.0.join("entry.ash");
+    for (output, value, message) in [
+        (
+            "Int",
+            "0",
+            "the handler selects an effect absent from its checked body",
+        ),
+        (
+            "String",
+            "\"missing\"",
+            "the requested effect has no lexical handler after selection",
+        ),
+    ] {
+        fixture.write(
+            "entry.ash",
+            &source
+                .replace(
+                    "impl Convert<Int, Bool>",
+                    &format!("impl Convert<Int, {output}>"),
+                )
+                .replace("convert _ = true", &format!("convert _ = {value}")),
+        );
+        let failure = compile_path(configuration.clone()).expect_err(message);
+        assert!(matches!(
+            failure.pipeline_failure(),
+            Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+                if diagnostic.reason == TypeReason::HandlerSelection
+                    && diagnostic.primary.message() == message
+        ));
+    }
+}
+
+#[test]
+fn late_installation_checks_the_original_lexical_evidence_scope() {
+    assert_eq!(
+        run_std_fixture("interface-effects/determined_fixed_lexical.ash"),
+        "41"
+    );
+}
+
+#[test]
+fn late_routing_does_not_expand_the_determination_snapshot() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "fixed_choice.ash",
+        include_str!("fixtures/interface-effects/fixed_choice.ash"),
+    );
+    let source = include_str!("fixtures/interface-effects/determined_fixed_choice.ash")
+        .replace(
+            "integer : Int",
+            "interface Extend<From, To> where From -> To {
+    extend : From -> To
+}
+
+impl Extend<Bool, Bool> {
+    extend value = value
+}
+
+integer : Int",
+        )
+        .replace("convert (1),", "extend (convert (1)),");
+    fixture.write("entry.ash", &source);
+    let mut configuration = std_fixture("interface-effects/determined_fixed_choice.ash");
+    configuration.entry = fixture.0.join("entry.ash");
+    let failure =
+        compile_path(configuration).expect_err("Extend's key was open at the owner snapshot");
+    assert!(matches!(
+        failure.pipeline_failure(),
+        Some(PipelineFailure::Typing(TypeError::Interface(diagnostic)))
+            if diagnostic.reason == InterfaceReason::Ambiguous
+    ));
 }
 
 #[test]

@@ -26,7 +26,15 @@ impl IRequest<Int, Int> {
 run_with_answer : ((Bool -> Int, Int -> Int, Int, Int -> Int) -> Int) -> Int
 run_with_answer body = body (bool_handler, int_handler, 43, int_handler)
 
-main : Unit -> (Int, Int, Int, Int, Int)
+joined : Bool -> Int
+joined branch = handle (Exception<Bool>, Exception<Int>, Answer) using (run_with_answer) {
+    choose (false, true, match branch {
+        true => perform Answer.ask (())
+        false => 40
+    })
+}
+
+main : Unit -> (Int, Int, Int, Int, Int, Int, Int)
 main () = {
     let left = handle (Exception<Bool>, Exception<Int>) using (run) {
         choose (true, true, 42)
@@ -47,5 +55,5 @@ main () = {
         }
         choose (false, 40, 42)
     }
-    (left, right, reversed, resumed, shared)
+    (left, right, reversed, resumed, shared, joined true, joined false)
 }

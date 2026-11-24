@@ -679,13 +679,15 @@ retains the direct-style requirements of the outer arrow.
 
 Publication retains the source scheme, the checked ordinary entry scheme, and
 the ordered exact keys. When the installed candidates require disambiguation,
-apply the call's ordinary type instantiation to the published keys before
-looking up their handlers. A reachable predicate can select an instance
-different from an enclosing exact key. The source argument and result types
-can establish the call's key in that case. Equal keys after instantiation
-retain separate slots, so the ordinary usage rules check each use of the
-shared value. A fixed callable can also be formed as an ordinary value with
-its lowered callable type.
+apply the call's ordinary instantiation to the published keys, including row
+variables inside type arguments, before looking up their handlers. A reachable
+predicate can select an instance different from an enclosing exact key.
+The source argument and result types can establish the call's key in that
+case. The owning closure's existing interface determination can establish
+a key for either an exact selector or a predicate. Equal keys after
+instantiation retain separate slots. The ordinary usage rules check each
+use of the shared value. A fixed callable
+can also be formed as an ordinary value with its lowered callable type.
 
 ### Row lifting for existing expression rules
 
@@ -1006,7 +1008,9 @@ excludes inference variables free in `GAMMA` and preserves each selected
 variable's fixed kind. Every other unannotated binding keeps the inferred
 monotype, including an application that returns a function. An annotation
 checks a monotype and introduces no type parameters. A use of a generalized
-local binder instantiates its scheme as in `T-Variable`.
+local binder instantiates its scheme as in `T-Variable`. A continuation
+binding introduced by effect lowering keeps one monotype shared by its callers
+and closes its evidence in the enclosing source owner.
 
 The first three rules synthesize a block type. The last three rules check a
 block, carrying the expected type through its bindings to the result. Every

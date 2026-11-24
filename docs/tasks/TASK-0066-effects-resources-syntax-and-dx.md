@@ -270,17 +270,79 @@ The frozen run passed strict library Clippy, 1,812 unit tests, and 400
 integration tests. All 64 continuation tests passed again after tightening
 the closed-scope fixture. The verified Rust inputs stayed fixed.
 
+### Interface-determined exact keys
+
+The caller retains an unresolved exact route until its existing evidence
+owner closes. After the owner improves and selects authored evidence, resolve
+the key, check the fixed slot type and installation evidence, and replace the
+temporary typed variable with the selected lexical binder. The final Core
+capture and usage checks see that actual use. The call retains its lexical
+evidence head and checks absence only after all its possible uses settle.
+
+The temporary variable uses a real in-scope binder. The deferred path uses
+only exact, unqualified handlers whose settled types contribute unrestricted,
+support-free captures to early closure checking. It also leaves inferred
+scoped authority to the ordinary path.
+
+The `Convert<Int, Bool>` fixture routes `choose(true, convert(1), 42)`
+without annotating the conversion output. It runs in both slot orders,
+including a nested evidence owner. The controls reject a determined key with
+no lexical route, an absent exact selector, and a second determination
+whose determinant was open at snapshot time. A separate fixture requires
+the scoped installation evidence from the call's original lexical head.
+Removing that evidence produces `constraint.unsatisfied`.
+
+The frozen regression run passed strict library Clippy, 1,812 unit tests,
+and 509 integration tests, including all 68 continuation tests. The
+bounded review checked the owner marker, lexical evidence, and variable
+replacement before final capture and usage.
+
+### Keys inferred through lowered branches
+
+A generated join keeps one monotype across its callers. Its evidence closes
+with the enclosing source owner, after the branches constrain the domain.
+The imported fixed-choice fixture routes a resumable match argument in both
+branches. It gets `43` from the request and `40` from the literal branch.
+
+### Row variables inside fixed keys
+
+Ordinary evidence selection now accepts rigid tails inside goal type
+arguments. Repeated implementation parameters compare those types and
+tails structurally. Candidate heads still use the existing binder kinds.
+The resolver leaves row parameters inside fixed keys for ordinary call
+instantiation. The fixture instantiates a closed row in an imported
+call, forwards it through a rigid row parameter to another fixed function,
+and runs a direct request through repeated-parameter evidence. The controls
+report `constraint.unsatisfied` for distinct rigid tails and `type.argument`
+for incompatible join branches.
+
+The frozen run passed strict library Clippy, 1,812 unit tests, and 538
+integration tests, including all 69 continuation tests.
+
+### Late predicate selection
+
+Deferred calls retain the eligible predicates and their checked handler
+types in lexical order. The owner checks the settled key and substituted
+payload through the existing predicate and evidence rules. If the generated
+handler closure has finished, retain its observation until the owner
+settles its pending routes. Ordinary and deferred calls observe the same
+key for presence and ambiguity.
+
+The fixtures cover typed predicates in both orders, an absent predicate,
+coalescing a late key with an already observed key, and distinct keys
+reaching a bare predicate. The nested fixture forwards the late key past
+an inner typed predicate and reaches the enclosing bare predicate. A CLI
+control rejects two predicates that select the same late key.
+
+The frozen run passed strict library Clippy, 1,812 unit tests, and 540
+integration tests, including all 71 continuation tests.
+
 ### Remaining checker work
 
-A call such as `choose(true, convert(1), 42)` can need interface determination
-to establish a key. The `Convert<Int, Bool>` probe reaches lookup before
-the owning closure's determination snapshot. Binding the conversion result
-with an explicit `Bool` type lets the call route and run. Routing must consume
-the determination result without making a second snapshot or changing
-which obligations are eligible. A deferred call whose key needs a later
-inferred join has a similar ordering problem. A nested-row key probe also failed
-while checking a direct request, before the dependent call path ran. That
-attempt was dropped pending diagnosis of the ordinary checker failure.
+Deferred routing still requires settled handler types with unrestricted,
+support-free captures. If a late choice can change capture qualification
+or scoped authority, the checker needs to settle that choice before
+checking the dependent closure facts.
 
 A connected review and fresh full verification remain required before
 integration.

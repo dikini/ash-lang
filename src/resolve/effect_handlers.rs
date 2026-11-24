@@ -303,10 +303,18 @@ impl Resolver<'_, '_> {
         let mut pins = Vec::<EvidenceSubstitution>::new();
         let mut discover_keys = false;
         for slot in &callable.slots {
-            let parameters = key_parameters(&slot.key, &callable.parameters, &mut self.type_work)
-                .map_err(|()| resource(span))?;
-            if parameters.is_empty() || self.fixed_available.contains(&slot.key) {
+            let (parameters, has_row_parameter) =
+                key_parameters(&slot.key, &callable.parameters, &mut self.type_work)
+                    .map_err(|()| resource(span))?;
+            if (parameters.is_empty() && !has_row_parameter)
+                || self.fixed_available.contains(&slot.key)
+            {
                 slots.push(Arc::clone(slot));
+                continue;
+            }
+            if has_row_parameter {
+                // Only ordinary instantiation substitutes a fixed callable's row binders.
+                discover_keys = true;
                 continue;
             }
             // A predicate may handle a different instance from the exact candidates.
@@ -444,9 +452,12 @@ impl Resolver<'_, '_> {
     ) -> Result<ResolvedEffectApplication, ResolveError> {
         let mut candidates = Vec::<Arc<ResolvedEffectRequirement>>::new();
         for slot in &callable.slots {
-            let parameters = key_parameters(&slot.key, &callable.parameters, &mut self.type_work)
-                .map_err(|()| resource(span))?;
-            if parameters.is_empty() || self.fixed_available.contains(&slot.key) {
+            let (parameters, has_row_parameter) =
+                key_parameters(&slot.key, &callable.parameters, &mut self.type_work)
+                    .map_err(|()| resource(span))?;
+            if (parameters.is_empty() && !has_row_parameter)
+                || self.fixed_available.contains(&slot.key)
+            {
                 self.type_work
                     .charge(candidates.len().saturating_add(1))
                     .map_err(|()| resource(span))?;
@@ -465,15 +476,16 @@ impl Resolver<'_, '_> {
                     .charge(candidates.len().saturating_add(1))
                     .map_err(|()| resource(span))?;
                 if candidates.iter().any(|candidate| &candidate.key == key)
-                    || match_fixed_key(
-                        &parameters,
-                        &slot.key,
-                        key,
-                        &mut self.constraint_work,
-                        &mut self.type_work,
-                    )
-                    .map_err(|()| resource(span))?
-                    .is_none()
+                    || (!has_row_parameter
+                        && match_fixed_key(
+                            &parameters,
+                            &slot.key,
+                            key,
+                            &mut self.constraint_work,
+                            &mut self.type_work,
+                        )
+                        .map_err(|()| resource(span))?
+                        .is_none())
                 {
                     continue;
                 }
@@ -1188,11 +1200,12 @@ fn key_parameters(
     key: &EffectInstance,
     parameters: &[TypeVariableId],
     work: &mut crate::types::TypeWorkBudget,
-) -> Result<Vec<TypeVariableId>, ()> {
-    use crate::types::TypeStructureNode;
+) -> Result<(Vec<TypeVariableId>, bool), ()> {
+    use crate::types::{EffectRowVariable, TypeStructureNode};
     let mut result = Vec::new();
+    let mut has_row_parameter = false;
     if parameters.is_empty() {
-        return Ok(result);
+        return Ok((result, has_row_parameter));
     }
     for argument in key.arguments() {
         if let KindedArgument::TypeArg(ty) = argument {
@@ -1206,12 +1219,18 @@ fn key_parameters(
                     {
                         result.push(*id);
                     }
+                    if let TypeStructureNode::Tail(tail) = node
+                        && let EffectRowVariable::Rigid(id) = tail.variable()
+                        && parameters.contains(&id)
+                    {
+                        has_row_parameter = true;
+                    }
                     Ok(false)
                 },
             )?;
         }
     }
-    Ok(result)
+    Ok((result, has_row_parameter))
 }
 
 fn match_fixed_key(
