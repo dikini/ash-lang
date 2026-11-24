@@ -74,6 +74,7 @@ use crate::{
     },
 };
 
+mod effect_contract_diagnostic;
 pub(crate) mod effect_handlers;
 mod foreign;
 mod interface_effects;
@@ -876,6 +877,7 @@ enum ResolveContext {
     EffectOperation,
     BackingMethodShape,
     BackingMethodTypeParameters,
+    EffectContract(effect_contract_diagnostic::EffectContractProblem),
     PrivateExport,
     MissingExport,
     MissingModuleAlias,
@@ -1138,6 +1140,7 @@ impl ResolveError {
                     Some(ResolveContext::BackingMethodTypeParameters) => {
                         "backing_method_type_parameters"
                     }
+                    Some(ResolveContext::EffectContract(_)) => "effect_contract",
                     _ => return None,
                 };
                 return Some((self.message()?, relationship));
@@ -1273,6 +1276,7 @@ impl ResolveError {
                 ResolveContext::PrivateExport
                 | ResolveContext::BackingMethodShape
                 | ResolveContext::BackingMethodTypeParameters
+                | ResolveContext::EffectContract(_)
                 | ResolveContext::MissingExport
                 | ResolveContext::MissingModuleAlias
                 | ResolveContext::SyntaxNameReservation
@@ -1293,6 +1297,13 @@ impl ResolveError {
     }
 
     pub(crate) fn subject_fact(&self) -> Option<(&'static str, &'static str, &str)> {
+        if let Some(ResolveContext::EffectContract(problem)) = self.0.context {
+            return Some((
+                "contract_cause",
+                "effect-contract-cause",
+                problem.details().0,
+            ));
+        }
         if let Some(space) = self.identity_space() {
             return Some((
                 "identity_space",
@@ -1405,6 +1416,11 @@ impl ResolveError {
             ResolveReason::EffectOperationShape => {
                 return Some(crate::message::Message::resolve_operation_shape());
             }
+            ResolveReason::InterfaceEffectContract => {
+                if let Some(ResolveContext::EffectContract(problem)) = self.0.context {
+                    return Some(problem.details().2);
+                }
+            }
             ResolveReason::InvalidSyntaxTransformer => {
                 return Some(crate::message::Message::syntax_invalid_transformer());
             }
@@ -1515,6 +1531,7 @@ impl ResolveError {
             | ResolveContext::ForeignContract(_)
             | ResolveContext::SyntaxNameReservation
             | ResolveContext::InfixSyntaxConflict { .. }
+            | ResolveContext::EffectContract(_)
             | ResolveContext::Kind(_)
             | ResolveContext::DependencySummaryMismatch
             | ResolveContext::DeclarationOrder { .. }
@@ -2870,10 +2887,9 @@ fn build_export_candidate(
                             .get(id.declaration() as usize)
                             .is_some_and(|ty| ty.visibility == SurfaceTypeVisibility::Private)
                 }) {
-                    return Err(error(
-                        ResolveReason::InterfaceEffectContract,
+                    return Err(effect_contract_diagnostic::invalid(
                         argument.span,
-                        "a public effect cannot use a private argument type",
+                        effect_contract_diagnostic::EffectContractProblem::PrivateArgumentType,
                     ));
                 }
             }
@@ -15230,7 +15246,8 @@ fn lookup_error(
         ResolveContext::Effect | ResolveContext::ExportedEffect => ResolveReason::UnknownEffect,
         ResolveContext::EffectOperation
         | ResolveContext::BackingMethodShape
-        | ResolveContext::BackingMethodTypeParameters => ResolveReason::InterfaceEffectContract,
+        | ResolveContext::BackingMethodTypeParameters
+        | ResolveContext::EffectContract(_) => ResolveReason::InterfaceEffectContract,
         ResolveContext::MixedTypeRowRoles => ResolveReason::TypeKind,
         ResolveContext::SyntaxNameReservation | ResolveContext::InfixSyntaxConflict { .. } => {
             ResolveReason::ImportConflict

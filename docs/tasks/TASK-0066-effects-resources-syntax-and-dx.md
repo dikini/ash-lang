@@ -415,12 +415,16 @@ The frozen resolver run passed strict library Clippy, 1,812 unit tests,
 and 542 integration tests. The continuation suite was rerun with the
 explicit restoration check.
 
-### Remaining checker work
+### Late selection and the scoped inference boundary
 
-A late choice that can change closure qualification or scoped authority
-still needs to supply the actual binder before checking the dependent
-closure facts. The current path supports choices with neutral capture
-facts and a common settled type when scoped checking requires it.
+The checker retains every lexical route for exact selection. A settled
+handler type limits which bindings can inform early closure checks. Two
+nested installations with supported handlers exercise both the inner and
+forwarded outer routes in a contextually checked continuation. The same
+tests compare eager keys with keys settled by interface determination.
+A route that changes capture facts still requires a checked contextual
+contract or a proof that the inferred contract is stable.
+
 Inferred scoped continuations can still need resolved call metadata during
 authority inference. A CLI probe with a generated match join returns
 `(41, 42)` with an eager key and reports `type.value-usage` when the
@@ -429,6 +433,8 @@ An ordinary local function in a lexical Scope reproduces the same failure
 when a tuple field still needs interface determination. The eager control
 returns `41`. The refusal occurs before effect selection and follows the
 existing complete-metadata requirement for inferred Scope authority.
+The independent review traced both failures to the ordinary authority
+check. The bounded transition retains that rule.
 
 ### Unknown operation diagnostics
 
@@ -459,8 +465,26 @@ method name uses the existing resolver work budget for diagnostic names.
 The frozen run passed strict library Clippy and 176 focused tests, including
 all 74 continuation tests.
 
-A connected review and fresh full verification remain required before
-integration.
+### Completion evidence
+
+Every remaining resolver rejection under `effect.interface-contract`
+carries a typed cause and a source label through the ordinary presenter.
+The declaration regression checks the repeated installation binder.
+The sealed-effect regression checks direct requests and installation
+against a foreign effect and the compiler Syntax effect.
+
+The search client reaches independent Core validation through the file
+driver. The publication review traced one checked global scheme with its
+fixed callable contract under the recursive search binder. The importer
+uses that retained entry for all three runners.
+
+The coalescing control keeps both positions in its successful unrestricted
+call. The affine variant fails the ordinary rule that a restricted value
+cannot instantiate the interface's unrestricted handler parameter.
+
+The connected review covers the final lowering, diagnostics, and
+specification. The pinned full workspace gate and retained tree comparison
+establish the integration checkpoint.
 
 ## Verification
 

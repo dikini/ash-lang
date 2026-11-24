@@ -1,3 +1,4 @@
+use super::effect_contract_diagnostic::{EffectContractProblem, invalid};
 use super::{
     ResolveContext, ResolveError, ResolveReason, Resolver, error, try_clone_resolution_string,
 };
@@ -18,7 +19,6 @@ impl Resolver<'_, '_> {
         &mut self,
         source: &SurfaceEffectDeclaration,
     ) -> Result<Arc<ResolvedInterfaceEffect>, ResolveError> {
-        let invalid = |span, message| error(ResolveReason::InterfaceEffectContract, span, message);
         let resource_message = "interface-backed effect resolution exceeded its type-work budget";
         let exhausted = || {
             error(
@@ -30,7 +30,7 @@ impl Resolver<'_, '_> {
         if source.handler.text == source.answer.text {
             return Err(invalid(
                 source.answer.span,
-                "the handler and answer binders must be distinct",
+                EffectContractProblem::DuplicateInstallationBinders,
             ));
         }
         self.type_work
@@ -44,7 +44,7 @@ impl Resolver<'_, '_> {
             {
                 return Err(invalid(
                     binder.span,
-                    "the installation binder repeats a row binder",
+                    EffectContractProblem::RepeatedRowBinder,
                 ));
             }
         }
@@ -70,7 +70,7 @@ impl Resolver<'_, '_> {
             if source.public && !local.public {
                 return Err(invalid(
                     source.backing.span,
-                    "a public effect requires a public backing interface",
+                    EffectContractProblem::PrivateBackingInterface,
                 ));
             }
             (local.parameters.as_ref(), local.methods.len())
@@ -79,7 +79,7 @@ impl Resolver<'_, '_> {
         } else {
             return Err(invalid(
                 source.backing.span,
-                "the backing interface is unavailable",
+                EffectContractProblem::UnavailableBackingInterface,
             ));
         };
         self.type_work
@@ -112,7 +112,7 @@ impl Resolver<'_, '_> {
         if parameters.len() != contract.backing.arguments.len() {
             return Err(invalid(
                 source.backing.span,
-                "the backing interface application has the wrong number of arguments",
+                EffectContractProblem::BackingInterfaceArity,
             ));
         }
         let [handler, answer] = contract

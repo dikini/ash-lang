@@ -3162,12 +3162,21 @@ struct OwnerEvidenceMarker {
 
 struct PendingFixedHandler {
     node: NodeId,
+    placeholder: BinderId,
+    retarget: PendingHandlerRetarget,
     key: crate::types::EffectInstance,
     handler: IterativeTypeOwner,
     answer: IterativeTypeOwner,
     candidates: Vec<PendingHandlerCandidate>,
     lexical_head: Option<usize>,
     span: Span,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PendingHandlerRetarget {
+    Stable,
+    Contextual,
+    Never,
 }
 
 impl fmt::Debug for PendingFixedHandler {
@@ -15137,6 +15146,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 pattern_count,
                 infer_effects,
                 pending_expected,
+                pending_handler_start,
             } => {
                 if has_ambient_rows && self.expected_scheme_rows.pop().is_none() {
                     return Err(invalid_state());
@@ -15147,6 +15157,20 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 let domain = domain.map(IterativeTypeOwner::new);
                 let mut ty = IterativeTypeOwner::new(ty);
                 let mut body = values.pop().ok_or_else(invalid_state)?;
+                if infer_effects || pending_expected.is_some() {
+                    let pending = self
+                        .pending_fixed_handlers
+                        .get_mut(pending_handler_start..)
+                        .ok_or_else(invalid_state)?;
+                    self.type_work
+                        .charge(pending.len())
+                        .map_err(|()| type_resource())?;
+                    for handler in pending {
+                        if handler.retarget == PendingHandlerRetarget::Contextual {
+                            handler.retarget = PendingHandlerRetarget::Never;
+                        }
+                    }
+                }
                 if let Some(binder) = direct_binder
                     && !context.remove_and_discard(binder)
                 {
@@ -18346,11 +18370,33 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 });
             }
         }
-        let first = candidates.first().ok_or_else(no_route)?;
+        let ty = IterativeTypeOwner::new(self.clone_type(types.0)?);
         self.type_work
-            .charge(candidates.len().saturating_mul(2))
+            .charge(candidates.len().saturating_mul(3))
             .map_err(|()| type_resource())?;
-        let fixed_binder = candidates
+        let mut compatible = Vec::new();
+        compatible
+            .try_reserve_exact(candidates.len())
+            .map_err(|_| type_resource())?;
+        let known_handler = candidates.len() > 1
+            && collect_unsolved_inference(&ty, &mut self.type_work)
+                .map_err(|()| type_resource())?
+                .is_empty()
+            && !self
+                .support_projections
+                .contains_in(&ty, &mut self.type_work)?;
+        // Keep all routes for exact lookup. Only successful ABI matches can
+        // contribute to the early closure metadata.
+        for candidate in &candidates {
+            if !known_handler
+                || same_type_with_budget(&ty, &candidate.ty, &mut self.type_work)
+                    .map_err(|()| type_resource())?
+            {
+                compatible.push(candidate);
+            }
+        }
+        let first = compatible.first().copied().ok_or_else(no_route)?;
+        let fixed_binder = compatible
             .iter()
             .all(|candidate| candidate.binder == first.binder);
         let scoped_choice = !fixed_binder && self.function_has_scoped_contract()?;
@@ -18359,12 +18405,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 .handler_parameters
                 .get(&first.binder)
                 .is_some_and(|parameter| {
-                    candidates.iter().skip(1).all(|candidate| {
+                    compatible.iter().skip(1).all(|candidate| {
                         context.handler_parameters.get(&candidate.binder) == Some(parameter)
                     })
                 });
-        let same_type = (scoped_choice || same_parameter)
-            && candidates
+        let same_type = !fixed_binder
+            && compatible
                 .iter()
                 .skip(1)
                 .try_fold(true, |equal, candidate| {
@@ -18374,14 +18420,12 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                                 .map_err(|()| type_resource())?,
                     )
                 })?;
-        if scoped_choice && !same_type {
-            return Err(no_route());
-        }
         // Fields of one parameter are bound or free together. Identical fields
         // contribute the same closure facts even when they retain support.
-        let same_capture = same_parameter && same_type;
-        if !fixed_binder && !same_capture {
-            for candidate in &candidates {
+        let mut stable = fixed_binder || (same_parameter && same_type);
+        if !stable && (!scoped_choice || same_type) {
+            stable = true;
+            for candidate in &compatible {
                 let usage = crate::core::usage::permissions(
                     &self.registry,
                     &candidate.ty,
@@ -18402,13 +18446,20 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                         _ => no_route(),
                     })?;
                 if usage != crate::types::ValueUsage::Unrestricted || !support.is_empty() {
-                    return Err(no_route());
+                    stable = false;
+                    break;
                 }
             }
         }
-        let ty = IterativeTypeOwner::new(self.clone_type(types.0)?);
+        let retarget = if stable {
+            PendingHandlerRetarget::Stable
+        } else if same_type {
+            PendingHandlerRetarget::Contextual
+        } else {
+            PendingHandlerRetarget::Never
+        };
         // Record the known Core type without feeding it back into key inference.
-        let core_type = self.pure_core_type(if fixed_binder || scoped_choice || same_capture {
+        let core_type = self.pure_core_type(if fixed_binder || scoped_choice || same_type {
             &first.ty
         } else {
             &ty
@@ -18417,7 +18468,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             cause: Box::new(Origin::Source(span)),
             reason: GeneratedReason::BindingLowering,
         };
-        let node = self.builder.variable(first.binder, core_type, origin)?;
+        let placeholder = first.binder;
+        let node = self.builder.variable(placeholder, core_type, origin)?;
         let provenance = self.at_span_provenance(&ty, span)?;
         let lexical_head = self
             .selection
@@ -18431,6 +18483,8 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let answer = IterativeTypeOwner::new(self.clone_type(types.1)?);
         self.pending_fixed_handlers.push(PendingFixedHandler {
             node,
+            placeholder,
+            retarget,
             key,
             handler,
             answer,
@@ -18614,8 +18668,11 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 .ok_or_else(invalid_state)?
                 .restore_lexical_head(current_scope);
             proof?;
-            let original = pending.candidates[0].binder;
+            let original = pending.placeholder;
             if original != candidate.binder {
+                if pending.retarget == PendingHandlerRetarget::Never {
+                    return Err(no_route());
+                }
                 self.builder
                     .replace_checked_variable(pending.node, original, candidate.binder)?;
             }
@@ -21725,6 +21782,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             pattern_count,
             infer_effects,
             pending_expected,
+            pending_handler_start: self.pending_fixed_handlers.len(),
         });
         match body {
             FunctionBody::Block(block) => schedule_block(
@@ -26497,6 +26555,7 @@ enum ElaborationTask<'a> {
         pattern_count: usize,
         infer_effects: bool,
         pending_expected: Option<InferenceVariableId>,
+        pending_handler_start: usize,
     },
 
     Equation(EquationTask<'a>),
@@ -40693,6 +40752,7 @@ mod tests {
                             pattern_count: 0,
                             infer_effects: false,
                             pending_expected: None,
+                            pending_handler_start: 0,
                         },
                         &mut TypeContext::new(),
                     ),
@@ -40923,6 +40983,7 @@ mod tests {
                             pattern_count: 0,
                             infer_effects: false,
                             pending_expected: None,
+                            pending_handler_start: 0,
                         },
                         &mut TypeContext::new(),
                     ),
@@ -40986,6 +41047,7 @@ mod tests {
                             pattern_count: 1,
                             infer_effects: false,
                             pending_expected: None,
+                            pending_handler_start: 0,
                         },
                         &mut TypeContext::new(),
                     ),
@@ -41052,6 +41114,7 @@ mod tests {
                             pattern_count: 1,
                             infer_effects: false,
                             pending_expected: None,
+                            pending_handler_start: 0,
                         },
                         &mut TypeContext::new(),
                     ),
@@ -43260,6 +43323,7 @@ mod tests {
                     pattern_count: 0,
                     infer_effects: false,
                     pending_expected: Some(root),
+                    pending_handler_start: 0,
                 }
             }
             fn body(e: &mut Elaborator, span: Span) -> TypedNode {

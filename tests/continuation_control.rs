@@ -557,6 +557,62 @@ fn interface_backed_effects_work_in_imported_rows() {
 }
 
 #[test]
+fn invalid_effect_declaration_reports_the_installation_binder() {
+    use ash::presentation::{compile_file_diagnostics, write_json};
+
+    let source = concat!(
+        "interface IFail<H, A> {\n    fail : (H, Unit) -> A\n}\n",
+        "effect Failure handler<H, H> uses IFail<H, H>\n",
+        "main : Unit -> Int\nmain () = 42\n"
+    );
+    let fixture = Fixture::new();
+    fixture.write("entry.ash", source);
+    let failure = compile_path(fixture.configuration()).expect_err("repeated handler binder");
+    assert_eq!(failure.reason_code(), "effect.interface-contract");
+    let diagnostics = compile_file_diagnostics(&failure).expect("present the contract failure");
+    let mut output = Vec::new();
+    write_json(&mut output, &diagnostics[0]).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let binder = source.find("H> uses").unwrap();
+    assert_eq!(json["labels"][0]["byte_start"], binder);
+    assert_eq!(json["labels"][0]["byte_end"], binder + 1);
+    assert_eq!(json["facts"][0]["value"], "duplicate-installation-binders");
+}
+
+#[test]
+fn interface_handler_forms_refuse_sealed_effects() {
+    let fixture = Fixture::new();
+    let declarations = concat!(
+        "import @builtin.compiler.syntax as Syntax\n",
+        "foreign library Probe {\n",
+        "    profile \"x86_64-unknown-linux-gnu\"\n",
+        "    symbol Tick : Unit -> Unit { name \"ash_cp42_unused_tick\" }\n",
+        "}\n",
+        "finish : Unit -> Unit\nfinish value = value\n",
+        "main : Unit -> Unit\n",
+    );
+    for effect in ["Tick", "Syntax.Ops"] {
+        for expression in [
+            format!("perform {effect}.tick (())"),
+            format!("handle ({effect}) using (finish) {{\n    ()\n}}"),
+        ] {
+            fixture.write(
+                "entry.ash",
+                &format!("{declarations}main () = {expression}\n"),
+            );
+            let failure = compile_path(fixture.configuration())
+                .expect_err("a sealed effect cannot use interface-backed handler forms");
+            assert!(matches!(
+                failure.pipeline_failure(),
+                Some(PipelineFailure::Resolution(error))
+                    if error.reason == ash::resolve::ResolveReason::InterfaceEffectContract
+                        && error.diagnostic().primary.message() == "the effect has no backing interface"
+            ));
+        }
+    }
+}
+
+#[test]
 fn malformed_effect_backing_methods_report_the_use_and_method() {
     use ash::presentation::{compile_file_diagnostics, write_json};
 
@@ -848,13 +904,41 @@ fn late_selection_can_retarget_supported_slots_of_one_runner_parameter() {
     fixture.write("entry.ash", &distinct.replace("convert (1)", "true"));
     assert_eq!(fixture.observe(), "(41, 42)");
     fixture.write("entry.ash", &distinct);
-    let failure =
-        compile_path(fixture.configuration()).expect_err("the candidate capture types differ");
+    assert_eq!(fixture.observe(), "(41, 42)");
+    fixture.write(
+        "entry.ash",
+        &distinct
+            .replace("impl Convert<Int, Bool>", "impl Convert<Int, Int>")
+            .replace("convert _ = true", "convert _ = 0"),
+    );
+    let failure = compile_path(fixture.configuration())
+        .expect_err("the selected installation has the wrong handler type");
     assert!(matches!(
         failure.pipeline_failure(),
         Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
             if diagnostic.reason == TypeReason::HandlerSelection
     ));
+}
+
+#[test]
+fn late_selection_can_use_an_enclosing_supported_slot_in_a_checked_continuation() {
+    let fixture = Fixture::new();
+    let source = include_str!("fixtures/interface-effects/determined_nested_supported_slots.ash");
+    for (payload, body, eager, expected) in [
+        ("Bool", "true", "true", "(41, 42)"),
+        ("Int", "0", "0", "(42, 42)"),
+    ] {
+        let source = source
+            .replace(
+                "impl Convert<Int, Bool>",
+                &format!("impl Convert<Int, {payload}>"),
+            )
+            .replace("convert _ = true", &format!("convert _ = {body}"));
+        fixture.write("entry.ash", &source.replace("convert (1)", eager));
+        assert_eq!(fixture.observe(), expected);
+        fixture.write("entry.ash", &source);
+        assert_eq!(fixture.observe(), expected);
+    }
 }
 
 #[test]
@@ -1225,6 +1309,17 @@ fn fixed_import_keeps_both_slots_when_their_keys_become_equal() {
         run_std_fixture("interface-effects/coalesced.ash"),
         "(42, 42)"
     );
+}
+
+#[test]
+fn a_restricted_handler_cannot_supply_coalesced_slots() {
+    let fixture = Fixture::new();
+    let source = include_str!("fixtures/interface-effects/coalesced_restricted.ash");
+    fixture.write("entry.ash", &source.replace("affine ", ""));
+    assert_eq!(fixture.observe(), "42");
+    fixture.write("entry.ash", source);
+    let failure = compile_path(fixture.configuration()).expect_err("restricted handler argument");
+    assert_eq!(failure.reason_code(), "type.value-usage");
 }
 
 #[test]

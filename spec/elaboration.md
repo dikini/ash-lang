@@ -424,6 +424,36 @@ result substitution; transforms preserve or rebuild the same arguments before
 revalidation. Effect execution retains the complete row instantiation in the
 function's lexical context for exact operation matching.
 
+### Interface-backed requests and fixed callables
+
+An interface-backed request lowers to its checked ordinary method call. A
+resumable call receives the installed handler, the payload, and a function
+for the remaining computation. An abortive call receives the handler and
+payload. The source checker still checks the skipped continuation.
+An installation calls the ordinary runner with a function that receives
+its handler slots and the success continuation. The continuation-taking
+runner also receives the surrounding continuation. Lowering preserves
+strict operand order and the source origins of the generated calls.
+
+A fixed effectful definition publishes its source scheme, its checked
+ordinary entry scheme, and the ordered exact slot keys under one binder.
+The ordinary entry takes its slots in fixed-clause order, followed by the
+source argument and the success continuation. Recursion refers to the
+same entry. An importer instantiates the published scheme with the provider
+body opaque and passes each installed handler by exact key. Coalescing
+instantiated keys keeps both argument positions. An ordinary function value
+formed from that entry has fixed handler and answer types.
+
+When interface determination settles a key at the owning evidence boundary,
+the checker uses the occurrence's original lexical routes. The selected
+ordinary call must satisfy the installed slot's type and interface evidence.
+Inferred closure contracts require the usual complete capture and authority
+information. A checked contextual contract can defer verification of a
+selected handler capture until the actual binding is available. Ordinary
+Core checks validate the resulting captures, support, and use permissions
+before publication. Interface-backed requests and installations produce
+ordinary Core functions, calls, and evidence.
+
 ## Interface-evidence lowering
 
 The checked requirements of a global signature or implementation flatten in

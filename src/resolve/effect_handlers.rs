@@ -1,3 +1,4 @@
+use super::effect_contract_diagnostic::{EffectContractProblem, invalid};
 use super::{
     ResolveContext, ResolveError, ResolveReason, Resolver, contextual_unknown_name, error,
 };
@@ -48,7 +49,7 @@ impl Resolver<'_, '_> {
                 ))
             })
         };
-        contract.ok_or_else(|| invalid(span, "the effect has no backing interface"))
+        contract.ok_or_else(|| invalid(span, EffectContractProblem::MissingBackingInterface))
     }
 
     fn operation_method(
@@ -100,10 +101,7 @@ impl Resolver<'_, '_> {
         let id = self.effect_reference(&effect.effect)?;
         let contract = self.effect_contract(id, effect.span)?;
         if effect.arguments.len() != contract.1.len() {
-            return Err(invalid(
-                effect.span,
-                "the effect instance has the wrong number of arguments",
-            ));
+            return Err(invalid(effect.span, EffectContractProblem::EffectArity));
         }
         self.type_work
             .charge(effect.arguments.len())
@@ -147,10 +145,7 @@ impl Resolver<'_, '_> {
         parameters: &[crate::resolved::ResolvedTypeVariable],
     ) -> Result<(Arc<FixedEffectCallable>, crate::resolved::ResolvedType), ResolveError> {
         let SurfaceTypeKind::Function(arrow) = &external.annotation.kind else {
-            return Err(invalid(
-                fixed.span,
-                "a fixed effect clause requires an outer function arrow",
-            ));
+            return Err(invalid(fixed.span, EffectContractProblem::FixedOuterArrow));
         };
         let source = super::ResolvedTypeOccurrenceOwner::new(
             self.resolve_type_mode(&external.annotation, false)?,
@@ -185,7 +180,7 @@ impl Resolver<'_, '_> {
             if !requirements.contains(&key) {
                 return Err(invalid(
                     effect.span,
-                    "the handler slot is not a known requirement of the outer arrow",
+                    EffectContractProblem::UnknownFixedSlot,
                 ));
             }
             if slots
@@ -194,7 +189,7 @@ impl Resolver<'_, '_> {
             {
                 return Err(invalid(
                     effect.span,
-                    "the fixed effect clause repeats a handler slot",
+                    EffectContractProblem::DuplicateFixedSlot,
                 ));
             }
             let arguments = substitute_arguments(
@@ -212,10 +207,7 @@ impl Resolver<'_, '_> {
             domain.push(handler_type.clone());
         }
         if slots.len() != requirements.len() {
-            return Err(invalid(
-                fixed.span,
-                "the fixed effect clause needs one slot for each known custom requirement",
-            ));
+            return Err(invalid(fixed.span, EffectContractProblem::MissingFixedSlot));
         }
         domain.push((*arrow.domain).clone());
         domain.push(SurfaceType {
@@ -314,10 +306,7 @@ impl Resolver<'_, '_> {
             return Ok(None);
         };
         if self.resolving_handler == 0 {
-            return Err(invalid(
-                span,
-                "the effectful call requires an enclosing handler or a fixed effectful callable",
-            ));
+            return Err(invalid(span, EffectContractProblem::UninstalledCall));
         }
 
         let start = self.fixed_available_start;
@@ -489,6 +478,7 @@ impl Resolver<'_, '_> {
             }
             for key in available
                 .iter()
+                .rev()
                 .filter(|key| key.effect() == slot.key.effect())
             {
                 self.type_work
@@ -543,10 +533,7 @@ impl Resolver<'_, '_> {
         span: Span,
     ) -> Result<(ResolvedPattern, ResolvedExpr), ResolveError> {
         if patterns.len() != 1 {
-            return Err(invalid(
-                span,
-                "a fixed effectful equation takes one source argument pattern",
-            ));
+            return Err(invalid(span, EffectContractProblem::FixedEquationPattern));
         }
         let mut lowering = Lowering {
             resolver: self,
@@ -592,10 +579,7 @@ impl Resolver<'_, '_> {
         let written = super::ResolvedOwnerOccurrenceBuffer(written.into_vec());
         let (method, mode) = self.operation_method(&contract, &source.operation)?;
         if self.resolving_handler == 0 {
-            return Err(invalid(
-                span,
-                "this request requires an enclosing handler or a fixed effectful callable",
-            ));
+            return Err(invalid(span, EffectContractProblem::UninstalledRequest));
         }
         let arguments = substitute_arguments(
             &contract
@@ -607,12 +591,7 @@ impl Resolver<'_, '_> {
             parameters.iter().copied().zip(key.arguments()),
             &mut self.type_work,
         )
-        .map_err(|()| {
-            invalid(
-                span,
-                "the effect arguments do not form this interface application",
-            )
-        })?;
+        .map_err(|()| invalid(span, EffectContractProblem::EffectArguments))?;
         let payload = self.resolve_expr(&source.payload)?;
         self.constraint_work.charge(1).map_err(|()| {
             error(
@@ -666,7 +645,7 @@ impl Resolver<'_, '_> {
             if selected.iter().any(|previous| previous == &key) {
                 return Err(invalid(
                     effect.span,
-                    "the handler selects the same effect twice",
+                    EffectContractProblem::DuplicateSelection,
                 ));
             }
             selected.push(key);
@@ -795,10 +774,7 @@ impl Resolver<'_, '_> {
         }
         if !source.continuation {
             if !forwarded.is_empty() {
-                return Err(invalid(
-                    span,
-                    "the ordinary runner must handle every custom effect in its body",
-                ));
+                return Err(invalid(span, EffectContractProblem::PlainRunnerResidual));
             }
             // The checker rejects any unselected request that would cross this boundary.
             possible_forwarding.clear();
@@ -910,7 +886,7 @@ impl Resolver<'_, '_> {
             if candidates.is_empty() {
                 return Err(invalid(
                     selector.span,
-                    "no request or generic call supplies this handler predicate",
+                    EffectContractProblem::PredicateWithoutCandidate,
                 ));
             }
             predicates
@@ -950,10 +926,7 @@ impl Resolver<'_, '_> {
             }
         }
         if !exact.is_empty() && exact.len() != known.len() {
-            return Err(invalid(
-                span,
-                "the handler selects an effect absent from its body",
-            ));
+            return Err(invalid(span, EffectContractProblem::AbsentSelection));
         }
         if source.matching.is_empty() {
             return Ok(HandlerSlots {
@@ -1053,7 +1026,7 @@ impl Resolver<'_, '_> {
                 if !can_defer {
                     return Err(invalid(
                         selector.span,
-                        "the handler predicate must select exactly one known effect",
+                        EffectContractProblem::PredicateSelection,
                     ));
                 }
                 deferred_at.get_or_insert(selector.span);
@@ -1104,16 +1077,10 @@ impl Resolver<'_, '_> {
             if keys.len() < predicates.len()
                 || keys.len() > predicates.len() && (!exact.is_empty() || !source.continuation)
             {
-                return Err(invalid(
-                    at,
-                    "the handler predicate must select exactly one known effect",
-                ));
+                return Err(invalid(at, EffectContractProblem::PredicateSelection));
             }
             if !exact.is_empty() && keys.len() != exact.len() {
-                return Err(invalid(
-                    span,
-                    "handler predicates must cover the exact effect list",
-                ));
+                return Err(invalid(span, EffectContractProblem::PredicateCoverage));
             }
             return Ok(HandlerSlots {
                 keys,
@@ -1129,7 +1096,7 @@ impl Resolver<'_, '_> {
                 if !selected.insert(key) {
                     return Err(invalid(
                         predicate.span,
-                        "two handler predicates select the same effect",
+                        EffectContractProblem::DuplicatePredicateSelection,
                     ));
                 }
                 slots.payloads.extend(payload);
@@ -1144,10 +1111,7 @@ impl Resolver<'_, '_> {
             slots.keys.push(matched);
         }
         if !exact.is_empty() && selected.len() != exact.len() {
-            return Err(invalid(
-                span,
-                "handler predicates must cover the exact effect list",
-            ));
+            return Err(invalid(span, EffectContractProblem::PredicateCoverage));
         }
         Ok(slots)
     }
@@ -1171,7 +1135,7 @@ impl Resolver<'_, '_> {
             let interface = self
                 .imported
                 .interface(interface)
-                .ok_or_else(|| invalid(span, "the predicate interface is unavailable"))?;
+                .ok_or_else(|| invalid(span, EffectContractProblem::MissingPredicateInterface))?;
             (
                 &interface.parameters,
                 &interface.methods[method.declaration() as usize].value_type,
@@ -1197,7 +1161,7 @@ impl Resolver<'_, '_> {
             unreachable!("method type substitution");
         };
         let Some(Type::Tuple(fields)) = method.function_view().map(|view| view.domain()) else {
-            return Err(invalid(span, "the backing method has no payload slot"));
+            return Err(invalid(span, EffectContractProblem::MissingPayloadSlot));
         };
         crate::types::clone_type_with_budget(&fields[1], &mut self.type_work)
             .map(crate::types::IterativeTypeOwner::new)
@@ -1358,7 +1322,7 @@ impl Lowering<'_, '_, '_> {
                             if under_function {
                                 return Err(invalid(
                                     expression.span,
-                                    "a request in a function value requires a fixed effectful callable",
+                                    EffectContractProblem::UnfixedFunctionRequest,
                                 ));
                             }
                             requests.needs_lowering = true;
@@ -1374,7 +1338,7 @@ impl Lowering<'_, '_, '_> {
                             if under_function {
                                 return Err(invalid(
                                     expression.span,
-                                    "an effectful call in a function value requires a fixed effectful callable",
+                                    EffectContractProblem::UnfixedFunctionCall,
                                 ));
                             }
                             requests.needs_lowering = true;
@@ -1384,7 +1348,7 @@ impl Lowering<'_, '_, '_> {
                             if under_function {
                                 return Err(invalid(
                                     expression.span,
-                                    "an effectful call in a function value requires a fixed effectful callable",
+                                    EffectContractProblem::UnfixedFunctionCall,
                                 ));
                             }
                             requests.needs_lowering = true;
@@ -1402,7 +1366,7 @@ impl Lowering<'_, '_, '_> {
                             {
                                 return Err(invalid(
                                     expression.span,
-                                    "a handler in a function value cannot forward through an unfixed callable",
+                                    EffectContractProblem::UnfixedFunctionForwarding,
                                 ));
                             }
                             requests.needs_lowering = true;
@@ -1483,9 +1447,9 @@ impl Lowering<'_, '_, '_> {
                     .clone();
                 let mut arguments = Vec::new();
                 let route = if self.predicate_scopes.is_empty() {
-                    let handler = self.local_handler(&method.requirement.key).ok_or_else(|| {
-                        invalid(span, "the requested effect has no handler in this boundary")
-                    })?;
+                    let handler = self
+                        .local_handler(&method.requirement.key)
+                        .ok_or_else(|| invalid(span, EffectContractProblem::NoLexicalHandler))?;
                     arguments.push(variable(handler, span));
                     None
                 } else {
@@ -1690,10 +1654,7 @@ impl Lowering<'_, '_, '_> {
             ResolvedExprKind::Equal(binary) => {
                 self.binary(binary, ResolvedExprKind::Equal, span, next)
             }
-            _ => Err(invalid(
-                self.span,
-                "the request crosses a callable boundary",
-            )),
+            _ => Err(invalid(self.span, EffectContractProblem::CallableBoundary)),
         }
     }
 
@@ -2074,10 +2035,6 @@ fn push_block_requests<'a>(
             _ => {}
         }
     }
-}
-
-fn invalid(span: Span, message: &'static str) -> ResolveError {
-    error(ResolveReason::InterfaceEffectContract, span, message)
 }
 
 fn resource(span: Span) -> ResolveError {
