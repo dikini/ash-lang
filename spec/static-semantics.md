@@ -680,9 +680,12 @@ retains the direct-style requirements of the outer arrow.
 Publication retains the source scheme, the checked ordinary entry scheme, and
 the ordered exact keys. When the installed candidates require disambiguation,
 apply the call's ordinary type instantiation to the published keys before
-looking up their handlers. Equal keys after instantiation retain separate
-slots, so the ordinary usage rules check each use of the shared value. A fixed
-callable can also be formed as an ordinary value with its lowered callable type.
+looking up their handlers. A reachable predicate can select an instance
+different from an enclosing exact key. The source argument and result types
+can establish the call's key in that case. Equal keys after instantiation
+retain separate slots, so the ordinary usage rules check each use of the
+shared value. A fixed callable can also be formed as an ordinary value with
+its lowered callable type.
 
 ### Row lifting for existing expression rules
 

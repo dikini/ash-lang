@@ -2925,6 +2925,7 @@ struct Resolver<'state, 'inputs> {
     resolving_handler: usize,
     fixed_callables: HashMap<BinderId, Arc<crate::resolved::FixedEffectCallable>>,
     fixed_available: Vec<EffectInstance>,
+    fixed_predicate_interfaces: Vec<InterfaceId>,
     written_effect_arities: Vec<WrittenEffectArity>,
     local_operation_names: HashMap<EffectId, HashMap<String, OperationId>>,
     method_names: HashMap<String, ResolvedTermBinding>,
@@ -3476,6 +3477,7 @@ impl Resolver<'_, '_> {
             resolving_handler: 0,
             fixed_callables: HashMap::new(),
             fixed_available: Vec::new(),
+            fixed_predicate_interfaces: Vec::new(),
             written_effect_arities: Vec::new(),
             local_operation_names: HashMap::new(),
             method_names: HashMap::new(),
@@ -13963,6 +13965,7 @@ impl Resolver<'_, '_> {
                     state,
                     patterns,
                     scope_checkpoint,
+                    predicate_interfaces: std::mem::take(&mut self.fixed_predicate_interfaces),
                 });
                 tasks.push(ResolveTask::VisitExpr(&equation.body));
             }
@@ -13970,7 +13973,9 @@ impl Resolver<'_, '_> {
                 mut state,
                 patterns,
                 scope_checkpoint,
+                predicate_interfaces,
             } => {
+                self.fixed_predicate_interfaces = predicate_interfaces;
                 self.scopes.truncate(scope_checkpoint);
                 let equation = &state.source.equations[state.next];
                 let body = expressions.pop_owned().ok_or_else(|| {
@@ -14162,8 +14167,10 @@ impl Resolver<'_, '_> {
             ResolveTask::FinishFunction {
                 parameter: pattern,
                 scope_checkpoint,
+                predicate_interfaces,
                 span,
             } => {
+                self.fixed_predicate_interfaces = predicate_interfaces;
                 let body_expression = expressions.pop_owned().ok_or_else(|| {
                     error(
                         ResolveReason::InternalState,
@@ -14795,6 +14802,7 @@ impl Resolver<'_, '_> {
                 tasks.push(ResolveTask::FinishFunction {
                     parameter: ResolvedPatternOwner::new(parameter),
                     scope_checkpoint,
+                    predicate_interfaces: std::mem::take(&mut self.fixed_predicate_interfaces),
                     span: expression.span,
                 });
                 tasks.push(ResolveTask::VisitBlock(&function.body));
@@ -14898,6 +14906,7 @@ enum ResolveTask<'a> {
         state: Box<PendingLexicalResolution<'a>>,
         patterns: ResolvedPatternBuffer,
         scope_checkpoint: usize,
+        predicate_interfaces: Vec<InterfaceId>,
     },
     FinishRecursiveGroup {
         group: &'a SurfaceRecursiveGroup,
@@ -14913,6 +14922,7 @@ enum ResolveTask<'a> {
     FinishFunction {
         parameter: ResolvedPatternOwner,
         scope_checkpoint: usize,
+        predicate_interfaces: Vec<InterfaceId>,
         span: crate::source::Span,
     },
     FinishTuple {

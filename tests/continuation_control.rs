@@ -620,6 +620,49 @@ fn nested_checked_calls_forward_to_the_surrounding_predicate() {
 }
 
 #[test]
+fn enclosing_exact_key_does_not_pin_a_nested_predicates_generic_call() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "fixed_choice.ash",
+        include_str!("fixtures/interface-effects/fixed_choice.ash"),
+    );
+    let source = include_str!("fixtures/interface-effects/nested_fixed_choice.ash")
+        .replace(
+            "IException, impl IException",
+            "Exception, IException, impl IException",
+        )
+        .replace(
+            "handle matching (IException.raise) using (run_outer)",
+            "handle (Exception<Bool>) using (run_outer)",
+        );
+    fixture.write("entry.ash", &source);
+    let mut configuration = std_fixture("interface-effects/nested_fixed_choice.ash");
+    configuration.entry = fixture.0.join("entry.ash");
+    let program = compile_path(configuration.clone()).unwrap();
+    assert_eq!(execute(&program).unwrap().value_display(), "(40, 42)");
+
+    fixture.write(
+        "entry.ash",
+        &source.replace("choose (branch, true, 42)", "choose (branch, 0, 42)"),
+    );
+    let failure = compile_path(configuration).expect_err("no Boolean key reaches the selector");
+    assert!(matches!(
+        failure.pipeline_failure(),
+        Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+            if diagnostic.reason == TypeReason::HandlerSelection
+                && diagnostic.primary.message() == "the handler selects an effect absent from its checked body"
+    ));
+}
+
+#[test]
+fn exact_key_inference_survives_predicates_and_closed_scopes() {
+    assert_eq!(
+        run_std_fixture("interface-effects/fixed_candidate_inference.ash"),
+        "(42, 42, 41, 43)"
+    );
+}
+
+#[test]
 fn a_plain_predicate_runner_does_not_forward_checked_calls() {
     let fixture = Fixture::new();
     fixture.write(

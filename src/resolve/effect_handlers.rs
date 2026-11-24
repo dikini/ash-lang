@@ -1,6 +1,6 @@
 use super::{ResolveError, ResolveReason, Resolver, error};
 use crate::{
-    interface::{EvidenceSlot, EvidenceSubstitution, MethodId, match_fixed_key_types},
+    interface::{EvidenceSlot, EvidenceSubstitution, InterfaceId, MethodId, match_fixed_key_types},
     resolved::{
         Binder, EffectMethodMode, FixedEffectCallable, ResolvedApplicationExpr, ResolvedBinding,
         ResolvedBlock, ResolvedCallKeys, ResolvedCallPredicate, ResolvedCallPredicateCandidate,
@@ -301,12 +301,28 @@ impl Resolver<'_, '_> {
 
         let mut slots = Vec::new();
         let mut pins = Vec::<EvidenceSubstitution>::new();
+        let mut discover_keys = false;
         for slot in &callable.slots {
             let parameters = key_parameters(&slot.key, &callable.parameters, &mut self.type_work)
                 .map_err(|()| resource(span))?;
             if parameters.is_empty() || self.fixed_available.contains(&slot.key) {
                 slots.push(Arc::clone(slot));
                 continue;
+            }
+            // A predicate may handle a different instance from the exact candidates.
+            if !self.fixed_available.is_empty() && !self.fixed_predicate_interfaces.is_empty() {
+                self.type_work
+                    .charge(self.fixed_predicate_interfaces.len())
+                    .map_err(|()| resource(span))?;
+                let (contract, _) = self.effect_contract(slot.key.effect(), span)?;
+                if self
+                    .fixed_predicate_interfaces
+                    .contains(&contract.backing.interface.id)
+                    && self.source_types_mention_key_parameters(&callable, &parameters, span)?
+                {
+                    discover_keys = true;
+                    continue;
+                }
             }
             let mut chosen = None;
             for key in self
@@ -381,9 +397,43 @@ impl Resolver<'_, '_> {
         {
             occurrence.fixed_arguments = Some(pins.into());
         }
-        Ok(Some(ResolvedEffectApplication::Call(
-            slots.into_boxed_slice(),
-        )))
+        if discover_keys {
+            self.defer_fixed_call(callable, true, span).map(Some)
+        } else {
+            Ok(Some(ResolvedEffectApplication::Call(
+                slots.into_boxed_slice(),
+            )))
+        }
+    }
+
+    fn source_types_mention_key_parameters(
+        &mut self,
+        callable: &FixedEffectCallable,
+        parameters: &[TypeVariableId],
+        span: Span,
+    ) -> Result<bool, ResolveError> {
+        use crate::types::TypeStructureNode;
+
+        let arrow = callable
+            .source
+            .ty
+            .function_view()
+            .expect("fixed source arrow");
+        for ty in [arrow.domain(), arrow.value()] {
+            if crate::types::visit_type_structure_with_budget(
+                ty,
+                &mut |units| self.type_work.charge(units),
+                |node, _| {
+                    Ok(matches!(node, TypeStructureNode::Type(Type::Variable(id))
+                        if parameters.contains(id)))
+                },
+            )
+            .map_err(|()| resource(span))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn defer_fixed_call(
@@ -595,10 +645,33 @@ impl Resolver<'_, '_> {
         for key in &selected {
             self.push_fixed_candidate(key, span)?;
         }
+        let mut interfaces = Vec::new();
+        for selector in &source.matching {
+            self.type_work
+                .charge(1)
+                .map_err(|()| resource(selector.span))?;
+            interfaces
+                .try_reserve(1)
+                .map_err(|_| resource(selector.span))?;
+            interfaces.push(self.interface_reference(&selector.interface)?.id);
+        }
+        let enclosing_predicates =
+            (!source.continuation).then(|| std::mem::take(&mut self.fixed_predicate_interfaces));
+        let predicate_scope = self.fixed_predicate_interfaces.len();
+        if selected.is_empty() {
+            self.fixed_predicate_interfaces
+                .try_reserve(interfaces.len())
+                .map_err(|_| resource(span))?;
+            self.fixed_predicate_interfaces.extend(&interfaces);
+        }
         self.resolving_handler += 1;
         let body = self.resolve_block(&source.body);
         self.resolving_handler -= 1;
         self.fixed_available.truncate(fixed_scope);
+        self.fixed_predicate_interfaces.truncate(predicate_scope);
+        if let Some(enclosing) = enclosing_predicates {
+            self.fixed_predicate_interfaces = enclosing;
+        }
         let body = block_expression(body?);
         let mut lowering = Lowering {
             resolver: self,
@@ -629,12 +702,14 @@ impl Resolver<'_, '_> {
             }
             lowering
                 .resolver
-                .handler_slots(selected, source, &requirements, span)?
+                .handler_slots(selected, source, &interfaces, &requirements, span)?
         } else {
             HandlerSlots {
-                call_predicates: lowering
-                    .resolver
-                    .resolve_call_predicates(source, &requirements)?,
+                call_predicates: lowering.resolver.resolve_call_predicates(
+                    source,
+                    &interfaces,
+                    &requirements,
+                )?,
                 ..HandlerSlots::default()
             }
         };
@@ -734,11 +809,11 @@ impl Resolver<'_, '_> {
     fn resolve_call_predicates(
         &mut self,
         source: &SurfaceHandle,
+        interfaces: &[InterfaceId],
         requirements: &Requests,
     ) -> Result<Vec<Arc<ResolvedCallPredicate>>, ResolveError> {
         let mut predicates = Vec::new();
-        for (slot, selector) in source.matching.iter().enumerate() {
-            let interface = self.interface_reference(&selector.interface)?.id;
+        for (slot, (selector, &interface)) in source.matching.iter().zip(interfaces).enumerate() {
             let annotation = selector
                 .payload
                 .as_ref()
@@ -828,6 +903,7 @@ impl Resolver<'_, '_> {
         &mut self,
         exact: Vec<EffectInstance>,
         source: &SurfaceHandle,
+        interfaces: &[InterfaceId],
         requirements: &Requests,
         span: Span,
     ) -> Result<HandlerSlots, ResolveError> {
@@ -863,8 +939,7 @@ impl Resolver<'_, '_> {
 
         let mut predicates = Vec::new();
         let mut deferred_at = None;
-        for (slot, selector) in source.matching.iter().enumerate() {
-            let interface = self.interface_reference(&selector.interface)?.id;
+        for (slot, (selector, &interface)) in source.matching.iter().zip(interfaces).enumerate() {
             let annotation = selector
                 .payload
                 .as_ref()
@@ -941,7 +1016,11 @@ impl Resolver<'_, '_> {
                 && candidates.iter().any(|(key, _)| known[*key].1)
             {
                 return Ok(HandlerSlots {
-                    call_predicates: self.resolve_call_predicates(source, requirements)?,
+                    call_predicates: self.resolve_call_predicates(
+                        source,
+                        interfaces,
+                        requirements,
+                    )?,
                     ..HandlerSlots::default()
                 });
             }

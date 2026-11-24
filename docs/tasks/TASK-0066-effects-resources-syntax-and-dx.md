@@ -251,21 +251,34 @@ Strict library Clippy passed on the frozen candidate. The regression run
 passed 1,812 unit and 398 integration tests, including all 62 continuation
 tests and the capture, usage, scoped evidence, and native preparation suites.
 
-### Remaining checker work
+### Exact selectors with checked predicates
 
-Replacing the outer bare selector in the fixed-choice fixture with
-`Exception<Bool>` still rejects the inner `Int` predicate. The resolver
-pins both generic slots to the sole exact candidate before checking the
-call arguments. The source argument types should determine the keys
-when an intervening predicate can select a different instance of that
-effect.
+A reachable predicate for the backing interface defers a generic key
+whose parameter appears in the source argument or result type. The
+fixed-choice test runs the Boolean branch through an outer exact selector
+and the integer branch through the inner predicate. Replacing the
+Boolean argument with an integer rejects the now absent outer key.
+
+An exact key can still supply parameters that appear only in a different
+slot's key and are absent from the ordinary value types. The control runs
+a call with both kinds of slot and a call whose key is supplied entirely
+by the exact selector. Plain runner bodies, source functions, and lexical
+evidence methods close the enclosing predicate scope. In each closed scope
+the installed key gives an overloaded argument its expected type.
+
+The frozen run passed strict library Clippy, 1,812 unit tests, and 400
+integration tests. All 64 continuation tests passed again after tightening
+the closed-scope fixture. The verified Rust inputs stayed fixed.
+
+### Remaining checker work
 
 A call such as `choose(true, convert(1), 42)` can need interface determination
 to establish a key. The `Convert<Int, Bool>` probe reaches lookup before
-the owning closure's determination snapshot. Routing must consume the
-result of that check without making a second snapshot or changing which
-obligations are eligible. A deferred call whose key needs a later inferred
-join has a similar ordering problem. A nested-row key probe also failed
+the owning closure's determination snapshot. Binding the conversion result
+with an explicit `Bool` type lets the call route and run. Routing must consume
+the determination result without making a second snapshot or changing
+which obligations are eligible. A deferred call whose key needs a later
+inferred join has a similar ordering problem. A nested-row key probe also failed
 while checking a direct request, before the dependent call path ran. That
 attempt was dropped pending diagnosis of the ordinary checker failure.
 
