@@ -368,6 +368,38 @@ fn checked_handler_predicate_forwards_only_the_unselected_key() {
 }
 
 #[test]
+fn enclosing_bare_predicate_sees_only_the_forwarded_key() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "contract.ash",
+        include_str!("fixtures/interface-effects/handler_payload_selection.ash"),
+    );
+    let source = include_str!("fixtures/interface-effects/handler_payload_remainder.ash");
+    let bare = source.replace("handle (Second)", "handle matching (IFailure.fail)");
+    fixture.write("entry.ash", &bare);
+    assert_eq!(fixture.observe(), "(true, true)");
+
+    let two_keys = bare.replace(
+        "using (run_second) {",
+        concat!(
+            "using (run_second) {\n",
+            "    let _ : Bool = match false {\n",
+            "        true => perform First.fail (20)\n",
+            "        false => true\n",
+            "    }",
+        ),
+    );
+    fixture.write("entry.ash", &two_keys);
+    let failure = compile_path(fixture.configuration())
+        .expect_err("two actual keys reach the outer predicate");
+    assert!(matches!(
+        failure.pipeline_failure(),
+        Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+            if diagnostic.reason == TypeReason::HandlerSelection
+                && diagnostic.primary.message() == "the handler predicate matches more than one effect at the runner's types"
+    ));
+}
+#[test]
 fn plain_runner_keeps_checked_custom_effects_inside_a_function_value() {
     let fixture = Fixture::new();
     fixture.write(
@@ -553,6 +585,182 @@ fn bare_catch_preserves_the_open_tail_and_selects_only_known_effects() {
         Ok(_) => panic!("bare catch took an exception instance from an open tail"),
     };
     assert_eq!(failure.reason_code(), "effect.interface-contract");
+}
+
+#[test]
+fn fixed_import_routes_each_key_from_the_checked_source_arguments() {
+    assert_eq!(
+        run_std_fixture("interface-effects/typed_fixed_choice.ash"),
+        "(41, 42, 41, 43, 42)"
+    );
+}
+
+#[test]
+fn bare_predicates_select_keys_discovered_by_a_generic_call() {
+    assert_eq!(
+        run_std_fixture("interface-effects/bare_fixed_choice.ash"),
+        "(42, Err(42))"
+    );
+}
+
+#[test]
+fn bare_predicates_share_selection_across_requests_and_generic_calls() {
+    assert_eq!(
+        run_std_fixture("interface-effects/mixed_fixed_choice.ash"),
+        "(44, 41, 43, 43)"
+    );
+}
+
+#[test]
+fn checked_call_establishes_the_runner_type_used_by_a_payload_predicate() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "entry.ash",
+        include_str!("fixtures/interface-effects/generic_fixed_handler.ash"),
+    );
+    assert_eq!(fixture.observe(), "42");
+}
+
+#[test]
+fn unresolved_answer_payload_participates_in_predicate_selection() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "entry.ash",
+        include_str!("fixtures/interface-effects/competing_answer_predicate.ash"),
+    );
+    let failure = compile_path(fixture.configuration())
+        .expect_err("the runner's answer makes the first request match both predicates");
+    assert!(matches!(
+        failure.pipeline_failure(),
+        Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+            if diagnostic.reason == TypeReason::HandlerSelection
+                && diagnostic.primary.message() == "two handler predicates select the same effect"
+    ));
+}
+
+#[test]
+fn fixed_call_checks_evidence_after_the_handler_argument_type() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "entry.ash",
+        include_str!("fixtures/interface-effects/fixed_handler_evidence.ash"),
+    );
+    assert_eq!(fixture.observe(), "42");
+}
+
+#[test]
+fn fixed_call_installation_requires_visible_ordinary_evidence() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "fixed_choice.ash",
+        include_str!("fixtures/interface-effects/fixed_choice.ash"),
+    );
+    for source in [
+        include_str!("fixtures/interface-effects/bare_fixed_choice.ash"),
+        include_str!("fixtures/interface-effects/coalesced.ash"),
+    ] {
+        fixture.write("entry.ash", &source.replace(", impl IException", ""));
+        let mut configuration = std_fixture("interface-effects/bare_fixed_choice.ash");
+        configuration.entry = fixture.0.join("entry.ash");
+        let failure = compile_path(configuration)
+            .expect_err("the installation needs visible IException evidence");
+        assert!(matches!(
+            failure.pipeline_failure(),
+            Some(PipelineFailure::Typing(TypeError::Interface(diagnostic)))
+                if diagnostic.reason == InterfaceReason::Unsatisfied
+        ));
+    }
+}
+
+#[test]
+fn bare_predicates_check_distinct_keys_discovered_by_fixed_calls() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "fixed_choice.ash",
+        include_str!("fixtures/interface-effects/fixed_choice.ash"),
+    );
+    let source = include_str!("fixtures/interface-effects/bare_fixed_choice.ash");
+    let duplicate = source.replace("IException.raise : Int", "IException.raise : Bool");
+    let ambiguous = source
+        .replace(
+            "IException.raise : Bool, IException.raise : Int",
+            "IException.raise",
+        )
+        .replace(
+            "(Bool -> Int, Int -> Int, Int -> Int)",
+            "(Bool -> Int, Int -> Int)",
+        )
+        .replace(
+            "body (bool_handler, int_handler, int_handler)",
+            "body (bool_handler, int_handler)",
+        );
+    let missing = source
+        .replace(
+            "IException.raise : Int)",
+            "IException.raise : Int, IException.raise : String)",
+        )
+        .replace(
+            "(Bool -> Int, Int -> Int, Int -> Int)",
+            "(Bool -> Int, Int -> Int, String -> Int, Int -> Int)",
+        )
+        .replace(
+            "body (bool_handler, int_handler, int_handler)",
+            "body (bool_handler, int_handler, ignore, int_handler)",
+        )
+        .replace("run :", "ignore : String -> Int\nignore _ = 0\n\nrun :");
+    for (source, message) in [
+        (
+            missing,
+            "the handler predicate matches no effect at the runner's types",
+        ),
+        (duplicate, "two handler predicates select the same effect"),
+        (
+            ambiguous,
+            "the handler predicate matches more than one effect at the runner's types",
+        ),
+    ] {
+        fixture.write("entry.ash", &source);
+        let mut configuration = std_fixture("interface-effects/bare_fixed_choice.ash");
+        configuration.entry = fixture.0.join("entry.ash");
+        let failure = compile_path(configuration).expect_err(message);
+        assert!(matches!(
+            failure.pipeline_failure(),
+            Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+                if diagnostic.reason == TypeReason::HandlerSelection
+                    && diagnostic.primary.message() == message
+        ));
+    }
+}
+
+#[test]
+fn typed_fixed_call_rejects_absent_and_uninstalled_exact_keys() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "fixed_choice.ash",
+        include_str!("fixtures/interface-effects/fixed_choice.ash"),
+    );
+    let source = include_str!("fixtures/interface-effects/typed_fixed_choice.ash");
+    for (argument, message) in [
+        (
+            "true, 40, 42",
+            "the handler selects an effect absent from its checked body",
+        ),
+        (
+            "true, \"missing\", 42",
+            "the requested effect has no lexical handler after selection",
+        ),
+    ] {
+        fixture.write("entry.ash", &source.replace("true, true, 42", argument));
+        let mut configuration = std_fixture("interface-effects/typed_fixed_choice.ash");
+        configuration.entry = fixture.0.join("entry.ash");
+        let failure = compile_path(configuration).expect_err(message);
+        assert!(matches!(
+            failure.pipeline_failure(),
+            Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+                if diagnostic.reason == TypeReason::HandlerSelection
+                    && diagnostic.primary.message() == message
+        ));
+    }
 }
 
 #[test]

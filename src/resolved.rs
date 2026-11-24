@@ -158,6 +158,7 @@ pub struct Binder {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedOccurrence {
     pub(crate) fixed_arguments: Option<Arc<[crate::interface::EvidenceSubstitution]>>,
+    pub(crate) fixed_call_site: Option<BinderId>,
     /// Exact interface instantiation of a compiler-lowered operation.
     pub(crate) effect_method: Option<Arc<ResolvedEffectMethod>>,
     /// Typed identity selected by lexical scope.
@@ -19323,12 +19324,72 @@ pub struct ResolvedApplicationExpr {
     pub argument: Box<ResolvedExpr>,
 }
 
-/// Source-only application forms removed by handler lowering.
+/// Source application forms and the call routes consumed by ordinary checking.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ResolvedEffectApplication {
     Request,
     Call(Box<[Arc<ResolvedEffectRequirement>]>),
+    DeferredCall(Arc<ResolvedDeferredCall>),
+    RoutedCall(Arc<ResolvedRoutedCall>),
     Handle(Box<ResolvedHandlerPlan>),
+}
+
+/// A call whose source arguments must determine its exact keys.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedDeferredCall {
+    pub(crate) callable: Arc<FixedEffectCallable>,
+    pub(crate) candidates: Vec<Arc<ResolvedEffectRequirement>>,
+    pub(crate) discover_keys: bool,
+}
+
+/// The lexical routes available to an occurrence after continuation lowering.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedRoutedCall {
+    pub(crate) keys: ResolvedCallKeys,
+    pub(crate) handlers: Vec<(Arc<ResolvedEffectRequirement>, ResolvedOccurrence)>,
+    pub(crate) predicates: Vec<Arc<ResolvedCallPredicateSlot>>,
+}
+
+/// Ordered keys for handler arguments in a lowered application.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ResolvedCallKeys {
+    Instantiated {
+        site: BinderId,
+        callable: Arc<FixedEffectCallable>,
+    },
+    Known(Box<[Arc<ResolvedEffectRequirement>]>),
+    Request(Arc<ResolvedEffectRequirement>),
+}
+
+impl ResolvedCallKeys {
+    pub(crate) fn requirements(&self) -> &[Arc<ResolvedEffectRequirement>] {
+        match self {
+            Self::Instantiated { callable, .. } => &callable.slots,
+            Self::Known(keys) => keys,
+            Self::Request(key) => std::slice::from_ref(key),
+        }
+    }
+}
+
+/// An exact key's payload template in the effect declaration's parameters.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedCallPredicateCandidate {
+    pub(crate) effect: crate::types::EffectId,
+    pub(crate) parameters: Box<[TypeVariableId]>,
+    pub(crate) payload: Option<Arc<ResolvedHandlerPayload>>,
+}
+
+/// A predicate whose exact key is established by an ordinary fixed call.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedCallPredicate {
+    pub(crate) candidates: Vec<ResolvedCallPredicateCandidate>,
+    pub(crate) span: Span,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedCallPredicateSlot {
+    pub(crate) predicate: Arc<ResolvedCallPredicate>,
+    pub(crate) handler: ResolvedOccurrence,
 }
 
 /// Checked exact keys for an installation and the requirements it forwards.
@@ -19337,6 +19398,7 @@ pub(crate) struct ResolvedHandlerPlan {
     pub(crate) slots: Vec<Vec<crate::types::EffectInstance>>,
     pub(crate) payloads: Vec<Arc<ResolvedHandlerPayload>>,
     pub(crate) predicates: Vec<ResolvedHandlerPredicate>,
+    pub(crate) call_predicates: Vec<Arc<ResolvedCallPredicate>>,
     pub(crate) continuation: bool,
     pub(crate) allow_shared: bool,
     pub(crate) forwarded: Vec<Arc<ResolvedEffectRequirement>>,
@@ -19357,6 +19419,7 @@ pub(crate) struct ResolvedHandlerSelection {
     pub(crate) predicates: Vec<ResolvedHandlerPredicate>,
     pub(crate) keys: Vec<ResolvedHandlerAlias>,
     pub(crate) slots: Vec<BinderId>,
+    pub(crate) call_slots: Vec<Arc<ResolvedCallPredicateSlot>>,
 }
 
 /// A route to a lexical handler, optionally with an exact-key presence check.
@@ -20207,6 +20270,7 @@ mod tests {
             diagnostic: None,
             kind: ResolvedExprKind::Occurrence(ResolvedOccurrence {
                 fixed_arguments: None,
+                fixed_call_site: None,
                 effect_method: None,
                 term: ResolvedTermName::Global(BinderId::resolved(module, ordinal)),
                 spelling: spelling.to_owned(),
@@ -20356,6 +20420,7 @@ mod tests {
             diagnostic: None,
             kind: ResolvedExprKind::Occurrence(ResolvedOccurrence {
                 fixed_arguments: None,
+                fixed_call_site: None,
                 effect_method: None,
                 term: ResolvedTermName::Global(BinderId::resolved(module, 0)),
                 spelling: "x".to_owned(),

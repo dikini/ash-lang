@@ -652,13 +652,15 @@ and receives the continuation. An abortive operation checks the source result
 in context and skips the continuation at runtime.
 
 An exact handler selector chooses known requirements by resolved identity and
-arguments. A predicate chooses by the backing method and any specified payload
-type. For a payload that depends on the installation, check it at the handler
-and answer types supplied by the runner. Predicates have one matching known
-instance each, or one predicate covers an explicit group through a shared
-slot. Reject missing, ambiguous, or duplicate selections. The runner domain
-determines whether an exact list
-shares one slot or supplies each instance a separate slot.
+arguments. A predicate selects from exact body requirements by backing method
+and any specified payload type. These include checked call keys and the keys
+forwarded by nested installations. For a payload that depends on the
+installation, check it at the handler and answer types supplied by the runner.
+Each predicate selects one matching known instance or covers an explicit group
+through a shared slot. Reject missing, ambiguous, or duplicate selections.
+The runner domain
+determines whether an exact list shares one slot or supplies each instance a
+separate slot.
 
 The handler discharges the selected requirements from the body. A plain runner has
 type `((H, T -> A) -> A) -> B` for one slot. The continuation-taking form adds
@@ -676,10 +678,11 @@ in clause order, the source argument, and the success continuation. Its type
 retains the direct-style requirements of the outer arrow.
 
 Publication retains the source scheme, the checked ordinary entry scheme, and
-the ordered exact keys. A call passes the installed handler for each key.
-Equal keys after instantiation retain their separate slots, so the ordinary
-usage rules check each use of the shared value. A fixed callable can also be
-formed as an ordinary value with its lowered callable type.
+the ordered exact keys. When the installed candidates require disambiguation,
+apply the call's ordinary type instantiation to the published keys before
+looking up their handlers. Equal keys after instantiation retain separate
+slots, so the ordinary usage rules check each use of the shared value. A fixed
+callable can also be formed as an ordinary value with its lowered callable type.
 
 ### Row lifting for existing expression rules
 

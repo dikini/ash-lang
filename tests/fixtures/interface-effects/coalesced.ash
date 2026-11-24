@@ -1,5 +1,5 @@
 import fixed_choice (choose)
-import @std.exception (Exception)
+import @std.exception (Exception, impl IException)
 
 identity : Int -> Int
 identity value = value

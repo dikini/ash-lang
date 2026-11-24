@@ -171,26 +171,87 @@ versions and failed its compiler/runtime fingerprint check. The same native
 tests passed on frozen inputs. CLI probes rendered the absent-key diagnostic
 with its source location in English and Bulgarian.
 
+### Checked fixed calls
+
+A direct call with several compatible exact lexical keys retains the published
+slot scheme and the candidates until ordinary checking. The callee occurrence
+records its instantiated arguments, with the same inference identities used
+for evidence and the lowered arrow. After checking the source argument and
+continuation, the checker substitutes and normalizes the published keys,
+looks up each lexical handler, and builds the ordinary argument tuple. Two
+slots that resolve to one key keep both argument positions. Routed calls
+check the complete backing interface application in the installation's
+ordinary evidence scope. Removing the implementation import fails even when
+the opaque callee has its own selected evidence.
+
+The imported fixed-choice fixture checks both branches, reversed key order,
+a resumable argument, and coalesced slots with a second key in the body.
+The absence and missing-handler controls reject calls whose checked keys
+differ from the installation. The direct fixture initially failed with
+`effect.interface-contract` before its argument was checked.
+
+When a predicate-only body has generic calls with no exact candidates at
+resolution, it allocates one callback slot per predicate. Each checked call
+contributes its instantiated keys to those lexical slots. The checker
+counts equal keys once for predicate selection and still emits each callable
+argument position. The fixture runs typed predicates and short catch, with
+controls for missing, ambiguous, and duplicate selections.
+
+The frozen regression run passed 1,812 unit tests and 359 integration tests.
+After changing the exact-key fixture to a block layout, all 53 continuation
+tests passed again. Strict Clippy at that checkpoint reported four lints in
+the parser and effect lowering.
+
+### Mixed predicate bodies and outward keys
+
+Direct requests and fixed calls now supply the same predicate group inside a
+mixed body. The lowered call retains its eligible lexical slots. Ordinary
+checking observes an exact key when it constructs a handler argument. A
+nearer selected exact slot takes precedence. An enclosing bare predicate
+counts only the keys that reach it after a nested selection.
+
+The production fixture combines an abortive request, a resumable operand,
+a monomorphic fixed call, and an imported generic call. The outward fixture
+returns the same values with a bare enclosing selector as with an exact
+one. A second key reaching that bare selector makes it ambiguous. Both
+positive fixtures failed before checked routing shared these requirements.
+
+Payload matching can use the fixed callable's handler type to establish an
+inferred runner type. The checker tests handler and payload equalities in
+one rollback transaction and commits the equalities only for the unique
+match. Viable unresolved payloads participate in ambiguity checking. A
+control has a later branch determine the runner answer after a first key
+would otherwise have been accepted by two predicates.
+
+Fixed calls on both the resolver-selected and delayed paths check installation
+evidence in the ordinary lexical scope. The evidence check follows ordinary
+argument checking so the installed handler can determine its ABI type. The
+search and coalesced fixtures import the required implementation explicitly.
+Removing it fails even when the callee was compiled with its own evidence.
+
+On frozen inputs, strict library Clippy and 1,812 unit tests and 378
+integration tests passed. The integration run included all 58 continuation
+tests, the effect row and runtime suites, and native preparation.
+
 ### Remaining checker work
 
-An enclosing bare predicate still needs the checked outward row if it faces
-multiple possible keys from a nested installation. The exact-selector route
-can verify presence by tracking the checked requests to each key.
+A predicate group whose keys are discovered during checking still needs to
+supply every unhandled custom requirement reaching that group. Separately
+planned inner and outer groups cannot yet use an undiscovered key as their
+forwarding boundary. The existing outward route does cover a bare enclosing
+predicate over a nested installation whose candidate keys are known.
 
-A separately checked generic callable needs its known slot keys
-instantiated from the ordinary call arguments before lexical lookup. A
-reproduction installs both `Exception<Bool>` and `Exception<Int>` and calls
-the imported `choose(false, true, 42)` from the
-[fixed-choice fixture](../../tests/fixtures/interface-effects/fixed_choice.ash).
-The argument fixes the instance types. The resolver currently reports
-`effect.interface-contract` before it checks the argument. A predicate-only
-installation also lacks an exact candidate until the call is checked.
+A call such as `choose(true, convert(1), 42)` can need interface determination
+to establish a key. The `Convert<Int, Bool>` probe reaches lookup before
+the owning closure's determination snapshot. Routing must consume the
+result of that check without making a second snapshot or changing which
+obligations are eligible. A deferred call whose key needs a later inferred
+join has a similar ordering problem. A nested-row key probe also failed
+while checking a direct request, before the dependent call path ran. That
+attempt was dropped pending diagnosis of the ordinary checker failure.
 
-Retain fixed call requirements through ordinary checking and give the
-instantiated keys to lexical routing. Preserve slot order, coalesced usage
-checks, evidence, the open tail, and lexical forwarding. The independent
-review confirmed the phase dependency. A connected review and fresh full
-verification remain required before integration.
+A connected review and fresh full verification remain required before
+integration.
 
 ## Verification
 

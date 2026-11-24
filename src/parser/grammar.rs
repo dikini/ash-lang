@@ -2889,9 +2889,11 @@ fn expression_with_suffix(parser: &mut Parser<'_>, allow_suffix: bool) {
             } else {
                 &matcher[1..]
             };
+            // Matching advances the parser, which owns the selected declaration.
+            let tail = tail.to_vec();
             syntax_invocation_tail(
                 parser,
-                &tail.to_vec(),
+                &tail,
                 NodeKind::SyntaxSuffixInvocation { operand_last },
             );
             parser.finish();

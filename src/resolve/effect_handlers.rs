@@ -3,12 +3,13 @@ use crate::{
     interface::{EvidenceSlot, EvidenceSubstitution, MethodId, match_fixed_key_types},
     resolved::{
         Binder, EffectMethodMode, FixedEffectCallable, ResolvedApplicationExpr, ResolvedBinding,
-        ResolvedBlock, ResolvedEffectApplication, ResolvedEffectMethod, ResolvedEffectRequirement,
-        ResolvedExpr, ResolvedExprKind, ResolvedFunctionExpr, ResolvedHandlerAlias,
-        ResolvedHandlerPayload, ResolvedHandlerPlan, ResolvedHandlerPredicate,
-        ResolvedHandlerSelection, ResolvedInterfaceEffect, ResolvedLocalDeclaration,
-        ResolvedOccurrence, ResolvedOwnerArgument, ResolvedPattern, ResolvedPatternKind,
-        ResolvedTermName,
+        ResolvedBlock, ResolvedCallKeys, ResolvedCallPredicate, ResolvedCallPredicateCandidate,
+        ResolvedCallPredicateSlot, ResolvedDeferredCall, ResolvedEffectApplication,
+        ResolvedEffectMethod, ResolvedEffectRequirement, ResolvedExpr, ResolvedExprKind,
+        ResolvedFunctionExpr, ResolvedHandlerAlias, ResolvedHandlerPayload, ResolvedHandlerPlan,
+        ResolvedHandlerPredicate, ResolvedHandlerSelection, ResolvedInterfaceEffect,
+        ResolvedLocalDeclaration, ResolvedOccurrence, ResolvedOwnerArgument, ResolvedPattern,
+        ResolvedPatternKind, ResolvedRoutedCall, ResolvedTermName,
     },
     source::{GeneratedReason, Origin, Span},
     surface::{
@@ -25,6 +26,7 @@ struct HandlerSlots {
     keys: Vec<Vec<EffectInstance>>,
     payloads: Vec<Arc<ResolvedHandlerPayload>>,
     predicates: Vec<ResolvedHandlerPredicate>,
+    call_predicates: Vec<Arc<ResolvedCallPredicate>>,
 }
 
 impl Resolver<'_, '_> {
@@ -251,9 +253,7 @@ impl Resolver<'_, '_> {
         let ResolvedExprKind::Occurrence(occurrence) = &function.kind else {
             return None;
         };
-        let Some(binder) = occurrence.global_binder() else {
-            return None;
-        };
+        let binder = occurrence.global_binder()?;
         self.fixed_callables
             .get(&binder)
             .or_else(|| {
@@ -303,7 +303,7 @@ impl Resolver<'_, '_> {
         for slot in &callable.slots {
             let parameters = key_parameters(&slot.key, &callable.parameters, &mut self.type_work)
                 .map_err(|()| resource(span))?;
-            if parameters.is_empty() || self.fixed_available.iter().any(|key| *key == slot.key) {
+            if parameters.is_empty() || self.fixed_available.contains(&slot.key) {
                 slots.push(Arc::clone(slot));
                 continue;
             }
@@ -334,20 +334,16 @@ impl Resolver<'_, '_> {
                 }
                 if let Some((previous, _)) = chosen {
                     if previous != key {
-                        return Err(invalid(
-                            span,
-                            "the fixed effect slot matches more than one installed key",
-                        ));
+                        return self
+                            .defer_fixed_call(Arc::clone(&callable), false, span)
+                            .map(Some);
                     }
                     continue;
                 }
                 chosen = Some((key, new_pins));
             }
             let Some((key, new_pins)) = chosen else {
-                return Err(invalid(
-                    span,
-                    "the fixed effect slot has no matching installed key",
-                ));
+                return self.defer_fixed_call(callable, true, span).map(Some);
             };
             let key = crate::types::clone_effect_instance_with_budget(key, &mut self.type_work)
                 .map_err(|()| resource(span))?;
@@ -389,6 +385,74 @@ impl Resolver<'_, '_> {
         )))
     }
 
+    fn defer_fixed_call(
+        &mut self,
+        callable: Arc<FixedEffectCallable>,
+        discover_keys: bool,
+        span: Span,
+    ) -> Result<ResolvedEffectApplication, ResolveError> {
+        let mut candidates = Vec::<Arc<ResolvedEffectRequirement>>::new();
+        for slot in &callable.slots {
+            let parameters = key_parameters(&slot.key, &callable.parameters, &mut self.type_work)
+                .map_err(|()| resource(span))?;
+            if parameters.is_empty() || self.fixed_available.contains(&slot.key) {
+                self.type_work
+                    .charge(candidates.len().saturating_add(1))
+                    .map_err(|()| resource(span))?;
+                if !candidates.iter().any(|candidate| candidate.key == slot.key) {
+                    candidates.try_reserve(1).map_err(|_| resource(span))?;
+                    candidates.push(Arc::clone(slot));
+                }
+                continue;
+            }
+            for key in self
+                .fixed_available
+                .iter()
+                .filter(|key| key.effect() == slot.key.effect())
+            {
+                self.type_work
+                    .charge(candidates.len().saturating_add(1))
+                    .map_err(|()| resource(span))?;
+                if candidates.iter().any(|candidate| &candidate.key == key)
+                    || match_fixed_key(
+                        &parameters,
+                        &slot.key,
+                        key,
+                        &mut self.constraint_work,
+                        &mut self.type_work,
+                    )
+                    .map_err(|()| resource(span))?
+                    .is_none()
+                {
+                    continue;
+                }
+                let (contract, parameters) = self.effect_contract(key.effect(), span)?;
+                let arguments = substitute_arguments(
+                    &contract
+                        .backing
+                        .arguments
+                        .iter()
+                        .map(|argument| &argument.ty)
+                        .collect::<Vec<_>>(),
+                    parameters.iter().copied().zip(key.arguments()),
+                    &mut self.type_work,
+                )
+                .map_err(|()| resource(span))?;
+                let key = crate::types::clone_effect_instance_with_budget(key, &mut self.type_work)
+                    .map_err(|()| resource(span))?;
+                candidates.try_reserve(1).map_err(|_| resource(span))?;
+                candidates.push(Arc::new(ResolvedEffectRequirement { key, arguments }));
+            }
+        }
+        Ok(ResolvedEffectApplication::DeferredCall(Arc::new(
+            ResolvedDeferredCall {
+                callable,
+                candidates,
+                discover_keys,
+            },
+        )))
+    }
+
     pub(super) fn lower_fixed_callable(
         &mut self,
         callable: &FixedEffectCallable,
@@ -405,6 +469,8 @@ impl Resolver<'_, '_> {
         let mut lowering = Lowering {
             resolver: self,
             slots: Vec::new(),
+            call_slots: Vec::new(),
+            call_slot_base: 0,
             depth: 0,
             span,
         };
@@ -478,6 +544,7 @@ impl Resolver<'_, '_> {
         let function = expression(
             ResolvedExprKind::Occurrence(ResolvedOccurrence {
                 fixed_arguments: None,
+                fixed_call_site: None,
                 term: ResolvedTermName::Method(method),
                 effect_method: Some(Arc::new(ResolvedEffectMethod {
                     requirement: Arc::new(ResolvedEffectRequirement { key, arguments }),
@@ -536,13 +603,30 @@ impl Resolver<'_, '_> {
         let mut lowering = Lowering {
             resolver: self,
             slots: Vec::new(),
+            call_slots: Vec::new(),
+            call_slot_base: 0,
             depth: 0,
             span,
         };
         let requirements = lowering.requests(&body)?;
-        let slots = lowering
-            .resolver
-            .handler_slots(selected, source, &requirements, span)?;
+        let slots = if requirements.calls_without_keys.is_empty() {
+            lowering
+                .resolver
+                .handler_slots(selected, source, &requirements, span)?
+        } else {
+            if !selected.is_empty() || source.matching.is_empty() {
+                return Err(invalid(
+                    span,
+                    "the generic call's keys cannot yet be combined with this handler selection",
+                ));
+            }
+            HandlerSlots {
+                call_predicates: lowering
+                    .resolver
+                    .resolve_call_predicates(source, &requirements)?,
+                ..HandlerSlots::default()
+            }
+        };
         let partial = !slots.predicates.is_empty() && slots.predicates.len() < slots.keys.len();
         let coverage = |key: &EffectInstance| {
             slots.keys.iter().position(|group| group.contains(key)).map(|index| {
@@ -581,15 +665,21 @@ impl Resolver<'_, '_> {
                 }
             }
         }
-        let mut possible_forwarding: Vec<_> = requirements
-            .possible
-            .into_iter()
-            .filter(|candidate| coverage(&candidate.key) != Some(true))
-            .collect();
+        let mut possible_forwarding: Vec<_> = if slots.call_predicates.is_empty() {
+            requirements
+                .possible
+                .into_iter()
+                .filter(|candidate| coverage(&candidate.key) != Some(true))
+                .collect()
+        } else {
+            // The checker observes only the keys that reach this predicate group.
+            Vec::new()
+        };
         let mut forwarded = Vec::new();
         for operation in requirements.operations {
             match coverage(&operation.key) {
-                None => forwarded.push(operation),
+                None if slots.call_predicates.is_empty() => forwarded.push(operation),
+                None => {}
                 Some(false) => possible_forwarding.push(operation),
                 Some(true) => {}
             }
@@ -611,6 +701,7 @@ impl Resolver<'_, '_> {
                         slots: slots.keys,
                         payloads: slots.payloads,
                         predicates: slots.predicates,
+                        call_predicates: slots.call_predicates,
                         continuation: source.continuation,
                         allow_shared: source.matching.is_empty(),
                         forwarded,
@@ -628,6 +719,99 @@ impl Resolver<'_, '_> {
         } else {
             Ok(application)
         }
+    }
+
+    fn resolve_call_predicates(
+        &mut self,
+        source: &SurfaceHandle,
+        requirements: &Requests,
+    ) -> Result<Vec<Arc<ResolvedCallPredicate>>, ResolveError> {
+        let mut predicates = Vec::new();
+        for (slot, selector) in source.matching.iter().enumerate() {
+            let interface = self.interface_reference(&selector.interface)?.id;
+            let annotation = selector
+                .payload
+                .as_ref()
+                .map(|ty| self.resolve_type_mode(ty, false))
+                .transpose()?;
+            let mut candidates = Vec::<ResolvedCallPredicateCandidate>::new();
+            for requirement in requirements
+                .operations
+                .iter()
+                .chain(&requirements.possible)
+                .chain(
+                    requirements
+                        .calls_without_keys
+                        .iter()
+                        .flat_map(|call| &call.callable.slots),
+                )
+            {
+                let effect = requirement.key.effect();
+                self.type_work
+                    .charge(candidates.len().saturating_add(1))
+                    .map_err(|()| resource(selector.span))?;
+                if candidates
+                    .iter()
+                    .any(|candidate| candidate.effect == effect)
+                {
+                    continue;
+                }
+                let (contract, parameters) = self.effect_contract(effect, selector.span)?;
+                if contract.backing.interface.id != interface {
+                    continue;
+                }
+                let (method, _) = self.operation_method(
+                    &contract,
+                    &selector.operation.text,
+                    selector.operation.span,
+                )?;
+                let payload = if let Some(annotation) = &annotation {
+                    // The effect's row arguments are supplied by checking each call.
+                    let payload = self.handler_payload_type(
+                        method,
+                        contract.backing.arguments.iter().map(|arg| &arg.ty),
+                        selector.span,
+                    )?;
+                    let annotation =
+                        crate::types::clone_type_with_budget(&annotation.ty, &mut self.type_work)
+                            .map_err(|()| resource(selector.span))?;
+                    Some(Arc::new(ResolvedHandlerPayload {
+                        slot,
+                        payload: payload.into_inner(),
+                        annotation,
+                        span: selector.span,
+                        installation: contract
+                            .installation_parameters
+                            .each_ref()
+                            .map(|parameter| parameter.id),
+                    }))
+                } else {
+                    None
+                };
+                candidates
+                    .try_reserve(1)
+                    .map_err(|_| resource(selector.span))?;
+                candidates.push(ResolvedCallPredicateCandidate {
+                    effect,
+                    parameters,
+                    payload,
+                });
+            }
+            if candidates.is_empty() {
+                return Err(invalid(
+                    selector.span,
+                    "no request or generic call supplies this handler predicate",
+                ));
+            }
+            predicates
+                .try_reserve(1)
+                .map_err(|_| resource(selector.span))?;
+            predicates.push(Arc::new(ResolvedCallPredicate {
+                candidates,
+                span: selector.span,
+            }));
+        }
+        Ok(predicates)
     }
 
     fn handler_slots(
@@ -689,8 +873,11 @@ impl Resolver<'_, '_> {
                 )?;
                 let mut constraint = None;
                 if let Some(annotation) = &annotation {
-                    let payload =
-                        self.handler_payload_type(method, &candidate.arguments, selector.span)?;
+                    let payload = self.handler_payload_type(
+                        method,
+                        candidate.arguments.iter(),
+                        selector.span,
+                    )?;
                     let installation = contract
                         .installation_parameters
                         .each_ref()
@@ -743,10 +930,10 @@ impl Resolver<'_, '_> {
                 && candidates.len() > 1
                 && candidates.iter().any(|(key, _)| known[*key].1)
             {
-                return Err(invalid(
-                    selector.span,
-                    "a predicate needs an exact list when a nested handler may discharge a candidate",
-                ));
+                return Ok(HandlerSlots {
+                    call_predicates: self.resolve_call_predicates(source, requirements)?,
+                    ..HandlerSlots::default()
+                });
             }
             let shared =
                 source.matching.len() == 1 && !exact.is_empty() && candidates.len() == exact.len();
@@ -855,10 +1042,10 @@ impl Resolver<'_, '_> {
         Ok(slots)
     }
 
-    fn handler_payload_type(
+    fn handler_payload_type<'a>(
         &mut self,
         method: MethodId,
-        arguments: &[KindedArgument],
+        arguments: impl Iterator<Item = &'a KindedArgument>,
         span: Span,
     ) -> Result<crate::types::IterativeTypeOwner, ResolveError> {
         let interface = method.interface();
@@ -1000,18 +1187,21 @@ pub(crate) fn substitute_arguments<'a>(
 }
 
 type ResultExpr = Result<ResolvedExpr, ResolveError>;
-type Next<'a> = Box<dyn FnOnce(&mut Lowering<'_, '_, '_>, ResolvedExpr) -> ResultExpr + 'a>;
+type Next<'a, T = ResolvedExpr> = Box<dyn FnOnce(&mut Lowering<'_, '_, '_>, T) -> ResultExpr + 'a>;
 
 #[derive(Default)]
 struct Requests {
     operations: Vec<Arc<ResolvedEffectRequirement>>,
     possible: Vec<Arc<ResolvedEffectRequirement>>,
+    calls_without_keys: Vec<Arc<ResolvedDeferredCall>>,
     needs_lowering: bool,
 }
 
 struct Lowering<'resolver, 'state, 'inputs> {
     resolver: &'resolver mut Resolver<'state, 'inputs>,
     slots: Vec<(EffectInstance, Binder)>,
+    call_slots: Vec<Arc<ResolvedCallPredicateSlot>>,
+    call_slot_base: usize,
     depth: usize,
     span: Span,
 }
@@ -1069,6 +1259,20 @@ impl Lowering<'_, '_, '_> {
                             requests.needs_lowering = true;
                             requests.operations.extend(slots.iter().cloned());
                         }
+                        Some(ResolvedEffectApplication::DeferredCall(call)) => {
+                            if under_function {
+                                return Err(invalid(
+                                    expression.span,
+                                    "an effectful call in a function value requires a fixed effectful callable",
+                                ));
+                            }
+                            requests.needs_lowering = true;
+                            if call.discover_keys {
+                                requests.calls_without_keys.push(Arc::clone(call));
+                            } else {
+                                requests.possible.extend(call.candidates.iter().cloned());
+                            }
+                        }
                         Some(ResolvedEffectApplication::Handle(plan)) => {
                             if under_function
                                 && (!plan.forwarded.is_empty()
@@ -1087,7 +1291,7 @@ impl Lowering<'_, '_, '_> {
                             push!(&application.function);
                             continue;
                         }
-                        None => {}
+                        None | Some(ResolvedEffectApplication::RoutedCall(_)) => {}
                     }
                     push!(&application.argument);
                     push!(&application.function);
@@ -1150,19 +1354,24 @@ impl Lowering<'_, '_, '_> {
                     .as_ref()
                     .expect("resolved request")
                     .clone();
-                let handler = self
-                    .slots
-                    .iter()
-                    .rev()
-                    .find(|(key, _)| *key == method.requirement.key)
-                    .map(|(_, binder)| binder.clone())
-                    .ok_or_else(|| {
+                let mut arguments = Vec::new();
+                let route = if self.call_slots.is_empty() {
+                    let handler = self.local_handler(&method.requirement.key).ok_or_else(|| {
                         invalid(span, "the requested effect has no handler in this boundary")
                     })?;
+                    arguments.push(variable(handler, span));
+                    None
+                } else {
+                    Some(self.route_call(
+                        ResolvedCallKeys::Request(Arc::clone(&method.requirement)),
+                        None,
+                        span,
+                    )?)
+                };
                 self.lower(
                     *application.argument,
                     Box::new(move |lowering, payload| {
-                        let mut arguments = vec![variable(&handler, span), payload];
+                        arguments.push(payload);
                         let reply = lowering.binder("reply", span)?;
                         let rest = next(lowering, variable(&reply, span))?;
                         let suffix = function(ResolvedPatternKind::Binder(reply), rest, span);
@@ -1172,9 +1381,15 @@ impl Lowering<'_, '_, '_> {
                         } else {
                             Some(suffix)
                         };
-                        let call = apply(
-                            *application.function,
-                            expression(ResolvedExprKind::Tuple(arguments), span),
+                        let call = expression(
+                            ResolvedExprKind::Apply(ResolvedApplicationExpr {
+                                effect: route,
+                                function: application.function,
+                                argument: Box::new(expression(
+                                    ResolvedExprKind::Tuple(arguments),
+                                    span,
+                                )),
+                            }),
                             span,
                         );
                         Ok(match checked_suffix {
@@ -1185,39 +1400,42 @@ impl Lowering<'_, '_, '_> {
                 )
             }
             ResolvedExprKind::Apply(application)
-                if matches!(application.effect, Some(ResolvedEffectApplication::Call(_))) =>
+                if matches!(
+                    application.effect,
+                    Some(
+                        ResolvedEffectApplication::Call(_)
+                            | ResolvedEffectApplication::DeferredCall(_)
+                    )
+                ) =>
             {
-                let Some(ResolvedEffectApplication::Call(slots)) = application.effect else {
-                    unreachable!("fixed callable");
+                let mut callee = *application.function;
+                let route = match application.effect {
+                    Some(ResolvedEffectApplication::Call(slots)) => {
+                        self.route_call(ResolvedCallKeys::Known(slots), None, span)?
+                    }
+                    Some(ResolvedEffectApplication::DeferredCall(call)) => {
+                        self.route_fixed_call(&mut callee, &call, span)?
+                    }
+                    _ => unreachable!("fixed callable"),
                 };
-                let mut handlers = Vec::new();
-                for slot in &slots {
-                    let handler = self
-                        .slots
-                        .iter()
-                        .rev()
-                        .find(|(key, _)| *key == slot.key)
-                        .ok_or_else(|| {
-                            invalid(
-                                span,
-                                "the callable requires an effect with no installed handler",
-                            )
-                        })?;
-                    handlers.push(variable(&handler.1, span));
-                }
                 self.strict_children(
-                    vec![*application.function, *application.argument],
+                    vec![callee, *application.argument],
                     Vec::new(),
                     Box::new(move |lowering, mut values| {
                         let argument = values.pop().expect("source argument");
                         let callee = values.pop().expect("fixed callable");
                         let reply = lowering.binder("reply", span)?;
                         let rest = next(lowering, variable(&reply, span))?;
-                        handlers.push(argument);
-                        handlers.push(function(ResolvedPatternKind::Binder(reply), rest, span));
-                        Ok(apply(
-                            callee,
-                            expression(ResolvedExprKind::Tuple(handlers), span),
+                        let resume = function(ResolvedPatternKind::Binder(reply), rest, span);
+                        Ok(expression(
+                            ResolvedExprKind::Apply(ResolvedApplicationExpr {
+                                effect: Some(route),
+                                function: Box::new(callee),
+                                argument: Box::new(expression(
+                                    ResolvedExprKind::Tuple(vec![argument, resume]),
+                                    span,
+                                )),
+                            }),
                             span,
                         ))
                     }),
@@ -1266,6 +1484,7 @@ impl Lowering<'_, '_, '_> {
             ),
             ResolvedExprKind::Function(mut source) => {
                 let slots = std::mem::take(&mut self.slots);
+                let call_slots = std::mem::take(&mut self.call_slots);
                 let lowered = self.lower_block(
                     source.body.declarations.into_iter(),
                     *source.body.result,
@@ -1273,6 +1492,7 @@ impl Lowering<'_, '_, '_> {
                     Box::new(|_, value| Ok(value)),
                 );
                 self.slots = slots;
+                self.call_slots = call_slots;
                 let ResolvedExprKind::Block(body) = lowered?.kind else {
                     unreachable!("lowered function body is a block");
                 };
@@ -1350,6 +1570,74 @@ impl Lowering<'_, '_, '_> {
         }
     }
 
+    fn active_static_base(&self) -> usize {
+        if self.call_slots.is_empty() {
+            0
+        } else {
+            self.call_slot_base
+        }
+    }
+
+    fn local_handler(&self, key: &EffectInstance) -> Option<&Binder> {
+        self.slots[self.active_static_base()..]
+            .iter()
+            .rev()
+            .find(|(candidate, _)| candidate == key)
+            .map(|(_, binder)| binder)
+    }
+
+    fn route_fixed_call(
+        &mut self,
+        callee: &mut ResolvedExpr,
+        call: &ResolvedDeferredCall,
+        span: Span,
+    ) -> Result<ResolvedEffectApplication, ResolveError> {
+        let site = self.binder("effect_call", span)?.id;
+        let ResolvedExprKind::Occurrence(occurrence) = &mut callee.kind else {
+            unreachable!("fixed callable occurrence");
+        };
+        occurrence.fixed_call_site = Some(site);
+        self.route_call(
+            ResolvedCallKeys::Instantiated {
+                site,
+                callable: Arc::clone(&call.callable),
+            },
+            Some(&call.candidates),
+            span,
+        )
+    }
+
+    fn route_call(
+        &mut self,
+        keys: ResolvedCallKeys,
+        candidates: Option<&[Arc<ResolvedEffectRequirement>]>,
+        span: Span,
+    ) -> Result<ResolvedEffectApplication, ResolveError> {
+        let mut handlers = Vec::new();
+        for candidate in candidates.unwrap_or_else(|| keys.requirements()) {
+            self.resolver
+                .type_work
+                .charge(self.slots.len().saturating_add(1))
+                .map_err(|()| resource(span))?;
+            if let Some(handler) = self.local_handler(&candidate.key) {
+                handlers.try_reserve(1).map_err(|_| resource(span))?;
+                handlers.push((Arc::clone(candidate), variable_occurrence(handler, span)));
+            }
+        }
+        self.resolver
+            .type_work
+            .charge(self.call_slots.len())
+            .map_err(|()| resource(span))?;
+        let predicates = self.call_slots.clone();
+        Ok(ResolvedEffectApplication::RoutedCall(Arc::new(
+            ResolvedRoutedCall {
+                keys,
+                handlers,
+                predicates,
+            },
+        )))
+    }
+
     fn install(
         &mut self,
         plan: ResolvedHandlerPlan,
@@ -1360,14 +1648,32 @@ impl Lowering<'_, '_, '_> {
     ) -> ResultExpr {
         // A plain runner has no continuation through which its body can forward.
         let enclosing = (!plan.continuation).then(|| std::mem::take(&mut self.slots));
+        let enclosing_calls = (!plan.continuation || !plan.call_predicates.is_empty())
+            .then(|| std::mem::take(&mut self.call_slots));
         let previous = self.slots.len();
+        let previous_calls = self.call_slots.len();
+        let previous_call_slot_base = self.call_slot_base;
+        if !plan.call_predicates.is_empty() {
+            self.call_slot_base = previous;
+        }
         let mut patterns = Vec::new();
         let mut handlers = Vec::new();
         let mut selection = ResolvedHandlerSelection {
             predicates: plan.predicates,
             keys: Vec::new(),
             slots: Vec::new(),
+            call_slots: Vec::new(),
         };
+        for predicate in plan.call_predicates {
+            let handler = self.binder("handler", span)?;
+            let route = Arc::new(ResolvedCallPredicateSlot {
+                handler: variable_occurrence(&handler, predicate.span),
+                predicate,
+            });
+            self.call_slots.push(Arc::clone(&route));
+            selection.call_slots.push(route);
+            patterns.push(pattern(handler, span));
+        }
         let deferred = !selection.predicates.is_empty();
         let count = if deferred {
             selection.predicates.len()
@@ -1393,7 +1699,7 @@ impl Lowering<'_, '_, '_> {
                 let route = if deferred || require_presence {
                     let route = self.binder("effect", span)?;
                     let fallback = if deferred {
-                        self.slots[..previous]
+                        self.slots[self.active_static_base()..previous]
                             .iter()
                             .rev()
                             .find(|(candidate, _)| candidate == &key)
@@ -1425,8 +1731,13 @@ impl Lowering<'_, '_, '_> {
             Box::new(move |_, value| Ok(apply(variable(&done, span), value, span))),
         );
         self.slots.truncate(previous);
-        if let Some(enclosing) = enclosing {
-            self.slots = enclosing;
+        self.call_slots.truncate(previous_calls);
+        self.call_slot_base = previous_call_slot_base;
+        if let Some(slots) = enclosing {
+            self.slots = slots;
+        }
+        if let Some(call_slots) = enclosing_calls {
+            self.call_slots = call_slots;
         }
         let parameter = if plan.allow_shared && patterns.len() > 2 {
             ResolvedPatternKind::HandlerTuple(patterns)
@@ -1436,7 +1747,7 @@ impl Lowering<'_, '_, '_> {
         let mut body = function(parameter, result?, span);
         if let ResolvedExprKind::Function(function) = &mut body.kind {
             function.handler_payloads = plan.payloads;
-            if !selection.keys.is_empty() {
+            if !selection.keys.is_empty() || !selection.call_slots.is_empty() {
                 function.handler_selection = Some(Arc::new(selection));
             }
         }
@@ -1482,7 +1793,7 @@ impl Lowering<'_, '_, '_> {
         &mut self,
         mut remaining: Vec<ResolvedExpr>,
         mut values: Vec<ResolvedExpr>,
-        next: Box<dyn FnOnce(&mut Lowering<'_, '_, '_>, Vec<ResolvedExpr>) -> ResultExpr + '_>,
+        next: Next<'_, Vec<ResolvedExpr>>,
     ) -> ResultExpr {
         if remaining.is_empty() {
             return next(self, values);
@@ -1577,8 +1888,10 @@ impl Lowering<'_, '_, '_> {
         let span = value.span;
         let source = std::mem::replace(value, expression(ResolvedExprKind::Unit, span));
         let slots = std::mem::take(&mut self.slots);
+        let call_slots = std::mem::take(&mut self.call_slots);
         let lowered = self.lower(source, Box::new(|_, value| Ok(value)));
         self.slots = slots;
+        self.call_slots = call_slots;
         *value = lowered?;
         Ok(())
     }
@@ -1661,18 +1974,23 @@ fn apply(function: ResolvedExpr, argument: ResolvedExpr, span: Span) -> Resolved
 
 fn variable(binder: &Binder, span: Span) -> ResolvedExpr {
     expression(
-        ResolvedExprKind::Occurrence(ResolvedOccurrence {
-            fixed_arguments: None,
-            effect_method: None,
-            term: ResolvedTermName::Global(binder.id),
-            spelling: binder.spelling.clone(),
-            origin: generated(span, GeneratedReason::BindingLowering),
-            import_span: None,
-            evidence: Box::new([]),
-            expanded_evidence: std::sync::OnceLock::new(),
-        }),
+        ResolvedExprKind::Occurrence(variable_occurrence(binder, span)),
         span,
     )
+}
+
+fn variable_occurrence(binder: &Binder, span: Span) -> ResolvedOccurrence {
+    ResolvedOccurrence {
+        fixed_arguments: None,
+        fixed_call_site: None,
+        effect_method: None,
+        term: ResolvedTermName::Global(binder.id),
+        spelling: binder.spelling.clone(),
+        origin: generated(span, GeneratedReason::BindingLowering),
+        import_span: None,
+        evidence: Box::new([]),
+        expanded_evidence: std::sync::OnceLock::new(),
+    }
 }
 
 fn pattern(binder: Binder, span: Span) -> ResolvedPattern {

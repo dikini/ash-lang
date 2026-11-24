@@ -1499,9 +1499,7 @@ fn validate_shallow_shape(
                 || shape.peek_node_is(NodeKind::TemplateSplice)
                 || shape.peek_node_is(NodeKind::EscapeCaptureRead)
                 || shape.peek_node_is(NodeKind::QuoteHole)
-            {
-                shape.any_node()?;
-            } else if shape.peek_node_is(NodeKind::EffectRequest)
+                || shape.peek_node_is(NodeKind::EffectRequest)
                 || shape.peek_node_is(NodeKind::EffectHandler)
                 || shape.peek_node_is(NodeKind::ParenthesizedExpression)
             {

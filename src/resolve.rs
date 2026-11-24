@@ -14662,6 +14662,7 @@ impl Resolver<'_, '_> {
                         diagnostic: None,
                         kind: ResolvedExprKind::Occurrence(ResolvedOccurrence {
                             fixed_arguments: None,
+                            fixed_call_site: None,
                             effect_method: None,
                             term,
                             spelling: member.text.clone(),
