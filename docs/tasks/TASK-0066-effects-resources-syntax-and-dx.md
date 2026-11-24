@@ -1,17 +1,18 @@
 # TASK-0066: Effects and Resources Syntax Sugar and DX
 
 - ID: `TASK-0066`
-- Status: active for the CP-0042 slice
+- Status: CP-0042 slice complete
 - Related: [TASK-0065](TASK-0065-effects-through-ordinary-interface-composition.md),
   [DN-0063](../design/DN-0063-resources-through-typed-capabilities-and-handlers.md),
   [syntax and DX design](../design/effects-resources/effect-interface-elaboration-proposal.md),
   [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md),
   [DN-0062](../design/DN-0062-hygienic-surface-macros.md),
-  [DN-0070](../design/DN-0070-interface-backed-effects-and-handlers.md),
-  [CP-0042](../proposals/CP-0042-interface-backed-effects-and-handlers.md).
+  [DN-0070](../design/DN-0070-interface-backed-effects-and-handlers.md).
 
-> The user authorized the CP-0042 implementation in the DN-0070 worktree.
-> The proposal is the authority for the bounded source change.
+CP-0042 describes the bounded source transition and is retained in Git
+history. The [specification](../../spec/elaboration.md#interface-backed-requests-and-fixed-callables)
+describes the implemented lowering. The broader resource syntax work
+remains separate.
 
 ## Dependencies
 
