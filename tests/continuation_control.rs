@@ -688,7 +688,7 @@ fn late_predicates_share_observations_and_forward_to_outer_handlers() {
 }
 
 #[test]
-fn a_shared_scoped_handler_can_receive_an_interface_determined_key() {
+fn scoped_handlers_with_a_common_type_receive_interface_determined_keys() {
     let fixture = Fixture::new();
     let source = include_str!("fixtures/interface-effects/determined_shared_scope.ash");
     fixture.write("entry.ash", source);
@@ -706,17 +706,29 @@ fn a_shared_scoped_handler_can_receive_an_interface_determined_key() {
             "body (Handler(41), finish)",
             "body (Handler(41), Handler(42), finish)",
         );
-    for source in [uninstalled, split] {
+    let reversed = split
+        .replace(
+            "handle (Pass<Bool>, Pass<Int>)",
+            "handle (Pass<Int>, Pass<Bool>)",
+        )
+        .replace(
+            "body (Handler(41), Handler(42), finish)",
+            "body (Handler(42), Handler(41), finish)",
+        );
+    let unscoped = split.replace("scope<S> {", "{");
+    for source in [split, reversed, unscoped] {
         fixture.write("entry.ash", &source);
-        let failure = compile_path(fixture.configuration())
-            .expect_err("the deferred scope requires a compatible shared handler");
-        assert!(matches!(
-            failure.pipeline_failure(),
-            Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
-                if diagnostic.reason == TypeReason::HandlerSelection
-                    && diagnostic.primary.message() == "the requested effect has no lexical handler after selection"
-        ));
+        assert_eq!(fixture.observe(), "(41, 42)");
     }
+
+    fixture.write("entry.ash", &uninstalled);
+    let failure = compile_path(fixture.configuration()).expect_err("the scoped key is uninstalled");
+    assert!(matches!(
+        failure.pipeline_failure(),
+        Some(PipelineFailure::Typing(TypeError::Source(diagnostic)))
+            if diagnostic.reason == TypeReason::HandlerSelection
+                && diagnostic.primary.message() == "the requested effect has no lexical handler after selection"
+    ));
 }
 
 #[test]

@@ -18348,27 +18348,49 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         let fixed_binder = candidates
             .iter()
             .all(|candidate| candidate.binder == first.binder);
-        // A known binder contributes its actual capture even while its key is open.
-        // A replaceable binder is safe only when early closure facts ignore its identity.
-        if !fixed_binder
-            && (self.function_has_scoped_contract()?
-                || candidates.iter().any(|candidate| {
-                    !matches!(
-                        &*candidate.ty,
-                        Type::Unit
-                            | Type::Bool
-                            | Type::Int
-                            | Type::Bytes
-                            | Type::String
-                            | Type::Function(_, _)
-                    )
-                }))
-        {
-            return Err(no_route());
+        // Scope authority examines actual Core variable types before routing settles.
+        // Equal unrestricted, support-free types contribute the same facts even if
+        // routing changes which binding is free in a generated closure.
+        let scoped_choice = !fixed_binder && self.function_has_scoped_contract()?;
+        if !fixed_binder {
+            for candidate in &candidates {
+                if scoped_choice
+                    && !same_type_with_budget(&first.ty, &candidate.ty, &mut self.type_work)
+                        .map_err(|()| type_resource())?
+                {
+                    return Err(no_route());
+                }
+                let usage = crate::core::usage::permissions(
+                    &self.registry,
+                    &candidate.ty,
+                    &mut self.type_work,
+                )
+                .map_err(|failure| {
+                    if failure.resource {
+                        type_resource()
+                    } else {
+                        no_route()
+                    }
+                })?;
+                let support = self
+                    .registry
+                    .retained_support_of_type_with_budget(&candidate.ty, &mut self.type_work)
+                    .map_err(|failure| match failure {
+                        crate::resolved::ResolvedQualificationFailure::Resource => type_resource(),
+                        _ => no_route(),
+                    })?;
+                if usage != crate::types::ValueUsage::Unrestricted || !support.is_empty() {
+                    return Err(no_route());
+                }
+            }
         }
         let ty = IterativeTypeOwner::new(self.clone_type(types.0)?);
-        // Record the known capture type without feeding it back into key inference.
-        let core_type = self.pure_core_type(if fixed_binder { &first.ty } else { &ty })?;
+        // Record the known Core type without feeding it back into key inference.
+        let core_type = self.pure_core_type(if fixed_binder || scoped_choice {
+            &first.ty
+        } else {
+            &ty
+        })?;
         let origin = Origin::Generated {
             cause: Box::new(Origin::Source(span)),
             reason: GeneratedReason::BindingLowering,

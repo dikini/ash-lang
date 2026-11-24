@@ -346,8 +346,9 @@ determination settles the key. The evidence owner then checks the
 chosen key, slot type, and installation evidence.
 
 The fixture installs one nominal handler for two exact keys inside a
-lexical Scope. Both match branches return `41`. The controls reject an
-uninstalled key and a scoped runner that supplies distinct binders.
+lexical Scope. Both match branches return `41`. At that checkpoint,
+the controls rejected an uninstalled key and a scoped runner that supplied
+distinct binders.
 The eager and late predicate ambiguity control still reports both keys.
 A CLI probe also runs an indexed `Handler<S>` with exact and typed
 predicate selectors.
@@ -355,12 +356,36 @@ predicate selectors.
 The frozen run passed strict library Clippy, 1,812 unit tests, and 541
 integration tests, including all 72 continuation tests.
 
+### Late choices that preserve closure facts
+
+Check the ordinary permissions and retained support of possible handler
+bindings. A choice between unrestricted, support-free values does not
+change the closure qualification contributed by the handler. Scoped
+authority inference also needs a common settled type so its Core variable
+metadata is exact before inference. Routing uses that common type in Core
+and retains the expected source type for the ordinary evidence snapshot.
+The owner checks the chosen type and installs the actual variable use.
+
+The scoped runner now supplies separate nominal values and returns
+`(41, 42)`. Reversing the slots still produces `(41, 42)` and exercises
+replacement of the late variable. The same runner also works without the
+lexical Scope. A CLI probe with `Handler<S>` uses the lexical Scope in the
+common type and gives the same results in both orders. A control with
+different settled types accepts eager routing and rejects the late case.
+
+The frozen run passed strict library Clippy, 1,812 unit tests, and 541
+integration tests, including all 72 continuation tests.
+
 ### Remaining checker work
 
-A late choice between different binders still requires unrestricted,
-support-free captures and cannot participate in inferred scoped authority.
-Where a late choice can alter the closure facts, the checker needs the
-actual binder before checking those facts.
+A late choice that can change closure qualification or scoped authority
+still needs to supply the actual binder before checking the dependent
+closure facts. The current path supports choices with neutral capture
+facts and a common settled type when scoped checking requires it.
+Inferred scoped continuations can still need resolved call metadata during
+authority inference. A CLI probe with a generated match join returns
+`(41, 42)` with an eager key and reports `type.value-usage` when the
+call inside that join needs late interface determination.
 
 A connected review and fresh full verification remain required before
 integration.
