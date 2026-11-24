@@ -19335,9 +19335,27 @@ pub(crate) enum ResolvedEffectApplication {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ResolvedHandlerPlan {
     pub(crate) slots: Vec<Vec<crate::types::EffectInstance>>,
+    pub(crate) payloads: Vec<Arc<ResolvedHandlerPayload>>,
     pub(crate) continuation: bool,
     pub(crate) allow_shared: bool,
     pub(crate) forwarded: Vec<Arc<ResolvedEffectRequirement>>,
+}
+
+/// A payload predicate constraint whose installation type is checked with the runner.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ResolvedHandlerPayload {
+    pub(crate) slot: usize,
+    pub(crate) installation: [TypeVariableId; 2],
+    pub(crate) payload: Type,
+    pub(crate) annotation: Type,
+    pub(crate) span: Span,
+}
+
+impl Drop for ResolvedHandlerPayload {
+    fn drop(&mut self) {
+        discard_type_iteratively(std::mem::replace(&mut self.payload, Type::Unit));
+        discard_type_iteratively(std::mem::replace(&mut self.annotation, Type::Unit));
+    }
 }
 
 /// A resolved binary expression.
@@ -19356,6 +19374,8 @@ pub struct ResolvedBinaryExpr {
 pub struct ResolvedFunctionExpr {
     /// Contextual tuple checking is used for inserted continuations.
     pub(crate) handler_generated: bool,
+    /// Installation type constraints on the generated body argument.
+    pub(crate) handler_payloads: Vec<Arc<ResolvedHandlerPayload>>,
     /// Unary domain pattern.
     pub pattern: ResolvedPattern,
     /// Resolved braced body.

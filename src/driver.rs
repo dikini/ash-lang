@@ -3458,6 +3458,9 @@ fn evaluate_prepared_transformer(
             frame,
             syntax_work,
             staged_owners,
+            entry.quote_sites.is_empty()
+                && selection.declaration.category
+                    == crate::surface::SurfaceSyntaxCategory::Expression,
         ),
         TransformerContexts::Quote(contexts) => {
             crate::eval::evaluate_transformer_with_context_slot(

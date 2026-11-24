@@ -54,18 +54,20 @@ collection. [`@std.search`](std/search.ash) supplies `depth_first`,
 runs one imported recursive search under all three policies.
 [`@std.effects`](std/effects.ash) exports the block and short `with` forms.
 Import `syntax with` explicitly. Both expand to a checked `handle` with its
-selector, ordinary runner, and protected body. The
+selector, runner, and protected body. Both forward `matching` predicates and
+the `using continuation` marker. The
 [Memory fixture](../tests/fixtures/interface-effects/memory_syntax.ash)
 uses both forms.
 
 [`@std.exception`](std/exception.ash) defines `Exception`, `IException`,
 `Outcome`, and `run_exception_to`. Import `syntax try` and `syntax catch`
-explicitly. The prefix form accepts one catch block and can select exact
-instances or filter by the payload annotation. The short form preserves the
-original error or uses an optional mapper. Both return an `Outcome`, and a
-catch block or mapper runs in the surrounding scope. These forms are
-exercised by the
-[Exception fixture](../tests/fixtures/interface-effects/exception_syntax.ash).
+explicitly. The prefix form selects exact instances or filters known
+instances by payload type. With several catch clauses, annotate each payload.
+The clauses can map different payloads to one error type in a single
+`Outcome`. The short form preserves the original error or calls a mapper.
+Catch blocks and mappers run in the surrounding scope.
+See the [single-catch fixture](../tests/fixtures/interface-effects/exception_syntax.ash)
+and the [multi-catch fixture](../tests/fixtures/interface-effects/exception_multi_syntax.ash).
 
 ## Machine numerics
 

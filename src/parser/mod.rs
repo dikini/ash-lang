@@ -2100,7 +2100,12 @@ fn charge_staged_output_with_expression_scratch(
                 crate::syntax::charge_type_origin(origin, child, budget)
                     .map_err(macro_resource_failure)?;
                 let bridge = if expression_scratch {
-                    crate::syntax::charge_new_expression_retention(capture, depth, budget)
+                    crate::syntax::charge_protected_expression_retention(
+                        capture,
+                        depth,
+                        matches!(node, MacroOutputNode::Expression(..)),
+                        budget,
+                    )
                 } else {
                     crate::syntax::charge_expression_retention(capture, depth, budget)
                 }

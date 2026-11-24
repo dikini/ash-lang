@@ -781,7 +781,7 @@ fn syntax_declaration(parser: &mut Parser<'_>) {
             }
             let mut extended_names = Vec::with_capacity(names.len());
             extended_names.extend(std::mem::take(&mut names));
-            let (_, _, last_capture, _, _) = syntax_matcher_items(
+            let (_, _, last_capture, _, _, last_required_repeat) = syntax_matcher_items(
                 parser,
                 &mut extended_names,
                 None,
@@ -793,7 +793,10 @@ fn syntax_declaration(parser: &mut Parser<'_>) {
                 parser.tokens.get(parser.position.saturating_sub(1)).map(|token| &token.kind),
                 Some(TokenKind::Identifier(name)) if name == "block" || last_capture && name == "expr"
             );
-            if !declaration && !suffix_only && (!ends_in_expression || extended_names.is_empty()) {
+            if !declaration
+                && !suffix_only
+                && (!(ends_in_expression || last_required_repeat) || extended_names.is_empty())
+            {
                 parser.report(ParseReason::ExpectedForm, ExpectedForm::Identifier);
             }
             extended = true;
@@ -1077,13 +1080,14 @@ fn syntax_matcher_items(
     braces: bool,
     mut previous_capture: bool,
     declaration: bool,
-) -> (bool, bool, bool, MatcherStarts, PendingMatcherRepeats) {
+) -> (bool, bool, bool, MatcherStarts, PendingMatcherRepeats, bool) {
     let mut nullable = true;
     let mut first_capture = false;
     let mut first = Vec::new();
     // A pending repeat can meet a later item through nullable intervening items.
     // Each entry owns its temporary FIRST list, separator token, and star flag.
     let mut pending = PendingMatcherRepeats::new();
+    let mut last_required_repeat = false;
     loop {
         if parser.resource_failure.is_some()
             || closing.as_ref().is_some_and(|end| parser.at(end))
@@ -1116,7 +1120,7 @@ fn syntax_matcher_items(
             parser.start(NodeKind::SyntaxMatcherRepeat);
             let _ = parser.bump(); // $
             let _ = parser.bump(); // (
-            let (body_nullable, body_first_capture, body_last_capture, body_first, body_pending) =
+            let (body_nullable, body_first_capture, body_last_capture, body_first, body_pending, _) =
                 syntax_matcher_items(
                     parser,
                     names,
@@ -1368,6 +1372,7 @@ fn syntax_matcher_items(
             }
             pending.append(&mut part_pending);
         }
+        last_required_repeat = repeat.is_some_and(|(_, may_be_empty)| !may_be_empty);
         if let Some((separator, star)) = repeat {
             // Cloning these token indices and retaining one pending entry are
             // temporary grammar work, paid before their Vec allocations.
@@ -1381,7 +1386,14 @@ fn syntax_matcher_items(
             pending.push((starts, separator, star));
         }
     }
-    (nullable, first_capture, previous_capture, first, pending)
+    (
+        nullable,
+        first_capture,
+        previous_capture,
+        first,
+        pending,
+        last_required_repeat,
+    )
 }
 
 fn syntax_infix_declaration(parser: &mut Parser<'_>) {
@@ -3217,6 +3229,74 @@ fn expression_repeat_arity(
     Some(count)
 }
 
+// A trailing clause and a named suffix can share an introducer. Inspect
+// their fixed prefix before treating a following suffix as another clause.
+fn starts_clause_before_suffix(
+    parser: &mut Parser<'_>,
+    parts: &[crate::surface::SurfaceSyntaxMatcherPart],
+) -> bool {
+    use crate::surface::{
+        SurfaceMatcherContainerKind, SurfaceSyntaxCaptureKind, SurfaceSyntaxMatcherPart,
+    };
+    let mut distance = 0;
+    for part in parts {
+        if !parser.charge_matcher_work(1) {
+            return false;
+        }
+        match part {
+            SurfaceSyntaxMatcherPart::Literal { kind, spelling } => {
+                if !parser.charge_matcher_work(spelling.len().saturating_mul(2))
+                    || !parser.nth_syntax_literal(distance, kind, spelling)
+                {
+                    return false;
+                }
+            }
+            SurfaceSyntaxMatcherPart::Capture {
+                kind: SurfaceSyntaxCaptureKind::Identifier,
+                ..
+            } => {
+                if !matches!(
+                    parser.nth(distance),
+                    Some(TokenKind::Identifier(_) | TokenKind::UpperIdentifier(_))
+                ) {
+                    return false;
+                }
+            }
+            SurfaceSyntaxMatcherPart::Capture {
+                kind: SurfaceSyntaxCaptureKind::Block,
+                ..
+            } => {
+                return parser.nth(distance) == Some(&TokenKind::LeftBrace);
+            }
+            SurfaceSyntaxMatcherPart::Container(container)
+                if matches!(
+                    container.kind,
+                    SurfaceMatcherContainerKind::Repeat {
+                        at_most_one: true,
+                        ..
+                    }
+                ) =>
+            {
+                let Some(SurfaceSyntaxMatcherPart::Literal { kind, spelling }) =
+                    container.body.first()
+                else {
+                    return true;
+                };
+                if !parser.charge_matcher_work(spelling.len().saturating_mul(2)) {
+                    return false;
+                }
+                if parser.nth_syntax_literal(distance, kind, spelling) {
+                    return true;
+                }
+                continue;
+            }
+            _ => return true,
+        }
+        distance += 1;
+    }
+    true
+}
+
 fn match_structured_items(
     parser: &mut Parser<'_>,
     parts: &[crate::surface::SurfaceSyntaxMatcherPart],
@@ -3386,6 +3466,14 @@ fn match_structured_items(
                             success = false;
                         }
                         while success && structured_starts(parser, &container.body) {
+                            if expression_invocation
+                                && count != 0
+                                && index + 1 == parts.len()
+                                && parser.selected_suffix_syntax().is_some()
+                                && !starts_clause_before_suffix(parser, &container.body)
+                            {
+                                break;
+                            }
                             if !parser.charge_matcher_work(4) {
                                 success = false;
                                 break;

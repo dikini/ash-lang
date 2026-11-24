@@ -29,17 +29,21 @@ spelling `with` is also available for targeted syntax selection. Outside
 braced groups, a matcher occupies one logical line. Expression matchers use
 literals, balanced groups, and uniquely named `expr`, `ident`, `type`, or
 `block` captures. An ordinary prefix matcher has at least one capture and
-ends in an expression or block capture. A block capture begins with `{` and
-parses the complete block as a protected expression.
+ends in an expression capture, a block capture, or a one-or-more repetition.
+A block capture begins with `{` and retains the complete block as a
+protected expression.
 Use a literal or a braced block boundary between adjacent captures.
 
 Matcher repetitions use `$(...)*` for zero or more and `$(...)+` for one or
 more. An optional group uses `$(...)?` and has no separator. Repetitions
-require an unambiguous boundary with the following matcher. A template
-repeats matched captures with `$(...)*` or `$(...)+`; an absent optional group
-supplies an empty capture sequence. A literal is matched by token kind and
-spelling. A literal `!!!` or `|>` matches one token. Write separated punctuation
-in both the matcher and the invocation when matching separate tokens.
+require an unambiguous boundary with the following matcher. When a final
+repetition and a selected suffix share an introducer, the repetition checks
+its literal and identifier prefix before consuming another iteration.
+A template repeats matched captures with `$(...)*` or `$(...)+`; an absent
+optional group supplies an empty capture sequence. A literal is matched by token
+kind and spelling. A literal `!!!` or `|>` matches one token. Write separated
+punctuation in both the matcher and the invocation when matching separate
+tokens.
 Groups match their delimiters and the nested matcher. Braced groups may
 match logical line ends. Delimiters, line ends, `$`, and `=>` have their own
 matcher roles.

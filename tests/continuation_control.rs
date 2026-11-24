@@ -79,13 +79,16 @@ fn run_std_example(example: &str) -> String {
     run_std_fixture(&format!("std-search/{example}"))
 }
 
-fn run_std_fixture(example: &str) -> String {
+fn std_fixture(example: &str) -> RunConfiguration {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let program = compile_path(RunConfiguration {
+    RunConfiguration {
         entry: root.join("tests/fixtures").join(example),
         roots: ModuleRoots::new([("std", root.join("libraries/std"))]).unwrap(),
-    })
-    .unwrap();
+    }
+}
+
+fn run_std_fixture(example: &str) -> String {
+    let program = compile_path(std_fixture(example)).unwrap();
     execute(&program).unwrap().value_display().to_owned()
 }
 
@@ -128,6 +131,49 @@ fn catch_body_raises_in_the_surrounding_handler_scope() {
     assert_eq!(
         run_std_fixture("interface-effects/exception_outward_syntax.ash"),
         "(Err(true), Err(true))"
+    );
+}
+
+#[test]
+fn with_forwards_matching_and_the_continuation_runner() {
+    assert_eq!(
+        run_std_fixture("interface-effects/with_matching_syntax.ash"),
+        "(Err(42), Err(43))"
+    );
+}
+
+#[test]
+fn several_typed_catches_produce_one_outcome() {
+    assert_eq!(
+        run_std_fixture("interface-effects/exception_multi_syntax.ash"),
+        "(Err(InputProblem(Missing)), Err(ArithmeticProblem(0)), Err(LimitProblem(TooLarge)), Ok(42))"
+    );
+}
+
+#[test]
+fn multiple_catches_require_payload_annotations() {
+    let example = "interface-effects/exception_multi_syntax.ash";
+    let source = include_str!("fixtures/interface-effects/exception_multi_syntax.ash");
+    let fixture = Fixture::new();
+    fixture.write(
+        "entry.ash",
+        &source.replacen("catch problem : InputError", "catch problem", 1),
+    );
+    let failure = match compile_path(RunConfiguration {
+        entry: fixture.0.join("entry.ash"),
+        roots: std_fixture(example).roots,
+    }) {
+        Err(failure) => failure,
+        Ok(_) => panic!("a group of catch clauses needs an annotation for every payload"),
+    };
+    assert_eq!(failure.reason_code(), "syntax.rejected");
+}
+
+#[test]
+fn handlers_preserve_nested_macros_through_the_transformer() {
+    assert_eq!(
+        run_std_fixture("interface-effects/nested_handler_syntax.ash"),
+        "(Err(true), Err(Err(true)))"
     );
 }
 
@@ -229,6 +275,36 @@ fn memory_handler_rejects_a_mismatched_payload_and_an_absent_key() {
 }
 
 #[test]
+fn handler_payload_predicate_uses_the_checked_runner_types() {
+    let fixture = Fixture::new();
+    let source = include_str!("fixtures/interface-effects/handler_payload.ash");
+    fixture.write("entry.ash", source);
+    assert_eq!(fixture.observe(), "42");
+
+    fixture.write(
+        "entry.ash",
+        &source.replace("IFailure.fail : Int", "IFailure.fail : Bool"),
+    );
+    let failure = match compile_path(fixture.configuration()) {
+        Err(failure) => failure,
+        Ok(_) => panic!("the predicate disagreed with the installed handler type"),
+    };
+    assert_eq!(failure.reason_code(), "type.argument");
+
+    let from_answer = source
+        .replace("fail : (H, H)", "fail : (H, A)")
+        .replace("IFailure<Int, Int>", "IFailure<Int, Bool>")
+        .replace("Int -> Int", "Int -> Bool")
+        .replace("-> Int) -> Int", "-> Bool) -> Bool")
+        .replace("finish value = value", "finish value = value == 42")
+        .replace("main : Unit -> Int", "main : Unit -> Bool")
+        .replace("IFailure.fail : Int", "IFailure.fail : Bool")
+        .replace("perform Failure.fail (42)", "perform Failure.fail (true)");
+    fixture.write("entry.ash", &from_answer);
+    assert_eq!(fixture.observe(), "true");
+}
+
+#[test]
 fn interface_backed_effects_work_in_imported_rows() {
     let fixture = Fixture::new();
     fixture.write(
@@ -290,6 +366,62 @@ fn standard_search_runs_one_imported_recursive_body_with_three_strategies() {
             "Solution(Route(GardenExit, 2, Via(FromStart, GardenExit))))",
         )
     );
+}
+
+#[test]
+fn search_syntax_runs_every_policy_and_reports_empty_frontiers() {
+    assert_eq!(
+        run_std_example("syntax_entry.ash"),
+        concat!(
+            "(Solution(Route(HallExit, 5, Via(Via(FromStart, Hall), HallExit))), ",
+            "Solution(Route(TollExit, 20, Via(FromStart, TollExit))), ",
+            "Solution(Route(GardenExit, 2, Via(FromStart, GardenExit))), ",
+            "NoSolution, NoSolution, NoSolution)"
+        )
+    );
+}
+
+#[test]
+fn search_cannot_copy_a_continuation_with_an_abstract_handler_capture() {
+    let failure = match compile_path(std_fixture("std-search/abstract_capture.ash")) {
+        Err(failure) => failure,
+        Ok(_) => panic!("the replayable continuation captured an abstract handler"),
+    };
+    assert_eq!(failure.reason_code(), "type.value-usage");
+}
+
+#[test]
+fn bare_catch_preserves_the_open_tail_and_selects_only_known_effects() {
+    let example = "interface-effects/catch_open_tail.ash";
+    assert_eq!(run_std_fixture(example), "Ok(42)");
+
+    let fixture = Fixture::new();
+    let source = include_str!("fixtures/interface-effects/catch_open_tail.ash");
+    let spec = std_fixture(example);
+    let configuration = || RunConfiguration {
+        entry: fixture.0.join("entry.ash"),
+        roots: spec.roots.clone(),
+    };
+
+    fixture.write(
+        "entry.ash",
+        &source.replace("-> Outcome<Int, Int> ! {| R}", "-> Outcome<Int, Int>"),
+    );
+    let failure = match compile_path(configuration()) {
+        Err(failure) => failure,
+        Ok(_) => panic!("the handler erased the callback's open row"),
+    };
+    assert_eq!(failure.reason_code(), "effect.row-union-ambiguous");
+
+    fixture.write("entry.ash", &source.replace(
+        "(match true {\n    true => action ()\n    false => perform Exception<Int>.raise (0)\n}) catch",
+        "action () catch",
+    ));
+    let failure = match compile_path(configuration()) {
+        Err(failure) => failure,
+        Ok(_) => panic!("bare catch took an exception instance from an open tail"),
+    };
+    assert_eq!(failure.reason_code(), "effect.interface-contract");
 }
 
 #[test]

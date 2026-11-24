@@ -108,9 +108,9 @@ compiler checks a continuation
 skipped by an abortive request with the ordinary type checker.
 
 Local selection uses explicit requests and their known forwarded keys.
-Payload predicates use the backing types available from the effect instance.
-Predicates that need the runner’s handler or answer type still need
-type-directed selection.
+When the key or shared group is already determined, payload predicates
+that depend on the runner's handler or answer type are checked against
+those types in ordinary elaboration.
 
 The separately checked route module publishes one fixed recursive entry.
 The client uses it under DFS, BFS, and `A*` and observes the route costs
@@ -118,21 +118,58 @@ The client uses it under DFS, BFS, and `A*` and observes the route costs
 binding first. A separate import checks that two polymorphic slots keep
 their argument positions when both become the same exact key. Ordinary
 calls cannot gain a custom callback slot through a row-tail substitution.
-Generic slot selection uses exact keys available in the lexical scope.
-Several possible keys require type-directed disambiguation. Fixed
-equations take one source argument pattern, which can be a tuple.
-The library checkpoint adds the block and short `with` forms in
-`@std.effects` and single-clause `try` and short `catch` in `@std.exception`.
-Both Memory forms return `42`. The exception fixtures exercise explicit and
-inferred selectors, an optional mapper, shared callbacks for two exact
-keys, and outward catch effects through chained suffixes. The macro that
-combines several differently typed catch blocks into one `Outcome` remains
-open.
+Fixed equations take one source argument pattern, which can be a tuple.
+The macro checkpoint `f77f7616` retains the block and short `with`
+forms, single-clause `try`, and bare and mapped `catch`. Both Memory
+forms return `42`.
+
+Both `with` forms now forward method predicates and the continuation
+runner marker. The Exception library builds a private tagged error sum for
+several typed catch clauses and passes one public `Outcome` to the caller.
+Its adapters reuse the ordinary `run_exception_to` runner. The exception
+fixtures check all three failure branches and success, caller bindings,
+missing payload annotations, shared slots, and chained suffixes.
+Nested `with` and `try` retain caller-authored syntax in both directions,
+including a nested `with` in a repeated catch-body capture. The
+declaration-output refusal remains covered.
+
+The polymorphic Exception runner retains the ordinary row required by the
+body. Bare catch selects from known instances. Its acceptance fixture
+preserves an open tail and rejects an attempt to select from that tail.
+The search syntax fixture runs the same separately checked entry under
+all three policies, returning costs `5`, `20`, and `2` and `NoSolution` on
+each empty frontier. The abstract-handler capture control fails with
+`type.value-usage`.
 
 The local handler tests verify the Memory result `42`, operand order,
 shared and separate runner slots, exact payload selection, nested forwarding,
-and source errors. The worktree passes 1,812 unit tests and 249 focused
-integration tests after the fixed callable changes.
+and source errors. The current worktree passes 1,812 unit tests and 304
+focused integration tests, including the declaration and quotation controls.
+
+### Remaining checker work
+
+When several known instances share a backing method and their payload
+types depend on the runner's handler or answer type, their checked types
+must participate in candidate selection. The current resolver requires
+a unique selection before it checks those types. A probe with payloads
+`H` and `A` and a runner fixing `H = Int` and `A = Bool` rejects the
+predicate `: Int` as ambiguous. Naming the first key returns `true`.
+
+A separately checked generic callable needs its known slot keys
+instantiated from the ordinary call arguments before lexical lookup. A
+reproduction installs both `Exception<Bool>` and `Exception<Int>` and calls
+the imported `choose(false, true, 42)` from the
+[fixed-choice fixture](../../tests/fixtures/interface-effects/fixed_choice.ash).
+The argument fixes the instance types. The resolver currently reports
+`effect.interface-contract` before it checks the argument. A predicate-only
+installation also lacks an exact candidate until the call is checked.
+
+Retain the known-key requirements through ordinary checking, then give
+the instantiated keys and selected handler slots to the existing CPS
+lowering. Preserve slot order, coalesced usage checks, evidence, the open
+tail, and lexical forwarding. The independent review confirmed the
+phase dependency. A connected review and fresh full verification remain
+required before integration.
 
 ## Verification
 

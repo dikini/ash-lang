@@ -15623,6 +15623,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 // Keep the generic task dispatcher off that call chain.
                 ElaborationTask::CheckFunction {
                     ambient_rows,
+                    handler_payloads,
                     parameter,
                     domain,
                     codomain,
@@ -15638,6 +15639,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     declarations.len(),
                     FunctionCheck {
                         ambient_rows,
+                        handler_payloads,
                         parameter,
                         domain,
                         codomain,
@@ -16867,6 +16869,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                 };
                 tasks.push(ElaborationTask::CheckFunction {
                     ambient_rows,
+                    handler_payloads: &function.handler_payloads,
                     parameter: &function.pattern,
                     domain,
                     codomain,
@@ -20260,6 +20263,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
             expected.provenance.function_parts(&expected.ty)?;
         tasks.push(ElaborationTask::CheckFunction {
             ambient_rows: HashMap::new(),
+            handler_payloads: &function.handler_payloads,
             parameter: &function.pattern,
             domain: ProvenancedType {
                 ty: domain_ty.into_inner(),
@@ -20279,6 +20283,71 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
         Ok(())
     }
 
+    fn check_handler_payloads(
+        &mut self,
+        predicates: &[Arc<crate::resolved::ResolvedHandlerPayload>],
+        domain: &Type,
+        answer: &Type,
+    ) -> Result<(), TypeError> {
+        use crate::types::KindedArgument;
+
+        let domain = IterativeTypeOwner::new(self.zonk(domain)?);
+        let Type::Tuple(fields) = domain.unqualified_shape() else {
+            return Err(invalid_state());
+        };
+        for predicate in predicates {
+            self.type_work.charge(1).map_err(|()| type_resource())?;
+            let handler = fields.get(predicate.slot).ok_or_else(invalid_state)?;
+            let types = [
+                crate::types::IterativeArgumentOwner::new(KindedArgument::TypeArg(
+                    self.clone_type(handler)?,
+                )),
+                crate::types::IterativeArgumentOwner::new(KindedArgument::TypeArg(
+                    self.clone_type(answer)?,
+                )),
+            ];
+            let template = crate::types::IterativeArgumentOwner::new(KindedArgument::TypeArg(
+                self.clone_type(&predicate.payload)?,
+            ));
+            let mut substituted = crate::resolve::effect_handlers::substitute_arguments(
+                &[&template],
+                predicate
+                    .installation
+                    .into_iter()
+                    .zip(types.iter().map(|ty| &**ty)),
+                &mut self.type_work,
+            )
+            .map_err(|()| type_resource())?
+            .into_vec();
+            let payload = crate::types::IterativeArgumentOwner::new(
+                substituted.pop().ok_or_else(invalid_state)?,
+            );
+            let KindedArgument::TypeArg(payload) = &*payload else {
+                return Err(invalid_state());
+            };
+            self.unify(payload, &predicate.annotation)
+                .map_err(|failure| match failure {
+                    UnificationFailure::Mismatch => inference_failure(
+                        TypeReason::Argument,
+                        predicate.span,
+                        "the installed handler does not match this payload predicate",
+                    ),
+                    UnificationFailure::Infinite => inference_failure(
+                        TypeReason::InfiniteType,
+                        predicate.span,
+                        "this payload predicate would require an infinite installation type",
+                    ),
+                    UnificationFailure::RowExclusion => row_exclusion_error(predicate.span, None),
+                    UnificationFailure::Kind { context, span } => {
+                        TypeError::Internal(ElaborationFailure::Kind { context, span })
+                    }
+                    UnificationFailure::Resource => type_resource(),
+                    UnificationFailure::Invariant => invalid_state(),
+                })?;
+        }
+        Ok(())
+    }
+
     fn schedule_function_check<'a>(
         &mut self,
         context: &mut TypeContext,
@@ -20288,6 +20357,7 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
     ) -> Result<(), TypeError> {
         let FunctionCheck {
             ambient_rows,
+            handler_payloads,
             parameter,
             domain,
             codomain,
@@ -20330,7 +20400,10 @@ impl<F: CoreLoweringFamily> CoreElaborator<F> {
                     checked.pattern_count,
                 )
             };
-        if inference_changed {
+        if !handler_payloads.is_empty() {
+            self.check_handler_payloads(handler_payloads, &domain.ty, &codomain.ty)?;
+        }
+        if inference_changed || !handler_payloads.is_empty() {
             let zonked = self.zonk(&domain.ty)?;
             domain.replace_type(zonked);
             if !domain.provenance.aligns(&domain.ty) {
@@ -25227,6 +25300,7 @@ enum ElaborationTask<'a> {
     },
     CheckFunction {
         ambient_rows: HashMap<TypeVariableId, EffectRow>,
+        handler_payloads: &'a [Arc<crate::resolved::ResolvedHandlerPayload>],
         parameter: &'a ResolvedPattern,
         domain: ProvenancedType,
         codomain: ProvenancedType,
@@ -25503,6 +25577,7 @@ enum SynthesisCause {
 
 struct FunctionCheck<'a> {
     ambient_rows: HashMap<TypeVariableId, EffectRow>,
+    handler_payloads: &'a [Arc<crate::resolved::ResolvedHandlerPayload>],
     parameter: &'a ResolvedPattern,
     domain: ProvenancedType,
     codomain: ProvenancedType,
@@ -39515,6 +39590,7 @@ mod tests {
                             body_check: CheckKind::General,
                             infer_effects: false,
                             pending_expected: None,
+                            handler_payloads: &[],
                         },
                     ),
                     Err(TypeError::Internal(
@@ -40325,6 +40401,7 @@ mod tests {
                             body_check: CheckKind::General,
                             infer_effects: false,
                             pending_expected: None,
+                            handler_payloads: &[],
                         },
                     ),
                     Err(TypeError::Internal(

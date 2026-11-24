@@ -4,8 +4,8 @@ use crate::{
     resolved::{
         Binder, EffectMethodMode, FixedEffectCallable, ResolvedApplicationExpr, ResolvedBinding,
         ResolvedBlock, ResolvedEffectApplication, ResolvedEffectMethod, ResolvedEffectRequirement,
-        ResolvedExpr, ResolvedExprKind, ResolvedFunctionExpr, ResolvedHandlerPlan,
-        ResolvedInterfaceEffect, ResolvedLocalDeclaration, ResolvedOccurrence,
+        ResolvedExpr, ResolvedExprKind, ResolvedFunctionExpr, ResolvedHandlerPayload,
+        ResolvedHandlerPlan, ResolvedInterfaceEffect, ResolvedLocalDeclaration, ResolvedOccurrence,
         ResolvedOwnerArgument, ResolvedPattern, ResolvedPatternKind, ResolvedTermName,
     },
     source::{GeneratedReason, Origin, Span},
@@ -18,6 +18,7 @@ use crate::{
 use std::{collections::HashMap, sync::Arc};
 
 pub(super) type EffectContract = (Arc<ResolvedInterfaceEffect>, Box<[TypeVariableId]>);
+type HandlerSlots = (Vec<Vec<EffectInstance>>, Vec<Arc<ResolvedHandlerPayload>>);
 
 impl Resolver<'_, '_> {
     fn effect_contract(&self, id: EffectId, span: Span) -> Result<EffectContract, ResolveError> {
@@ -532,7 +533,7 @@ impl Resolver<'_, '_> {
             span,
         };
         let requirements = lowering.requests(&body)?;
-        let slots =
+        let (slots, payloads) =
             lowering
                 .resolver
                 .handler_slots(selected, source, &requirements.operations, span)?;
@@ -552,6 +553,7 @@ impl Resolver<'_, '_> {
                 effect: Some(ResolvedEffectApplication::Handle(Box::new(
                     ResolvedHandlerPlan {
                         slots,
+                        payloads,
                         continuation: source.continuation,
                         allow_shared: source.matching.is_empty(),
                         forwarded,
@@ -575,7 +577,7 @@ impl Resolver<'_, '_> {
         source: &SurfaceHandle,
         operations: &[Arc<ResolvedEffectRequirement>],
         span: Span,
-    ) -> Result<Vec<Vec<EffectInstance>>, ResolveError> {
+    ) -> Result<HandlerSlots, ResolveError> {
         let mut known = Vec::new();
         for operation in operations {
             if !known
@@ -595,9 +597,10 @@ impl Resolver<'_, '_> {
             ));
         }
         if source.matching.is_empty() {
-            return Ok(exact.into_iter().map(|key| vec![key]).collect());
+            return Ok((exact.into_iter().map(|key| vec![key]).collect(), Vec::new()));
         }
         let mut slots = Vec::new();
+        let mut constraints = Vec::new();
         for selector in &source.matching {
             let interface = self.interface_reference(&selector.interface)?.id;
             let payload = selector
@@ -619,15 +622,51 @@ impl Resolver<'_, '_> {
                     &selector.operation.text,
                     selector.operation.span,
                 )?;
-                if let Some(payload) = &payload
-                    && !self.handler_payload_matches(
-                        method,
-                        &candidate.arguments,
-                        &payload.ty,
-                        span,
-                    )?
-                {
-                    continue;
+                if let Some(annotation) = &payload {
+                    let payload =
+                        self.handler_payload_type(method, &candidate.arguments, selector.span)?;
+                    let installation = contract
+                        .installation_parameters
+                        .each_ref()
+                        .map(|parameter| parameter.id);
+                    let dependent = crate::types::visit_type_structure_with_budget(
+                        &payload,
+                        &mut |work| self.type_work.charge(work),
+                        |node, _| {
+                            Ok(matches!(node,
+                            crate::types::TypeStructureNode::Type(Type::Variable(id))
+                                if installation.contains(id)))
+                        },
+                    )
+                    .map_err(|()| resource(selector.span))?;
+                    if dependent {
+                        self.type_work
+                            .charge(2)
+                            .map_err(|()| resource(selector.span))?;
+                        constraints
+                            .try_reserve(1)
+                            .map_err(|_| resource(selector.span))?;
+                        let annotation = crate::types::clone_type_with_budget(
+                            &annotation.ty,
+                            &mut self.type_work,
+                        )
+                        .map_err(|()| resource(selector.span))?;
+                        constraints.push(Arc::new(ResolvedHandlerPayload {
+                            slot: slots.len(),
+                            installation,
+                            payload: payload.into_inner(),
+                            annotation,
+                            span: selector.span,
+                        }));
+                    } else if !crate::types::same_type_with_budget(
+                        &payload,
+                        &annotation.ty,
+                        &mut self.type_work,
+                    )
+                    .map_err(|()| resource(selector.span))?
+                    {
+                        continue;
+                    }
                 }
                 matched.push(
                     crate::types::clone_effect_instance_with_budget(
@@ -663,16 +702,15 @@ impl Resolver<'_, '_> {
                 "handler predicates must cover the exact effect list",
             ));
         }
-        Ok(slots)
+        Ok((slots, constraints))
     }
 
-    fn handler_payload_matches(
+    fn handler_payload_type(
         &mut self,
         method: MethodId,
         arguments: &[KindedArgument],
-        payload: &Type,
         span: Span,
-    ) -> Result<bool, ResolveError> {
+    ) -> Result<crate::types::IterativeTypeOwner, ResolveError> {
         let interface = method.interface();
         let (parameters, signature) = if interface.module() == self.module {
             let interface = &self.resolved_interfaces.0[interface.declaration() as usize];
@@ -714,7 +752,8 @@ impl Resolver<'_, '_> {
         let Some(Type::Tuple(fields)) = method.function_view().map(|view| view.domain()) else {
             return Err(invalid(span, "the backing method has no payload slot"));
         };
-        crate::types::same_type_with_budget(&fields[1], payload, &mut self.type_work)
+        crate::types::clone_type_with_budget(&fields[1], &mut self.type_work)
+            .map(crate::types::IterativeTypeOwner::new)
             .map_err(|()| resource(span))
     }
 }
@@ -1187,7 +1226,10 @@ impl Lowering<'_, '_, '_> {
         } else {
             ResolvedPatternKind::Tuple(patterns)
         };
-        let body = function(parameter, result?, span);
+        let mut body = function(parameter, result?, span);
+        if let ResolvedExprKind::Function(function) = &mut body.kind {
+            function.handler_payloads = plan.payloads;
+        }
         if plan.continuation {
             let value = self.binder("handled", span)?;
             let suffix = next(self, variable(&value, span))?;
@@ -1435,6 +1477,7 @@ fn function(parameter: ResolvedPatternKind, body: ResolvedExpr, span: Span) -> R
     expression(
         ResolvedExprKind::Function(ResolvedFunctionExpr {
             handler_generated: true,
+            handler_payloads: Vec::new(),
             pattern: ResolvedPattern {
                 kind: parameter,
                 span,

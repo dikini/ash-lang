@@ -6315,7 +6315,7 @@ fn charge_composed_projection_with_expression(
                     }
                     match tokens.originals.and_then(|originals| originals.get(index)) {
                         Some(crate::syntax::MacroOutputNode::ForwardedType(capture, _)) => {
-                            if !in_type {
+                            if !in_type && node.kind != NodeKind::EffectInstance {
                                 return Err(ProjectionError::MalformedTree(
                                     InternalReason::UnexpectedShape,
                                 )
@@ -6351,10 +6351,13 @@ fn charge_composed_projection_with_expression(
                                 )) =>
                         {
                             bridge |= if new_expression_copy {
-                                crate::syntax::charge_new_expression_copy(
-                                    &capture.expression,
+                                crate::syntax::charge_protected_expression_copy(
+                                    capture,
                                     depth,
-                                    false,
+                                    matches!(
+                                        original,
+                                        crate::syntax::MacroOutputNode::Expression(..)
+                                    ),
                                     budget,
                                 )
                             } else {
