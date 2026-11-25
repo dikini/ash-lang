@@ -53,10 +53,12 @@ use super::{
 };
 use crate::{
     core::{
-        CoreMatchArm, CorePattern, CorePatternKind, EffectExprKind, EffectOperation, NodeId,
-        Primitive, PureComputation, PureExprKind, PureValue, ValidatedEffectProgram,
+        CoreMatchArm, CorePattern, CorePatternKind, EffectExprKind, EffectOperation, LoweredCall,
+        NodeId, Primitive, PureComputation, PureExprKind, PureValue, ValidatedEffectProgram,
         ValidatedProgram,
     },
+    machine_scalar::{MachineOperation, Scalar},
+    module::ModuleId,
     resolved::BinderId,
     types::{EffectInstance, OperationId, TypeWorkBudget},
 };
@@ -648,6 +650,17 @@ enum Frame {
         primitive: Primitive,
         left: Value,
     },
+    CheckedI32Left {
+        module: ModuleId,
+        kernel: MachineOperation,
+        right: NodeId,
+        environment: Environment,
+    },
+    CheckedI32Right {
+        module: ModuleId,
+        kernel: MachineOperation,
+        left: Value,
+    },
     ApplyFunction {
         argument: NodeId,
         caller_environment: Environment,
@@ -1192,6 +1205,35 @@ impl<'runtime> Machine<'runtime> {
                 };
                 self.return_checked_arithmetic(module, 0, Some(value))?;
             }
+            Frame::CheckedI32Left {
+                module,
+                kernel,
+                right,
+                environment,
+            } => {
+                self.apply(Transition::suspend(
+                    Control::Evaluate(right, environment),
+                    Frame::CheckedI32Right {
+                        module,
+                        kernel,
+                        left: value,
+                    },
+                ));
+            }
+            Frame::CheckedI32Right {
+                module,
+                kernel,
+                left,
+            } => {
+                let (
+                    Value::MachineScalar(left @ Scalar::I32(_)),
+                    Value::MachineScalar(right @ Scalar::I32(_)),
+                ) = (left, value)
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                self.complete_checked_arithmetic(module, kernel, left, right)?;
+            }
             Frame::Request {
                 node,
                 instantiation,
@@ -1260,6 +1302,16 @@ impl<'runtime> Machine<'runtime> {
     ) -> Result<(), RuntimeFailure> {
         let (left, right) =
             machine_operands(kind, &argument, &self.heap, &mut self.instantiation_work)?;
+        self.complete_checked_arithmetic(module, kernel, left, right)
+    }
+
+    fn complete_checked_arithmetic(
+        &mut self,
+        module: ModuleId,
+        kernel: MachineOperation,
+        left: Scalar,
+        right: Scalar,
+    ) -> Result<(), RuntimeFailure> {
         let (tag, result) = crate::machine_scalar::integer_operation(kernel, left, right);
         if let Some(value) = result {
             self.apply(Transition::direct(Control::Return(Value::MachineScalar(
@@ -1867,7 +1919,26 @@ fn dispatch_entry(
                 ExecutableProgram::Effect(core) => core.lowered_integer_call(node),
             };
             match lowered {
-                Some(operation) => enter_primitive(operation, environment),
+                Some(LoweredCall::Integer(operation)) => enter_primitive(operation, environment),
+                Some(LoweredCall::CheckedI32 { module, kernel }) => {
+                    let PureExprKind::Computation(PureComputation::Tuple(tuple)) =
+                        pure_expression(program, application.argument())?
+                    else {
+                        return Err(RuntimeFailure::InvalidControlState);
+                    };
+                    let [left, right] = tuple.elements() else {
+                        return Err(RuntimeFailure::InvalidControlState);
+                    };
+                    Transition::suspend(
+                        Control::Evaluate(*left, environment.clone()),
+                        Frame::CheckedI32Left {
+                            module,
+                            kernel,
+                            right: *right,
+                            environment,
+                        },
+                    )
+                }
                 None => enter_application(*application, environment),
             }
         }

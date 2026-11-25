@@ -206,6 +206,15 @@ fn checked_scalar_requires_its_effect_to_be_admitted() {
     );
 }
 
+#[test]
+fn direct_checked_i32_operands_preserve_failure_order_and_prebuilt_pairs() {
+    let fixture = Fixture::new(include_str!(
+        "fixtures/machine-numerics/direct_checked_operands.ash"
+    ));
+    let result = run_path(fixture.configuration()).unwrap();
+    assert_eq!(result.value_display(), "(5, 2, 1, 2, 4, 4)");
+}
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
 #[test]
 fn float_status_reports_each_operation_and_restores_the_c_environment() {
@@ -311,24 +320,33 @@ fn direct_checked_boundary_runs_in_a_restored_program() {
     use ash::build::{BuildConfiguration, build_prepared, prepare_program};
     use std::process::Command;
 
-    let fixture = Fixture::new(include_str!("fixtures/machine-numerics/direct_checked.ash"));
-    let mut config = fixture.configuration();
-    config.roots = ModuleRoots::new([("lib", project_root().join("libraries"))]).unwrap();
-    let compiled = compile_path(config).unwrap();
-    let mut config = BuildConfiguration::new(fixture.0.join("program"));
-    config.cargo_target_directory = Some(native_host_cache());
-    let prepared = prepare_program(&compiled, config).unwrap();
-    let built = build_prepared(prepared).unwrap_or_else(|error| {
-        let log = error
-            .build_log()
-            .and_then(|path| fs::read_to_string(path).ok());
-        panic!("{error}: {log:?}");
-    });
-    let output = succeeds(&mut Command::new(built.executable()));
-    assert_eq!(
-        std::str::from_utf8(&output).unwrap().trim(),
-        "(Ok(20), Err(20), Err(20), Err(10), Ok(11))"
-    );
+    for (source, expected) in [
+        (
+            include_str!("fixtures/machine-numerics/direct_checked.ash"),
+            "(Ok(20), Err(20), Err(20), Err(10), Ok(11))",
+        ),
+        (
+            include_str!("fixtures/machine-numerics/direct_checked_operands.ash"),
+            "(5, 2, 1, 2, 4, 4)",
+        ),
+    ] {
+        let fixture = Fixture::new(source);
+        let mut config = fixture.configuration();
+        config.roots = ModuleRoots::new([("lib", project_root().join("libraries"))]).unwrap();
+        let compiled = compile_path(config).unwrap();
+        let mut config = BuildConfiguration::new(fixture.0.join("program"));
+        config.cargo_target_directory = Some(native_host_cache());
+        let prepared = prepare_program(&compiled, config).unwrap();
+        let built = build_prepared(prepared).unwrap_or_else(|error| {
+            let log = error
+                .build_log()
+                .and_then(|path| fs::read_to_string(path).ok());
+            panic!("{error}: {log:?}");
+        });
+        fs::remove_file(fixture.0.join("entry.ash")).unwrap();
+        let output = succeeds(&mut Command::new(built.executable()));
+        assert_eq!(std::str::from_utf8(&output).unwrap().trim(), expected);
+    }
 }
 
 #[test]

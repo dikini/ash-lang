@@ -4342,6 +4342,35 @@ mod tests {
     };
 
     #[test]
+    fn direct_checked_i32_calls_skip_only_their_operand_tuples() {
+        use crate::core::{EffectExprKind, PureComputation, PureExprKind};
+
+        let compiled = compile_path(RunConfiguration {
+            entry: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/machine-numerics/direct_checked_operands.ash"),
+            roots: ModuleRoots::empty(),
+        })
+        .unwrap();
+        let CompiledCore::Effect(core, _) = &compiled.core else {
+            panic!("checked I32 arithmetic requires Effect Core");
+        };
+        let evaluation = crate::eval::evaluate_effect(core).unwrap();
+        let tuples = evaluation
+            .trace
+            .iter()
+            .filter(|event| {
+                let crate::eval::TraceEvent::Enter(node) = event;
+                matches!(
+                    &core.node(*node).unwrap().kind,
+                    EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(_)))
+                )
+            })
+            .count();
+        // The prebuilt argument, the division operands, and the result.
+        assert_eq!(tuples, 3);
+    }
+
+    #[test]
     fn nested_native_entry_requires_supplied_bindings() {
         let compiled = nested_native_entry_fixture();
         assert!(

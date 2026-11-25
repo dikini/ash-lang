@@ -36,6 +36,7 @@ pub use effect::{
     EffectOperationFamily, NativeInterpretNode, NativeInterpretation, RequestNode,
     UnvalidatedEffectProgram, ValidatedEffectProgram, validate_effect, validate_effect_modules,
 };
+pub(crate) use integer_calls::LoweredCall;
 pub use primitive::Primitive;
 pub use recursion::{RecursiveBindingMember, RecursiveBindingNode};
 

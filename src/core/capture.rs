@@ -957,7 +957,7 @@ fn ordered_capture_binders(
 #[derive(Debug)]
 pub(in crate::core) struct ExecutionMetadata {
     by_node: Box<[Option<Box<[BinderId]>>]>,
-    pub(super) integer_calls: Box<[Option<super::primitive::PrimitiveNode>]>,
+    pub(super) integer_calls: Box<[Option<super::LoweredCall>]>,
     scope_nominals: Box<[crate::types::NominalTypeId]>,
 }
 

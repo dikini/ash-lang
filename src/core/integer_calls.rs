@@ -1,4 +1,4 @@
-//! Execution lowering for checked calls that forward an integer pair unchanged.
+//! Execution lowering for direct integer arithmetic on two operands.
 
 use std::collections::HashMap;
 
@@ -9,7 +9,27 @@ use super::{
     packed::Intrinsic,
     primitive::PrimitiveNode,
 };
-use crate::{resolved::BinderId, types::TypeWorkBudget};
+use crate::{
+    machine_scalar::{MachineOperation, ScalarKind},
+    module::ModuleId,
+    resolved::BinderId,
+    types::TypeWorkBudget,
+};
+
+#[derive(Clone, Copy, Debug)]
+enum Operation {
+    Integer(Primitive),
+    CheckedI32(ModuleId, MachineOperation),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LoweredCall {
+    Integer(PrimitiveNode),
+    CheckedI32 {
+        module: ModuleId,
+        kernel: MachineOperation,
+    },
+}
 
 /// Keep the checked calls and their evidence intact. Both source evaluation and
 /// restored images derive the same private execution metadata from that Core.
@@ -17,7 +37,7 @@ pub(super) fn derive<F: CoreOperationFamily>(
     nodes: &[StoredNode<F>],
     root: NodeId,
     work: &mut TypeWorkBudget,
-) -> Result<Box<[Option<PrimitiveNode>]>, Failure> {
+) -> Result<Box<[Option<LoweredCall>]>, Failure> {
     let kind = |id: NodeId| {
         if id.arena() != root.arena() {
             return None;
@@ -43,7 +63,15 @@ pub(super) fn derive<F: CoreOperationFamily>(
                         && binder.module() == Some(intrinsic.module()) =>
                 {
                     match intrinsic.operation() {
-                        Intrinsic::IntegerArithmetic(operation) => Some(operation),
+                        Intrinsic::IntegerArithmetic(operation) => {
+                            Some(Operation::Integer(operation))
+                        }
+                        Intrinsic::Machine(ScalarKind::I32, MachineOperation::CheckedAdd) => Some(
+                            Operation::CheckedI32(intrinsic.module(), MachineOperation::Add),
+                        ),
+                        Intrinsic::Machine(ScalarKind::I32, MachineOperation::CheckedMul) => Some(
+                            Operation::CheckedI32(intrinsic.module(), MachineOperation::Mul),
+                        ),
                         _ => None,
                     }
                 }
@@ -59,6 +87,7 @@ pub(super) fn derive<F: CoreOperationFamily>(
                         continue;
                     }
                     bound_operation(kind(call.function()), &operations)
+                        .filter(|operation| matches!(operation, Operation::Integer(_)))
                 }
                 _ => None,
             };
@@ -97,15 +126,20 @@ pub(super) fn derive<F: CoreOperationFamily>(
                 .map_err(|_| Failure::Resource)?;
             lowered.resize(nodes.len(), None);
         }
-        lowered[index] = Some(PrimitiveNode::new(operation, *left, *right));
+        lowered[index] = Some(match operation {
+            Operation::Integer(primitive) => {
+                LoweredCall::Integer(PrimitiveNode::new(primitive, *left, *right))
+            }
+            Operation::CheckedI32(module, kernel) => LoweredCall::CheckedI32 { module, kernel },
+        });
     }
     Ok(lowered.into_boxed_slice())
 }
 
 fn bound_operation(
     kind: Option<&PureExprKind>,
-    operations: &HashMap<BinderId, Primitive>,
-) -> Option<Primitive> {
+    operations: &HashMap<BinderId, Operation>,
+) -> Option<Operation> {
     let Some(PureExprKind::Variable(variable)) = kind else {
         return None;
     };

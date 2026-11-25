@@ -2106,10 +2106,7 @@ impl<F: CoreOperationFamily> CoreProgram<F> {
             .get(usize::try_from(id.value()).ok()?)
     }
 
-    pub(crate) fn lowered_integer_call(
-        &self,
-        id: NodeId,
-    ) -> Option<super::primitive::PrimitiveNode> {
+    pub(crate) fn lowered_integer_call(&self, id: NodeId) -> Option<super::LoweredCall> {
         if id.arena() != self.arena {
             return None;
         }
