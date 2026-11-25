@@ -579,6 +579,14 @@ division by zero, and `MIN / -1`. Interface-selected checked operators
 and handling alongside other admitted effects remain design questions.
 [Direct checked I32 calls](../../spec/static-semantics.md#direct-checked-i32-calls).
 
+For direct calls to the canonical checked `I32` add and multiply functions,
+the evaluator can consume the two operands from validated Core without
+allocating an argument tuple. It evaluates them left to right and uses the
+existing checked kernel and failure boundary. Calls with a prebuilt tuple use
+ordinary application. Source execution and restored hosts derive the same
+metadata. The [operand fixture](../../tests/fixtures/machine-numerics/direct_checked_operands.ash)
+covers both call forms, failure order, and nested handlers.
+
 ### Efficient checked execution
 
 Start with fixed-width scalar values and typed arithmetic primitives in the
