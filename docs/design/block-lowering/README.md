@@ -180,3 +180,10 @@ and method objects independently at both optimization levels. The
 combined-module control gives LLVM visibility into both bodies while
 keeping the method's hidden linkage. Both builds use the same integer ABI
 adapter.
+
+The local form rewrites the ordinary graph before emission. Both callers
+use one method that returns a byte containing a tag and the reply or
+final answer. Instrumented builds count success entries and capture
+the received reply outside the timed workers. Escaping, repeated, and
+non-tail block controls retain the ordinary path. The validator refuses
+a reply argument on the final-answer edge.

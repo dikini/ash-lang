@@ -9,7 +9,7 @@ OPS = ("xor", "and")
 TRIPLE = 'target triple = "x86_64-pc-linux-gnu"\n\n'
 
 
-def adapter():
+def adapter(observed=False):
     ir = TRIPLE
     arguments = ["accept", "payload", "flip", "mask"]
     for op in OPS:
@@ -21,6 +21,20 @@ def adapter():
         bits = ", ".join(f"i1 %{arg}_bit" for arg in arguments)
         ir += f"  %result = call i1 @shared_{op}({bits})\n"
         ir += "  %extended = zext i1 %result to i32\n  ret i32 %extended\n}\n"
+    if observed:
+        ir += """
+@shared_success_count = global i32 0
+@shared_success_reply = global i8 0
+
+define hidden void @shared_observe(i1 %reply) {
+  %count = load volatile i32, ptr @shared_success_count
+  %next = add i32 %count, 1
+  store volatile i32 %next, ptr @shared_success_count
+  %value = zext i1 %reply to i8
+  store volatile i8 %value, ptr @shared_success_reply
+  ret void
+}
+"""
     return ir
 
 
@@ -33,7 +47,7 @@ class Native:
         self.clang = [tools.clang, "--target=x86_64-pc-linux-gnu", "-Werror"]
         self.opt = tools.opt
         adapter_ir = directory / "adapter.ll"
-        adapter_ir.write_text(adapter())
+        adapter_ir.write_text(adapter(form.endswith(".observed")))
         self.adapter = directory / "adapter.o"
         subprocess.run([*self.clang, "-fPIC", "-O2", "-c", adapter_ir, "-o", self.adapter], check=True)
 
@@ -72,15 +86,25 @@ class Native:
         return obj
 
 
-def check_matrix(image, rows):
+def check_matrix(image, rows, observed=False):
     library = c.CDLL(str(image))
+    if observed:
+        count = c.c_uint32.in_dll(library, "shared_success_count")
+        reply = c.c_uint8.in_dll(library, "shared_success_reply")
     for op in OPS:
         worker = getattr(library, f"test_shared_{op}")
         worker.argtypes = [c.c_int] * 4
         worker.restype = c.c_int
         for row in rows:
-            if row["op"] == op:
-                assert worker(*row["inputs"]) == row["expected"], row
+            if row["op"] != op:
+                continue
+            if observed:
+                count.value, reply.value = 0, 255
+            assert worker(*row["inputs"]) == row["expected"], row
+            if observed:
+                expected = row["reply"]
+                assert count.value == int(expected is not None), row
+                assert reply.value == (255 if expected is None else int(expected)), row
 
 
 def disassemble(image, symbol):
@@ -113,3 +137,27 @@ def verify(native, rows):
     native.link(image, (native.combined(),))
     check_matrix(image, rows)
     print(f"Shared ordinary combined -O2: 32 results agree, reaches callback {reaches_callback(image)}")
+
+def verify_local(directory, entry, tools, rows):
+    local = Native(directory / "shared-local", entry, tools, "local")
+    caller = local.caller.read_text()
+    method = local.method.read_text()
+    assert caller.count("call i8 @shared_ask_step(") == 2
+    assert caller.count("br i1 %step_resume") == 2
+    assert "alloca" not in caller and "{ ptr, ptr }" not in caller
+    assert "call" not in method
+    for level in ("O0", "O2"):
+        image = local.directory / f"split-{level}.so"
+        local.link(image, local.objects(level))
+        check_matrix(image, rows)
+        for symbol in ("shared_xor", "shared_and", "shared_ask_step"):
+            code = disassemble(image, symbol)
+            assert not re.search(r"\b(?:callq?|jmpq?)\s+\*", code), code
+        print(f"Shared local split -{level}: 32 results agree with no indirect transfer")
+    for form in ("ordinary", "local"):
+        observed = Native(directory / f"shared-{form}-observed", entry, tools, f"{form}.observed")
+        for level in ("O0", "O2"):
+            image = observed.directory / f"split-{level}.so"
+            observed.link(image, observed.objects(level))
+            check_matrix(image, rows, observed=True)
+            print(f"Shared {form} observed -{level}: 32 success counts and replies agree")

@@ -340,8 +340,9 @@ def check_shared_fixture(ash, directory, tools):
         (directory / f"shared-case-{index}.ash").write_text(shared_source([row]))
     lower_worker(directory, "shared-handler", "lower::handler::shared::shared_blocks")
 
-    from shared_native import Native, verify
+    from shared_native import Native, verify, verify_local
     verify(Native(directory / "shared-native", entry, tools), rows)
+    verify_local(directory, entry, tools, rows)
 
 
 

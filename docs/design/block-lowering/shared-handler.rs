@@ -152,7 +152,7 @@ fn lower_shared(
     let (and, after_and) = lower_caller(core, members, and, SharedOp::And)?;
     Ok(SharedProgram {
         dispatch: [xor, and],
-        success: [after_xor, after_and],
+        success: Some([after_xor, after_and]),
         ask: Program {
             worker: Worker::SharedAsk,
             blocks: vec![
@@ -300,6 +300,8 @@ fn shared_blocks() {
     let mut program = lower_shared(core, source.0, &source.1, &fixed.unwrap())
         .expect("shared handler is admitted");
     let ordinary = program.validate(core).unwrap();
+    let local_program = ordinary.local_success().expect("known shared continuation");
+    let local = local_program.validate(core).unwrap();
     let cases = cases();
     for (i, case) in cases.iter().enumerate() {
         let op = case.op;
@@ -308,25 +310,52 @@ fn shared_blocks() {
         let (core, sources) = compiled.effect_build_input().unwrap();
         let source = sources.last().unwrap();
         let reference = lower_shared(core, source.0, &source.1, &fixed.unwrap()).unwrap();
-        let success_site = reference.success[op.index()].blocks[0].exit.0;
+        let success_site = reference.success.as_ref().unwrap()[op.index()].blocks[0]
+            .exit
+            .0;
         let evaluated = evaluate_effect(core).unwrap();
         let count = evaluated
             .trace
             .iter()
             .filter(|event| **event == TraceEvent::Enter(success_site))
             .count();
-        let mut replies = Vec::new();
-        assert_eq!(
-            ordinary.dispatch(op, case.inputs, |reply| replies.push(reply)),
-            case.expected
-        );
         assert_eq!(evaluated.value.to_string(), case.expected.to_string());
-        assert_eq!(replies.len(), count);
-        assert_eq!(replies.as_slice(), case.reply.as_slice());
+        for executable in [&ordinary, &local] {
+            let mut replies = Vec::new();
+            assert_eq!(
+                executable.dispatch(op, case.inputs, |reply| replies.push(reply)),
+                case.expected
+            );
+            assert_eq!(replies.len(), count);
+            assert_eq!(replies.as_slice(), case.reply.as_slice());
+        }
     }
-    let (caller, method) = ordinary.emit_split();
-    std::fs::write(entry.with_extension("ordinary.caller.ll"), caller).unwrap();
-    std::fs::write(entry.with_extension("ordinary.method.ll"), method).unwrap();
+    for (form, executable) in [("ordinary", &ordinary), ("local", &local)] {
+        for observed in [false, true] {
+            let suffix = if observed { ".observed" } else { "" };
+            let (caller, method) = executable.emit_split(observed);
+            std::fs::write(
+                entry.with_extension(format!("{form}{suffix}.caller.ll")),
+                caller,
+            )
+            .unwrap();
+            std::fs::write(
+                entry.with_extension(format!("{form}{suffix}.method.ll")),
+                method,
+            )
+            .unwrap();
+        }
+    }
+    check_controls(&program, &cases, core);
+    let mut malformed = local_program;
+    let Exit::Step { done, .. } = &mut malformed.dispatch[0].blocks[0].exit.1 else {
+        panic!("expected local step dispatch");
+    };
+    done.arguments[0] = Argument::ResumeReply;
+    assert_eq!(
+        malformed.validate(core).err(),
+        Some("invalid step tag refinement")
+    );
 
     let (
         _,
@@ -340,5 +369,86 @@ fn shared_blocks() {
     };
     arguments[3] = arguments[0];
     assert_eq!(program.validate(core).err(), Some("direct call signature"));
-    println!("Shared ordinary blocks matched all 32 Core results, entry counts and pinned replies");
+    println!(
+        "Shared ordinary and local blocks matched all 32 Core results, entry counts and pinned replies"
+    );
+}
+
+fn check_controls(program: &SharedProgram, cases: &[Case], core: &ValidatedEffectProgram) {
+    let mut escaping = program.clone();
+    escaping.ask.worker = Worker::SharedReturningAsk;
+    escaping.ask.blocks.truncate(1);
+    escaping.ask.blocks[0].exit.1 = Exit::Return(3);
+    for caller in &mut escaping.dispatch {
+        let entry = &mut caller.blocks[0];
+        let (site, Instruction::Call { callee, result, .. }) = &mut entry.instructions[1] else {
+            panic!("expected ordinary shared call");
+        };
+        *callee = Worker::SharedReturningAsk;
+        let invoke = (
+            *site,
+            Instruction::CallClosure {
+                closure: *result,
+                argument: 1,
+                result: 6,
+            },
+        );
+        entry.instructions.push(invoke);
+        entry.exit.1 = Exit::Return(6);
+    }
+    let retained = escaping.validate(core).unwrap();
+    assert!(retained.local_success().is_none());
+    for case in cases {
+        let [_, payload, _, mask] = case.inputs;
+        let mut replies = Vec::new();
+        assert_eq!(
+            retained.dispatch(case.op, case.inputs, |reply| replies.push(reply)),
+            case.op.evaluate(payload, mask)
+        );
+        assert_eq!(replies, [payload]);
+    }
+
+    for repeat in [false, true] {
+        let mut other = program.clone();
+        let resume = &mut other.ask.blocks[1];
+        let (origin, update) = if repeat {
+            (
+                resume.exit.0,
+                Instruction::CallClosure {
+                    closure: 6,
+                    argument: 7,
+                    result: 9,
+                },
+            )
+        } else {
+            (
+                resume.exit.0,
+                Instruction::Xor {
+                    left: 8,
+                    right: 5,
+                    result: 9,
+                },
+            )
+        };
+        resume.instructions.push((origin, update));
+        resume.exit.1 = Exit::Return(9);
+        let retained = other.validate(core).unwrap();
+        assert!(retained.local_success().is_none());
+        for case in cases {
+            let [accept, _, flip, _] = case.inputs;
+            let expected = case.expected ^ (accept && !repeat && flip);
+            let mut replies = Vec::new();
+            assert_eq!(
+                retained.dispatch(case.op, case.inputs, |reply| replies.push(reply)),
+                expected
+            );
+            let expected_replies: Vec<_> = case
+                .reply
+                .into_iter()
+                .cycle()
+                .take(usize::from(accept) * if repeat { 2 } else { 1 })
+                .collect();
+            assert_eq!(replies, expected_replies);
+        }
+    }
 }

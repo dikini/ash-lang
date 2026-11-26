@@ -25,6 +25,7 @@ pub(super) enum Type {
     U8,
     Closure,
     Environment,
+    Step,
 }
 
 impl Type {
@@ -33,7 +34,7 @@ impl Type {
             Self::Bool => "i1",
             Self::Flags | Self::Cons | Self::Environment => "ptr",
             Self::I32 => "i32",
-            Self::U8 => "i8",
+            Self::U8 | Self::Step => "i8",
             Self::Closure => "{ ptr, ptr }",
         }
     }
@@ -44,6 +45,8 @@ pub(super) enum Argument {
     Register(Register),
     NonEmpty(Register),
     CheckedResult,
+    ResumeReply,
+    DoneAnswer,
 }
 
 impl Argument {
@@ -51,6 +54,7 @@ impl Argument {
         match self {
             Self::Register(reg) | Self::NonEmpty(reg) => format!("%r{reg}"),
             Self::CheckedResult => format!("%checked{predecessor}"),
+            Self::ResumeReply | Self::DoneAnswer => format!("%step_payload{predecessor}"),
         }
     }
 }
@@ -61,7 +65,7 @@ pub(super) struct Edge {
     pub arguments: Vec<Argument>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CallArguments {
     Three([Register; 3]),
     Four([Register; 4]),
@@ -76,7 +80,7 @@ impl CallArguments {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Instruction {
     WidenByte {
         byte: Register,
@@ -145,6 +149,8 @@ enum EdgeValue {
     None,
     NonEmpty(Register),
     CheckedResult,
+    ResumeReply,
+    DoneAnswer,
 }
 
 #[derive(Clone, Debug)]
@@ -167,8 +173,15 @@ pub(super) enum Exit {
         yes: Edge,
         no: Edge,
     },
+    Step {
+        step: Register,
+        resume: Edge,
+        done: Edge,
+    },
     Return(Register),
     ReturnBool(bool),
+    ReturnResume(Register),
+    ReturnDone(bool),
     Overflow,
 }
 
@@ -189,7 +202,15 @@ impl Exit {
             Self::Branch { yes, no, .. } => {
                 [Some((yes, EdgeValue::None)), Some((no, EdgeValue::None))]
             }
-            Self::Return(_) | Self::ReturnBool(_) | Self::Overflow => [None, None],
+            Self::Step { resume, done, .. } => [
+                Some((resume, EdgeValue::ResumeReply)),
+                Some((done, EdgeValue::DoneAnswer)),
+            ],
+            Self::Return(_)
+            | Self::ReturnBool(_)
+            | Self::ReturnResume(_)
+            | Self::ReturnDone(_)
+            | Self::Overflow => [None, None],
         }
     }
 }
@@ -213,6 +234,9 @@ pub(super) enum Worker {
     AfterAsk,
     SharedDispatch(SharedOp),
     SharedAsk,
+    SharedReturningAsk,
+    SharedAskStep,
+    SharedLocal(SharedOp),
     SharedAfter(SharedOp),
 }
 
@@ -228,8 +252,11 @@ impl Worker {
             Self::ByteChain => &[Type::U8; 3],
             Self::Dispatch | Self::LocalDispatch => &[Type::Bool; 3],
             Self::Ask | Self::ReturningAsk => &[Type::Bool, Type::Bool, Type::Closure],
-            Self::SharedDispatch(_) => &[Type::Bool; 4],
-            Self::SharedAsk => &[Type::Bool, Type::Bool, Type::Bool, Type::Closure],
+            Self::SharedDispatch(_) | Self::SharedLocal(_) => &[Type::Bool; 4],
+            Self::SharedAsk | Self::SharedReturningAsk => {
+                &[Type::Bool, Type::Bool, Type::Bool, Type::Closure]
+            }
+            Self::SharedAskStep => &[Type::Bool; 3],
             Self::AfterAsk | Self::SharedAfter(_) => &[Type::Environment, Type::Bool],
         }
     }
@@ -243,24 +270,27 @@ impl Worker {
             Self::LocalDispatch => "dispatch",
             Self::Ask | Self::ReturningAsk => "ask",
             Self::AfterAsk => "after_ask",
-            Self::SharedDispatch(SharedOp::Xor) => "shared_xor",
-            Self::SharedDispatch(SharedOp::And) => "shared_and",
+            Self::SharedDispatch(SharedOp::Xor) | Self::SharedLocal(SharedOp::Xor) => "shared_xor",
+            Self::SharedDispatch(SharedOp::And) | Self::SharedLocal(SharedOp::And) => "shared_and",
             Self::SharedAfter(SharedOp::Xor) => "shared_after_xor",
             Self::SharedAfter(SharedOp::And) => "shared_after_and",
-            Self::SharedAsk => "shared_ask",
+            Self::SharedAsk | Self::SharedReturningAsk => "shared_ask",
+            Self::SharedAskStep => "shared_ask_step",
         }
     }
 
     fn success_type(self) -> Type {
         match self {
             Self::Chain | Self::ByteChain => Type::I32,
-            Self::ReturningAsk => Type::Closure,
+            Self::ReturningAsk | Self::SharedReturningAsk => Type::Closure,
+            Self::SharedAskStep => Type::Step,
             Self::Fold
             | Self::Dispatch
             | Self::LocalDispatch
             | Self::Ask
             | Self::AfterAsk
             | Self::SharedDispatch(_)
+            | Self::SharedLocal(_)
             | Self::SharedAfter(_)
             | Self::SharedAsk => Type::Bool,
         }
@@ -374,7 +404,10 @@ impl Program {
                             Worker::Dispatch => {
                                 matches!(callee, Worker::Ask | Worker::ReturningAsk)
                             }
-                            Worker::SharedDispatch(_) => callee == Worker::SharedAsk,
+                            Worker::SharedDispatch(_) => {
+                                matches!(callee, Worker::SharedAsk | Worker::SharedReturningAsk)
+                            }
+                            Worker::SharedLocal(_) => callee == Worker::SharedAskStep,
                             _ => false,
                         };
                         if !supported
@@ -395,7 +428,10 @@ impl Program {
                     } => {
                         if !matches!(
                             self.worker,
-                            Worker::Ask | Worker::Dispatch | Worker::SharedAsk
+                            Worker::Ask
+                                | Worker::Dispatch
+                                | Worker::SharedAsk
+                                | Worker::SharedDispatch(_)
                         ) || types[usize::from(closure)] != Some(Type::Closure)
                             || types[usize::from(argument)] != Some(Type::Bool)
                         {
@@ -450,6 +486,23 @@ impl Program {
                         return Err("branch edges have the same target");
                     }
                 }
+                Exit::Step { step, resume, done } => {
+                    if !matches!(self.worker, Worker::SharedLocal(_))
+                        || types[usize::from(*step)] != Some(Type::Step)
+                        || resume.target == done.target
+                    {
+                        return Err("step operand or edges");
+                    }
+                }
+                Exit::ReturnResume(reply)
+                    if self.worker != Worker::SharedAskStep
+                        || types[usize::from(*reply)] != Some(Type::Bool) =>
+                {
+                    return Err("step reply operand");
+                }
+                Exit::ReturnDone(_) if self.worker != Worker::SharedAskStep => {
+                    return Err("step answer result");
+                }
                 Exit::Return(reg)
                     if types[usize::from(*reg)] != Some(self.worker.success_type()) =>
                 {
@@ -461,7 +514,12 @@ impl Program {
                 Exit::ReturnBool(_) if self.worker.success_type() != Type::Bool => {
                     return Err("return operand type");
                 }
-                Exit::Jump(_) | Exit::Return(_) | Exit::ReturnBool(_) | Exit::Overflow => {}
+                Exit::Jump(_)
+                | Exit::Return(_)
+                | Exit::ReturnBool(_)
+                | Exit::ReturnResume(_)
+                | Exit::ReturnDone(_)
+                | Exit::Overflow => {}
             }
 
             for (edge, value) in block.exit.1.edges().into_iter().flatten() {
@@ -484,6 +542,13 @@ impl Program {
                         }
                         Argument::CheckedResult => {
                             return Err("checked result outside success edge");
+                        }
+                        Argument::ResumeReply if value == EdgeValue::ResumeReply => {
+                            Some(Type::Bool)
+                        }
+                        Argument::DoneAnswer if value == EdgeValue::DoneAnswer => Some(Type::Bool),
+                        Argument::ResumeReply | Argument::DoneAnswer => {
+                            return Err("invalid step tag refinement");
                         }
                     };
                     if actual != Some(ty) {
@@ -529,6 +594,7 @@ enum Value {
     U8(u8),
     Closure { code: Worker, capture: bool },
     Environment(bool),
+    Step { resume: bool, payload: bool },
 }
 
 impl Value {
@@ -554,6 +620,11 @@ impl Value {
     }
 }
 
+enum Event {
+    Checked(CheckedOp),
+    Reply(bool),
+}
+
 impl Validated<'_> {
     pub fn fold(&self, cells: &[Cell], seed: bool, head: Option<usize>) -> bool {
         assert_eq!(self.0.worker, Worker::Fold);
@@ -576,8 +647,17 @@ impl Validated<'_> {
 
     pub fn chain(&self, inputs: [i32; 3], mut observe: impl FnMut(CheckedOp)) -> Option<i32> {
         assert_eq!(self.0.worker, Worker::Chain);
-        self.run(&[], &inputs.map(Value::I32), &mut observe, None)
-            .map(Value::i32)
+        self.run(
+            &[],
+            &inputs.map(Value::I32),
+            &mut |event| {
+                if let Event::Checked(operation) = event {
+                    observe(operation);
+                }
+            },
+            None,
+        )
+        .map(Value::i32)
     }
 
     pub fn chain_bytes(&self, inputs: [u8; 3]) -> Option<i32> {
@@ -590,7 +670,7 @@ impl Validated<'_> {
         &self,
         cells: &[Cell],
         inputs: &[Value],
-        observe: &mut dyn FnMut(CheckedOp),
+        observe: &mut dyn FnMut(Event),
         mut call: Option<&mut dyn FnMut(Worker, &[Value]) -> Value>,
     ) -> Option<Value> {
         let blocks = &self.0.blocks;
@@ -695,6 +775,7 @@ impl Validated<'_> {
                 }
             }
             let mut checked = None;
+            let mut step_payload = None;
             let edge = match &block.exit.1 {
                 Exit::Jump(edge) => edge,
                 Exit::Switch { list, empty, cons } => {
@@ -711,7 +792,7 @@ impl Validated<'_> {
                     success,
                     failure,
                 } => {
-                    observe(*operation);
+                    observe(Event::Checked(*operation));
                     let left = registers[usize::from(*left)].i32();
                     let right = registers[usize::from(*right)].i32();
                     checked = match operation {
@@ -727,6 +808,34 @@ impl Validated<'_> {
                         no
                     }
                 }
+                Exit::Step { step, resume, done } => {
+                    let Value::Step {
+                        resume: accepted,
+                        payload,
+                    } = registers[usize::from(*step)]
+                    else {
+                        unreachable!("validated Step operand");
+                    };
+                    step_payload = Some(payload);
+                    if accepted {
+                        observe(Event::Reply(payload));
+                        resume
+                    } else {
+                        done
+                    }
+                }
+                Exit::ReturnResume(reply) => {
+                    return Some(Value::Step {
+                        resume: true,
+                        payload: registers[usize::from(*reply)].boolean(),
+                    });
+                }
+                Exit::ReturnDone(answer) => {
+                    return Some(Value::Step {
+                        resume: false,
+                        payload: *answer,
+                    });
+                }
                 Exit::Return(reg) => return Some(registers[usize::from(*reg)]),
                 Exit::ReturnBool(value) => return Some(Value::Bool(*value)),
                 Exit::Overflow => return None,
@@ -734,6 +843,9 @@ impl Validated<'_> {
             arguments.extend(edge.arguments.iter().map(|arg| match *arg {
                 Argument::Register(reg) | Argument::NonEmpty(reg) => registers[usize::from(reg)],
                 Argument::CheckedResult => Value::I32(checked.expect("validated success edge")),
+                Argument::ResumeReply | Argument::DoneAnswer => {
+                    Value::Bool(step_payload.expect("validated step edge"))
+                }
             }));
             index = edge.target;
         }
@@ -765,11 +877,16 @@ impl Validated<'_> {
             Worker::LocalDispatch => {}
             _ => unreachable!("handler functions are emitted by their module"),
         }
-        self.emit_function(&mut llvm, observe);
+        self.emit_function(&mut llvm, observe, None);
         llvm
     }
 
-    fn emit_function(&self, llvm: &mut String, observe: bool) {
+    fn emit_function(
+        &self,
+        llvm: &mut String,
+        observe: bool,
+        reply_site: Option<(usize, Register)>,
+    ) {
         let blocks = &self.0.blocks;
         let worker = self.0.worker;
         let name = worker.llvm_name();
@@ -783,7 +900,10 @@ impl Validated<'_> {
             Worker::Ask | Worker::ReturningAsk | Worker::AfterAsk | Worker::SharedAfter(_)
         ) {
             "internal "
-        } else if worker == Worker::SharedAsk {
+        } else if matches!(
+            worker,
+            Worker::SharedAsk | Worker::SharedReturningAsk | Worker::SharedAskStep
+        ) {
             "hidden "
         } else {
             ""
@@ -823,6 +943,11 @@ impl Validated<'_> {
                     )
                     .unwrap();
                 }
+            }
+            if let Some((location, reply)) = reply_site
+                && location == index
+            {
+                writeln!(llvm, "  call void @shared_observe(i1 %r{reply})").unwrap();
             }
             for &(origin, instruction) in &block.instructions {
                 writeln!(llvm, "  ; Core node {}", origin.value()).unwrap();
@@ -978,6 +1103,29 @@ impl Validated<'_> {
                     )
                     .unwrap();
                 }
+                Exit::Step { step, resume, done } => {
+                    writeln!(llvm, "  %step_tag{index} = and i8 %r{step}, 2").unwrap();
+                    writeln!(
+                        llvm,
+                        "  %step_resume{index} = icmp ne i8 %step_tag{index}, 0"
+                    )
+                    .unwrap();
+                    writeln!(llvm, "  %step_payload{index} = trunc i8 %r{step} to i1").unwrap();
+                    writeln!(
+                        llvm,
+                        "  br i1 %step_resume{index}, label %b{}, label %b{}",
+                        resume.target, done.target
+                    )
+                    .unwrap();
+                }
+                Exit::ReturnResume(reply) => {
+                    writeln!(llvm, "  %reply{index} = zext i1 %r{reply} to i8").unwrap();
+                    writeln!(llvm, "  %step{index} = or i8 %reply{index}, 2").unwrap();
+                    writeln!(llvm, "  ret i8 %step{index}").unwrap();
+                }
+                Exit::ReturnDone(answer) => {
+                    writeln!(llvm, "  ret i8 {}", u8::from(*answer)).unwrap()
+                }
                 Exit::Return(reg) if worker.is_chain() => {
                     writeln!(llvm, "  %out{index} = insertvalue {{ i1, i32 }} {{ i1 true, i32 0 }}, i32 %r{reg}, 1").unwrap();
                     writeln!(llvm, "  ret {{ i1, i32 }} %out{index}").unwrap();
@@ -1058,7 +1206,7 @@ impl ValidatedHandler<'_> {
     pub fn emit_llvm(&self) -> String {
         let mut llvm = String::from("target triple = \"x86_64-pc-linux-gnu\"\n\n");
         for function in [&self.after_ask, &self.ask, &self.dispatch] {
-            function.emit_function(&mut llvm, false);
+            function.emit_function(&mut llvm, false, None);
         }
         llvm
     }
