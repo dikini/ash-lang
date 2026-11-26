@@ -757,6 +757,12 @@ The Core-derived ordinary emissions matched all 32 inputs in the split
 dispatches reach the indirect success transfer through the shared method.
 Neither combined dispatch reaches that transfer.
 
+The `Done(true)` control changes only the shared handler's decline arm
+in the Ash source. It follows the same validated Core and lowering path.
+All 16 declining inputs return true with zero success entries in Core,
+both block forms, and both instrumented LLVM forms at `-O0` and `-O2`.
+The 16 accepting inputs retain their pinned results and replies.
+
 ### Measurements and decision
 
 - Extend the [handler benchmark harness][shared-benchmark] to invoke both
@@ -897,6 +903,27 @@ and 2.31 to 4.17 ns in the repeat. The decline path also improves at
 difference covers a change to mask transport, tag decoding, and branch
 shape together. At `-O0`, the local form takes longer in every pair.
 
+A review repeat reproduced the input hashes, linked code, and direction
+of every paired result. Its median mixed savings were 2.44 ns per input
+at `-O2` and its median mixed cost was 1.01 ns per input at `-O0`. The
+size of the timing difference varied across runs.
+
+A separate review check timed the combined ordinary executable alongside
+the two split `-O2` executables. It used the same CPU, mixed batch, loop,
+adapter, and 1,500,000 rounds per sample. It ran each of the six lane orders
+twice. Times are in nanoseconds per input.
+
+| Form | Median | Range |
+| --- | ---: | ---: |
+| Ordinary split | 9.65 | 7.79–15.48 |
+| Local split | 7.15 | 5.22–9.63 |
+| Ordinary combined | 4.64 | 3.67–6.45 |
+
+The combined ordinary executable was faster than the local split
+executable in all 12 paired samples. The median paired difference was
+2.10 ns per input. These samples use the same small fixture and include
+the loop and adapter.
+
 Block interpretation improves most on acceptance, where the local form
 removes a worker activation. The native result supports the tagged return
 for this split boundary. The combined-module control lets LLVM erase the
@@ -945,6 +972,53 @@ scratch slots. At `-O2` they decode the tag with scalar instructions and
 keep the mask in a register across the shared call. Clang removes the
 local conditional branch at this level. The optimized combined-module
 ordinary control has no calls reachable from either dispatch.
+
+### Implications for a production LLVM backend
+
+Use ordinary calls as the starting point for a backend that lowers validated
+Core into typed blocks. Give LLVM visibility into the handler and its callers
+when the build can put them in the same optimization unit. In the first
+handler experiment LLVM emitted identical optimized workers for both forms.
+In the shared experiment both dispatches in the combined ordinary build
+became call-free, and the review timing favored that build. Current native
+builds package checked Core and the evaluator under [AD-0013][native-builds].
+
+Consider a tagged return for a hot handler boundary that stays split in the
+shipping LLVM pipeline. The strongest candidate has a known shared method,
+small reply and answer representations, and captures that the caller can
+keep live across the call without expensive spills. In this fixture it
+removed the indirect tail jump and shrank optimized worker text from 112
+to 75 bytes. Both optimized forms still made a direct call and reached a
+16-byte peak worker stack depth. Both archived runs gained about 4 ns per
+mixed input at `-O2` and lost about 3.3 ns at `-O0`. The decline path also
+gained at `-O2`, so the timings measure the whole calling convention change.
+Keep ordinary calls by default for cold or unoptimized paths.
+
+Establish eligibility while Ash still has the checked method body. Confirm
+the exact slot and method, prove zero or one tail use per path, and check
+that the continuation and its captures cannot escape. Returning a decision
+must preserve strict evaluation order and the ownership, cleanup, and
+dynamic scope visible to the success body. Use ordinary calls when those
+facts are unavailable, including an opaque provider without a checked body
+or when the method has work after resuming.
+
+Keep `Resume(reply)` and `Done(answer)` typed in the block IR, with the
+payload available on its corresponding edge. Choose their machine layout
+from the target calling convention and emit both sides from one validated
+signature. Keep the convention private to the backend. The packed `i8`
+is the layout of this Boolean probe. Reuse a shared tagged entry for
+compatible callers. Where some callers still need ordinary calls, charge
+any extra entry and code duplication to the choice.
+
+Before adopting the rewrite, compare ordinary and tagged forms under the
+proposed packaging, including a co-visible or LTO build if it will ship.
+Measure representative hot boundaries with realistic acceptance rates,
+capture sizes, reply and answer layouts, and link settings. Track spills,
+extra text, and build and startup cost alongside steady execution. Use
+the `Done(true)` control to check that a nonzero final answer survives
+the tagged return without entering success.
+
+[native-builds]: ../decisions/AD-0013-generated-native-bridges-and-program-builds.md#decision
 
 ## Open questions
 

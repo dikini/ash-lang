@@ -292,6 +292,22 @@ fn lower_caller(
 #[test]
 #[ignore = "run via the DN-0071 verification script"]
 fn shared_blocks() {
+    check_shared_block_cases(&cases());
+}
+
+#[test]
+#[ignore = "run via the DN-0071 verification script"]
+fn shared_done_true() {
+    let mut cases = cases();
+    for case in &mut cases {
+        if !case.inputs[0] {
+            case.expected = true;
+        }
+    }
+    check_shared_block_cases(&cases);
+}
+
+fn check_shared_block_cases(cases: &[Case]) {
     let entry = env::var_os("ASH_DN0071_ENTRY").expect("fixture path");
     let entry = Path::new(&entry);
     let (compiled, fixed) = compile_handler(entry);
@@ -302,7 +318,6 @@ fn shared_blocks() {
     let ordinary = program.validate(core).unwrap();
     let local_program = ordinary.local_success().expect("known shared continuation");
     let local = local_program.validate(core).unwrap();
-    let cases = cases();
     for (i, case) in cases.iter().enumerate() {
         let op = case.op;
         let path = entry.with_file_name(format!("shared-case-{i}.ash"));
@@ -320,6 +335,7 @@ fn shared_blocks() {
             .filter(|event| **event == TraceEvent::Enter(success_site))
             .count();
         assert_eq!(evaluated.value.to_string(), case.expected.to_string());
+        assert_eq!(count, usize::from(case.reply.is_some()));
         for executable in [&ordinary, &local] {
             let mut replies = Vec::new();
             assert_eq!(
@@ -346,7 +362,7 @@ fn shared_blocks() {
             .unwrap();
         }
     }
-    check_controls(&program, &cases, core);
+    check_controls(&program, cases, core);
     let mut malformed = local_program;
     let Exit::Step { done, .. } = &mut malformed.dispatch[0].blocks[0].exit.1 else {
         panic!("expected local step dispatch");

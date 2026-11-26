@@ -188,6 +188,11 @@ the received reply outside the timed workers. Escaping, repeated, and
 non-tail block controls retain the ordinary path. The validator refuses
 a reply argument on the final-answer edge.
 
+The `Done(true)` control changes the decline arm in the source fixture.
+For both callers, all declining inputs must return true. Core, the two
+block variants, and the instrumented native builds at `-O0` and `-O2`
+must observe zero success entries for each decline.
+
 Run independent release measurements with fresh output directories.
 
 ```sh

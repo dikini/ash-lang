@@ -330,20 +330,38 @@ def shared_source(rows):
     )
 
 
-def check_shared_fixture(ash, directory, tools):
-    rows = json.loads((HERE / "shared-handler-cases.json").read_text())
-    entry = directory / "shared-handler.ash"
-    entry.write_text(shared_source(rows))
+def check_shared_blocks(ash, directory, tools, rows, source, test):
+    entry = directory / f"{test}.ash"
+    entry.write_text(source(rows))
     check_ash(ash, entry, ash_tuple(ash_bool(row["expected"]) for row in rows))
-    lower_worker(directory, "shared-handler", "lower::handler::shared::shared_fixture")
     for index, row in enumerate(rows):
-        (directory / f"shared-case-{index}.ash").write_text(shared_source([row]))
-    lower_worker(directory, "shared-handler", "lower::handler::shared::shared_blocks")
+        (directory / f"shared-case-{index}.ash").write_text(source([row]))
+    lower_worker(directory, test, f"lower::handler::shared::{test}")
 
     from shared_native import Native, verify, verify_local
     verify(Native(directory / "shared-native", entry, tools), rows)
     verify_local(directory, entry, tools, rows)
 
+
+def check_shared_fixture(ash, directory, tools):
+    rows = json.loads((HERE / "shared-handler-cases.json").read_text())
+    entry = directory / "shared-handler.ash"
+    entry.write_text(shared_source(rows))
+    lower_worker(directory, "shared-handler", "lower::handler::shared::shared_fixture")
+    check_shared_blocks(ash, directory, tools, rows, shared_source, "shared_blocks")
+
+    def done_true_source(cases):
+        source = shared_source(cases)
+        resume = "true => next (xor (payload, flip))\n"
+        decline = resume + "        false => false"
+        assert source.count(decline) == 1, "expected one shared handler decline arm"
+        return source.replace(decline, resume + "        false => true")
+
+    done_true = directory / "shared-done-true"
+    done_true.mkdir()
+    done_rows = [{**row, "expected": row["expected"] if row["inputs"][0] else True}
+                 for row in rows]
+    check_shared_blocks(ash, done_true, tools, done_rows, done_true_source, "shared_done_true")
 
 
 def main():
