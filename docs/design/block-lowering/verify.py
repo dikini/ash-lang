@@ -5,6 +5,7 @@ import argparse
 import ctypes as c
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -167,9 +168,31 @@ def run_native(source, directory, tools, check):
         print(f"Native {level}: all pinned inputs agree", flush=True)
 
 
+
+def lower_fold(directory, tools):
+    entry = directory / "fold.ash"
+    environment = dict(os.environ, ASH_DN0071_ENTRY=str(entry))
+    subprocess.run(
+        ["cargo", "test", "--lib", "--offline", "--locked", "dn0071::checks::boolean_fold",
+         "--", "--exact", "--ignored", "--nocapture"],
+        cwd=ROOT,
+        env=environment,
+        check=True,
+    )
+    native = directory / "lowered"
+    native.mkdir()
+    source = entry.with_suffix(".lowered.ll").read_text()
+    print("Checking LLVM emitted from validated Core", flush=True)
+    run_native(source + "\n" + (HERE / "fold-abi.ll").read_text(), native, tools, check_native_fold)
+
+
 def main():
+    if not __debug__:
+        raise SystemExit("DN-0071 verification requires Python assertions")
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ash", type=Path, required=True)
+    parser.add_argument("--lower-fold", action="store_true")
     parser.add_argument("--clang", default="clang-21")
     parser.add_argument("--llvm-as", default="llvm-as-21")
     parser.add_argument("--opt", default="opt-21")
@@ -182,6 +205,8 @@ def main():
             for file in ("reference.ll", "fold-abi.ll", "reference-abi.ll")
         )
         run_native(source, directory, args, check_native_reference)
+        if args.lower_fold:
+            lower_fold(directory, args)
 
 
 if __name__ == "__main__":

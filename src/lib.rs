@@ -9,6 +9,10 @@
 //! interfaces and their implementation do not define additional language
 //! behavior.
 
+#[cfg(test)]
+#[path = "../docs/design/block-lowering/probe.rs"]
+mod dn0071;
+
 pub mod build;
 mod calibration;
 #[cfg(feature = "resource-calibration")]

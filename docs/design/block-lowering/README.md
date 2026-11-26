@@ -20,3 +20,25 @@ The runner generates each Ash entry from the workers and case manifest. It
 also assembles and verifies [reference.ll](reference.ll), builds it at
 `-O0` and `-O2`, and calls the workers through private test adapters.
 The manifest's expected observations govern each lane independently.
+
+## Boolean fold lowerer
+
+Add `--lower-fold` to run the Core-to-block-to-LLVM lane.
+
+```sh
+python3 -B docs/design/block-lowering/verify.py --ash target/release/ash --lower-fold
+```
+
+A test-only module uses the normal file compiler and selects the fold by its
+resolved entry-module binder. It checks the tail call and constructor shapes
+and derives XOR from the selected helper's four Boolean cases. The block
+validator checks scope, dominance, edge types, constructor refinement, and
+membership of each recorded node in the input Core arena. The interpreter
+and emitter both require that validator's result.
+
+The runner compares all 14 fold inputs with Core and both native builds.
+It also checks two invalid block programs, rejects a changed helper truth
+table, and admits the same helper under a different name. The emitted
+worker has one loop with scalar and cursor `phi` nodes. The test checks for
+a backedge and the absence of calls and allocation or store instructions
+in the worker. List preparation remains in the harness.
