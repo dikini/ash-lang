@@ -76,9 +76,9 @@ It uses the same
 validated Effect Core and prepares the runtime state before invoking the
 compiled entry. It supports authenticated checked I32 add and multiply inside
 `i32_handle`, including nested boundaries, and the conversions used by the
-checked I32 profile. It supports one locally published fixed handler with a
-checked monomorphic Boolean handler and answer, a single resumable method
-and ordinary success calls. The compiled call path has a depth limit of 512
+checked I32 profile. The ordinary call path supports checked fixed handler
+routes across source modules and nested handlers, including separate slots
+for keys that become equal. The compiled call path has a depth limit of 512
 ordinary calls. The default backend is `evaluator`.
 
 The LLVM path uses `clang-21` 21.1.8 and `opt-21` on the supported GNU target.

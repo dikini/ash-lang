@@ -9649,6 +9649,7 @@ impl Decoder<'_> {
             .0
             .try_reserve_exact(self.image.scope_parameters.len())
             .map_err(|_| ImageFailure::Resource)?;
+        let mut checked_ordinary_parameters = Vec::new();
         for (position, slot) in self.image.scope_parameters.iter().enumerate() {
             let parameter = if let Some(checked) = checked {
                 checked.scope_parameter(self, position, catalog)?
@@ -9658,6 +9659,15 @@ impl Decoder<'_> {
                     *slot,
                 )?)?
             };
+            // The checked path already compared this table with the compiler's
+            // separately emitted facts. Ordinary source formals do not grant
+            // Scope authority. Scope still requires its original owner proof.
+            if checked.is_some()
+                && parameter.kind == crate::types::Kind::Type
+                && matches!(parameter.origin, Origin::Source(_))
+            {
+                push(&mut checked_ordinary_parameters, parameter.id, self.work)?;
+            }
             interface_parameters.0.push(parameter);
         }
 
@@ -9805,10 +9815,16 @@ impl Decoder<'_> {
                 _ => return Err(ImageFailure::InvalidRecord),
             }
         }
-        let source_parameters = catalog
+        let mut source_parameters = catalog
             .map(|catalog| method_registry_parameters(catalog, &registry, self.work))
             .transpose()?
             .unwrap_or_default();
+        for id in checked_ordinary_parameters {
+            let parameter = registry
+                .type_variable(id)
+                .ok_or(ImageFailure::InvalidRecord)?;
+            push(&mut source_parameters, (id, &parameter.kind), self.work)?;
+        }
         if !registry
             .native_image_subset_with_source_scopes(
                 &method_variables,
@@ -10382,6 +10398,7 @@ impl CheckedImage<'_> {
                 source,
                 rows: rows.into_boxed_slice(),
                 slots: Box::default(),
+                ordinary_implementation_parameters: Box::default(),
             });
         }
         if usize::try_from(next_row).map_err(|_| ImageFailure::InvalidRecord)?
@@ -11167,8 +11184,18 @@ fn encode_native_preparation(
     work: &mut TypeWorkBudget,
 ) -> Result<NativeBuildImage, NativeImageFailure> {
     let (method_variables, method_scope_variables) = checked_method_inventory(program, work)?;
-    let source_parameters =
+    let mut source_parameters =
         method_registry_parameters(program.method_evidence(), program.registry(), work)?;
+    for module in program.checked_owner_modules() {
+        charge(work, 1)?;
+        for &id in &module.ordinary_implementation_parameters {
+            let parameter = program
+                .registry()
+                .type_variable(id)
+                .ok_or(ImageFailure::InvalidRecord)?;
+            push(&mut source_parameters, (id, &parameter.kind), work)?;
+        }
+    }
     if !program
         .registry()
         .native_image_subset_with_source_scopes(

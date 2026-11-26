@@ -30,8 +30,8 @@ pub(super) enum Failure {
 
 type Result<T> = std::result::Result<T, Failure>;
 
-/// Binders selected by checked linkage for one local, monomorphic published
-/// Bool/Bool installation. The lowerer ties these to the very same Core.
+/// Qualification marker for the original local monomorphic Bool handler.
+/// General handler routes already appear as ordinary calls in validated Core.
 pub(super) struct FixedHandler {
     entry: BinderId,
     method: BinderId,
@@ -52,24 +52,23 @@ impl FixedHandler {
             return Ok(None);
         };
         let [slot] = fixed.slots.as_ref() else {
-            return Err(Failure::Unsupported);
+            return Ok(None);
         };
         if entries.next().is_some()
             || !fixed.parameters.is_empty()
             || !slot.key.arguments().is_empty()
         {
-            return Err(Failure::Unsupported);
+            return Ok(None);
         }
         let effect = linked
             .registry()
             .effect(slot.key.effect())
             .ok_or(Failure::Invalid)?;
-        let contract = effect
-            .interface_contract
-            .as_ref()
-            .ok_or(Failure::Unsupported)?;
+        let Some(contract) = effect.interface_contract.as_ref() else {
+            return Ok(None);
+        };
         let [(method, EffectMethodMode::Resumable)] = contract.methods.as_ref() else {
-            return Err(Failure::Unsupported);
+            return Ok(None);
         };
         let [handler, answer] = &contract.installation_parameters;
         if effect.id.module() != group.module()
@@ -78,7 +77,7 @@ impl FixedHandler {
                 if h.ty == KindedArgument::TypeArg(Type::Variable(handler.id))
                     && a.ty == KindedArgument::TypeArg(Type::Variable(answer.id)))
         {
-            return Err(Failure::Unsupported);
+            return Ok(None);
         }
         let mut methods = group
             .implementation_facts()
@@ -97,9 +96,11 @@ impl FixedHandler {
             })
             .flat_map(|implementation| implementation.methods.iter())
             .filter(|candidate| candidate.method == *method);
-        let selected = methods.next().ok_or(Failure::Unsupported)?;
+        let Some(selected) = methods.next() else {
+            return Ok(None);
+        };
         if methods.next().is_some() {
-            return Err(Failure::Unsupported);
+            return Ok(None);
         }
         Ok(Some(Self {
             entry,
@@ -129,7 +130,7 @@ impl Scalar {
             Type::Tuple(_) | Type::Bytes | Type::String | Type::Application(_, _) => {
                 Ok(Self::Managed)
             }
-            Type::Function(_, _) => Ok(Self::Callable),
+            Type::Function(_, _) | Type::EffectfulFunction(_, _) => Ok(Self::Callable),
             Type::Forall(_, _) => Ok(Self::Polymorphic),
             Type::Variable(_) => Ok(Self::Variable),
             Type::Nominal(id) if id.module().is_builtin_machine() => {
@@ -255,9 +256,6 @@ impl Lowering<'_> {
         }
         self.work.charge(48).map_err(|_| Failure::Resource)?;
         let node = self.core.node(id).ok_or(Failure::Invalid)?;
-        if !node.effects().is_empty() && self.handle.is_none() {
-            return Err(Failure::Unsupported);
-        }
         let ty = Scalar::from_type(&node.ty)?;
         let kind = match &node.kind {
             EffectExprKind::Pure(PureExprKind::Value(PureValue::Boolean(value))) => {
@@ -489,11 +487,9 @@ impl Lowering<'_> {
                         argument,
                     }
                 } else {
-                    let Type::Function(input, output) = &callee.ty else {
-                        return Err(Failure::Unsupported);
-                    };
-                    let input = Scalar::from_type(input)?;
-                    let output = Scalar::from_type(output)?;
+                    let callee = callee.ty.function_view().ok_or(Failure::Unsupported)?;
+                    let input = Scalar::from_type(callee.domain())?;
+                    let output = Scalar::from_type(callee.value())?;
                     let function = Box::new(self.expr(call.function(), depth + 1)?);
                     let argument = Box::new(self.expr(argument, depth + 1)?);
                     ExprKind::Indirect {

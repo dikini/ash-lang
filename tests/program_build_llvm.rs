@@ -677,33 +677,52 @@ os.execv(os.environ["ASH_TEST_LLVM_CLANG"], [os.environ["ASH_TEST_LLVM_CLANG"], 
     fs::write(&entry, unresolved).unwrap();
     assert!(!fixture.build(&entry, &native, true, false).status.success());
     assert_eq!(fs::read(&native).unwrap(), before);
+}
 
-    let coalesced = include_str!("fixtures/interface-effects/coalesced.ash")
-        .replace("main : Unit -> (Int, Int)", "pair : Unit -> (Int, Int)")
-        .replace("main () =", "pair () =");
-    fs::write(
-        fixture.0.join("fixed_choice.ash"),
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn llvm_exact_handler_routes_match_core() {
+    let fixture = Fixture::new();
+    let coalesced = include_str!("fixtures/interface-effects/coalesced.ash");
+    let imports = [(
+        "fixed_choice.ash",
         include_str!("fixtures/interface-effects/fixed_choice.ash"),
-    )
-    .unwrap();
+    )];
+    let outcome = fixture.compare_modules_after_source_removal(coalesced, &imports);
+    assert_eq!(outcome.stdout, b"(42, 42)\n");
+
+    let distinct_finish = coalesced
+        .replace("run body = body (identity, identity)", "run body = body (first, second)")
+        .replace(
+            "identity : Int -> Int\nidentity value = value",
+            "first : Int -> Int\nfirst value = value + 1\n\nsecond : Int -> Int\nsecond value = value * 2",
+        );
+    let outcome = fixture.compare_modules_after_source_removal(&distinct_finish, &imports);
+    assert_eq!(outcome.stdout, b"(43, 43)\n");
+
+    let forwarding = include_str!("fixtures/interface-effects/handler_payload_forwarding.ash");
+    let contracts = [(
+        "contract.ash",
+        include_str!("fixtures/interface-effects/handler_payload_selection.ash"),
+    )];
+    let outcome = fixture.compare_modules_after_source_removal(forwarding, &contracts);
+    assert_eq!(outcome.stdout, b"(true, true, true)\n");
+    let swapped = forwarding.replace("body (10, 20, finish)", "body (20, 10, finish)");
+    let outcome = fixture.compare_modules_after_source_removal(&swapped, &contracts);
+    assert_eq!(outcome.stdout, b"(false, false, true)\n");
+
+    let restricted = fixture.0.join("restricted.ash");
     fs::write(
-        &entry,
-        coalesced
-            + "\nmain : Unit -> Bool\nmain () = match pair () {\n    (left, right) => left == right\n}\n",
+        &restricted,
+        include_str!("fixtures/interface-effects/coalesced_restricted.ash"),
     )
     .unwrap();
-    let core = Command::new(env!("CARGO_BIN_EXE_ash"))
-        .args([
-            "--root",
-            concat!("std=", env!("CARGO_MANIFEST_DIR"), "/libraries/std"),
-        ])
-        .arg(&entry)
-        .output()
-        .unwrap();
-    check_success(&core);
-    assert_eq!(core.stdout, b"true : Bool\n");
-    let refused = fixture.build(&entry, &native, true, false);
-    assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("does not support RegistryMetadata"));
-    assert_eq!(fs::read(&native).unwrap(), before);
+    for llvm in [false, true] {
+        let output = fixture.0.join("refused");
+        let refused = fixture.build(&restricted, &output, llvm, false);
+        assert!(!refused.status.success());
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("type.value-usage"), "{stderr}");
+        assert!(!output.exists());
+    }
 }
