@@ -1,6 +1,9 @@
 //! Block parameters are the only values carried across edges. Within a block,
 //! parameters and preceding instructions dominate their uses.
 
+#[path = "local.rs"]
+mod local;
+
 use std::{collections::HashSet, fmt::Write};
 
 use crate::{
@@ -174,7 +177,9 @@ pub(super) enum Worker {
     Fold,
     Chain,
     Dispatch,
+    LocalDispatch,
     Ask,
+    ReturningAsk,
     AfterAsk,
 }
 
@@ -183,8 +188,8 @@ impl Worker {
         match self {
             Self::Fold => &[Type::Bool, Type::Flags],
             Self::Chain => &[Type::I32; 3],
-            Self::Dispatch => &[Type::Bool; 3],
-            Self::Ask => &[Type::Bool, Type::Bool, Type::Closure],
+            Self::Dispatch | Self::LocalDispatch => &[Type::Bool; 3],
+            Self::Ask | Self::ReturningAsk => &[Type::Bool, Type::Bool, Type::Closure],
             Self::AfterAsk => &[Type::Environment, Type::Bool],
         }
     }
@@ -194,7 +199,8 @@ impl Worker {
             Self::Fold => "fold",
             Self::Chain => "chain",
             Self::Dispatch => "dispatch_calls",
-            Self::Ask => "ask",
+            Self::LocalDispatch => "dispatch",
+            Self::Ask | Self::ReturningAsk => "ask",
             Self::AfterAsk => "after_ask",
         }
     }
@@ -202,7 +208,10 @@ impl Worker {
     fn success_type(self) -> Type {
         match self {
             Self::Chain => Type::I32,
-            Self::Fold | Self::Dispatch | Self::Ask | Self::AfterAsk => Type::Bool,
+            Self::ReturningAsk => Type::Closure,
+            Self::Fold | Self::Dispatch | Self::LocalDispatch | Self::Ask | Self::AfterAsk => {
+                Type::Bool
+            }
         }
     }
 }
@@ -296,7 +305,7 @@ impl Program {
                         result,
                     } => {
                         if self.worker != Worker::Dispatch
-                            || callee != Worker::Ask
+                            || !matches!(callee, Worker::Ask | Worker::ReturningAsk)
                             || !arguments
                                 .iter()
                                 .map(|&reg| types[usize::from(reg)])
@@ -304,14 +313,14 @@ impl Program {
                         {
                             return Err("direct call signature");
                         }
-                        define(&mut types, &mut definitions, result, Type::Bool)?;
+                        define(&mut types, &mut definitions, result, callee.success_type())?;
                     }
                     Instruction::CallClosure {
                         closure,
                         argument,
                         result,
                     } => {
-                        if self.worker != Worker::Ask
+                        if !matches!(self.worker, Worker::Ask | Worker::Dispatch)
                             || types[usize::from(closure)] != Some(Type::Closure)
                             || types[usize::from(argument)] != Some(Type::Bool)
                         {
@@ -482,6 +491,13 @@ impl Validated<'_> {
         .boolean()
     }
 
+    pub fn local_dispatch(&self, inputs: [bool; 3]) -> bool {
+        assert_eq!(self.0.worker, Worker::LocalDispatch);
+        self.run(&[], &inputs.map(Value::Bool), &mut |_| {}, None)
+            .expect("local dispatch returns Bool")
+            .boolean()
+    }
+
     pub fn chain(&self, inputs: [i32; 3], mut observe: impl FnMut(CheckedOp)) -> Option<i32> {
         assert_eq!(self.0.worker, Worker::Chain);
         self.run(&[], &inputs.map(Value::I32), &mut observe, None)
@@ -642,6 +658,7 @@ impl Validated<'_> {
                     .unwrap();
                 }
             }
+            Worker::LocalDispatch => {}
             _ => unreachable!("handler functions are emitted by their module"),
         }
         self.emit_function(&mut llvm, observe);
@@ -655,9 +672,12 @@ impl Validated<'_> {
         let result = if worker == Worker::Chain {
             "{ i1, i32 }"
         } else {
-            "i1"
+            worker.success_type().llvm()
         };
-        let linkage = if matches!(worker, Worker::Ask | Worker::AfterAsk) {
+        let linkage = if matches!(
+            worker,
+            Worker::Ask | Worker::ReturningAsk | Worker::AfterAsk
+        ) {
             "internal "
         } else {
             ""
@@ -756,7 +776,8 @@ impl Validated<'_> {
                             .collect();
                         writeln!(
                             llvm,
-                            "  %r{result} = call i1 @{}({})",
+                            "  %r{result} = call {} @{}({})",
+                            callee.success_type().llvm(),
                             callee.llvm_name(),
                             arguments.join(", ")
                         )
@@ -844,7 +865,9 @@ impl Validated<'_> {
                     writeln!(llvm, "  %out{index} = insertvalue {{ i1, i32 }} {{ i1 true, i32 0 }}, i32 %r{reg}, 1").unwrap();
                     writeln!(llvm, "  ret {{ i1, i32 }} %out{index}").unwrap();
                 }
-                Exit::Return(reg) => writeln!(llvm, "  ret i1 %r{reg}").unwrap(),
+                Exit::Return(reg) => {
+                    writeln!(llvm, "  ret {} %r{reg}", worker.success_type().llvm()).unwrap()
+                }
                 Exit::ReturnBool(value) => writeln!(llvm, "  ret i1 {value}").unwrap(),
                 Exit::Overflow => {
                     writeln!(llvm, "  ret {{ i1, i32 }} {{ i1 false, i32 0 }}").unwrap()
@@ -855,6 +878,7 @@ impl Validated<'_> {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct HandlerProgram {
     pub dispatch: Program,
     pub ask: Program,
@@ -873,10 +897,15 @@ impl HandlerProgram {
         core: &ValidatedEffectProgram,
     ) -> Result<ValidatedHandler<'_>, &'static str> {
         if self.dispatch.worker != Worker::Dispatch
-            || self.ask.worker != Worker::Ask
+            || !matches!(self.ask.worker, Worker::Ask | Worker::ReturningAsk)
             || self.after_ask.worker != Worker::AfterAsk
         {
             return Err("handler callable layout");
+        }
+        if self.dispatch.blocks.iter().flat_map(|block| &block.instructions).any(|(_, instruction)| {
+            matches!(instruction, Instruction::Call { callee, .. } if *callee != self.ask.worker)
+        }) {
+            return Err("unbound handler call target");
         }
         Ok(ValidatedHandler {
             dispatch: self.dispatch.validate(core)?,
@@ -895,13 +924,13 @@ impl ValidatedHandler<'_> {
     fn call(&self, callee: Worker, arguments: &[Value]) -> Value {
         let function = match callee {
             Worker::Dispatch => &self.dispatch,
-            Worker::Ask => &self.ask,
+            Worker::Ask | Worker::ReturningAsk => &self.ask,
             Worker::AfterAsk => &self.after_ask,
             _ => unreachable!("validated handler call target"),
         };
         function
             .run(&[], arguments, &mut |_| {}, Some(self))
-            .expect("handler returns Bool")
+            .expect("ordinary handler call returns a value")
     }
 
     pub fn emit_llvm(&self) -> String {

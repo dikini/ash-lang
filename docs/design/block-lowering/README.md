@@ -96,6 +96,24 @@ operand has the wrong type. A second effect backed by the same method leaves
 the exact checked slot selection intact. The equal-key case remains
 a Core reference control for separate published slots.
 
-On LLVM 21.1.8, the `default<O2>` pipeline reduces the emitted dispatch
-to an XOR, a select, and a return. The unoptimized IR preserves the call
-and capture baseline for the next slice.
+## Local success continuation
+
+The same `--lower-handler` run checks the ordinary-call baseline and the
+block rewrite against Core on all eight inputs. The rewrite inspects the
+validated handler program. It requires dispatch to return the method call's
+result, and the method to pass its reply to the known success closure in
+tail position or return a Boolean directly. The success body reads one
+Boolean capture and computes XOR. A successful rewrite branches to that
+body with the reply and the mask as block arguments. The decline branch
+still returns the original Boolean. Both variants run through the block
+interpreter and the LLVM verifier and execute natively at `-O0` and `-O2`.
+
+Two validated block IR controls keep the ordinary call path. One method
+returns the success closure before dispatch invokes it, so the closure
+escapes the method while its dispatch-owned environment stays alive. The
+other method computes XOR after resuming, so the success call is non-tail.
+The probe checks the retained call instructions and both controls'
+results in the block interpreter and native execution.
+
+LLVM 21.1.8's `default<O2>` pipeline reduces both emitted dispatch workers
+to an XOR, a select, and a return.

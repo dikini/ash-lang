@@ -358,6 +358,36 @@ fn fixed_handler() {
     assert_eq!(evaluated, observation(expected));
     assert_eq!(evaluated, observation(interpreted));
 
+    let local = executable
+        .local_success()
+        .expect("known local tail continuation");
+    let local = local
+        .validate(core)
+        .expect("independent validation after rewrite");
+    let localized = cases
+        .handler
+        .iter()
+        .map(|&[accept, payload, mask, _]| {
+            local.local_dispatch([accept, payload, mask]).to_string()
+        })
+        .collect();
+    assert_eq!(evaluated, observation(localized));
+    let local_llvm = local.emit_llvm();
+    assert_eq!(
+        local_llvm.matches("phi i1").count(),
+        2,
+        "reply and mask travel through the branch"
+    );
+    for forbidden in ["alloca", "call i1", "@after_ask", "{ ptr, ptr }"] {
+        assert!(
+            !local_llvm.contains(forbidden),
+            "local IR contains {forbidden}"
+        );
+    }
+    fs::write(entry.with_extension("local.ll"), local_llvm).unwrap();
+
+    check_retained_calls(&program, core, &cases.handler, entry);
+
     let llvm = executable.emit_llvm();
     assert!(
         llvm.contains("alloca i1"),
@@ -400,6 +430,15 @@ fn fixed_handler() {
         .collect();
     assert!(executable.dispatch([false, false, false]));
     assert!(executable.emit_llvm().contains("ret i1 true"));
+    let local = executable
+        .local_success()
+        .expect("decline is still a direct return");
+    let local = local.validate(core).unwrap();
+    assert!(local.local_dispatch([false, false, false]));
+    for &[accept, payload, mask, _] in &cases.handler {
+        let input = [accept, payload, mask];
+        assert_eq!(local.local_dispatch(input), executable.dispatch(input));
+    }
     assert_eq!(
         execute(&changed).unwrap().value_display(),
         observation(interpreted)
@@ -447,4 +486,73 @@ fn fixed_handler() {
         "Block interpreter matched Core on {} fixed handler inputs",
         cases.handler.len()
     );
+}
+
+fn check_retained_calls(
+    original: &super::blocks::HandlerProgram,
+    core: &crate::core::ValidatedEffectProgram,
+    cases: &[[bool; 4]],
+    entry: &Path,
+) {
+    use super::blocks::{Instruction, Worker};
+
+    let mut non_tail = original.clone();
+    let resume = &mut non_tail.ask.blocks[1];
+    let origin = resume.exit.0;
+    resume.instructions.push((
+        origin,
+        Instruction::Xor {
+            left: 5,
+            right: 3,
+            result: 6,
+        },
+    ));
+    resume.exit.1 = Exit::Return(6);
+    let retained = non_tail
+        .validate(core)
+        .expect("non-tail ordinary program validates");
+    assert!(
+        retained.local_success().is_none(),
+        "work follows the resume"
+    );
+    for &[accept, payload, mask, _] in cases {
+        assert_eq!(retained.dispatch([accept, payload, mask]), accept && mask);
+    }
+    let llvm = retained.emit_llvm();
+    assert!(llvm.contains("call i1 %code"));
+    fs::write(entry.with_extension("non_tail.ll"), llvm).unwrap();
+
+    let mut escaping = original.clone();
+    escaping.ask.worker = Worker::ReturningAsk;
+    escaping.ask.blocks.truncate(1);
+    escaping.ask.blocks[0].exit.1 = Exit::Return(2);
+    let dispatch = &mut escaping.dispatch.blocks[0];
+    let (_, Instruction::Call { callee, .. }) = &mut dispatch.instructions[1] else {
+        panic!("expected ordinary method call");
+    };
+    *callee = Worker::ReturningAsk;
+    dispatch.instructions.push((
+        dispatch.exit.0,
+        Instruction::CallClosure {
+            closure: 4,
+            argument: 1,
+            result: 5,
+        },
+    ));
+    dispatch.exit.1 = Exit::Return(5);
+
+    let retained = escaping
+        .validate(core)
+        .expect("escaping ordinary program validates");
+    assert!(
+        retained.local_success().is_none(),
+        "method returns the closure to its caller"
+    );
+    for &[accept, payload, mask, _] in cases {
+        assert_eq!(retained.dispatch([accept, payload, mask]), payload ^ mask);
+    }
+    let llvm = retained.emit_llvm();
+    assert!(llvm.contains("call { ptr, ptr } @ask"));
+    assert!(llvm.contains("call i1 %code"));
+    fs::write(entry.with_extension("escaping.ll"), llvm).unwrap();
 }

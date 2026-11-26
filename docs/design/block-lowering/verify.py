@@ -157,9 +157,11 @@ def check_native_chain(library, observed=False):
             assert list(entered) == [1, int(case["multiply"])], (a, b, factor)
 
 
-def check_dispatch(dispatch):
+def check_dispatch(dispatch, control=None):
     dispatch.argtypes = [c.c_int] * 3
     for *inputs, expected in CASES["handler"]:
+        if control is not None:
+            expected = control(*inputs)
         assert dispatch(*inputs) == expected, inputs
 
 
@@ -225,12 +227,22 @@ def lower_chain(directory, tools):
 
 def lower_handler(directory, tools):
     entry = lower_worker(directory, "handler", "fixed_handler")
-    native = directory / "lowered-handler"
-    native.mkdir()
-    source = entry.with_suffix(".lowered.ll").read_text()
-    print("Checking fixed-handler LLVM emitted from validated Core", flush=True)
-    run_native(source + "\n" + (HERE / "handler-abi.ll").read_text(), native, tools,
-               lambda library: check_dispatch(library.test_dispatch_calls))
+    for name, suffix, control in (
+        ("ordinary-handler", ".lowered.ll", None),
+        ("local-handler", ".local.ll", None),
+        ("non-tail-handler", ".non_tail.ll", lambda accept, _payload, mask: accept and mask),
+        ("escaping-handler", ".escaping.ll", lambda _accept, payload, mask: payload ^ mask),
+    ):
+        native = directory / name
+        native.mkdir()
+        source = entry.with_suffix(suffix).read_text()
+        if suffix == ".local.ll":
+            adapter, symbol = "reference-abi.ll", "test_dispatch"
+        else:
+            adapter, symbol = "handler-abi.ll", "test_dispatch_calls"
+        print(f"Checking {name} LLVM", flush=True)
+        run_native(source + "\n" + (HERE / adapter).read_text(), native, tools,
+                   lambda library: check_dispatch(getattr(library, symbol), control))
 
 
 def main():
