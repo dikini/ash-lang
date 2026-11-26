@@ -132,6 +132,7 @@ impl Scalar {
                     Self::Managed
                 })
             }
+            Type::Nominal(_) => Ok(Self::Managed),
             _ => Err(Failure::Unsupported),
         }
     }
@@ -156,9 +157,18 @@ enum ExprKind {
         site: u32,
         elements: Vec<Expr>,
     },
+    Construct {
+        constructor: Box<Expr>,
+        argument: Box<Expr>,
+    },
     Bind {
         site: u32,
         value: Box<Expr>,
+        body: Box<Expr>,
+    },
+    Recursive {
+        site: u32,
+        initializers: Vec<Expr>,
         body: Box<Expr>,
     },
     Intrinsic {
@@ -267,6 +277,43 @@ impl Lowering<'_> {
                     body: Box::new(self.expr(binding.body(), depth + 1)?),
                 }
             }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
+                group,
+            ))) => {
+                self.work
+                    .charge(group.members().len())
+                    .map_err(|_| Failure::Resource)?;
+                self.members
+                    .try_reserve(group.members().len())
+                    .map_err(|_| Failure::Resource)?;
+                for member in group.members() {
+                    self.members
+                        .insert(member.binder().id(), member.initializer());
+                }
+                let mut initializers = Vec::new();
+                for member in group.members() {
+                    let initializer = member.initializer();
+                    let node = self.core.node(initializer).ok_or(Failure::Invalid)?;
+                    if matches!(
+                        node.kind,
+                        EffectExprKind::Pure(PureExprKind::Value(
+                            PureValue::Function(_) | PureValue::Intrinsic(_)
+                        ))
+                    ) {
+                        continue;
+                    }
+                    if member.binder().ty().outer_nominal().is_none() {
+                        return Err(Failure::Unsupported);
+                    }
+                    initializers.try_reserve(1).map_err(|_| Failure::Resource)?;
+                    initializers.push(self.expr(initializer, depth + 1)?);
+                }
+                ExprKind::Recursive {
+                    site: self.coordinate(id)?,
+                    initializers,
+                    body: Box::new(self.expr(group.body(), depth + 1)?),
+                }
+            }
             EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) => {
                 let mut elements = Vec::new();
                 elements
@@ -318,6 +365,14 @@ impl Lowering<'_> {
                         operation: kernel,
                         left: Box::new(self.expr(left, depth + 1)?),
                         right: Box::new(self.expr(right, depth + 1)?),
+                    }
+                } else if matches!(
+                    callee.kind,
+                    EffectExprKind::Pure(PureExprKind::Value(PureValue::Constructor(_)))
+                ) {
+                    ExprKind::Construct {
+                        constructor: Box::new(self.expr(call.function(), depth + 1)?),
+                        argument: Box::new(self.expr(argument, depth + 1)?),
                     }
                 } else if let Some(member) = definition
                     && let EffectExprKind::Pure(PureExprKind::Value(PureValue::Intrinsic(
@@ -426,11 +481,11 @@ impl Lowering<'_> {
     }
 
     fn function(&mut self, initializer: NodeId, depth: usize) -> Result<usize> {
-        if self.active.contains(&initializer) || depth >= 128 {
-            return Err(Failure::Unsupported);
-        }
         if let Some(&index) = self.selected.get(&initializer) {
             return Ok(index);
+        }
+        if depth >= 128 {
+            return Err(Failure::Unsupported);
         }
         let expression = self.core.node(initializer).ok_or(Failure::Invalid)?;
         let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) =
@@ -495,11 +550,35 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
                 verify(element, definitions, handled)?;
             }
         }
+        ExprKind::Construct {
+            constructor,
+            argument,
+        } => {
+            if expr.ty != Scalar::Managed || constructor.ty != Scalar::Callable {
+                return Err(Failure::Invalid);
+            }
+            verify(constructor, definitions, handled)?;
+            verify(argument, definitions, handled)?;
+        }
         ExprKind::Bind { value, body, .. } => {
             if body.ty != expr.ty {
                 return Err(Failure::Invalid);
             }
             verify(value, definitions, handled)?;
+            verify(body, definitions, handled)?;
+        }
+        ExprKind::Recursive {
+            initializers, body, ..
+        } => {
+            if body.ty != expr.ty {
+                return Err(Failure::Invalid);
+            }
+            for initializer in initializers {
+                if initializer.ty != Scalar::Managed {
+                    return Err(Failure::Invalid);
+                }
+                verify(initializer, definitions, handled)?;
+            }
             verify(body, definitions, handled)?;
         }
         ExprKind::Intrinsic { argument, .. } => verify(argument, definitions, handled)?,
@@ -639,7 +718,10 @@ pub(super) fn compile(
         calls_fixed_method: false,
     };
     let entry = lower.expr(root, 0)?;
-    if !matches!(entry.ty, Scalar::Bool | Scalar::Int) {
+    if !matches!(
+        entry.ty,
+        Scalar::Bool | Scalar::Unit | Scalar::Int | Scalar::Managed
+    ) {
         return Err(Failure::Unsupported);
     }
     if let Some((entry, method)) = fixed_entry.zip(fixed_method)
@@ -769,9 +851,32 @@ impl Emitter<'_> {
                 }
                 result
             }
+            ExprKind::Construct {
+                constructor,
+                argument,
+            } => {
+                let constructor = self.expr(constructor);
+                self.step(12, 0, &constructor);
+                let argument = self.expr(argument);
+                self.step(16, 0, &argument)
+            }
             ExprKind::Bind { site, value, body } => {
                 let value = self.expr(value);
                 self.step(8, *site, &value);
+                let answer = self.expr(body);
+                self.step(3, 0, "0");
+                answer
+            }
+            ExprKind::Recursive {
+                site,
+                initializers,
+                body,
+            } => {
+                self.step(17, *site, "0");
+                for initializer in initializers {
+                    let value = self.expr(initializer);
+                    self.step(18, 0, &value);
+                }
                 let answer = self.expr(body);
                 self.step(3, 0, "0");
                 answer
@@ -896,9 +1001,10 @@ impl Emitter<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LoweredCall, Primitive};
+    use super::{EffectExprKind, LoweredCall, Primitive, PureComputation, PureExprKind, PureValue};
     use crate::{
         build::{__run_private_llvm_image, runtime_fingerprint},
+        core::ValidatedEffectProgram,
         driver::{RunConfiguration, compile_path},
         eval::{
             ResourceFailureCause, RuntimeFailure, RuntimeResource, evaluate_effect,
@@ -906,6 +1012,25 @@ mod tests {
         },
         module::ModuleRoots,
     };
+
+    fn core_reservation_refusal(
+        core: &ValidatedEffectProgram,
+        resource: RuntimeResource,
+    ) -> RuntimeFailure {
+        (0..64)
+            .find_map(|after| {
+                machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(after));
+                let result = evaluate_effect(core);
+                machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+                result.err().filter(|&failure| {
+                    matches!(failure, RuntimeFailure::Report(report) if report.primary.resource().is_some_and(
+                        |failure| failure.resource == resource
+                            && failure.cause == ResourceFailureCause::AllocatorRefused
+                    ))
+                })
+            })
+            .expect("Core reservation refusal")
+    }
 
     #[test]
     fn llvm_startup_refusals_precede_the_compiled_entry() {
@@ -966,20 +1091,7 @@ mod tests {
                 (operation.primitive() == Primitive::Multiply).then_some((index, operation))
             })
             .unwrap();
-        let is_result_refusal = |failure: RuntimeFailure| {
-            matches!(failure, RuntimeFailure::Report(report) if report.primary.resource().is_some_and(
-                |resource| resource.resource == RuntimeResource::PackedBytes
-                    && resource.cause == ResourceFailureCause::AllocatorRefused
-            ))
-        };
-        let core_failure = (0..64)
-            .find_map(|after| {
-                machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(after));
-                let result = evaluate_effect(core);
-                machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
-                result.err().filter(|&error| is_result_refusal(error))
-            })
-            .expect("Core refusal during preparation of the packed result");
+        let core_failure = core_reservation_refusal(core, RuntimeResource::PackedBytes);
         let native_failure = run_llvm_effect(core, |runtime| {
             let left = runtime.step(5, multiply.left().value(), 0);
             let right = runtime.step(5, multiply.right().value(), 0);
@@ -988,6 +1100,51 @@ mod tests {
             assert_eq!(runtime.step(13, 0, left), 0);
             machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(0));
             runtime.step(15, site, right)
+        })
+        .unwrap_err();
+        machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+        assert_eq!(native_failure, core_failure);
+    }
+
+    #[test]
+    fn llvm_constructor_reservation_refusal_matches_core() {
+        let path =
+            std::env::temp_dir().join(format!("ash-llvm-data-result-{}.ash", std::process::id()));
+        std::fs::write(
+            &path,
+            "type Box = Box(Int)\nmain : Unit -> Box\nmain () = Box(7)\n",
+        )
+        .unwrap();
+        let compiled = compile_path(RunConfiguration {
+            entry: path.clone(),
+            roots: ModuleRoots::empty(),
+        });
+        std::fs::remove_file(path).unwrap();
+        let compiled = compiled.unwrap();
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let constructor = (0..u32::try_from(core.node_count()).unwrap())
+            .find_map(|index| {
+                let expression = core.node(core.node_id_at(index)?)?;
+                let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(call))) =
+                    &expression.kind
+                else {
+                    return None;
+                };
+                matches!(
+                    core.node(call.function())?.kind,
+                    EffectExprKind::Pure(PureExprKind::Value(PureValue::Constructor(_)))
+                )
+                .then_some(*call)
+            })
+            .unwrap();
+        let core_failure = core_reservation_refusal(core, RuntimeResource::HeapCells);
+        let native_failure = run_llvm_effect(core, |runtime| {
+            let function = runtime.step(5, constructor.function().value(), 0);
+            assert_eq!(runtime.step(12, 0, function), 0);
+            let argument = runtime.step(5, constructor.argument().value(), 0);
+            assert_ne!(argument, u64::MAX);
+            machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(0));
+            runtime.step(16, 0, argument)
         })
         .unwrap_err();
         machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);

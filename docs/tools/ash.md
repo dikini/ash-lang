@@ -65,15 +65,16 @@ The generator does not infer PR closure or delete published executables.
 ### LLVM builds
 
 Select the opt-in LLVM backend with `ash build --backend llvm`. The profile
-takes closed programs with a `Bool` or `Int` result, function-only
-initialization, direct calls, and scalar matches. Integer addition,
+takes closed programs with `Bool`, `Unit`, `Int`, tuple and nominal data
+results. It supports direct recursive calls, construction and structural
+matching, and guarded recursive data in local bindings. Integer addition,
 multiplication, and equality use mathematical integers. It uses the same
 validated Effect Core and prepares the runtime state before invoking the
 compiled entry. It supports authenticated checked I32 add and multiply inside
 `i32_handle`, including nested boundaries, and the conversions used by the
 checked I32 profile. It supports one locally published fixed handler with a
 checked monomorphic Boolean handler and answer, a single resumable method
-and ordinary success calls. The compiled call path has a depth limit of 128
+and ordinary success calls. The compiled call path has a depth limit of 512
 ordinary calls. The default backend is `evaluator`.
 
 The LLVM path uses `clang-21` 21.1.8 and `opt-21` on the supported GNU target.

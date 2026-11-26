@@ -261,6 +261,61 @@ main () = match 18446744073709551616 + 1 == 18446744073709551617 {
     }
 }
 
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn llvm_recursive_programs_match_core_after_source_removal() {
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("entry.ash");
+    let cases = [
+        (include_str!("../benchmarks/pure/factorial.ash"), None),
+        (
+            r#"type Chain = End
+    | Link(Int, Chain)
+
+main : Unit -> (Chain, Chain, Chain)
+main () = {
+    let tail = Link(1, End)
+    let rec cycle : Chain = Link(2, cycle)
+    (Link(3, tail), Link(4, tail), cycle)
+}
+"#,
+            Some("(Link(3, Link(1, End)), Link(4, Link(1, End)), Link(2, <cycle>))\n"),
+        ),
+        (
+            r#"count : (Int, Int) -> Int
+count (n, end) = match n == end {
+    true => n
+    false => count(n + 1, end)
+}
+
+main : Unit -> Int
+main () = count(0, 500)
+"#,
+            Some("500\n"),
+        ),
+    ];
+    let native = fixture.0.join("recursive-llvm");
+    let core = fixture.0.join("recursive-core");
+    for (source, expected) in cases {
+        fs::write(&entry, source).unwrap();
+        check_success(&fixture.build(&entry, &core, false, false));
+        check_success(&fixture.build(&entry, &native, true, false));
+        fs::remove_file(&entry).unwrap();
+        fs::remove_dir_all(fixture.0.join(".ash-build")).unwrap();
+        let core = Command::new(&core).output().unwrap();
+        let native = Command::new(&native).output().unwrap();
+        check_success(&core);
+        check_success(&native);
+        if let Some(expected) = expected {
+            assert_eq!(core.stdout, expected.as_bytes());
+        } else {
+            assert_eq!(core.stdout.len(), 870, "400! has 869 decimal digits");
+        }
+        assert_eq!(native.stdout, core.stdout);
+        assert_eq!(native.stderr, core.stderr);
+    }
+}
+
 const CHECKED: &str = include_str!("fixtures/program-build-llvm/checked-i32.ash");
 
 #[test]

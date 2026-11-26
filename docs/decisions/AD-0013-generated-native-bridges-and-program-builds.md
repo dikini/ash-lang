@@ -26,9 +26,10 @@ format or runtime library resolver.
 
 `ash build --backend llvm` lowers a closed subset of independently validated
 Effect Core on the same target. The evaluator host is the default. LLVM
-admission covers a Boolean entry, function-only preparation, checked I32
-add and multiply under their authenticated boundary, and an ordinary call
-path for one local monomorphic fixed handler. The compiler retains checked
+admission covers scalar and structured entry results, managed local recursive
+data, and direct recursive calls. It supports checked I32 add and multiply
+under their authenticated boundary and an ordinary call path for one local
+monomorphic fixed handler. The compiler retains checked
 linkage and capture facts through admission, verifies its LLVM module,
 and links its object with a matching generated host. The host owns managed
 startup, capture and call preparation, and failure reporting. Ordinary

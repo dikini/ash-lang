@@ -3092,6 +3092,7 @@ pub struct LlvmRuntime<'a> {
     callees: Vec<Value>,
     values: Vec<Value>,
     tuples: Vec<Frame>,
+    recursive: Vec<Frame>,
     handlers: Vec<LlvmArithmeticBoundary>,
     integer_left: Option<Value>,
     native_calls: usize,
@@ -3105,6 +3106,7 @@ struct LlvmArithmeticBoundary {
     scopes: usize,
     callees: usize,
     tuples: usize,
+    recursive: usize,
 }
 
 impl LlvmRuntime<'_> {
@@ -3195,8 +3197,9 @@ impl LlvmRuntime<'_> {
                 self.pack(value)
             }
             2 => {
-                // Keep an unexpected dynamic cycle within the host stack budget.
-                const MAX_NATIVE_CALLS: usize = 128;
+                // Compiled calls use the host stack. Bound recursive entry as
+                // well as calls through a computed target.
+                const MAX_NATIVE_CALLS: usize = 512;
                 if self.native_calls == MAX_NATIVE_CALLS {
                     return Err(resource_failure(
                         ResourceFailureCause::ConfiguredCapacity,
@@ -3366,6 +3369,7 @@ impl LlvmRuntime<'_> {
                     scopes: self.scopes.len(),
                     callees: self.callees.len(),
                     tuples: self.tuples.len(),
+                    recursive: self.recursive.len(),
                 });
                 self.scope(environment)?;
                 Ok(0)
@@ -3392,6 +3396,7 @@ impl LlvmRuntime<'_> {
                 }
                 self.callees.truncate(boundary.callees);
                 self.tuples.truncate(boundary.tuples);
+                self.recursive.truncate(boundary.recursive);
                 let value = machine_outcome(
                     boundary.module,
                     ScalarKind::I32,
@@ -3441,11 +3446,70 @@ impl LlvmRuntime<'_> {
             }
             12 => {
                 let function = self.unpack(value)?;
-                if !matches!(function, Value::Function(_)) {
+                if !matches!(function, Value::Function(_) | Value::ConstructorFunction(_)) {
                     return Err(RuntimeFailure::UnexpectedFunctionValue);
                 }
                 reserve_managed(&mut self.callees, 1, RuntimeResource::FrameStorage, false)?;
                 self.callees.push(function);
+                Ok(0)
+            }
+            16 => {
+                let Some(constructor @ Value::ConstructorFunction(_)) = self.callees.pop() else {
+                    return Err(RuntimeFailure::UnexpectedFunctionValue);
+                };
+                let argument = self.unpack(value)?;
+                let transition =
+                    return_application_argument(constructor, argument, &mut self.heap)?;
+                let Control::Return(result) = transition.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                self.pack(result)
+            }
+            17 => {
+                let PureExprKind::Computation(PureComputation::RecursiveBind(group)) =
+                    pure_expression(&self.program, coordinate()?)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let transition = enter_recursive_binding(
+                    &self.program,
+                    group,
+                    self.environment.clone(),
+                    &mut self.heap,
+                    &mut self.work,
+                )?;
+                let Control::Evaluate(_, environment) = transition.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                if let Some(frame) = transition.frame {
+                    reserve_managed(&mut self.recursive, 1, RuntimeResource::FrameStorage, false)?;
+                    self.recursive.push(frame);
+                }
+                self.scope(environment)?;
+                Ok(0)
+            }
+            18 => {
+                let Some(Frame::InitializeRecursive {
+                    pending,
+                    next,
+                    body,
+                    environment,
+                }) = self.recursive.pop()
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let value = self.unpack(value)?;
+                let transition = return_recursive_initialization(
+                    pending,
+                    next,
+                    body,
+                    environment,
+                    value,
+                    &mut self.heap,
+                )?;
+                if let Some(frame) = transition.frame {
+                    self.recursive.push(frame);
+                }
                 Ok(0)
             }
             _ => Err(RuntimeFailure::InvalidControlState),
@@ -3467,6 +3531,7 @@ pub(crate) fn run_llvm_effect(
             callees: Vec::new(),
             values: Vec::new(),
             tuples: Vec::new(),
+            recursive: Vec::new(),
             handlers: Vec::new(),
             integer_left: None,
             native_calls: 0,
@@ -3502,6 +3567,7 @@ pub(crate) fn run_llvm_effect(
         if !state.scopes.is_empty()
             || !state.callees.is_empty()
             || !state.tuples.is_empty()
+            || !state.recursive.is_empty()
             || !state.handlers.is_empty()
             || state.integer_left.is_some()
         {
@@ -3512,6 +3578,11 @@ pub(crate) fn run_llvm_effect(
         if !matches!(
             (result_type, &value),
             (crate::types::Type::Bool, Value::Boolean(_))
+                | (crate::types::Type::Unit, Value::Unit)
+                | (
+                    crate::types::Type::Tuple(_) | crate::types::Type::Nominal(_),
+                    Value::Location(_)
+                )
                 | (
                     crate::types::Type::Int,
                     Value::SmallInteger(_) | Value::PackedInteger { .. }
