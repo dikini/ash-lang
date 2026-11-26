@@ -304,7 +304,7 @@ mod llvm_entry {
     use ash::eval::LlvmRuntime;
     use std::ffi::c_void;
 
-    const _: () = assert!(super::LIBRARIES.is_empty() && super::QUOTE_GUARDS.is_empty());
+    const _: () = assert!(super::QUOTE_GUARDS.is_empty());
 
     unsafe extern "C" {
         fn ash_llvm_entry(state: *mut c_void,
@@ -325,7 +325,7 @@ mod llvm_entry {
 }
 
 fn main() -> std::process::ExitCode {
-    match ash::build::__run_private_llvm_image(&RUNTIME_FINGERPRINT, IMAGE, EXPECTED_FACTS, llvm_entry::run) {
+    match ash::build::__run_private_llvm_image(&RUNTIME_FINGERPRINT, IMAGE, EXPECTED_FACTS, LIBRARIES, llvm_entry::run) {
         Ok(value) => { println!("{value}"); std::process::ExitCode::SUCCESS }
         Err(error) => { eprintln!("{error}"); std::process::ExitCode::FAILURE }
     }

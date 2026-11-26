@@ -27,19 +27,19 @@ format or runtime library resolver.
 `ash build --backend llvm` lowers a closed subset of independently validated
 Effect Core on the same target. The evaluator host is the default. LLVM
 admission covers scalar and structured entry results, managed local recursive
-data, and direct recursive calls. It supports checked I32 add and multiply
-under their authenticated boundary and an ordinary call path for one local
-monomorphic fixed handler. The compiler retains checked
-linkage and capture facts through admission, verifies its LLVM module,
-and links its object with a matching generated host. The host owns managed
-startup, capture and call preparation, and failure reporting. Ordinary
-calls carry the success callable with its managed captures.
+data, and ordinary calls with managed captures. Checked I32 add and multiply
+use their authenticated boundary. Fixed handler routes use the already
+checked ordinary calls. The compiler retains checked linkage and capture
+facts through admission, verifies its LLVM module, and links its object with
+a matching generated host. The host owns managed startup, capture and call
+preparation, and failure reporting.
 
 The admitted profile uses a private synchronous entry ABI and one LLVM
-module at `-O2`. It refuses unsupported Core and explicit foreign link
-inputs during preparation. It uses the same build diagnostics and
-publication phase as evaluator builds. Broader source admission and the
-tagged-return optimization remain design work.
+module at `-O2`. Scalar and void foreign calls through static archives use
+the same typed bridges and checked symbol identity as the evaluator host.
+The build uses the same diagnostics and publication phase as evaluator
+builds. Broader source admission and the tagged-return optimization remain
+design work.
 [DN-0071 and qualification](../design/DN-0071-block-lowering-experiment.md#initial-profile-qualification)
 
 ### Compiler, library and program responsibilities

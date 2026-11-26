@@ -87,8 +87,9 @@ of 512 ordinary calls and instantiation bodies. The default backend is
 
 The LLVM path uses `clang-21` 21.1.8 and `opt-21` on the supported GNU target.
 It retains the input IR and object beside the generated host in
-`.ash-build`. Unsupported programs fail during preparation. It accepts
-the generated program's own object and refuses explicit native link inputs.
+`.ash-build`. Static archive inputs support authenticated native calls
+with by-value machine scalars, no arguments for whole `Unit`, and C void
+replies. Unsupported programs fail during preparation.
 Build diagnostics and publication follow the same rules as evaluator builds.
 Rust callers can use `build::build_path` to compile a fixed handler with its
 checked linkage and lower it to LLVM in one build.

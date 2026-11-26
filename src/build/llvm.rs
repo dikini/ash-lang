@@ -7,7 +7,8 @@ use std::{
 
 use crate::{
     core::{
-        EffectExprKind, NodeId, PureComputation, PureExprKind, PureValue, ValidatedEffectProgram,
+        EffectExprKind, EffectOperation, NodeId, PureComputation, PureExprKind, PureValue,
+        ValidatedEffectProgram,
     },
     core::{
         LoweredCall,
@@ -16,6 +17,7 @@ use crate::{
     },
     eval::LLVM_CALL_BODY_TAG,
     evidence_validation::ValidatedInterfaceProgram,
+    foreign::checked_source::{NativeArgument, NativeResult},
     machine_scalar::{MachineOperation, ScalarKind},
     resolved::{BinderId, EffectMethodMode},
     types::{KindedArgument, Type, TypeWorkBudget},
@@ -165,6 +167,10 @@ enum ExprKind {
         site: u32,
         function: Box<Expr>,
     },
+    NativeRequest {
+        site: u32,
+        operand: Box<Expr>,
+    },
     Indirect {
         function: Box<Expr>,
         argument: Box<Expr>,
@@ -283,7 +289,10 @@ impl Lowering<'_> {
                 ExprKind::Literal(self.coordinate(id)?)
             }
             EffectExprKind::Pure(PureExprKind::Value(
-                PureValue::Integer(_) | PureValue::String(_) | PureValue::Constructor(_),
+                PureValue::Integer(_)
+                | PureValue::String(_)
+                | PureValue::Float(_)
+                | PureValue::Constructor(_),
             )) => ExprKind::Literal(self.coordinate(id)?),
             EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
                 abstraction,
@@ -452,7 +461,7 @@ impl Lowering<'_> {
                     } else if matches!(
                         operation,
                         Intrinsic::Machine(
-                            ScalarKind::I32,
+                            _,
                             MachineOperation::Construct
                                 | MachineOperation::Inspect
                                 | MachineOperation::Sub
@@ -512,6 +521,28 @@ impl Lowering<'_> {
                     arms.push(self.expr(arm.body(), depth + 1)?);
                 }
                 ExprKind::Match { site, input, arms }
+            }
+            EffectExprKind::Operation(EffectOperation::Request(request)) => {
+                let symbol = self
+                    .core
+                    .registry()
+                    .native_symbol(request.operation())
+                    .ok_or(Failure::Unsupported)?;
+                if !symbol
+                    .arguments()
+                    .iter()
+                    .all(|argument| matches!(argument, NativeArgument::Scalar(_)))
+                    || !matches!(
+                        symbol.result(),
+                        NativeResult::Scalar(_) | NativeResult::Void
+                    )
+                {
+                    return Err(Failure::Unsupported);
+                }
+                ExprKind::NativeRequest {
+                    site: self.coordinate(id)?,
+                    operand: Box::new(self.expr(request.operand(), depth + 1)?),
+                }
             }
             _ => return Err(Failure::Unsupported),
         };
@@ -626,6 +657,7 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             }
             verify(function, definitions, handled)?;
         }
+        ExprKind::NativeRequest { operand, .. } => verify(operand, definitions, handled)?,
         ExprKind::Tuple { elements, .. } => {
             if expr.ty != Scalar::Managed || elements.is_empty() {
                 return Err(Failure::Invalid);
@@ -749,10 +781,18 @@ pub(super) fn compile(
     }
     let mut root = core.root();
     let mut members = HashMap::new();
-    while let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
-        group,
-    ))) = &core.node(root).ok_or(Failure::Invalid)?.kind
-    {
+    loop {
+        let kind = &core.node(root).ok_or(Failure::Invalid)?.kind;
+        if let EffectExprKind::Operation(EffectOperation::NativeInterpret(boundary)) = kind {
+            work.charge(1).map_err(|_| Failure::Resource)?;
+            root = boundary.body();
+            continue;
+        }
+        let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(group))) =
+            kind
+        else {
+            break;
+        };
         work.charge(group.members().len().saturating_add(1))
             .map_err(|_| Failure::Resource)?;
         members
@@ -944,6 +984,10 @@ impl Emitter<'_> {
                 let dispatch = self.step(19, *site, &function);
                 self.dispatch(&dispatch)
             }
+            ExprKind::NativeRequest { site, operand } => {
+                let argument = self.expr(operand);
+                self.step(21, *site, &argument)
+            }
             ExprKind::Tuple { site, elements } => {
                 self.step(6, *site, "0");
                 let mut result = String::new();
@@ -1134,7 +1178,7 @@ mod tests {
     fn llvm_startup_refusals_precede_the_compiled_entry() {
         let fingerprint = runtime_fingerprint();
         assert!(
-            __run_private_llvm_image(&fingerprint, b"malformed image", b"", |_| {
+            __run_private_llvm_image(&fingerprint, b"malformed image", b"", &[], |_| {
                 panic!("a malformed startup image ran native code")
             })
             .is_err()
@@ -1153,7 +1197,7 @@ mod tests {
         machine_test_hooks::FAIL_CONTROL_RESERVATION
             .set(Some(ResourceFailureCause::AllocatorRefused));
         let failure =
-            run_llvm_effect(core, |_| panic!("refused startup ran native code")).unwrap_err();
+            run_llvm_effect(core, None, |_| panic!("refused startup ran native code")).unwrap_err();
         let RuntimeFailure::Report(report) = failure else {
             panic!("{failure:?}")
         };
@@ -1190,7 +1234,7 @@ mod tests {
             })
             .unwrap();
         let core_failure = core_reservation_refusal(core, RuntimeResource::PackedBytes);
-        let native_failure = run_llvm_effect(core, |runtime| {
+        let native_failure = run_llvm_effect(core, None, |runtime| {
             let left = runtime.step(5, multiply.left().value(), 0);
             let right = runtime.step(5, multiply.right().value(), 0);
             assert_ne!(left, u64::MAX);
@@ -1236,7 +1280,7 @@ mod tests {
             })
             .unwrap();
         let core_failure = core_reservation_refusal(core, RuntimeResource::HeapCells);
-        let native_failure = run_llvm_effect(core, |runtime| {
+        let native_failure = run_llvm_effect(core, None, |runtime| {
             let function = runtime.step(5, constructor.function().value(), 0);
             assert_eq!(runtime.step(12, 0, function), 0);
             let argument = runtime.step(5, constructor.argument().value(), 0);

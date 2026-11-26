@@ -101,26 +101,20 @@ pub fn __run_private_llvm_image(
     expected_runtime: &[u8; 32],
     bytes: &[u8],
     expected_facts: &'static [u8],
+    libraries: &[PrivateNativeLibrary<'_>],
     native: impl FnOnce(&mut crate::eval::LlvmRuntime<'_>) -> u64,
 ) -> Result<PrivateProgramOutput, PrivateProgramFailure> {
-    if !__private_runtime_matches(expected_runtime) {
-        return Err(PrivateProgramFailure(PrivateFailure::RuntimeMismatch));
-    }
-    let image_error = |error| PrivateProgramFailure(PrivateFailure::Image(error));
-    let mut work = gas::startup(bytes.len(), expected_facts.len())
-        .map_err(|()| image_error(image::ImageFailure::Resource))?;
-    let image = image::PureImage::decode_bytes(bytes, &mut work).map_err(image_error)?;
-    let restored = image
-        .restore_effect_checked(expected_facts, &[], &mut work)
-        .map_err(image_error)?;
-    let (program, guards) = restored.into_program_and_quote_guards();
-    if !guards.is_empty() {
-        return Err(image_error(image::ImageFailure::InvalidRecord));
-    }
-    drop(image);
-    crate::eval::run_llvm_effect(&program, native)
-        .map(PrivateProgramOutput)
-        .map_err(|error| PrivateProgramFailure(PrivateFailure::Evaluation(error)))
+    with_private_effect_image(
+        expected_runtime,
+        bytes,
+        expected_facts,
+        libraries,
+        &[],
+        |admitted, _| {
+            let (program, bindings) = admitted.into_parts();
+            crate::eval::run_llvm_effect(program, Some(bindings), native)
+        },
+    )
 }
 
 /// Reconstructs matching-compiler verified Core and runs it.
@@ -230,6 +224,27 @@ pub fn __run_private_effect_image(
     libraries: &[PrivateNativeLibrary<'_>],
     quote_guard_coordinates: &[u32],
 ) -> Result<PrivateProgramOutput, PrivateProgramFailure> {
+    with_private_effect_image(
+        expected_runtime,
+        bytes,
+        expected_facts,
+        libraries,
+        quote_guard_coordinates,
+        crate::eval::evaluate_effect_with_source_native_quote_guards,
+    )
+}
+
+fn with_private_effect_image(
+    expected_runtime: &[u8; 32],
+    bytes: &[u8],
+    expected_facts: &'static [u8],
+    libraries: &[PrivateNativeLibrary<'_>],
+    quote_guard_coordinates: &[u32],
+    execute: impl FnOnce(
+        crate::foreign::source_bindings::AdmittedSourceNativeProgram<'_, '_>,
+        &std::sync::Arc<[crate::core::NodeId]>,
+    ) -> Result<crate::eval::Evaluation, crate::eval::RuntimeFailure>,
+) -> Result<PrivateProgramOutput, PrivateProgramFailure> {
     use crate::foreign::source_bindings::{SourceNativeBindings, admit_source_native_program};
     use std::collections::HashSet;
     if !__private_runtime_matches(expected_runtime) {
@@ -331,9 +346,9 @@ pub fn __run_private_effect_image(
     drop(image);
     let admitted =
         admit_source_native_program(&program, &bindings, &mut work).map_err(runtime_error)?;
-    let evaluated =
-        crate::eval::evaluate_effect_with_source_native_quote_guards(admitted, &quote_guards);
-    evaluated.map(PrivateProgramOutput).map_err(runtime_error)
+    execute(admitted, &quote_guards)
+        .map(PrivateProgramOutput)
+        .map_err(runtime_error)
 }
 
 #[cfg(test)]

@@ -45,6 +45,12 @@ impl Fixture {
         llvm: bool,
         std: &Path,
     ) -> Command {
+        let mut command = self.build_options(output, llvm, std);
+        command.arg(entry);
+        command
+    }
+
+    fn build_options(&self, output: &Path, llvm: bool, std: &Path) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ash"));
         let cache = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
@@ -58,10 +64,7 @@ impl Fixture {
         if llvm {
             command.args(["--backend", "llvm"]);
         }
-        command
-            .arg("--root")
-            .arg(format!("std={}", std.display()))
-            .arg(entry);
+        command.arg("--root").arg(format!("std={}", std.display()));
         command
     }
 
@@ -815,4 +818,159 @@ fn llvm_retained_search_and_ticket_match_core() {
         assert!(stderr.contains("type.value-usage"), "{stderr}");
         assert!(!output.exists());
     }
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn llvm_static_native_scalars_match_core_and_c() {
+    let fixture = Fixture::new();
+    let c = fixture.0.join("scalars.c");
+    let object = fixture.0.join("scalars.o");
+    let archive = fixture.0.join("libscalars.a");
+    let reference = fixture.0.join("reference");
+    let entry = fixture.0.join("entry.ash");
+    let core = fixture.0.join("core");
+    let native = fixture.0.join("llvm");
+    let trace = fixture.0.join("calls");
+    fs::write(
+        &c,
+        concat!(
+            include_str!("fixtures/machine-numerics/scalars.c"),
+            r#"
+static void mark(char event) {
+    FILE *out = fopen("calls", "a");
+    fputc(event, out);
+    fclose(out);
+}
+int32_t observed_mixed(int32_t x, double d, float f) {
+    mark('m');
+    return mixed(x, d, f);
+}
+uint64_t observed_unsigned(uint64_t x) {
+    mark('u');
+    return echo_u64(x);
+}
+double observed_double(double x) {
+    mark('d');
+    return echo_double(x);
+}
+void observed_void(void) {
+    mark('v');
+}
+#ifdef REFERENCE_STATIC
+int main(void) {
+    int32_t integer = observed_mixed(40, 1.0, 1.0f);
+    uint64_t wide = observed_unsigned(UINT64_MAX);
+    double floating = observed_double(1.0);
+    observed_void();
+    uint64_t bits;
+    memcpy(&bits, &floating, sizeof(bits));
+    printf("(%" PRId32 ", %" PRIu64 ", %" PRIu64 ")\n", integer, wide, bits);
+    return 0;
+}
+#endif
+"#
+        ),
+    )
+    .unwrap();
+    for output in [
+        Command::new("cc")
+            .args(["-std=c11", "-c"])
+            .arg(&c)
+            .arg("-o")
+            .arg(&object)
+            .output()
+            .unwrap(),
+        Command::new("ar")
+            .arg("crs")
+            .arg(&archive)
+            .arg(&object)
+            .output()
+            .unwrap(),
+        Command::new("cc")
+            .args(["-std=c11", "-DREFERENCE_STATIC"])
+            .arg(&c)
+            .arg("-o")
+            .arg(&reference)
+            .output()
+            .unwrap(),
+    ] {
+        check_success(&output);
+    }
+    fs::write(
+        &entry,
+        r#"import @builtin.machine as M
+
+pub foreign library StaticFixture {
+    profile "x86_64-unknown-linux-gnu"
+    symbol Mixed : (M.I32, M.F64, M.F32) -> M.I32 { name "observed_mixed" callable mixed }
+    symbol Unsigned : M.U64 -> M.U64 { name "observed_unsigned" callable unsigned }
+    symbol Double : M.F64 -> M.F64 { name "observed_double" callable double }
+    symbol Mark : Unit -> Unit { name "observed_void" callable mark }
+}
+
+main : Unit -> (Int, Int, Int) ! {Mixed, Unsigned, Double, Mark}
+main () = match (M.i32_from_int 40, M.f32_from_bits 1065353216, M.f64_from_bits 4607182418800017408, M.u64_from_int 18446744073709551615) {
+    (M.I32Converted(n), M.F32Converted(f), M.F64Converted(d), M.U64Converted(u)) => {
+        let integer = mixed(n, d, f)
+        let wide = unsigned u
+        let floating = double d
+        let () = mark ()
+        (M.i32_to_int integer, M.u64_to_int wide, M.f64_to_bits floating)
+    }
+    _ => (0, 0, 0)
+}
+"#,
+    )
+    .unwrap();
+    for (output, llvm) in [(&core, false), (&native, true)] {
+        check_success(
+            &fixture
+                .build_options(
+                    output,
+                    llvm,
+                    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/libraries/std")),
+                )
+                .arg("--native-static")
+                .arg(&archive)
+                .arg(&entry)
+                .output()
+                .unwrap(),
+        );
+    }
+
+    let previous = fs::read(&native).unwrap();
+    let missing = fixture.build(&entry, &native, true, false);
+    assert!(!missing.status.success());
+    assert_eq!(fs::read(&native).unwrap(), previous);
+    assert!(!trace.exists());
+    assert!(
+        fs::read_dir(fixture.0.join(".ash-build"))
+            .unwrap()
+            .any(|directory| {
+                fs::read_to_string(directory.unwrap().path().join("native-build.log")).is_ok_and(
+                    |log| {
+                        log.contains("observed_mixed")
+                            && (log.contains("undefined reference")
+                                || log.contains("undefined symbol"))
+                    },
+                )
+            })
+    );
+    fs::remove_file(entry).unwrap();
+    fs::remove_dir_all(fixture.0.join(".ash-build")).unwrap();
+    let run = |executable: &Path| {
+        let output = Command::new(executable)
+            .current_dir(&fixture.0)
+            .output()
+            .unwrap();
+        check_success(&output);
+        assert!(output.stderr.is_empty());
+        assert_eq!(fs::read(&trace).unwrap(), b"mudv");
+        fs::remove_file(&trace).unwrap();
+        output.stdout
+    };
+    let expected = run(&reference);
+    assert_eq!(run(&core), expected);
+    assert_eq!(run(&native), expected);
 }

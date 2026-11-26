@@ -357,7 +357,12 @@ fn prepare_program_with_linkage(
         TypeWorkBudget::default()
     };
     let mut llvm = None;
-    if configuration.backend == BuildBackend::Llvm && !configuration.native_inputs.is_empty() {
+    if configuration.backend == BuildBackend::Llvm
+        && configuration
+            .native_inputs
+            .iter()
+            .any(|input| matches!(input, NativeLinkInput::SharedLibrary(_)))
+    {
         return Err(BuildFailure(Failure::Llvm(
             super::llvm::Failure::Unsupported,
         )));
@@ -417,7 +422,7 @@ fn prepare_program_with_linkage(
                 })
             })?;
             if configuration.backend == BuildBackend::Llvm {
-                if !image.libraries.is_empty() || !guards.is_empty() {
+                if !guards.is_empty() {
                     return Err(BuildFailure(Failure::Llvm(
                         super::llvm::Failure::Unsupported,
                     )));
