@@ -8,44 +8,43 @@
   [AD-0007](../decisions/AD-0007-typed-core-dialects.md),
   [AD-0013](../decisions/AD-0013-generated-native-bridges-and-program-builds.md)
 
-> This note proposes an opt-in production LLVM backend and retains the
-> experiments that inform it. The specification governs current Ash.
-> Adopting the backend would require an architectural decision and a task.
+> This note records the initial opt-in production LLVM profile and its
+> experiments. The specification governs current Ash. [AD-0013][production-native-builds]
+> records the production architecture. The follow-on slices and tagged returns
+> are proposals.
 
 ## Production LLVM backend proposal
 
-Add an opt-in Linux x86-64 GNU backend for whole programs. Start from the
-independently validated Core already produced by the file compiler. Lower
-ordinary applications to calls and lexical control to typed blocks. Emit
-an LLVM object and link it through the native build path. The Core evaluator
-remains the default and the reference for behavior. Adoption would amend the
-backend exclusion in [AD-0013][production-native-builds] for this profile.
+The initial Linux x86-64 GNU backend starts from the independently
+validated Core produced by the file compiler. It lowers ordinary
+applications to calls and lexical control to LLVM blocks, then links an
+LLVM object through the native build path. The Core evaluator remains the
+default and the reference for behavior.
 
 ### Entry, admission, and build
 
-The proposed invocation adds `--backend llvm` to `ash build`. The default
-build keeps the evaluator host and its existing tool requirements.
+Select LLVM with `ash build --backend llvm`. The default build uses the
+evaluator host and its existing tool requirements.
 
 ```sh
 ash build --backend llvm --output program entry.ash
 ```
 
-Start with the `x86_64-unknown-linux-gnu` target and qualify the LLVM toolchain
-on the version used by the probe, LLVM 21.1.8. An explicit LLVM build reports
-unsupported Core, target, or toolchain as a build refusal. Source errors keep
-their existing diagnostics. A later tool or linker failure retains its
-diagnostic log and preserves the destination. Use the current build phases
-and publication contract. [Current tool contract][production-tool]
+The initial target is `x86_64-unknown-linux-gnu`, qualified with LLVM 21.1.8.
+An explicit LLVM build reports unsupported Core, target, or toolchain as a
+build refusal. Source errors keep their existing diagnostics. A later tool or
+linker failure retains its diagnostic log and preserves the destination.
+[Current tool contract][production-tool]
 
 ```text
-driver::compile_path
+driver, file compilation with checked linkage
     -> CompiledProgram with validated Core and source provenance
-build::prepare_program, LLVM selection
+build, LLVM preparation
     -> admit the entry and required definitions and initializers
-    -> lower and independently validate typed blocks
-    -> prepare LLVM and the matching generated host
+    -> lower and validate the typed operations and call signatures
+    -> prepare LLVM blocks and the matching generated host
 build::build_prepared
-    -> verify LLVM, compile the object, link the host, publish the executable
+    -> verify LLVM SSA, compile the object, link the host, publish the executable
 executable
     -> prepare runtime state, call the compiled entry, report the result
 ```
@@ -56,26 +55,24 @@ executable
   preparation and check the entry, every reachable callee, and every initializer
   that executes. Stateful startup and opaque or unsupported calls require an
   admitted lowering or an explicit build refusal. [Core boundary][production-core]
-- The backend owns block validation and LLVM emission. Validate function and
-  call signatures, definitions and dominance, edge arguments, and the
-  provenance of checked operations and handler selection. Emitter and linker
-  inputs come from this validated result. Known callees use direct calls.
-  Admitted function values use an ordinary call with their certified environment.
-  Co-locate the supported Ash code in one LLVM module for the first build.
-- Preparation owns the generated inputs and a matched host and object contract.
-  For the first entry, use a private typed C call returning status and an output
-  byte for `Bool`, with one host-owned runtime state for setup and failure
-  reporting. Generate the declaration and definition from the same ABI plan.
-  The host validates the result byte, reports terminal runtime failures through
-  the existing diagnostic path, and renders successful values using the same
-  observation contract. Retain the prepared entry type and source provenance.
-  Keep the typed native call inside the generated bridge boundary.
+- The lowerer checks the input types, call signatures, authenticated checked
+  operations and selected handler binders. The LLVM verifier checks the
+  emitted SSA, including dominance and edge inputs. Known callees use
+  direct calls. Admitted function values use an ordinary call with their
+  certified environment. The compiler emits the supported Ash code in one
+  LLVM module.
+- Preparation produces a matching object and generated host. The synchronous
+  C entry takes an opaque host state and its runtime operation callback. Its
+  private 64-bit result carries a Boolean or signals terminal failure. The
+  host checks the result and reports the original structured runtime cause
+  where available. The generated host owns the native call and the state
+  remains live through the entire invocation.
   [Observation rules][production-observation]
-- Reuse the existing output publication and cleanup path. Record the exact
-  backend, target, ABI, optimization flags, and toolchain identity with the
-  build inputs and in any matching-artifact key. The produced executable
-  runs with its linked host and owned state after the source and build scratch
-  are removed. The internal ABI belongs to the matching generated build.
+- The build uses the existing publication and cleanup path. It keeps the
+  generated host, LLVM input, object and tool diagnostic log. Clang compiles
+  at `-O2` for the target in the LLVM module. The executable runs with its
+  linked host and owned state after the source and build scratch are removed.
+  The internal ABI belongs to the matching generated build.
 
 Validate Core transformations again if a slice changes Core. A checked
 program supplies the proof for lowering. It does not itself justify dropping
@@ -90,11 +87,10 @@ the reservation, lifetime, and observable failure obligations at their uses.
 
 ### First production slices
 
-Each slice has one acceptance path through the real build entry. The build
-owner owns admission, preparation, linking, and publication. The backend
-owner supplies validated emissions and parity evidence. The evaluator supplies
-the reference outcomes, including failures. The following are proposed
-commit boundaries for a future implementation task.
+Each slice uses the real build entry. Build preparation owns admission,
+linking, and publication. The backend supplies validated emissions, and the
+evaluator supplies the reference outcomes. The qualification below records
+the checks for these boundaries.
 
 1. **Publish one native scalar executable.** Admit `main : Unit -> Bool`,
    Boolean literals and branches, and direct calls to known capture-free
@@ -152,6 +148,105 @@ main () = invert false
 The prepared-list experiment supplies evidence for the fold worker.
 [The follow-on slices](#follow-on-production-slices) cover source list
 construction and lifetime, retained ordinary callables, and native libraries.
+
+### Initial profile qualification
+
+The [native build tests][production-llvm-tests] build both backends from the
+same entry source and compare the executable's output and exit status.
+The scalar test runs after removing the source and generated build
+directory. Malformed startup data and an injected control-frame reservation
+failure are refused before the compiled entry. An unsupported result and
+an injected native link refusal preserve the earlier executable. The
+retained link log identifies the failed object link.
+
+The checked I32 tests cover exact success results, including the two signed
+extremes, both overflow sites, and nested boundaries. The instrumented
+multiply traps if it executes. Add overflow returns normally and the
+success-path control reaches the trap. Admission rejects a substituted
+checked subtract in the same position. The checked block control also
+rejects a success value forwarded on an overflow edge.
+
+The fixed handler tests check each pinned Boolean result and the order,
+count, and reply of ordinary success calls. Each of the baseline,
+`Done(true)`, and non-tail variants executes both callers over all 32
+inputs. The equal-key source control evaluates successfully under Core
+and hits the private image's metadata admission boundary in the LLVM
+build. An unresolved implementation remains a source failure.
+
+Run the build regressions and measure the actual release executables on the
+qualified target.
+
+```sh
+cargo test --offline --locked --lib \
+    llvm_startup_refusals_precede_the_compiled_entry
+cargo test --offline --locked --test cli_build --test program_build \
+    --test program_build_native --test machine_numerics -- --test-threads=1
+cargo test --offline --locked --test program_build_llvm \
+    -- --ignored --test-threads=1
+cargo build --offline --locked --release --bin ash
+python3 -B docs/design/block-lowering/qualify.py \
+    --ash target/release/ash --cache target/llvm-qualification
+python3 -B docs/design/block-lowering/verify.py \
+    --ash target/release/ash --lower-chain --shared-handler
+```
+
+#### Release executable measurements
+
+Measured on an AMD Ryzen 7 7435HS running x86-64 GNU Linux 7.0.0-44,
+with Rust 1.97.1 and LLVM 21.1.8. Each pair reports evaluator / LLVM.
+Build columns are medians of three warm builds per backend. The host
+compile column times the Cargo command, which includes linking. The
+linker column times the linker driver within that command. Execution
+columns are medians of 31 fresh processes per backend with alternating
+order, including image startup, program execution, and printing.
+
+| Fixture | Build (ms) | Host (ms) | Linker (ms) |
+| --- | ---: | ---: | ---: |
+| Boolean | 610.0 / 1,061.7 | 388.9 / 647.2 | 64.9 / 57.7 |
+| Checked I32 | 624.1 / 1,122.5 | 387.4 / 651.7 | 65.8 / 63.2 |
+| Handler 32 | 615.4 / 1,166.5 | 384.7 / 651.1 | 61.8 / 59.8 |
+| Handler 2,048 | 619.2 / 1,224.7 | 389.4 / 649.3 | 65.1 / 63.9 |
+
+| Fixture | Execute (ms) | Executable `.text` (B) |
+| --- | ---: | ---: |
+| Boolean | 1.785 / 1.648 | 2,409,895 / 1,277,908 |
+| Checked I32 | 3.391 / 3.018 | 2,409,895 / 1,283,479 |
+| Handler 32 | 4.725 / 4.472 | 2,409,895 / 1,291,483 |
+| Handler 2,048 | 87.043 / 91.674 | 2,409,895 / 1,299,474 |
+
+LLVM verification plus object compilation took 55.2 ms for the Boolean
+fixture, 98.3 ms for checked I32, and 149.8 to 198.6 ms for the handler
+fixtures. The Boolean result is the startup proxy. The 2,048-request
+fixture calls the 32-case matrix 64 times in one process. Subtracting
+the 32-request median gives about 40.8 µs per additional request for
+the evaluator and 43.3 µs for LLVM, including managed runtime work.
+The measured LLVM executable has about 46% less text on these fixtures.
+Its warm build costs more, and the long handler batch takes 5.3% longer.
+
+The release handler result measures the whole managed path. It supplies
+no timing comparison between ordinary and tagged returns at the retained
+call site. Enable tagged returns only on the evidence in the
+[tagged-return gate](#tagged-return-enablement).
+
+#### Code generation in the initial profile
+
+The scalar fixture emits two direct Ash calls. The checked fixture retains
+12 signed overflow intrinsics in optimized LLVM and 12 overflow jumps in the
+linked object input. The instrumented add failure checks the ordering of its
+overflow edge and the later multiply.
+
+The fixed handler emits one direct call to `ash_llvm_handler_method`. Its
+accepting path still has one indirect success call at `-O2`. The host operation
+that installs the call frame returns a closure body coordinate, which native
+code maps to a compiled address. LLVM cannot infer a single target through
+this host operation. The indirect call also appears in the object
+disassembly. The [split worker control](#measured-shared-handler-comparison)
+retains its callback, and the combined scalar worker control removes it
+when the target is visible. Removing the production call would require
+exposing its target to LLVM or a verified lowering of the success protocol.
+The release measurements use ordinary calls throughout.
+
+[production-llvm-tests]: ../../tests/program_build_llvm.rs
 
 ### Follow-on production slices
 

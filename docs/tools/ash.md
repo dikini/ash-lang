@@ -12,10 +12,10 @@ a program from standard input.
 
 ## Building an executable
 
-The program-build path generates a Rust host containing private checked Core,
-the existing evaluator and typed native bridges on Linux x86-64 GNU. Foreign
-calls support Address/Bytes pointer arguments, Address or flat Address-pair
-results, Unit as C void, and by-value machine scalars.
+The default program-build path generates a Rust host containing private
+checked Core, the existing evaluator and typed native bridges on Linux x86-64
+GNU. Foreign calls support Address/Bytes pointer arguments, Address or flat
+Address-pair results, Unit as C void, and by-value machine scalars.
 
 ```text
 ash build --output ./program [--backend evaluator|llvm] \
@@ -31,8 +31,8 @@ Build options must precede the entry path; `--output` is required exactly once.
 Success prints the executable's absolute path. The resulting program prints its
 result value on one line. It can run after the original Ash source files are
 removed. The compiler validates the final Core representation before packaging.
-Startup reconstructs it with fresh identities and invokes the evaluator without
-repeating source or Core validation.
+Startup reconstructs it with fresh identities and enters the selected backend
+using the compiler's validation.
 
 Building requires the matching Ash checkout, Rust toolchain and cached Cargo
 dependencies. Native tools run offline with one build job. `--cargo-target-dir`
@@ -72,13 +72,16 @@ compiled entry. It supports authenticated checked I32 add and multiply inside
 `i32_handle`, including nested boundaries, and the conversions used by the
 checked I32 profile. It supports one locally published fixed handler with a
 checked monomorphic Boolean handler and answer, a single resumable method
-and ordinary success calls. The default backend is `evaluator`.
+and ordinary success calls. The compiled call path has a depth limit of 128
+ordinary calls. The default backend is `evaluator`.
 
 The LLVM path uses `clang-21` 21.1.8 and `opt-21` on the supported GNU target.
 It retains the input IR and object beside the generated host in
 `.ash-build`. Unsupported programs fail during preparation. It accepts
 the generated program's own object and refuses explicit native link inputs.
 Build diagnostics and publication follow the same rules as evaluator builds.
+Rust callers can use `build::build_path` to compile a fixed handler with its
+checked linkage and lower it to LLVM in one build.
 
 ### Native link inputs
 

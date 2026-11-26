@@ -154,9 +154,9 @@ and exclusions remain at their linked owners.
 ### Compiler transformations and backends
 
 - [DN-0071: Block lowering for calls, failures, and continuations](DN-0071-block-lowering-experiment.md)
-  proposes an opt-in LLVM backend with ordinary calls, first implementation
-  slices, and a gate for tagged returns. It retains the fold, checked
-  arithmetic, and handler experiments as evidence.
+  records the initial opt-in LLVM profile, proposes follow-on slices and
+  defines a gate for tagged returns. It retains the fold, checked arithmetic,
+  and handler experiments as evidence.
 - [DN-0050: Native program gas estimates](DN-0050-native-program-gas-estimates.md)
   — calibration and prediction errors for the input-derived gas policies adopted
   in AD-0013; predecessor diagnostics remain scoped evidence, not full-port verification.
