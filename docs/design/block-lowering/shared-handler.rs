@@ -324,6 +324,10 @@ fn shared_blocks() {
         assert_eq!(replies.len(), count);
         assert_eq!(replies.as_slice(), case.reply.as_slice());
     }
+    let (caller, method) = ordinary.emit_split();
+    std::fs::write(entry.with_extension("ordinary.caller.ll"), caller).unwrap();
+    std::fs::write(entry.with_extension("ordinary.method.ll"), method).unwrap();
+
     let (
         _,
         Instruction::Call {

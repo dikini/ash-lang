@@ -752,6 +752,11 @@ unavailable method body all fail rewrite admission. Keep the validated
 ordinary graph for the pair if the rewrite fails. Revalidate the resulting
 block graph. A direct-style tagged return can express the same transformation.
 
+The Core-derived ordinary emissions matched all 32 inputs in the split
+`-O0`, split `-O2`, and combined `-O2` builds on LLVM 21.1.8. Both split
+dispatches reach the indirect success transfer through the shared method.
+Neither combined dispatch reaches that transfer.
+
 ### Measurements and decision
 
 - Extend the [handler benchmark harness][shared-benchmark] to invoke both

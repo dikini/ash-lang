@@ -173,3 +173,10 @@ own success functions. The block check observes each input separately and
 compares the success entry count with the Core trace. It compares each
 transferred reply with the pinned payload. A malformed call operand must
 fail independent block validation.
+
+The shared native check assembles both emitted IR modules and verifies a
+linked copy of their common method signature. It then compiles the caller
+and method objects independently at both optimization levels. The
+combined-module control gives LLVM visibility into both bodies while
+keeping the method's hidden linkage. Both builds use the same integer ABI
+adapter.

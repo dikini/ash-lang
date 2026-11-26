@@ -330,7 +330,7 @@ def shared_source(rows):
     )
 
 
-def check_shared_fixture(ash, directory):
+def check_shared_fixture(ash, directory, tools):
     rows = json.loads((HERE / "shared-handler-cases.json").read_text())
     entry = directory / "shared-handler.ash"
     entry.write_text(shared_source(rows))
@@ -339,6 +339,9 @@ def check_shared_fixture(ash, directory):
     for index, row in enumerate(rows):
         (directory / f"shared-case-{index}.ash").write_text(shared_source([row]))
     lower_worker(directory, "shared-handler", "lower::handler::shared::shared_blocks")
+
+    from shared_native import Native, verify
+    verify(Native(directory / "shared-native", entry, tools), rows)
 
 
 
@@ -371,7 +374,7 @@ def main():
         if args.lower_handler:
             lower_handler(directory, args)
         if args.shared_handler:
-            check_shared_fixture(args.ash.resolve(), directory)
+            check_shared_fixture(args.ash.resolve(), directory, args)
 
 
 if __name__ == "__main__":

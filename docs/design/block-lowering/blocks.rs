@@ -780,9 +780,11 @@ impl Validated<'_> {
         };
         let linkage = if matches!(
             worker,
-            Worker::Ask | Worker::ReturningAsk | Worker::AfterAsk
+            Worker::Ask | Worker::ReturningAsk | Worker::AfterAsk | Worker::SharedAfter(_)
         ) {
             "internal "
+        } else if worker == Worker::SharedAsk {
+            "hidden "
         } else {
             ""
         };

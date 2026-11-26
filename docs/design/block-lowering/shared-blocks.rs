@@ -79,6 +79,31 @@ impl SharedProgram {
 }
 
 impl ValidatedShared<'_> {
+    pub fn emit_split(&self) -> (String, String) {
+        const TARGET: &str = "target triple = \"x86_64-pc-linux-gnu\"\n\n";
+        let mut caller = String::from(TARGET);
+        let mut method = String::from(TARGET);
+        let worker = self.ask.0.worker;
+        let parameters: Vec<_> = worker
+            .parameter_types()
+            .iter()
+            .map(|ty| ty.llvm())
+            .collect();
+        writeln!(
+            caller,
+            "declare hidden {} @{}({})",
+            worker.success_type().llvm(),
+            worker.llvm_name(),
+            parameters.join(", ")
+        )
+        .unwrap();
+        self.ask.emit_function(&mut method, false);
+        for function in self.success.iter().chain(&self.dispatch) {
+            function.emit_function(&mut caller, false);
+        }
+        (caller, method)
+    }
+
     pub fn dispatch(&self, op: SharedOp, inputs: [bool; 4], mut observe: impl FnMut(bool)) -> bool {
         self.call(
             Worker::SharedDispatch(op),
