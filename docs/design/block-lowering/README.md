@@ -117,3 +117,27 @@ results in the block interpreter and native execution.
 
 LLVM 21.1.8's `default<O2>` pipeline reduces both emitted dispatch workers
 to an XOR, a select, and a return.
+
+## Handler benchmark
+
+From the repository root on Linux x86-64 with LLVM 21, run:
+
+```sh
+python3 -B docs/design/block-lowering/benchmark.py /tmp/ash-dn0071-benchmark
+```
+
+Use a new output directory. The runner pins itself and its children to the
+first available logical CPU. Pass `--cpu` to select another. It uses the
+release Rust test harness for Core and the block interpreter. Clang compiles
+the emitted workers separately from the native timing loop and integer ABI
+adapters. Each native build verifies all eight inputs before the timed loop
+and checks the accumulated result afterward.
+
+The runner times repeated execution separately from source preparation and
+one-shot execution. The report contains raw samples in nanoseconds, summary
+medians and ranges, and the worker object sizes and call counts. The output
+directory also retains the generated source, emitted and optimized LLVM,
+disassembly, and Clang stack reports. The [measured comparison][comparison]
+defines the scope of each measurement.
+
+[comparison]: ../DN-0071-block-lowering-experiment.md#measured-handler-comparison

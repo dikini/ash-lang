@@ -407,6 +407,11 @@ impl Evaluation {
         (self.value, self.heap)
     }
 
+    #[cfg(test)]
+    pub(crate) fn retained_heap_cells(&self) -> usize {
+        self.heap.cells().len()
+    }
+
     /// Returns effect-boundary observations, or an empty slice for pure Core.
     #[must_use]
     pub fn effect_trace(&self) -> &[EffectTraceEvent] {

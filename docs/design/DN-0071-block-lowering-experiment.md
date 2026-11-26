@@ -462,18 +462,114 @@ integer triples, and all eight inputs through both handler variants.
 
 LLVM's `default<O2>` pipeline reduces both handwritten handler variants to
 an XOR, a select, and a return. Ordinary inlining and simplification already
-remove the continuation in this sample. The proposed experiment repeats the
-comparison with IR derived from Core and checks the effect on block
-interpretation.
+remove the continuation in this sample. The measured comparison below
+uses IR derived from Core and also measures block interpretation.
 
 Retain exact inputs, commands, output checks, IR, measurements, and contrary
 findings as design evidence. Dispose of the probe after the comparison unless
 it remains useful as an isolated reproduction. A later production decision
 would identify the retained owner, runtime contracts, and integration gate.
 
+### Measured handler comparison
+
+The [benchmark runner](block-lowering/README.md#handler-benchmark) uses the
+eight pinned handler cases in manifest order. Each lane checks every output.
+The repeat counts apply to full eight-input batches. The optimized Rust
+test harness measures Core and the two block workers. Clang compiles each
+emitted worker at `-O0` and `-O2` for the same `x86_64-pc-linux-gnu`
+target. The C loop and the existing integer ABI adapters use `-O2`
+and link as separate objects without LTO.
+
+The steady time excludes compilation. Core initializes and tears down
+a fresh evaluator and executes the source `main` for each batch. Its
+per-input time includes a share of that work and the result tuple. The
+block lanes reuse the validated worker and include its frame scratch
+storage. The native lanes pass runtime inputs through the adapter and
+accumulate results in the C loop. The worker time includes that loop and
+adapter. The harness warms each steady lane with about 10% as many batches
+as it times.
+
+Source preparation compiles and validates Core. For the block lanes it also
+selects the fixed slot, lowers and validates the block program, and applies
+and validates the local rewrite for that lane. The Core end-to-end sample
+includes source preparation, execution through the driver, and observing the
+result. The block sample sums source preparation, one checked result batch,
+and teardown. The native sample sums source preparation, writing the LLVM
+IR, Rust teardown, Clang's worker compile and link, and a fresh process
+checking one result batch. The native samples reuse the C loop and adapter
+objects. All samples use warm filesystem caches and exclude building the
+experiment tooling.
+
+#### Timings
+
+The run used logical CPU 0 on an AMD Ryzen 7 7435HS under Linux, with
+Rust 1.97.1 and LLVM 21.1.8. Each lane recorded nine samples. Each steady
+sample ran 4,000 Core batches, 200,000 block batches, or 4,000,000 native
+batches. The table shows medians. The [measurement receipt][handler-results]
+includes raw samples, ranges, and input and emitted IR hashes.
+
+| Lane | Steady ns/input | Prepare ms | End-to-end ms |
+| --- | ---: | ---: | ---: |
+| Core | 33,849.68 | 4.45 | 4.85 |
+| Block ordinary | 355.95 | 4.56 | 4.64 |
+| Block local | 144.19 | 4.53 | 4.62 |
+| LLVM ordinary `-O0` | 7.27 | 28.70 | 75.62 |
+| LLVM local `-O0` | 3.22 | 26.97 | 73.52 |
+| LLVM ordinary `-O2` | 2.87 | 30.03 | 76.41 |
+| LLVM local `-O2` | 2.88 | 29.09 | 75.68 |
+
+The preparation column measures source preparation for Core and the block
+interpreter, and LLVM IR-to-object compilation for the native lanes. Each
+end-to-end measurement includes one eight-input batch. Source preparation
+dominates the interpreter totals. Native link time alone was about 41 ms,
+and a fresh run of an already linked worker took 1.23–1.28 ms across the four
+lane medians. Both costs dominate the time for one batch of worker calls.
+
+[handler-results]: block-lowering/benchmark-results.json
+
+#### Calls, allocations, and code shape
+
+| Lane | Calls per batch | Heap cells per batch | Peak depth or stack | Text |
+| --- | ---: | ---: | --- | ---: |
+| Core | 69 | 53 | 4 evaluator frames | — |
+| Block ordinary | 12 | 0 | 3 worker activations | — |
+| Block local | 0 | 0 | 1 worker activation | — |
+| LLVM ordinary `-O0` | 12 | 0 | 48 B | 119 B |
+| LLVM local `-O0` | 0 | 0 | 2 B | 37 B |
+| LLVM ordinary `-O2` | 0 | 0 | 0 B | 7 B |
+| LLVM local `-O2` | 0 | 0 | 0 B | 7 B |
+
+Core counts dynamic `Apply` entries across the full source batch, retained
+evaluator heap cells, and the machine's maximum explicit frame depth.
+The heap count covers cells. Environments, trace buffers, and frame scratch
+storage use separate host allocations. The blocks and native workers make
+no Ash heap cells. The ordinary block interpreter creates the closure value
+in its registers and allocates argument scratch for each worker activation.
+Four accepted inputs reach the indirect success call. All eight enter the
+method through the direct call. The local block worker has neither call.
+
+Native text sizes cover the whole worker object's `.text` section, including
+alignment between functions. Worker stack depths measure the furthest
+address below the dispatch entry stack pointer and exclude the adapter and
+C loop. The ordinary `-O0` call chain uses 8 bytes in dispatch, 24 in the
+method, and two 8-byte return addresses on the accepting path. It stores
+the Boolean mask on the stack and reads it through the continuation
+environment. The local `-O0` worker branches within one function, with
+two bytes of spill storage in the x86-64 red zone. Clang's stack report
+records zero frame adjustment for that worker.
+
+LLVM's `default<O2>` IR reduces both Core-derived variants to an XOR,
+a select, and a return. Clang emits byte-identical worker text with a
+move, XOR, AND, and return. Both calls and all stack traffic within
+the worker disappear.
+
+The local rewrite cut steady block interpretation by 59% in this probe,
+where fewer worker activations also mean less register and argument setup.
+The native `-O0` loop took 56% less time. At `-O2`, the measured ranges
+overlap.
+
 ## Open questions
 
-- Does the handler comparison still converge at `-O2` with IR derived from Core?
 - Which representation wins once list preparation is charged to the same run?
 - Which remaining lexical metadata matters for native requests and restricted
   captures when subsequent experiments admit those boundaries?

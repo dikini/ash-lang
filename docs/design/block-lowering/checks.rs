@@ -4,10 +4,13 @@ use serde::Deserialize;
 
 use super::{
     blocks::{Argument, Cell, Exit, Type},
-    lower::lower_fold,
+    lower::{handler::FixedSlot, lower_fold},
 };
 use crate::{
-    driver::{CompiledProgram, RunConfiguration, compile_path, execute},
+    driver::{
+        CompiledProgram, RunConfiguration, compile_path,
+        compile_path_observing_linked_interfaces_for_test, execute,
+    },
     module::ModuleRoots,
 };
 
@@ -30,7 +33,7 @@ fn once() -> usize {
     1
 }
 
-fn compile(entry: &Path) -> CompiledProgram {
+pub(super) fn compile(entry: &Path) -> CompiledProgram {
     compile_path(RunConfiguration {
         entry: entry.to_path_buf(),
         roots: ModuleRoots::empty(),
@@ -305,27 +308,23 @@ fn checked_chain() {
     );
 }
 
+pub(super) fn compile_handler(entry: &Path) -> (CompiledProgram, Result<FixedSlot, &'static str>) {
+    let mut slot = None;
+    let compiled = compile_path_observing_linked_interfaces_for_test(
+        RunConfiguration {
+            entry: entry.to_path_buf(),
+            roots: ModuleRoots::empty(),
+        },
+        |linked| slot = Some(FixedSlot::from_linked(linked)),
+    )
+    .expect("fixed handler source compiles and validates");
+    (compiled, slot.expect("observed checked linked interfaces"))
+}
+
 #[test]
 #[ignore = "run via the DN-0071 verification script"]
 fn fixed_handler() {
-    use super::{
-        blocks::Instruction,
-        lower::handler::{FixedSlot, lower_handler},
-    };
-    use crate::driver::compile_path_observing_linked_interfaces_for_test;
-
-    let compile_handler = |entry: &Path| {
-        let mut slot = None;
-        let compiled = compile_path_observing_linked_interfaces_for_test(
-            RunConfiguration {
-                entry: entry.to_path_buf(),
-                roots: ModuleRoots::empty(),
-            },
-            |linked| slot = Some(FixedSlot::from_linked(linked)),
-        )
-        .expect("fixed handler source compiles and validates");
-        (compiled, slot.expect("observed checked linked interfaces"))
-    };
+    use super::{blocks::Instruction, lower::handler::lower_handler};
 
     #[derive(Deserialize)]
     struct HandlerCases {
