@@ -823,6 +823,129 @@ Neither combined dispatch reaches that transfer.
    and what changes runtime. Keep the probe as an isolated reproduction
    while it supplies evidence for a later backend decision.
 
+### Measured shared handler comparison
+
+The release Rust harness uses one compiled Core program per batch and
+the same two prepared block graphs across all batches. The three
+batches contain 16 accepted, 16 declined, and all 32 inputs. The
+harness checks each lane against the pinned outputs. The native loop
+and adapter use `-O2` and link separately from the workers without LTO.
+
+Native object compilation includes both worker objects. The checked
+one-shot interval includes process launch, comparison of all 32 results,
+and process exit. The native source-to-result interval adds source
+preparation, block lowering and validation, writing LLVM, Rust teardown,
+object compilation, linking, and the checked process run. It reuses the
+compiled C loop and adapter. The interpreter source-to-result measurements
+include compiling, executing and checking one mixed batch, and teardown.
+
+#### Shared handler timings
+
+The run used one logical CPU of an AMD Ryzen 7 7435HS under Linux,
+Rust 1.97.1, and LLVM 21.1.8. Each run recorded nine samples per
+lane. Each steady sample repeated its batch 300 times for Core,
+50,000 times for blocks, and 1,500,000 times for native code.
+
+The following medians are from the first run, in nanoseconds per input.
+
+| Lane | Accept | Decline | Mixed |
+| --- | ---: | ---: | ---: |
+| Core | 44,375.12 | 33,476.05 | 39,702.15 |
+| Block ordinary | 484.98 | 314.89 | 404.74 |
+| Block local | 341.11 | 316.82 | 334.08 |
+| Ordinary `-O0` | 9.78 | 7.61 | 7.60 |
+| Local `-O0` | 10.88 | 10.90 | 10.89 |
+| Ordinary `-O2` | 7.58 | 7.76 | 9.29 |
+| Local `-O2` | 5.22 | 5.24 | 5.22 |
+
+Core's normalized time includes evaluator setup, trace and heap retention,
+and constructing the result tuple in `main`. Native timings include the
+same input loop and adapter for both representations.
+
+The preparation column is source compilation through Core validation for
+the interpreter lanes, and Clang compilation of both objects for native
+lanes. The native link took about 41 ms and the checked process run about
+1.3 ms. Preparation dominates one checked batch in all lanes.
+
+| Lane | Prepare or compile (ms) | End to end (ms) |
+| --- | ---: | ---: |
+| Core | 6.78 | 8.20 |
+| Block ordinary | 6.90 | 7.07 |
+| Block local | 6.89 | 7.11 |
+| Ordinary `-O0` | 55.91 | 105.54 |
+| Local `-O0` | 55.05 | 104.88 |
+| Ordinary `-O2` | 61.19 | 111.33 |
+| Local `-O2` | 61.04 | 110.78 |
+
+Paired savings below subtract local time from ordinary time in
+nanoseconds per input. Positive values favor the local form. Both
+runs and the common code artifacts are in the [measurement receipt][shared-results].
+
+| Native level | Batch | Run 1 | Run 2 |
+| --- | --- | ---: | ---: |
+| `-O0` | accept | -1.10 | -3.21 |
+| `-O0` | decline | -3.27 | -1.08 |
+| `-O0` | mixed | -3.27 | -3.31 |
+| `-O2` | accept | +2.37 | +2.37 |
+| `-O2` | decline | +2.54 | +3.79 |
+| `-O2` | mixed | +4.06 | +4.04 |
+
+At `-O2`, every paired observation favors the local form in both
+runs. The mixed savings range from 2.44 to 4.35 ns in the first run
+and 2.31 to 4.17 ns in the repeat. The decline path also improves at
+`-O2`, where the ordinary method skips the callback. The measured
+difference covers a change to mask transport, tag decoding, and branch
+shape together. At `-O0`, the local form takes longer in every pair.
+
+Block interpretation improves most on acceptance, where the local form
+removes a worker activation. The native result supports the tagged return
+for this split boundary. The combined-module control lets LLVM erase the
+transfer through ordinary inlining.
+
+[shared-results]: block-lowering/shared-handler-benchmark-results.json
+
+#### Calls and allocation
+
+The Core mixed batch entered 273 applications and retained 257 evaluator
+heap cells. It peaked at four explicit evaluator frames. Both blocks and
+native forms publish zero Ash heap cells. Each block worker activation
+uses host argument scratch. The ordinary block mixed batch enters 32
+methods and 16 success functions, plus its 32 dispatch activations.
+The local block mixed batch enters 32 methods and its 32 dispatch
+activations. Peak depth falls from three worker activations to two
+on acceptance and stays at two on decline.
+
+The two native split forms each execute one direct shared call per input.
+Only the ordinary form transfers indirectly on acceptance, for 16 such
+transfers in the mixed batch. On decline neither form invokes a callback.
+
+#### Code shape and stack
+
+| Split lane | Caller text | Method text | Accept stack | Decline stack |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary `-O0` | 125 B | 75 B | 48 B | 40 B |
+| Local `-O0` | 155 B | 41 B | 18 B | 18 B |
+| Ordinary `-O2` | 91 B | 21 B | 16 B | 16 B |
+| Local `-O2` | 51 B | 24 B | 16 B | 16 B |
+
+Text is the worker objects' `.text` size, including alignment. Stack depth
+is the furthest address below the dispatch entry stack pointer, including
+the return addresses from calls inside the worker. At `-O0` the ordinary
+method reserves 24 bytes and takes an indirect call on acceptance. The
+local method uses two bytes in the x86-64 red zone. At `-O2` every
+dispatch still calls the shared method once. The ordinary accepting path
+uses an indirect tail jump, so it adds no second return address. The
+local caller saves the live mask in a callee-saved register. Both forms
+push one word in the dispatch at `-O2`.
+
+Both ordinary dispatches store the mask in their environment slot and
+each invoked success function reads it once. The declined path skips
+that read. At `-O0`, the local callers spill Boolean values to their own
+scratch slots. At `-O2` they decode the tag with scalar instructions and
+keep the mask in a register across the shared call. Clang removes the
+local conditional branch at this level. The optimized combined-module
+ordinary control has no calls reachable from either dispatch.
+
 ## Open questions
 
 - Which representation wins once list preparation is charged to the same run?

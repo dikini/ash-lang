@@ -187,3 +187,16 @@ final answer. Instrumented builds count success entries and capture
 the received reply outside the timed workers. Escaping, repeated, and
 non-tail block controls retain the ordinary path. The validator refuses
 a reply argument on the final-answer edge.
+
+Run independent release measurements with fresh output directories.
+
+```sh
+python3 -B docs/design/block-lowering/benchmark_shared.py /tmp/ash-dn0071-shared-1
+python3 -B docs/design/block-lowering/benchmark_shared.py /tmp/ash-dn0071-shared-2
+```
+
+The runner uses accepted, declined, and mixed batches in manifest order and
+alternates the ordinary and local timing order within each optimization
+level. The output retains raw timings, paired deltas, linked disassembly,
+and split optimized LLVM. Native timing includes the common C input loop
+and integer ABI adapter. The correctness checks instrument separate builds.

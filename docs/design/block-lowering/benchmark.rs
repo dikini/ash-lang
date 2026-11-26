@@ -27,13 +27,13 @@ struct Settings {
     block_rounds: u32,
 }
 
-fn measure<T>(f: impl FnOnce() -> T) -> (T, u128) {
+pub(super) fn measure<T>(f: impl FnOnce() -> T) -> (T, u128) {
     let start = Instant::now();
     let result = f();
     (result, start.elapsed().as_nanos())
 }
 
-fn time_batches(rounds: u32, mut batch: impl FnMut()) -> u128 {
+pub(super) fn time_batches(rounds: u32, mut batch: impl FnMut()) -> u128 {
     // Warm up this lane before recording each sample.
     for _ in 0..(rounds / 10).max(1) {
         batch();

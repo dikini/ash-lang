@@ -82,7 +82,7 @@ class Native:
         subprocess.run([self.opt, "-passes=default<O2>,verify", "-S", self.joined, "-o", ir],
                        check=True)
         obj = self.directory / "combined-O2.o"
-        self.compile(ir, obj, "O2")
+        self.compile(self.joined, obj, "O2")
         return obj
 
 

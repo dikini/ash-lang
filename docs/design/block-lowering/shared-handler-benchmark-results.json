@@ -1,0 +1,2530 @@
+{
+  "runs": [
+    {
+      "checkout_head": "1cb9398be997b07864419e5a87005a9f67b954cc",
+      "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+      "cpu": 0,
+      "cpu_model": "AMD Ryzen 7 7435HS",
+      "clang": "Ubuntu clang version 21.1.8 (6ubuntu1)",
+      "settings": {
+        "samples": 9,
+        "core_rounds": 300,
+        "block_rounds": 50000,
+        "native_rounds": 1500000
+      },
+      "batch_arguments": {
+        "accept": [
+          "89ABCDEFOPQRSTUV",
+          "0110100100010100"
+        ],
+        "decline": [
+          "01234567GHIJKLMN",
+          "0000000000000000"
+        ],
+        "mixed": [
+          "0123456789ABCDEFGHIJKLMNOPQRSTUV",
+          "00000000011010010000000000010100"
+        ]
+      },
+      "input_sha256": {
+        "shared-handler.ash": "00cd401731d482f1b50c305f3535966c940db43b6ffcdb57c1da727918b971cc",
+        "shared-handler.local.caller.ll": "2f792253b2eb415ddc2046337c8a9c2bdeeafe677c7d71e32460e3af640fa5d1",
+        "shared-handler.local.method.ll": "6515ad7863b48901d46cdb049141127caec5b34a8aa07ad7863399f7e3e8b219",
+        "shared-handler.ordinary.caller.ll": "d323031ef5b5379a77c181e5f874cf6e201240e71e2e29d6261ff85c44f139e9",
+        "shared-handler.ordinary.method.ll": "07b6b06af60fae80e76ba164d01b6c0f1f3330e4da96556ef708c80bcde2d1d5",
+        "shared-handler-cases.json": "8c8cc70a4d0e6c4608116d5290af4200bebea1d1639de48071443b899f298841",
+        "shared-handler.rs": "66317fb052eb3ad5352f34977b7411c686ddefa47aca88895013e25445df796d",
+        "shared-blocks.rs": "401b35d5bb536d26a78f553b0f80eef54674399efa69882e90e392e6219d6273",
+        "shared-local.rs": "797fbbeae7c9ac2d591c00d3e472d3034f1f0c82ea4392cad087742a40524d41",
+        "shared-bench.rs": "23ecdb5f9615debb24463c80f9327ce936b3c6d1b78ffd1ca9687281fd797381",
+        "shared-benchmark.c": "eea7a406719e5feb5f2c3ba16203fb6f893c9bbae1bdeba04ffc85b819968838",
+        "shared_native.py": "95dcc954a4c44f6a7d9b053f6973df97f3b63264f1fe53c59931754f82dbfd3e",
+        "benchmark_shared.py": "dc140603019e776bbad099c71960325d237e5e2f4744d25fe42ef7e6e6447b7f"
+      },
+      "summary_median_min_max": {
+        "core": {
+          "core_ms": [
+            6.784,
+            6.473,
+            6.952
+          ],
+          "end_to_end_ms": [
+            8.197,
+            7.877,
+            8.756
+          ],
+          "ns_per_input": {
+            "accept": [
+              44375.122,
+              43195.081,
+              52777.556
+            ],
+            "decline": [
+              33476.052,
+              32557.938,
+              45263.716
+            ],
+            "mixed": [
+              39702.147,
+              38627.643,
+              45413.012
+            ]
+          }
+        },
+        "block-ordinary": {
+          "core_ms": [
+            6.898,
+            6.715,
+            7.661
+          ],
+          "end_to_end_ms": [
+            7.072,
+            6.905,
+            7.842
+          ],
+          "lower_ms": [
+            0.017,
+            0.014,
+            0.027
+          ],
+          "emit_ms": [
+            0.087,
+            0.074,
+            0.107
+          ],
+          "drop_ms": [
+            0.145,
+            0.143,
+            0.18
+          ],
+          "ns_per_input": {
+            "accept": [
+              484.982,
+              473.907,
+              545.122
+            ],
+            "decline": [
+              314.89,
+              309.394,
+              416.591
+            ],
+            "mixed": [
+              404.737,
+              397.125,
+              425.04
+            ]
+          }
+        },
+        "block-local": {
+          "core_ms": [
+            6.893,
+            6.551,
+            7.448
+          ],
+          "end_to_end_ms": [
+            7.106,
+            6.726,
+            7.636
+          ],
+          "lower_ms": [
+            0.021,
+            0.019,
+            0.034
+          ],
+          "emit_ms": [
+            0.084,
+            0.079,
+            0.107
+          ],
+          "drop_ms": [
+            0.147,
+            0.143,
+            0.181
+          ],
+          "ns_per_input": {
+            "accept": [
+              341.112,
+              335.651,
+              440.63
+            ],
+            "decline": [
+              316.821,
+              311.514,
+              484.95
+            ],
+            "mixed": [
+              334.079,
+              328.527,
+              469.087
+            ]
+          }
+        },
+        "ordinary-O0": {
+          "compile_ms": [
+            55.911,
+            54.276,
+            74.385
+          ],
+          "caller_ms": [
+            28.407,
+            27.217,
+            37.626
+          ],
+          "method_ms": [
+            27.344,
+            27.059,
+            36.759
+          ],
+          "link_ms": [
+            41.24,
+            40.63,
+            53.689
+          ],
+          "one_shot_ms": [
+            1.279,
+            1.177,
+            1.644
+          ],
+          "end_to_end_ms": [
+            105.537,
+            104.04,
+            136.683
+          ],
+          "ns_per_input": {
+            "accept": [
+              9.783,
+              7.607,
+              9.862
+            ],
+            "decline": [
+              7.608,
+              7.568,
+              9.859
+            ],
+            "mixed": [
+              7.597,
+              7.583,
+              9.862
+            ]
+          }
+        },
+        "local-O0": {
+          "compile_ms": [
+            55.048,
+            54.409,
+            56.328
+          ],
+          "caller_ms": [
+            27.914,
+            27.57,
+            29.792
+          ],
+          "method_ms": [
+            27.111,
+            26.536,
+            28.319
+          ],
+          "link_ms": [
+            41.103,
+            39.957,
+            42.779
+          ],
+          "one_shot_ms": [
+            1.265,
+            1.192,
+            1.815
+          ],
+          "end_to_end_ms": [
+            104.88,
+            102.991,
+            107.206
+          ],
+          "ns_per_input": {
+            "accept": [
+              10.881,
+              10.873,
+              11.048
+            ],
+            "decline": [
+              10.905,
+              10.883,
+              11.014
+            ],
+            "mixed": [
+              10.891,
+              10.862,
+              11.07
+            ]
+          }
+        },
+        "ordinary-O2": {
+          "compile_ms": [
+            61.187,
+            60.244,
+            64.201
+          ],
+          "caller_ms": [
+            31.688,
+            30.777,
+            34.68
+          ],
+          "method_ms": [
+            29.566,
+            29.354,
+            29.921
+          ],
+          "link_ms": [
+            41.206,
+            40.384,
+            46.71
+          ],
+          "one_shot_ms": [
+            1.308,
+            1.199,
+            1.644
+          ],
+          "end_to_end_ms": [
+            111.327,
+            109.623,
+            119.695
+          ],
+          "ns_per_input": {
+            "accept": [
+              7.584,
+              7.577,
+              9.721
+            ],
+            "decline": [
+              7.758,
+              7.745,
+              9.161
+            ],
+            "mixed": [
+              9.292,
+              7.65,
+              9.946
+            ]
+          }
+        },
+        "local-O2": {
+          "compile_ms": [
+            61.04,
+            60.435,
+            61.952
+          ],
+          "caller_ms": [
+            31.106,
+            30.652,
+            32.378
+          ],
+          "method_ms": [
+            29.948,
+            29.551,
+            30.054
+          ],
+          "link_ms": [
+            41.547,
+            41.066,
+            49.37
+          ],
+          "one_shot_ms": [
+            1.281,
+            1.219,
+            1.412
+          ],
+          "end_to_end_ms": [
+            110.775,
+            110.28,
+            119.676
+          ],
+          "ns_per_input": {
+            "accept": [
+              5.225,
+              5.212,
+              5.545
+            ],
+            "decline": [
+              5.235,
+              5.21,
+              5.274
+            ],
+            "mixed": [
+              5.224,
+              5.201,
+              5.597
+            ]
+          }
+        }
+      },
+      "paired_savings_ns_per_input": {
+        "O0": {
+          "accept": [
+            -1.098,
+            -3.278,
+            -1.028
+          ],
+          "decline": [
+            -3.274,
+            -3.432,
+            -1.044
+          ],
+          "mixed": [
+            -3.266,
+            -3.477,
+            -1.011
+          ]
+        },
+        "O2": {
+          "accept": [
+            2.367,
+            2.348,
+            4.502
+          ],
+          "decline": [
+            2.543,
+            2.478,
+            3.926
+          ],
+          "mixed": [
+            4.061,
+            2.435,
+            4.349
+          ]
+        }
+      },
+      "rust": {
+        "tool": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+        "core_counts": [
+          {
+            "applications": 177,
+            "heap_cells": 145,
+            "peak_frames": 4
+          },
+          {
+            "applications": 97,
+            "heap_cells": 113,
+            "peak_frames": 4
+          },
+          {
+            "applications": 273,
+            "heap_cells": 257,
+            "peak_frames": 4
+          }
+        ],
+        "samples": [
+          [
+            {
+              "core_ns": 6951873,
+              "end_to_end_ns": 8755982,
+              "steady_ns": [
+                233244650,
+                162722163,
+                389895889
+              ]
+            },
+            {
+              "core_ns": 7464129,
+              "drop_ns": 180179,
+              "emit_ns": 107493,
+              "end_to_end_ns": 7684754,
+              "lower_ns": 21581,
+              "steady_ns": [
+                407233734,
+                263958670,
+                671627966
+              ]
+            },
+            {
+              "core_ns": 7448038,
+              "drop_ns": 151946,
+              "emit_ns": 82806,
+              "end_to_end_ns": 7636092,
+              "lower_ns": 23595,
+              "steady_ns": [
+                278377027,
+                257645730,
+                548385543
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6807391,
+              "end_to_end_ns": 8272491,
+              "steady_ns": [
+                253332267,
+                217265836,
+                435964913
+              ]
+            },
+            {
+              "core_ns": 7280824,
+              "drop_ns": 158909,
+              "emit_ns": 86553,
+              "end_to_end_ns": 7485750,
+              "lower_ns": 26530,
+              "steady_ns": [
+                436097452,
+                333272663,
+                663312288
+              ]
+            },
+            {
+              "core_ns": 6712703,
+              "drop_ns": 143670,
+              "emit_ns": 79099,
+              "end_to_end_ns": 6889596,
+              "lower_ns": 21141,
+              "steady_ns": [
+                352503694,
+                387959914,
+                750539998
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6873556,
+              "end_to_end_ns": 8358854,
+              "steady_ns": [
+                224674602,
+                166070090,
+                384234170
+              ]
+            },
+            {
+              "core_ns": 6872864,
+              "drop_ns": 144452,
+              "emit_ns": 81183,
+              "end_to_end_ns": 7046501,
+              "lower_ns": 15399,
+              "steady_ns": [
+                391176526,
+                252463903,
+                680063341
+              ]
+            },
+            {
+              "core_ns": 7116704,
+              "drop_ns": 147428,
+              "emit_ns": 84219,
+              "end_to_end_ns": 7296202,
+              "lower_ns": 19497,
+              "steady_ns": [
+                278149211,
+                253961544,
+                534963378
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6783857,
+              "end_to_end_ns": 8197490,
+              "steady_ns": [
+                212461890,
+                159470181,
+                381140607
+              ]
+            },
+            {
+              "core_ns": 6898033,
+              "drop_ns": 144232,
+              "emit_ns": 82305,
+              "end_to_end_ns": 7072081,
+              "lower_ns": 15659,
+              "steady_ns": [
+                385829016,
+                249853457,
+                642501658
+              ]
+            },
+            {
+              "core_ns": 6920305,
+              "drop_ns": 146536,
+              "emit_ns": 86533,
+              "end_to_end_ns": 7109241,
+              "lower_ns": 27562,
+              "steady_ns": [
+                272597555,
+                254045403,
+                534526356
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6761916,
+              "end_to_end_ns": 8168856,
+              "steady_ns": [
+                213000586,
+                160685049,
+                381516335
+              ]
+            },
+            {
+              "core_ns": 6714938,
+              "drop_ns": 158759,
+              "emit_ns": 74180,
+              "end_to_end_ns": 6904856,
+              "lower_ns": 17353,
+              "steady_ns": [
+                385390201,
+                250930026,
+                642564649
+              ]
+            },
+            {
+              "core_ns": 6892993,
+              "drop_ns": 180540,
+              "emit_ns": 81273,
+              "end_to_end_ns": 7105584,
+              "lower_ns": 19818,
+              "steady_ns": [
+                272938179,
+                253457056,
+                534463070
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6473192,
+              "end_to_end_ns": 7876575,
+              "steady_ns": [
+                219993880,
+                162381947,
+                377155133
+              ]
+            },
+            {
+              "core_ns": 7660889,
+              "drop_ns": 146977,
+              "emit_ns": 82937,
+              "end_to_end_ns": 7841560,
+              "lower_ns": 19307,
+              "steady_ns": [
+                392222541,
+                256929888,
+                653594928
+              ]
+            },
+            {
+              "core_ns": 7060919,
+              "drop_ns": 146967,
+              "emit_ns": 78659,
+              "end_to_end_ns": 7242501,
+              "lower_ns": 21901,
+              "steady_ns": [
+                272889677,
+                253421540,
+                535237840
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6783988,
+              "end_to_end_ns": 8242355,
+              "steady_ns": [
+                208687544,
+                157726619,
+                370825372
+              ]
+            },
+            {
+              "core_ns": 6798645,
+              "drop_ns": 145053,
+              "emit_ns": 101180,
+              "end_to_end_ns": 6971841,
+              "lower_ns": 14447,
+              "steady_ns": [
+                379125355,
+                247515167,
+                635400251
+              ]
+            },
+            {
+              "core_ns": 6550508,
+              "drop_ns": 142628,
+              "emit_ns": 89048,
+              "end_to_end_ns": 6725607,
+              "lower_ns": 20679,
+              "steady_ns": [
+                268520851,
+                249790964,
+                525643203
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6571417,
+              "end_to_end_ns": 7995430,
+              "steady_ns": [
+                207336390,
+                156787351,
+                373417717
+              ]
+            },
+            {
+              "core_ns": 6842909,
+              "drop_ns": 143300,
+              "emit_ns": 104798,
+              "end_to_end_ns": 7014573,
+              "lower_ns": 14588,
+              "steady_ns": [
+                381990243,
+                251912109,
+                636168971
+              ]
+            },
+            {
+              "core_ns": 6825426,
+              "drop_ns": 165862,
+              "emit_ns": 106049,
+              "end_to_end_ns": 7022357,
+              "lower_ns": 19016,
+              "steady_ns": [
+                269147512,
+                249211322,
+                530076073
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6574183,
+              "end_to_end_ns": 8034944,
+              "steady_ns": [
+                207370245,
+                156278102,
+                372020686
+              ]
+            },
+            {
+              "core_ns": 6945081,
+              "drop_ns": 145214,
+              "emit_ns": 104787,
+              "end_to_end_ns": 7122205,
+              "lower_ns": 17523,
+              "steady_ns": [
+                387985637,
+                251280099,
+                647579807
+              ]
+            },
+            {
+              "core_ns": 6848729,
+              "drop_ns": 158860,
+              "emit_ns": 107282,
+              "end_to_end_ns": 7054166,
+              "lower_ns": 34404,
+              "steady_ns": [
+                269720793,
+                251705250,
+                529393913
+              ]
+            }
+          ]
+        ]
+      },
+      "native_samples": {
+        "ordinary-O0": [
+          {
+            "steady_ns": [
+              182920093,
+              181980925,
+              364441673
+            ],
+            "caller_ns": 27217194,
+            "method_ns": 27058956,
+            "compile_ns": 54276150,
+            "link_ns": 40813573,
+            "one_shot_ns": 1176546,
+            "end_to_end_ns": 104039651
+          },
+          {
+            "steady_ns": [
+              182719697,
+              181777934,
+              363964076
+            ],
+            "caller_ns": 28266230,
+            "method_ns": 27240808,
+            "compile_ns": 55507038,
+            "link_ns": 40989224,
+            "one_shot_ns": 1194410,
+            "end_to_end_ns": 105243488
+          },
+          {
+            "steady_ns": [
+              182564095,
+              181639713,
+              473057718
+            ],
+            "caller_ns": 28403098,
+            "method_ns": 27344083,
+            "compile_ns": 55747181,
+            "link_ns": 40781263,
+            "one_shot_ns": 1346907,
+            "end_to_end_ns": 104989249
+          },
+          {
+            "steady_ns": [
+              236685696,
+              236619621,
+              473382573
+            ],
+            "caller_ns": 28517484,
+            "method_ns": 27259014,
+            "compile_ns": 55776498,
+            "link_ns": 41491481,
+            "one_shot_ns": 1273148,
+            "end_to_end_ns": 105681356
+          },
+          {
+            "steady_ns": [
+              216331679,
+              236339235,
+              368130097
+            ],
+            "caller_ns": 37626481,
+            "method_ns": 36758826,
+            "compile_ns": 74385307,
+            "link_ns": 53688575,
+            "one_shot_ns": 1643606,
+            "end_to_end_ns": 136682718
+          },
+          {
+            "steady_ns": [
+              234792543,
+              235604001,
+              364334131
+            ],
+            "caller_ns": 28128141,
+            "method_ns": 28011301,
+            "compile_ns": 56139442,
+            "link_ns": 41240258,
+            "one_shot_ns": 1364790,
+            "end_to_end_ns": 106654600
+          },
+          {
+            "steady_ns": [
+              236660171,
+              181945464,
+              364292784
+            ],
+            "caller_ns": 28766042,
+            "method_ns": 27144698,
+            "compile_ns": 55910740,
+            "link_ns": 41259585,
+            "one_shot_ns": 1307373,
+            "end_to_end_ns": 105537023
+          },
+          {
+            "steady_ns": [
+              235057764,
+              182598704,
+              383536373
+            ],
+            "caller_ns": 28406686,
+            "method_ns": 27772661,
+            "compile_ns": 56179347,
+            "link_ns": 40629578,
+            "one_shot_ns": 1250145,
+            "end_to_end_ns": 105164665
+          },
+          {
+            "steady_ns": [
+              235078424,
+              236539557,
+              364639190
+            ],
+            "caller_ns": 28487308,
+            "method_ns": 27822174,
+            "compile_ns": 56309482,
+            "link_ns": 41748886,
+            "one_shot_ns": 1278909,
+            "end_to_end_ns": 106549882
+          }
+        ],
+        "local-O0": [
+          {
+            "steady_ns": [
+              261026258,
+              264341222,
+              531348145
+            ],
+            "caller_ns": 27570280,
+            "method_ns": 27194982,
+            "compile_ns": 54765262,
+            "link_ns": 40077497,
+            "one_shot_ns": 1253411,
+            "end_to_end_ns": 103802555
+          },
+          {
+            "steady_ns": [
+              261380195,
+              261722771,
+              523439982
+            ],
+            "caller_ns": 27722666,
+            "method_ns": 27168713,
+            "compile_ns": 54891379,
+            "link_ns": 39957230,
+            "one_shot_ns": 1357917,
+            "end_to_end_ns": 103163139
+          },
+          {
+            "steady_ns": [
+              260964154,
+              261349420,
+              523184063
+            ],
+            "caller_ns": 27659869,
+            "method_ns": 26749073,
+            "compile_ns": 54408942,
+            "link_ns": 40022403,
+            "one_shot_ns": 1191724,
+            "end_to_end_ns": 102990917
+          },
+          {
+            "steady_ns": [
+              261363677,
+              261797585,
+              521908703
+            ],
+            "caller_ns": 28158027,
+            "method_ns": 26890149,
+            "compile_ns": 55048176,
+            "link_ns": 41385551,
+            "one_shot_ns": 1264993,
+            "end_to_end_ns": 104879656
+          },
+          {
+            "steady_ns": [
+              265155962,
+              262282720,
+              522613774
+            ],
+            "caller_ns": 29792355,
+            "method_ns": 26535611,
+            "compile_ns": 56327966,
+            "link_ns": 40470218,
+            "one_shot_ns": 1229235,
+            "end_to_end_ns": 105202043
+          },
+          {
+            "steady_ns": [
+              261135791,
+              261218937,
+              522890819
+            ],
+            "caller_ns": 28192272,
+            "method_ns": 26932419,
+            "compile_ns": 55124691,
+            "link_ns": 41967758,
+            "one_shot_ns": 1814808,
+            "end_to_end_ns": 106215703
+          },
+          {
+            "steady_ns": [
+              261327624,
+              262496715,
+              522766147
+            ],
+            "caller_ns": 27913827,
+            "method_ns": 28319401,
+            "compile_ns": 56233228,
+            "link_ns": 42779447,
+            "one_shot_ns": 1390800,
+            "end_to_end_ns": 107206338
+          },
+          {
+            "steady_ns": [
+              260946306,
+              261184596,
+              521527135
+            ],
+            "caller_ns": 28147958,
+            "method_ns": 27111446,
+            "compile_ns": 55259404,
+            "link_ns": 41332472,
+            "one_shot_ns": 1272396,
+            "end_to_end_ns": 104980625
+          },
+          {
+            "steady_ns": [
+              261143159,
+              261601211,
+              521397805
+            ],
+            "caller_ns": 27864003,
+            "method_ns": 27153375,
+            "compile_ns": 55017378,
+            "link_ns": 41103090,
+            "one_shot_ns": 1197045,
+            "end_to_end_ns": 104466788
+          }
+        ],
+        "ordinary-O2": [
+          {
+            "steady_ns": [
+              233064421,
+              185884317,
+              370126061
+            ],
+            "caller_ns": 30776639,
+            "method_ns": 29467403,
+            "compile_ns": 60244042,
+            "link_ns": 41843733,
+            "one_shot_ns": 1465881,
+            "end_to_end_ns": 111327038
+          },
+          {
+            "steady_ns": [
+              181858926,
+              186055640,
+              445962112
+            ],
+            "caller_ns": 31830984,
+            "method_ns": 29353979,
+            "compile_ns": 61184963,
+            "link_ns": 40384375,
+            "one_shot_ns": 1198988,
+            "end_to_end_ns": 110321142
+          },
+          {
+            "steady_ns": [
+              182012837,
+              186039962,
+              446135430
+            ],
+            "caller_ns": 30949044,
+            "method_ns": 29690183,
+            "compile_ns": 60639227,
+            "link_ns": 40647230,
+            "one_shot_ns": 1222413,
+            "end_to_end_ns": 109622768
+          },
+          {
+            "steady_ns": [
+              196527367,
+              219857640,
+              477396705
+            ],
+            "caller_ns": 34680432,
+            "method_ns": 29520634,
+            "compile_ns": 64201066,
+            "link_ns": 46710260,
+            "one_shot_ns": 1643646,
+            "end_to_end_ns": 119695201
+          },
+          {
+            "steady_ns": [
+              233296063,
+              186202891,
+              446155614
+            ],
+            "caller_ns": 31552290,
+            "method_ns": 29595605,
+            "compile_ns": 61147895,
+            "link_ns": 40956734,
+            "one_shot_ns": 1253661,
+            "end_to_end_ns": 110323520
+          },
+          {
+            "steady_ns": [
+              181891962,
+              217237497,
+              368438732
+            ],
+            "caller_ns": 31636058,
+            "method_ns": 29565669,
+            "compile_ns": 61201727,
+            "link_ns": 41205553,
+            "one_shot_ns": 1330556,
+            "end_to_end_ns": 111647946
+          },
+          {
+            "steady_ns": [
+              181868940,
+              216750361,
+              446025894
+            ],
+            "caller_ns": 31688186,
+            "method_ns": 29498652,
+            "compile_ns": 61186838,
+            "link_ns": 40930344,
+            "one_shot_ns": 1313093,
+            "end_to_end_ns": 110489600
+          },
+          {
+            "steady_ns": [
+              181846158,
+              186146668,
+              446216415
+            ],
+            "caller_ns": 32003350,
+            "method_ns": 29920708,
+            "compile_ns": 61924058,
+            "link_ns": 42410553,
+            "one_shot_ns": 1289268,
+            "end_to_end_ns": 112729474
+          },
+          {
+            "steady_ns": [
+              233106771,
+              216831957,
+              367183443
+            ],
+            "caller_ns": 31720708,
+            "method_ns": 29734857,
+            "compile_ns": 61455565,
+            "link_ns": 41750610,
+            "one_shot_ns": 1308244,
+            "end_to_end_ns": 111727024
+          }
+        ],
+        "local-O2": [
+          {
+            "steady_ns": [
+              129297184,
+              125406015,
+              250885589
+            ],
+            "caller_ns": 31198793,
+            "method_ns": 30053657,
+            "compile_ns": 61252450,
+            "link_ns": 44064647,
+            "one_shot_ns": 1267176,
+            "end_to_end_ns": 114290658
+          },
+          {
+            "steady_ns": [
+              125500774,
+              125040877,
+              250751197
+            ],
+            "caller_ns": 30883831,
+            "method_ns": 29550949,
+            "compile_ns": 60434780,
+            "link_ns": 41607368,
+            "one_shot_ns": 1281403,
+            "end_to_end_ns": 110280164
+          },
+          {
+            "steady_ns": [
+              125402219,
+              126566552,
+              251308007
+            ],
+            "caller_ns": 30778142,
+            "method_ns": 30029482,
+            "compile_ns": 60807624,
+            "link_ns": 41066149,
+            "one_shot_ns": 1308795,
+            "end_to_end_ns": 110550416
+          },
+          {
+            "steady_ns": [
+              125622454,
+              125628676,
+              268651565
+            ],
+            "caller_ns": 30651863,
+            "method_ns": 29965591,
+            "compile_ns": 60617454,
+            "link_ns": 41546985,
+            "one_shot_ns": 1283257,
+            "end_to_end_ns": 110628632
+          },
+          {
+            "steady_ns": [
+              125254301,
+              126350988,
+              251243929
+            ],
+            "caller_ns": 31105549,
+            "method_ns": 29947508,
+            "compile_ns": 61053057,
+            "link_ns": 41228706,
+            "one_shot_ns": 1411558,
+            "end_to_end_ns": 110867945
+          },
+          {
+            "steady_ns": [
+              125086967,
+              126236653,
+              249663232
+            ],
+            "caller_ns": 31477249,
+            "method_ns": 29674122,
+            "compile_ns": 61151371,
+            "link_ns": 41073634,
+            "one_shot_ns": 1218876,
+            "end_to_end_ns": 110752327
+          },
+          {
+            "steady_ns": [
+              125329414,
+              125742903,
+              250565984
+            ],
+            "caller_ns": 31196210,
+            "method_ns": 29799049,
+            "compile_ns": 60995259,
+            "link_ns": 42168417,
+            "one_shot_ns": 1268439,
+            "end_to_end_ns": 111234978
+          },
+          {
+            "steady_ns": [
+              125321821,
+              125105032,
+              250624465
+            ],
+            "caller_ns": 32378085,
+            "method_ns": 29573955,
+            "compile_ns": 61952040,
+            "link_ns": 49369731,
+            "one_shot_ns": 1237391,
+            "end_to_end_ns": 119675515
+          },
+          {
+            "steady_ns": [
+              133090094,
+              125413815,
+              250304574
+            ],
+            "caller_ns": 30994359,
+            "method_ns": 30045293,
+            "compile_ns": 61039652,
+            "link_ns": 41240670,
+            "one_shot_ns": 1345895,
+            "end_to_end_ns": 110775492
+          }
+        ]
+      }
+    },
+    {
+      "checkout_head": "1cb9398be997b07864419e5a87005a9f67b954cc",
+      "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+      "cpu": 0,
+      "cpu_model": "AMD Ryzen 7 7435HS",
+      "clang": "Ubuntu clang version 21.1.8 (6ubuntu1)",
+      "settings": {
+        "samples": 9,
+        "core_rounds": 300,
+        "block_rounds": 50000,
+        "native_rounds": 1500000
+      },
+      "batch_arguments": {
+        "accept": [
+          "89ABCDEFOPQRSTUV",
+          "0110100100010100"
+        ],
+        "decline": [
+          "01234567GHIJKLMN",
+          "0000000000000000"
+        ],
+        "mixed": [
+          "0123456789ABCDEFGHIJKLMNOPQRSTUV",
+          "00000000011010010000000000010100"
+        ]
+      },
+      "input_sha256": {
+        "shared-handler.ash": "00cd401731d482f1b50c305f3535966c940db43b6ffcdb57c1da727918b971cc",
+        "shared-handler.local.caller.ll": "2f792253b2eb415ddc2046337c8a9c2bdeeafe677c7d71e32460e3af640fa5d1",
+        "shared-handler.local.method.ll": "6515ad7863b48901d46cdb049141127caec5b34a8aa07ad7863399f7e3e8b219",
+        "shared-handler.ordinary.caller.ll": "d323031ef5b5379a77c181e5f874cf6e201240e71e2e29d6261ff85c44f139e9",
+        "shared-handler.ordinary.method.ll": "07b6b06af60fae80e76ba164d01b6c0f1f3330e4da96556ef708c80bcde2d1d5",
+        "shared-handler-cases.json": "8c8cc70a4d0e6c4608116d5290af4200bebea1d1639de48071443b899f298841",
+        "shared-handler.rs": "66317fb052eb3ad5352f34977b7411c686ddefa47aca88895013e25445df796d",
+        "shared-blocks.rs": "401b35d5bb536d26a78f553b0f80eef54674399efa69882e90e392e6219d6273",
+        "shared-local.rs": "797fbbeae7c9ac2d591c00d3e472d3034f1f0c82ea4392cad087742a40524d41",
+        "shared-bench.rs": "23ecdb5f9615debb24463c80f9327ce936b3c6d1b78ffd1ca9687281fd797381",
+        "shared-benchmark.c": "eea7a406719e5feb5f2c3ba16203fb6f893c9bbae1bdeba04ffc85b819968838",
+        "shared_native.py": "95dcc954a4c44f6a7d9b053f6973df97f3b63264f1fe53c59931754f82dbfd3e",
+        "benchmark_shared.py": "dc140603019e776bbad099c71960325d237e5e2f4744d25fe42ef7e6e6447b7f"
+      },
+      "summary_median_min_max": {
+        "core": {
+          "core_ms": [
+            6.836,
+            6.521,
+            8.664
+          ],
+          "end_to_end_ms": [
+            8.274,
+            8.015,
+            10.553
+          ],
+          "ns_per_input": {
+            "accept": [
+              44471.724,
+              44296.544,
+              58670.018
+            ],
+            "decline": [
+              33678.251,
+              33369.196,
+              44836.485
+            ],
+            "mixed": [
+              40075.233,
+              39434.366,
+              51771.939
+            ]
+          }
+        },
+        "block-ordinary": {
+          "core_ms": [
+            7.058,
+            6.805,
+            8.837
+          ],
+          "end_to_end_ms": [
+            7.242,
+            6.981,
+            9.067
+          ],
+          "lower_ms": [
+            0.018,
+            0.014,
+            0.031
+          ],
+          "emit_ms": [
+            0.084,
+            0.076,
+            0.108
+          ],
+          "drop_ms": [
+            0.152,
+            0.144,
+            0.195
+          ],
+          "ns_per_input": {
+            "accept": [
+              495.066,
+              488.873,
+              643.391
+            ],
+            "decline": [
+              315.438,
+              313.545,
+              413.813
+            ],
+            "mixed": [
+              409.518,
+              404.06,
+              539.096
+            ]
+          }
+        },
+        "block-local": {
+          "core_ms": [
+            7.284,
+            6.829,
+            8.698
+          ],
+          "end_to_end_ms": [
+            7.492,
+            7.01,
+            8.947
+          ],
+          "lower_ms": [
+            0.021,
+            0.019,
+            0.029
+          ],
+          "emit_ms": [
+            0.085,
+            0.08,
+            0.104
+          ],
+          "drop_ms": [
+            0.146,
+            0.144,
+            0.201
+          ],
+          "ns_per_input": {
+            "accept": [
+              344.747,
+              342.392,
+              453.93
+            ],
+            "decline": [
+              319.512,
+              315.789,
+              423.345
+            ],
+            "mixed": [
+              339.141,
+              336.885,
+              447.505
+            ]
+          }
+        },
+        "ordinary-O0": {
+          "compile_ms": [
+            57.472,
+            56.559,
+            58.818
+          ],
+          "caller_ms": [
+            29.109,
+            28.747,
+            30.1
+          ],
+          "method_ms": [
+            28.373,
+            27.813,
+            28.718
+          ],
+          "link_ms": [
+            42.352,
+            41.958,
+            42.78
+          ],
+          "one_shot_ms": [
+            1.253,
+            1.191,
+            1.482
+          ],
+          "end_to_end_ms": [
+            108.461,
+            107.452,
+            110.144
+          ],
+          "ns_per_input": {
+            "accept": [
+              7.82,
+              7.723,
+              9.999
+            ],
+            "decline": [
+              9.957,
+              7.731,
+              10.01
+            ],
+            "mixed": [
+              7.754,
+              7.697,
+              10.009
+            ]
+          }
+        },
+        "local-O0": {
+          "compile_ms": [
+            56.703,
+            56.139,
+            57.844
+          ],
+          "caller_ms": [
+            28.749,
+            28.575,
+            29.819
+          ],
+          "method_ms": [
+            28.025,
+            27.504,
+            28.192
+          ],
+          "link_ms": [
+            42.407,
+            42.092,
+            43.895
+          ],
+          "one_shot_ms": [
+            1.311,
+            1.223,
+            1.49
+          ],
+          "end_to_end_ms": [
+            107.835,
+            107.158,
+            112.012
+          ],
+          "ns_per_input": {
+            "accept": [
+              11.047,
+              11.014,
+              11.125
+            ],
+            "decline": [
+              11.072,
+              11.005,
+              11.177
+            ],
+            "mixed": [
+              11.039,
+              11.004,
+              11.17
+            ]
+          }
+        },
+        "ordinary-O2": {
+          "compile_ms": [
+            62.916,
+            61.781,
+            64.613
+          ],
+          "caller_ms": [
+            32.332,
+            31.818,
+            32.964
+          ],
+          "method_ms": [
+            30.595,
+            29.588,
+            31.892
+          ],
+          "link_ms": [
+            42.628,
+            41.461,
+            43.399
+          ],
+          "one_shot_ms": [
+            1.286,
+            1.201,
+            1.354
+          ],
+          "end_to_end_ms": [
+            114.383,
+            112.402,
+            116.557
+          ],
+          "ns_per_input": {
+            "accept": [
+              7.727,
+              7.682,
+              9.886
+            ],
+            "decline": [
+              9.16,
+              7.875,
+              9.199
+            ],
+            "mixed": [
+              9.423,
+              7.756,
+              9.44
+            ]
+          }
+        },
+        "local-O2": {
+          "compile_ms": [
+            62.305,
+            61.896,
+            63.657
+          ],
+          "caller_ms": [
+            32.083,
+            31.638,
+            32.598
+          ],
+          "method_ms": [
+            30.575,
+            29.882,
+            31.448
+          ],
+          "link_ms": [
+            42.754,
+            42.108,
+            44.006
+          ],
+          "one_shot_ms": [
+            1.277,
+            1.189,
+            1.473
+          ],
+          "end_to_end_ms": [
+            113.993,
+            113.009,
+            118.162
+          ],
+          "ns_per_input": {
+            "accept": [
+              5.356,
+              5.311,
+              5.494
+            ],
+            "decline": [
+              5.341,
+              5.294,
+              5.441
+            ],
+            "mixed": [
+              5.336,
+              5.274,
+              5.444
+            ]
+          }
+        }
+      },
+      "paired_savings_ns_per_input": {
+        "O0": {
+          "accept": [
+            -3.212,
+            -3.321,
+            -1.027
+          ],
+          "decline": [
+            -1.082,
+            -3.341,
+            -1.061
+          ],
+          "mixed": [
+            -3.305,
+            -3.424,
+            -1.03
+          ]
+        },
+        "O2": {
+          "accept": [
+            2.371,
+            2.33,
+            4.555
+          ],
+          "decline": [
+            3.787,
+            2.539,
+            3.866
+          ],
+          "mixed": [
+            4.036,
+            2.313,
+            4.166
+          ]
+        }
+      },
+      "rust": {
+        "tool": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+        "core_counts": [
+          {
+            "applications": 177,
+            "heap_cells": 145,
+            "peak_frames": 4
+          },
+          {
+            "applications": 97,
+            "heap_cells": 113,
+            "peak_frames": 4
+          },
+          {
+            "applications": 273,
+            "heap_cells": 257,
+            "peak_frames": 4
+          }
+        ],
+        "samples": [
+          [
+            {
+              "core_ns": 8663589,
+              "end_to_end_ns": 10552657,
+              "steady_ns": [
+                277877992,
+                209238369,
+                497010618
+              ]
+            },
+            {
+              "core_ns": 8836926,
+              "drop_ns": 194557,
+              "emit_ns": 100429,
+              "end_to_end_ns": 9066630,
+              "lower_ns": 17814,
+              "steady_ns": [
+                504335255,
+                326654570,
+                840839558
+              ]
+            },
+            {
+              "core_ns": 8698415,
+              "drop_ns": 201139,
+              "emit_ns": 96752,
+              "end_to_end_ns": 8946993,
+              "lower_ns": 29355,
+              "steady_ns": [
+                353851539,
+                330390276,
+                699054829
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 7000326,
+              "end_to_end_ns": 8510901,
+              "steady_ns": [
+                281616085,
+                215215129,
+                450465918
+              ]
+            },
+            {
+              "core_ns": 8541128,
+              "drop_ns": 190028,
+              "emit_ns": 107622,
+              "end_to_end_ns": 8769558,
+              "lower_ns": 20428,
+              "steady_ns": [
+                514712655,
+                331050501,
+                862553234
+              ]
+            },
+            {
+              "core_ns": 8626760,
+              "drop_ns": 189958,
+              "emit_ns": 96161,
+              "end_to_end_ns": 8858737,
+              "lower_ns": 26930,
+              "steady_ns": [
+                363144314,
+                338675723,
+                716008193
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6728063,
+              "end_to_end_ns": 8121728,
+              "steady_ns": [
+                212738224,
+                163052263,
+                381173115
+              ]
+            },
+            {
+              "core_ns": 6884237,
+              "drop_ns": 143861,
+              "emit_ns": 82325,
+              "end_to_end_ns": 7059696,
+              "lower_ns": 17822,
+              "steady_ns": [
+                396052473,
+                253430594,
+                658046819
+              ]
+            },
+            {
+              "core_ns": 6837188,
+              "drop_ns": 144222,
+              "emit_ns": 80021,
+              "end_to_end_ns": 7014272,
+              "lower_ns": 20699,
+              "steady_ns": [
+                273913767,
+                255201751,
+                542625987
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6596185,
+              "end_to_end_ns": 8014797,
+              "steady_ns": [
+                214697796,
+                161634253,
+                380505310
+              ]
+            },
+            {
+              "core_ns": 7075087,
+              "drop_ns": 144723,
+              "emit_ns": 76474,
+              "end_to_end_ns": 7252501,
+              "lower_ns": 18815,
+              "steady_ns": [
+                397939880,
+                255148130,
+                703720394
+              ]
+            },
+            {
+              "core_ns": 6828503,
+              "drop_ns": 146275,
+              "emit_ns": 81514,
+              "end_to_end_ns": 7010095,
+              "lower_ns": 23515,
+              "steady_ns": [
+                283185492,
+                257437152,
+                558405420
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6861665,
+              "end_to_end_ns": 8302079,
+              "steady_ns": [
+                212849926,
+                160172139,
+                378569915
+              ]
+            },
+            {
+              "core_ns": 6804577,
+              "drop_ns": 143751,
+              "emit_ns": 80882,
+              "end_to_end_ns": 6981070,
+              "lower_ns": 18705,
+              "steady_ns": [
+                391901327,
+                251795175,
+                655228655
+              ]
+            },
+            {
+              "core_ns": 7283980,
+              "drop_ns": 168768,
+              "emit_ns": 104015,
+              "end_to_end_ns": 7492342,
+              "lower_ns": 18735,
+              "steady_ns": [
+                283430976,
+                252631270,
+                544064140
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6806912,
+              "end_to_end_ns": 8263806,
+              "steady_ns": [
+                213632781,
+                160842883,
+                385687113
+              ]
+            },
+            {
+              "core_ns": 7080387,
+              "drop_ns": 168928,
+              "emit_ns": 87324,
+              "end_to_end_ns": 7299710,
+              "lower_ns": 30608,
+              "steady_ns": [
+                392231480,
+                251355708,
+                651328581
+              ]
+            },
+            {
+              "core_ns": 7050200,
+              "drop_ns": 145774,
+              "emit_ns": 84799,
+              "end_to_end_ns": 7226612,
+              "lower_ns": 18775,
+              "steady_ns": [
+                274736580,
+                255601265,
+                540281776
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 7386744,
+              "end_to_end_ns": 8822619,
+              "steady_ns": [
+                212623411,
+                160318476,
+                384722236
+              ]
+            },
+            {
+              "core_ns": 6872105,
+              "drop_ns": 152237,
+              "emit_ns": 83868,
+              "end_to_end_ns": 7051935,
+              "lower_ns": 14117,
+              "steady_ns": [
+                392760398,
+                252350723,
+                654406210
+              ]
+            },
+            {
+              "core_ns": 7442730,
+              "drop_ns": 145785,
+              "emit_ns": 80602,
+              "end_to_end_ns": 7621688,
+              "lower_ns": 21080,
+              "steady_ns": [
+                274675867,
+                255609643,
+                540352382
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6521214,
+              "end_to_end_ns": 8064009,
+              "steady_ns": [
+                212821154,
+                161851445,
+                388920928
+              ]
+            },
+            {
+              "core_ns": 7058105,
+              "drop_ns": 155163,
+              "emit_ns": 96752,
+              "end_to_end_ns": 7242483,
+              "lower_ns": 14788,
+              "steady_ns": [
+                396846406,
+                251192733,
+                653671258
+              ]
+            },
+            {
+              "core_ns": 7008191,
+              "drop_ns": 144311,
+              "emit_ns": 82655,
+              "end_to_end_ns": 7195754,
+              "lower_ns": 26590,
+              "steady_ns": [
+                275797531,
+                255890171,
+                542333655
+              ]
+            }
+          ],
+          [
+            {
+              "core_ns": 6836448,
+              "end_to_end_ns": 8274126,
+              "steady_ns": [
+                213464276,
+                161655605,
+                381888962
+              ]
+            },
+            {
+              "core_ns": 7014683,
+              "drop_ns": 143851,
+              "emit_ns": 79570,
+              "end_to_end_ns": 7188050,
+              "lower_ns": 15700,
+              "steady_ns": [
+                391098369,
+                250836342,
+                646496176
+              ]
+            },
+            {
+              "core_ns": 7489759,
+              "drop_ns": 162947,
+              "emit_ns": 84900,
+              "end_to_end_ns": 7684757,
+              "lower_ns": 20078,
+              "steady_ns": [
+                274386324,
+                253734993,
+                539016330
+              ]
+            }
+          ]
+        ]
+      },
+      "native_samples": {
+        "ordinary-O0": [
+          {
+            "steady_ns": [
+              187071912,
+              240175141,
+              371793357
+            ],
+            "caller_ns": 28746780,
+            "method_ns": 27812670,
+            "compile_ns": 56559450,
+            "link_ns": 42692669,
+            "one_shot_ns": 1330356,
+            "end_to_end_ns": 109732201
+          },
+          {
+            "steady_ns": [
+              186779262,
+              238956247,
+              372520779
+            ],
+            "caller_ns": 29108891,
+            "method_ns": 28427629,
+            "compile_ns": 57536520,
+            "link_ns": 42491230,
+            "one_shot_ns": 1257458,
+            "end_to_end_ns": 110144414
+          },
+          {
+            "steady_ns": [
+              238635423,
+              240250054,
+              480415469
+            ],
+            "caller_ns": 28907192,
+            "method_ns": 28535311,
+            "compile_ns": 57442503,
+            "link_ns": 42779963,
+            "one_shot_ns": 1482182,
+            "end_to_end_ns": 108832893
+          },
+          {
+            "steady_ns": [
+              185352806,
+              238639161,
+              369523396
+            ],
+            "caller_ns": 29035153,
+            "method_ns": 28043466,
+            "compile_ns": 57078619,
+            "link_ns": 42351857,
+            "one_shot_ns": 1222893,
+            "end_to_end_ns": 107968468
+          },
+          {
+            "steady_ns": [
+              238072043,
+              239676907,
+              479457199
+            ],
+            "caller_ns": 29127748,
+            "method_ns": 28345684,
+            "compile_ns": 57473432,
+            "link_ns": 42397503,
+            "one_shot_ns": 1229326,
+            "end_to_end_ns": 108148176
+          },
+          {
+            "steady_ns": [
+              239976062,
+              238181020,
+              479168386
+            ],
+            "caller_ns": 28890941,
+            "method_ns": 28581379,
+            "compile_ns": 57472320,
+            "link_ns": 42176497,
+            "one_shot_ns": 1208707,
+            "end_to_end_ns": 108224771
+          },
+          {
+            "steady_ns": [
+              187682677,
+              185539050,
+              371427357
+            ],
+            "caller_ns": 30099859,
+            "method_ns": 28718427,
+            "compile_ns": 58818286,
+            "link_ns": 42224588,
+            "one_shot_ns": 1269782,
+            "end_to_end_ns": 109434983
+          },
+          {
+            "steady_ns": [
+              238939161,
+              239079394,
+              372197069
+            ],
+            "caller_ns": 29246101,
+            "method_ns": 28372937,
+            "compile_ns": 57619038,
+            "link_ns": 42326530,
+            "one_shot_ns": 1191064,
+            "end_to_end_ns": 108461440
+          },
+          {
+            "steady_ns": [
+              185799872,
+              238881091,
+              369458380
+            ],
+            "caller_ns": 29140552,
+            "method_ns": 27846695,
+            "compile_ns": 56987247,
+            "link_ns": 41958157,
+            "one_shot_ns": 1253001,
+            "end_to_end_ns": 107452209
+          }
+        ],
+        "local-O0": [
+          {
+            "steady_ns": [
+              265553406,
+              265954701,
+              536140334
+            ],
+            "caller_ns": 28749435,
+            "method_ns": 28191744,
+            "compile_ns": 56941179,
+            "link_ns": 42389818,
+            "one_shot_ns": 1408904,
+            "end_to_end_ns": 109765562
+          },
+          {
+            "steady_ns": [
+              266474672,
+              264831076,
+              531164883
+            ],
+            "caller_ns": 29818719,
+            "method_ns": 28025050,
+            "compile_ns": 57843769,
+            "link_ns": 43895374,
+            "one_shot_ns": 1333361,
+            "end_to_end_ns": 112012313
+          },
+          {
+            "steady_ns": [
+              265129860,
+              265817305,
+              529853145
+            ],
+            "caller_ns": 28908114,
+            "method_ns": 28183408,
+            "compile_ns": 57091522,
+            "link_ns": 42336959,
+            "one_shot_ns": 1489696,
+            "end_to_end_ns": 108000307
+          },
+          {
+            "steady_ns": [
+              264632644,
+              264110671,
+              529705518
+            ],
+            "caller_ns": 28656139,
+            "method_ns": 28047112,
+            "compile_ns": 56703251,
+            "link_ns": 42513552,
+            "one_shot_ns": 1274651,
+            "end_to_end_ns": 107571261
+          },
+          {
+            "steady_ns": [
+              266297802,
+              266566769,
+              531453614
+            ],
+            "caller_ns": 29127087,
+            "method_ns": 28097287,
+            "compile_ns": 57224374,
+            "link_ns": 43320713,
+            "one_shot_ns": 1239204,
+            "end_to_end_ns": 109359789
+          },
+          {
+            "steady_ns": [
+              264619522,
+              264149226,
+              529603671
+            ],
+            "caller_ns": 28634579,
+            "method_ns": 27504170,
+            "compile_ns": 56138749,
+            "link_ns": 42524202,
+            "one_shot_ns": 1329805,
+            "end_to_end_ns": 107292304
+          },
+          {
+            "steady_ns": [
+              264773623,
+              265727300,
+              529572795
+            ],
+            "caller_ns": 28575057,
+            "method_ns": 27874728,
+            "compile_ns": 56449785,
+            "link_ns": 42091547,
+            "one_shot_ns": 1223224,
+            "end_to_end_ns": 107454753
+          },
+          {
+            "steady_ns": [
+              266995920,
+              268252327,
+              531413484
+            ],
+            "caller_ns": 28931879,
+            "method_ns": 27601393,
+            "compile_ns": 56533272,
+            "link_ns": 42125181,
+            "one_shot_ns": 1237682,
+            "end_to_end_ns": 107157882
+          },
+          {
+            "steady_ns": [
+              264336652,
+              265605302,
+              528182570
+            ],
+            "caller_ns": 28580848,
+            "method_ns": 27778817,
+            "compile_ns": 56359665,
+            "link_ns": 42406822,
+            "one_shot_ns": 1311270,
+            "end_to_end_ns": 107835441
+          }
+        ],
+        "ordinary-O2": [
+          {
+            "steady_ns": [
+              237253749,
+              220787862,
+              372295364
+            ],
+            "caller_ns": 32720796,
+            "method_ns": 31892125,
+            "compile_ns": 64612921,
+            "link_ns": 41460739,
+            "one_shot_ns": 1333282,
+            "end_to_end_ns": 116556668
+          },
+          {
+            "steady_ns": [
+              236753938,
+              219809140,
+              452773681
+            ],
+            "caller_ns": 32903229,
+            "method_ns": 30636890,
+            "compile_ns": 63540119,
+            "link_ns": 41991378,
+            "one_shot_ns": 1247620,
+            "end_to_end_ns": 115638323
+          },
+          {
+            "steady_ns": [
+              236780248,
+              188997732,
+              452621235
+            ],
+            "caller_ns": 32035745,
+            "method_ns": 30409943,
+            "compile_ns": 62445688,
+            "link_ns": 43398559,
+            "one_shot_ns": 1287745,
+            "end_to_end_ns": 114260237
+          },
+          {
+            "steady_ns": [
+              236276861,
+              189074938,
+              452909551
+            ],
+            "caller_ns": 32450717,
+            "method_ns": 30465187,
+            "compile_ns": 62915904,
+            "link_ns": 42870104,
+            "one_shot_ns": 1281585,
+            "end_to_end_ns": 114382692
+          },
+          {
+            "steady_ns": [
+              185443057,
+              220630289,
+              453138864
+            ],
+            "caller_ns": 32964385,
+            "method_ns": 31012919,
+            "compile_ns": 63977304,
+            "link_ns": 42672972,
+            "one_shot_ns": 1283588,
+            "end_to_end_ns": 114981779
+          },
+          {
+            "steady_ns": [
+              184363655,
+              219838669,
+              373003145
+            ],
+            "caller_ns": 32193433,
+            "method_ns": 29587684,
+            "compile_ns": 61781117,
+            "link_ns": 42052635,
+            "one_shot_ns": 1201042,
+            "end_to_end_ns": 112402041
+          },
+          {
+            "steady_ns": [
+              184820215,
+              189379775,
+              452326106
+            ],
+            "caller_ns": 32102742,
+            "method_ns": 30044194,
+            "compile_ns": 62146936,
+            "link_ns": 42569638,
+            "one_shot_ns": 1285843,
+            "end_to_end_ns": 113124744
+          },
+          {
+            "steady_ns": [
+              185001819,
+              220240497,
+              372844849
+            ],
+            "caller_ns": 31817966,
+            "method_ns": 30754913,
+            "compile_ns": 62572879,
+            "link_ns": 42627708,
+            "one_shot_ns": 1354011,
+            "end_to_end_ns": 113879406
+          },
+          {
+            "steady_ns": [
+              184471189,
+              219964318,
+              372898331
+            ],
+            "caller_ns": 32332214,
+            "method_ns": 30595132,
+            "compile_ns": 62927346,
+            "link_ns": 42954333,
+            "one_shot_ns": 1289690,
+            "end_to_end_ns": 114425173
+          }
+        ],
+        "local-O2": [
+          {
+            "steady_ns": [
+              129086677,
+              129894760,
+              261294484
+            ],
+            "caller_ns": 32208931,
+            "method_ns": 31447858,
+            "compile_ns": 63656789,
+            "link_ns": 44006414,
+            "one_shot_ns": 1473135,
+            "end_to_end_ns": 118161999
+          },
+          {
+            "steady_ns": [
+              128553393,
+              128603117,
+              259022155
+            ],
+            "caller_ns": 32082703,
+            "method_ns": 30094328,
+            "compile_ns": 62177031,
+            "link_ns": 42595246,
+            "one_shot_ns": 1240897,
+            "end_to_end_ns": 114952983
+          },
+          {
+            "steady_ns": [
+              127468791,
+              127926193,
+              255886299
+            ],
+            "caller_ns": 31742813,
+            "method_ns": 30153230,
+            "compile_ns": 61896043,
+            "link_ns": 42754065,
+            "one_shot_ns": 1276786,
+            "end_to_end_ns": 113009024
+          },
+          {
+            "steady_ns": [
+              131861816,
+              127635926,
+              256147632
+            ],
+            "caller_ns": 32597563,
+            "method_ns": 30493551,
+            "compile_ns": 63091114,
+            "link_ns": 42108118,
+            "one_shot_ns": 1431056,
+            "end_to_end_ns": 113710095
+          },
+          {
+            "steady_ns": [
+              129056412,
+              128173109,
+              253166869
+            ],
+            "caller_ns": 32174467,
+            "method_ns": 30575315,
+            "compile_ns": 62749782,
+            "link_ns": 43667757,
+            "one_shot_ns": 1189160,
+            "end_to_end_ns": 115182197
+          },
+          {
+            "steady_ns": [
+              127555897,
+              127057878,
+              255495355
+            ],
+            "caller_ns": 31716975,
+            "method_ns": 30587778,
+            "compile_ns": 62304753,
+            "link_ns": 42579346,
+            "one_shot_ns": 1284359,
+            "end_to_end_ns": 113468006
+          },
+          {
+            "steady_ns": [
+              128259763,
+              128437007,
+              257654434
+            ],
+            "caller_ns": 32082033,
+            "method_ns": 29882440,
+            "compile_ns": 61964473,
+            "link_ns": 43113382,
+            "one_shot_ns": 1224737,
+            "end_to_end_ns": 113992789
+          },
+          {
+            "steady_ns": [
+              129072635,
+              130576868,
+              258659899
+            ],
+            "caller_ns": 32189255,
+            "method_ns": 30965770,
+            "compile_ns": 63155025,
+            "link_ns": 43320643,
+            "one_shot_ns": 1249273,
+            "end_to_end_ns": 114986688
+          },
+          {
+            "steady_ns": [
+              127577279,
+              128024701,
+              256139722
+            ],
+            "caller_ns": 31638317,
+            "method_ns": 30602256,
+            "compile_ns": 62240573,
+            "link_ns": 42509276,
+            "one_shot_ns": 1295971,
+            "end_to_end_ns": 113803504
+          }
+        ]
+      }
+    }
+  ],
+  "code": {
+    "ordinary-O0": {
+      "caller": {
+        "text_bytes": 125,
+        "call_sites": 2,
+        "stack_bytes_by_symbol": {
+          "shared_after_xor": 0,
+          "shared_after_and": 0,
+          "shared_xor": 8,
+          "shared_and": 8
+        }
+      },
+      "method": {
+        "text_bytes": 75,
+        "call_sites": 1,
+        "stack_bytes_by_symbol": {
+          "shared_ask": 24
+        }
+      },
+      "shared_xor": "00000000000011d0 <shared_xor>:\n    11d0: 50                           \tpushq\t%rax\n    11d1: 88 d0                        \tmovb\t%dl, %al\n    11d3: 40 88 f2                     \tmovb\t%sil, %dl\n    11d6: 40 88 fe                     \tmovb\t%dil, %sil\n    11d9: 80 e1 01                     \tandb\t$0x1, %cl\n    11dc: 88 4c 24 07                  \tmovb\t%cl, 0x7(%rsp)\n    11e0: 48 8d 0d c9 ff ff ff         \tleaq\t-0x37(%rip), %rcx       # 0x11b0 <shared_after_xor>\n    11e7: 40 0f b6 fe                  \tmovzbl\t%sil, %edi\n    11eb: 0f b6 f2                     \tmovzbl\t%dl, %esi\n    11ee: 0f b6 d0                     \tmovzbl\t%al, %edx\n    11f1: 4c 8d 44 24 07               \tleaq\t0x7(%rsp), %r8\n    11f6: e8 35 00 00 00               \tcallq\t0x1230 <shared_ask>\n    11fb: 59                           \tpopq\t%rcx\n    11fc: c3                           \tretq\n    11fd: 0f 1f 00                     \tnopl\t(%rax)",
+      "shared_and": "0000000000001200 <shared_and>:\n    1200: 50                           \tpushq\t%rax\n    1201: 88 d0                        \tmovb\t%dl, %al\n    1203: 40 88 f2                     \tmovb\t%sil, %dl\n    1206: 40 88 fe                     \tmovb\t%dil, %sil\n    1209: 80 e1 01                     \tandb\t$0x1, %cl\n    120c: 88 4c 24 07                  \tmovb\t%cl, 0x7(%rsp)\n    1210: 48 8d 0d a9 ff ff ff         \tleaq\t-0x57(%rip), %rcx       # 0x11c0 <shared_after_and>\n    1217: 40 0f b6 fe                  \tmovzbl\t%sil, %edi\n    121b: 0f b6 f2                     \tmovzbl\t%dl, %esi\n    121e: 0f b6 d0                     \tmovzbl\t%al, %edx\n    1221: 4c 8d 44 24 07               \tleaq\t0x7(%rsp), %r8\n    1226: e8 05 00 00 00               \tcallq\t0x1230 <shared_ask>\n    122b: 59                           \tpopq\t%rcx\n    122c: c3                           \tretq\n    122d: 0f 1f 00                     \tnopl\t(%rax)",
+      "shared_ask": "0000000000001230 <shared_ask>:\n    1230: 48 83 ec 18                  \tsubq\t$0x18, %rsp\n    1234: 88 d0                        \tmovb\t%dl, %al\n    1236: 40 88 f2                     \tmovb\t%sil, %dl\n    1239: 40 88 fe                     \tmovb\t%dil, %sil\n    123c: 40 f6 c6 01                  \ttestb\t$0x1, %sil\n    1240: 88 54 24 06                  \tmovb\t%dl, 0x6(%rsp)\n    1244: 88 44 24 07                  \tmovb\t%al, 0x7(%rsp)\n    1248: 48 89 4c 24 08               \tmovq\t%rcx, 0x8(%rsp)\n    124d: 4c 89 44 24 10               \tmovq\t%r8, 0x10(%rsp)\n    1252: 74 20                        \tje\t0x1274 <shared_ask+0x44>\n    1254: eb 00                        \tjmp\t0x1256 <shared_ask+0x26>\n    1256: 8a 4c 24 06                  \tmovb\t0x6(%rsp), %cl\n    125a: 8a 54 24 07                  \tmovb\t0x7(%rsp), %dl\n    125e: 48 8b 44 24 08               \tmovq\t0x8(%rsp), %rax\n    1263: 48 8b 7c 24 10               \tmovq\t0x10(%rsp), %rdi\n    1268: 30 d1                        \txorb\t%dl, %cl\n    126a: 0f b6 f1                     \tmovzbl\t%cl, %esi\n    126d: ff d0                        \tcallq\t*%rax\n    126f: 48 83 c4 18                  \taddq\t$0x18, %rsp\n    1273: c3                           \tretq\n    1274: 31 c0                        \txorl\t%eax, %eax\n    1276: 48 83 c4 18                  \taddq\t$0x18, %rsp\n    127a: c3                           \tretq\n    127b: 0f 1f 44 00 00               \tnopl\t(%rax,%rax)",
+      "shared_after_xor": "00000000000011b0 <shared_after_xor>:\n    11b0: 40 88 f0                     \tmovb\t%sil, %al\n    11b3: 8a 0f                        \tmovb\t(%rdi), %cl\n    11b5: 30 c8                        \txorb\t%cl, %al\n    11b7: c3                           \tretq\n    11b8: 0f 1f 84 00 00 00 00 00      \tnopl\t(%rax,%rax)",
+      "shared_after_and": "00000000000011c0 <shared_after_and>:\n    11c0: 40 88 f0                     \tmovb\t%sil, %al\n    11c3: 8a 0f                        \tmovb\t(%rdi), %cl\n    11c5: 20 c8                        \tandb\t%cl, %al\n    11c7: c3                           \tretq\n    11c8: 0f 1f 84 00 00 00 00 00      \tnopl\t(%rax,%rax)",
+      "reaches_indirect": {
+        "xor": true,
+        "and": true
+      }
+    },
+    "local-O0": {
+      "caller": {
+        "text_bytes": 155,
+        "call_sites": 2,
+        "stack_bytes_by_symbol": {
+          "shared_xor": 8,
+          "shared_and": 8
+        }
+      },
+      "method": {
+        "text_bytes": 41,
+        "call_sites": 0,
+        "stack_bytes_by_symbol": {
+          "shared_ask_step": 0
+        }
+      },
+      "shared_xor": "00000000000011b0 <shared_xor>:\n    11b0: 50                           \tpushq\t%rax\n    11b1: 88 c8                        \tmovb\t%cl, %al\n    11b3: 88 44 24 04                  \tmovb\t%al, 0x4(%rsp)\n    11b7: 88 d0                        \tmovb\t%dl, %al\n    11b9: 40 88 f1                     \tmovb\t%sil, %cl\n    11bc: 40 88 fa                     \tmovb\t%dil, %dl\n    11bf: 0f b6 fa                     \tmovzbl\t%dl, %edi\n    11c2: 0f b6 f1                     \tmovzbl\t%cl, %esi\n    11c5: 0f b6 d0                     \tmovzbl\t%al, %edx\n    11c8: e8 83 00 00 00               \tcallq\t0x1250 <shared_ask_step>\n    11cd: 8a 4c 24 04                  \tmovb\t0x4(%rsp), %cl\n    11d1: 88 c2                        \tmovb\t%al, %dl\n    11d3: 80 e2 02                     \tandb\t$0x2, %dl\n    11d6: 80 fa 00                     \tcmpb\t$0x0, %dl\n    11d9: 88 c2                        \tmovb\t%al, %dl\n    11db: 88 54 24 05                  \tmovb\t%dl, 0x5(%rsp)\n    11df: 88 4c 24 06                  \tmovb\t%cl, 0x6(%rsp)\n    11e3: 88 44 24 07                  \tmovb\t%al, 0x7(%rsp)\n    11e7: 74 0c                        \tje\t0x11f5 <shared_xor+0x45>\n    11e9: 8a 44 24 05                  \tmovb\t0x5(%rsp), %al\n    11ed: 8a 4c 24 06                  \tmovb\t0x6(%rsp), %cl\n    11f1: 30 c8                        \txorb\t%cl, %al\n    11f3: 59                           \tpopq\t%rcx\n    11f4: c3                           \tretq\n    11f5: 8a 44 24 07                  \tmovb\t0x7(%rsp), %al\n    11f9: 59                           \tpopq\t%rcx\n    11fa: c3                           \tretq\n    11fb: 0f 1f 44 00 00               \tnopl\t(%rax,%rax)",
+      "shared_and": "0000000000001200 <shared_and>:\n    1200: 50                           \tpushq\t%rax\n    1201: 88 c8                        \tmovb\t%cl, %al\n    1203: 88 44 24 04                  \tmovb\t%al, 0x4(%rsp)\n    1207: 88 d0                        \tmovb\t%dl, %al\n    1209: 40 88 f1                     \tmovb\t%sil, %cl\n    120c: 40 88 fa                     \tmovb\t%dil, %dl\n    120f: 0f b6 fa                     \tmovzbl\t%dl, %edi\n    1212: 0f b6 f1                     \tmovzbl\t%cl, %esi\n    1215: 0f b6 d0                     \tmovzbl\t%al, %edx\n    1218: e8 33 00 00 00               \tcallq\t0x1250 <shared_ask_step>\n    121d: 8a 4c 24 04                  \tmovb\t0x4(%rsp), %cl\n    1221: 88 c2                        \tmovb\t%al, %dl\n    1223: 80 e2 02                     \tandb\t$0x2, %dl\n    1226: 80 fa 00                     \tcmpb\t$0x0, %dl\n    1229: 88 c2                        \tmovb\t%al, %dl\n    122b: 88 54 24 05                  \tmovb\t%dl, 0x5(%rsp)\n    122f: 88 4c 24 06                  \tmovb\t%cl, 0x6(%rsp)\n    1233: 88 44 24 07                  \tmovb\t%al, 0x7(%rsp)\n    1237: 74 0c                        \tje\t0x1245 <shared_and+0x45>\n    1239: 8a 44 24 05                  \tmovb\t0x5(%rsp), %al\n    123d: 8a 4c 24 06                  \tmovb\t0x6(%rsp), %cl\n    1241: 20 c8                        \tandb\t%cl, %al\n    1243: 59                           \tpopq\t%rcx\n    1244: c3                           \tretq\n    1245: 8a 44 24 07                  \tmovb\t0x7(%rsp), %al\n    1249: 59                           \tpopq\t%rcx\n    124a: c3                           \tretq\n    124b: 0f 1f 44 00 00               \tnopl\t(%rax,%rax)",
+      "shared_ask_step": "0000000000001250 <shared_ask_step>:\n    1250: 88 d0                        \tmovb\t%dl, %al\n    1252: 40 88 f1                     \tmovb\t%sil, %cl\n    1255: 40 88 fa                     \tmovb\t%dil, %dl\n    1258: f6 c2 01                     \ttestb\t$0x1, %dl\n    125b: 88 4c 24 fe                  \tmovb\t%cl, -0x2(%rsp)\n    125f: 88 44 24 ff                  \tmovb\t%al, -0x1(%rsp)\n    1263: 75 02                        \tjne\t0x1267 <shared_ask_step+0x17>\n    1265: eb 0f                        \tjmp\t0x1276 <shared_ask_step+0x26>\n    1267: 8a 44 24 fe                  \tmovb\t-0x2(%rsp), %al\n    126b: 8a 4c 24 ff                  \tmovb\t-0x1(%rsp), %cl\n    126f: 30 c8                        \txorb\t%cl, %al\n    1271: 24 01                        \tandb\t$0x1, %al\n    1273: 0c 02                        \torb\t$0x2, %al\n    1275: c3                           \tretq\n    1276: 31 c0                        \txorl\t%eax, %eax\n    1278: c3                           \tretq\n    1279: 0f 1f 80 00 00 00 00         \tnopl\t(%rax)"
+    },
+    "ordinary-O2": {
+      "caller": {
+        "text_bytes": 91,
+        "call_sites": 2,
+        "stack_bytes_by_symbol": {
+          "shared_after_xor": 0,
+          "shared_after_and": 0,
+          "shared_xor": 8,
+          "shared_and": 8
+        }
+      },
+      "method": {
+        "text_bytes": 21,
+        "call_sites": 0,
+        "stack_bytes_by_symbol": {
+          "shared_ask": 0
+        }
+      },
+      "shared_xor": "00000000000011d0 <shared_xor>:\n    11d0: 50                           \tpushq\t%rax\n    11d1: 83 e1 01                     \tandl\t$0x1, %ecx\n    11d4: 88 4c 24 07                  \tmovb\t%cl, 0x7(%rsp)\n    11d8: 48 8d 0d d1 ff ff ff         \tleaq\t-0x2f(%rip), %rcx       # 0x11b0 <shared_after_xor>\n    11df: 4c 8d 44 24 07               \tleaq\t0x7(%rsp), %r8\n    11e4: e8 27 00 00 00               \tcallq\t0x1210 <shared_ask>\n    11e9: 59                           \tpopq\t%rcx\n    11ea: c3                           \tretq\n    11eb: 0f 1f 44 00 00               \tnopl\t(%rax,%rax)",
+      "shared_and": "00000000000011f0 <shared_and>:\n    11f0: 50                           \tpushq\t%rax\n    11f1: 83 e1 01                     \tandl\t$0x1, %ecx\n    11f4: 88 4c 24 07                  \tmovb\t%cl, 0x7(%rsp)\n    11f8: 48 8d 0d c1 ff ff ff         \tleaq\t-0x3f(%rip), %rcx       # 0x11c0 <shared_after_and>\n    11ff: 4c 8d 44 24 07               \tleaq\t0x7(%rsp), %r8\n    1204: e8 07 00 00 00               \tcallq\t0x1210 <shared_ask>\n    1209: 59                           \tpopq\t%rcx\n    120a: c3                           \tretq\n    120b: 0f 1f 44 00 00               \tnopl\t(%rax,%rax)",
+      "shared_ask": "0000000000001210 <shared_ask>:\n    1210: 40 f6 c7 01                  \ttestb\t$0x1, %dil\n    1214: 74 0c                        \tje\t0x1222 <shared_ask+0x12>\n    1216: 40 30 d6                     \txorb\t%dl, %sil\n    1219: 40 0f b6 f6                  \tmovzbl\t%sil, %esi\n    121d: 4c 89 c7                     \tmovq\t%r8, %rdi\n    1220: ff e1                        \tjmpq\t*%rcx\n    1222: 31 c0                        \txorl\t%eax, %eax\n    1224: c3                           \tretq\n    1225: 66 2e 0f 1f 84 00 00 00 00 00\tnopw\t%cs:(%rax,%rax)\n    122f: 90                           \tnop",
+      "shared_after_xor": "00000000000011b0 <shared_after_xor>:\n    11b0: 89 f0                        \tmovl\t%esi, %eax\n    11b2: 32 07                        \txorb\t(%rdi), %al\n    11b4: c3                           \tretq\n    11b5: 66 66 2e 0f 1f 84 00 00 00 00 00     \tnopw\t%cs:(%rax,%rax)",
+      "shared_after_and": "00000000000011c0 <shared_after_and>:\n    11c0: 89 f0                        \tmovl\t%esi, %eax\n    11c2: 22 07                        \tandb\t(%rdi), %al\n    11c4: c3                           \tretq\n    11c5: 66 66 2e 0f 1f 84 00 00 00 00 00     \tnopw\t%cs:(%rax,%rax)",
+      "reaches_indirect": {
+        "xor": true,
+        "and": true
+      },
+      "caller_optimized_ir": "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"\ntarget triple = \"x86_64-pc-linux-gnu\"\n\ndeclare hidden i1 @shared_ask(i1, i1, i1, { ptr, ptr }) local_unnamed_addr\n\n; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)\ndefine internal i1 @shared_after_xor(ptr readonly captures(none) %r0, i1 %r1) #0 {\nb0:\n  %r2 = load i1, ptr %r0, align 1\n  %r3 = xor i1 %r1, %r2\n  ret i1 %r3\n}\n\n; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)\ndefine internal i1 @shared_after_and(ptr readonly captures(none) %r0, i1 %r1) #0 {\nb0:\n  %r2 = load i1, ptr %r0, align 1\n  %r3 = and i1 %r1, %r2\n  ret i1 %r3\n}\n\ndefine i1 @shared_xor(i1 %r0, i1 %r1, i1 %r2, i1 %r3) local_unnamed_addr {\nb0:\n  %env4 = alloca i1, align 1\n  store i1 %r3, ptr %env4, align 1\n  %r4 = insertvalue { ptr, ptr } { ptr @shared_after_xor, ptr poison }, ptr %env4, 1\n  %r5 = call i1 @shared_ask(i1 %r0, i1 %r1, i1 %r2, { ptr, ptr } %r4)\n  ret i1 %r5\n}\n\ndefine i1 @shared_and(i1 %r0, i1 %r1, i1 %r2, i1 %r3) local_unnamed_addr {\nb0:\n  %env4 = alloca i1, align 1\n  store i1 %r3, ptr %env4, align 1\n  %r4 = insertvalue { ptr, ptr } { ptr @shared_after_and, ptr poison }, ptr %env4, 1\n  %r5 = call i1 @shared_ask(i1 %r0, i1 %r1, i1 %r2, { ptr, ptr } %r4)\n  ret i1 %r5\n}\n\nattributes #0 = { mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read) }",
+      "method_optimized_ir": "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"\ntarget triple = \"x86_64-pc-linux-gnu\"\n\ndefine hidden i1 @shared_ask(i1 %r0, i1 %r1, i1 %r2, { ptr, ptr } %r3) local_unnamed_addr {\nb0:\n  br i1 %r0, label %b1, label %common.ret\n\ncommon.ret:                                       ; preds = %b0, %b1\n  %common.ret.op = phi i1 [ %r8, %b1 ], [ false, %b0 ]\n  ret i1 %common.ret.op\n\nb1:                                               ; preds = %b0\n  %r7 = xor i1 %r1, %r2\n  %code8 = extractvalue { ptr, ptr } %r3, 0\n  %env8 = extractvalue { ptr, ptr } %r3, 1\n  %r8 = tail call i1 %code8(ptr %env8, i1 %r7)\n  br label %common.ret\n}"
+    },
+    "local-O2": {
+      "caller": {
+        "text_bytes": 51,
+        "call_sites": 2,
+        "stack_bytes_by_symbol": {
+          "shared_xor": 8,
+          "shared_and": 8
+        }
+      },
+      "method": {
+        "text_bytes": 24,
+        "call_sites": 0,
+        "stack_bytes_by_symbol": {
+          "shared_ask_step": 0
+        }
+      },
+      "shared_xor": "00000000000011b0 <shared_xor>:\n    11b0: 53                           \tpushq\t%rbx\n    11b1: 89 cb                        \tmovl\t%ecx, %ebx\n    11b3: e8 38 00 00 00               \tcallq\t0x11f0 <shared_ask_step>\n    11b8: 89 c1                        \tmovl\t%eax, %ecx\n    11ba: 80 e1 02                     \tandb\t$0x2, %cl\n    11bd: d0 e9                        \tshrb\t%cl\n    11bf: 20 d9                        \tandb\t%bl, %cl\n    11c1: 30 c8                        \txorb\t%cl, %al\n    11c3: 5b                           \tpopq\t%rbx\n    11c4: c3                           \tretq\n    11c5: 66 66 2e 0f 1f 84 00 00 00 00 00     \tnopw\t%cs:(%rax,%rax)",
+      "shared_and": "00000000000011d0 <shared_and>:\n    11d0: 53                           \tpushq\t%rbx\n    11d1: 89 cb                        \tmovl\t%ecx, %ebx\n    11d3: e8 18 00 00 00               \tcallq\t0x11f0 <shared_ask_step>\n    11d8: a8 02                        \ttestb\t$0x2, %al\n    11da: 0f 94 c1                     \tsete\t%cl\n    11dd: 08 d9                        \torb\t%bl, %cl\n    11df: 20 c8                        \tandb\t%cl, %al\n    11e1: 5b                           \tpopq\t%rbx\n    11e2: c3                           \tretq\n    11e3: 66 2e 0f 1f 84 00 00 00 00 00\tnopw\t%cs:(%rax,%rax)\n    11ed: 0f 1f 00                     \tnopl\t(%rax)",
+      "shared_ask_step": "00000000000011f0 <shared_ask_step>:\n    11f0: 31 d6                        \txorl\t%edx, %esi\n    11f2: 40 80 e6 01                  \tandb\t$0x1, %sil\n    11f6: 40 80 ce 02                  \torb\t$0x2, %sil\n    11fa: 40 0f b6 ce                  \tmovzbl\t%sil, %ecx\n    11fe: 31 c0                        \txorl\t%eax, %eax\n    1200: 40 f6 c7 01                  \ttestb\t$0x1, %dil\n    1204: 0f 45 c1                     \tcmovnel\t%ecx, %eax\n    1207: c3                           \tretq\n    1208: 0f 1f 84 00 00 00 00 00      \tnopl\t(%rax,%rax)",
+      "caller_optimized_ir": "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"\ntarget triple = \"x86_64-pc-linux-gnu\"\n\ndeclare hidden i8 @shared_ask_step(i1, i1, i1) local_unnamed_addr\n\ndefine i1 @shared_xor(i1 %r0, i1 %r1, i1 %r2, i1 %r3) local_unnamed_addr {\nb0:\n  %r5 = tail call i8 @shared_ask_step(i1 %r0, i1 %r1, i1 %r2)\n  %step_tag0 = and i8 %r5, 2\n  %step_resume0.not = icmp ne i8 %step_tag0, 0\n  %step_payload0 = trunc i8 %r5 to i1\n  %r8 = select i1 %step_resume0.not, i1 %r3, i1 false\n  %spec.select = xor i1 %r8, %step_payload0\n  ret i1 %spec.select\n}\n\ndefine i1 @shared_and(i1 %r0, i1 %r1, i1 %r2, i1 %r3) local_unnamed_addr {\nb0:\n  %r5 = tail call i8 @shared_ask_step(i1 %r0, i1 %r1, i1 %r2)\n  %step_tag0 = and i8 %r5, 2\n  %step_resume0.not = icmp eq i8 %step_tag0, 0\n  %step_payload0 = trunc i8 %r5 to i1\n  %r8 = select i1 %step_resume0.not, i1 true, i1 %r3\n  %spec.select = and i1 %r8, %step_payload0\n  ret i1 %spec.select\n}",
+      "method_optimized_ir": "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\"\ntarget triple = \"x86_64-pc-linux-gnu\"\n\n; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)\ndefine hidden range(i8 0, 4) i8 @shared_ask_step(i1 %r0, i1 %r1, i1 %r2) local_unnamed_addr #0 {\nb0:\n  %r7 = xor i1 %r1, %r2\n  %reply1 = zext i1 %r7 to i8\n  %step1 = or disjoint i8 %reply1, 2\n  %common.ret.op = select i1 %r0, i8 %step1, i8 0\n  ret i8 %common.ret.op\n}\n\nattributes #0 = { mustprogress nofree norecurse nosync nounwind willreturn memory(none) }"
+    },
+    "ordinary-combined-O2": {
+      "reaches_indirect": {
+        "xor": false,
+        "and": false
+      },
+      "shared_xor": "00000000000011b0 <shared_xor>:\n    11b0: 40 f6 c7 01                  \ttestb\t$0x1, %dil\n    11b4: 74 07                        \tje\t0x11bd <shared_xor+0xd>\n    11b6: 89 f0                        \tmovl\t%esi, %eax\n    11b8: 30 d0                        \txorb\t%dl, %al\n    11ba: 30 c8                        \txorb\t%cl, %al\n    11bc: c3                           \tretq\n    11bd: 31 c0                        \txorl\t%eax, %eax\n    11bf: c3                           \tretq",
+      "shared_and": "00000000000011c0 <shared_and>:\n    11c0: 40 f6 c7 01                  \ttestb\t$0x1, %dil\n    11c4: 74 07                        \tje\t0x11cd <shared_and+0xd>\n    11c6: 89 f0                        \tmovl\t%esi, %eax\n    11c8: 30 d0                        \txorb\t%dl, %al\n    11ca: 20 c8                        \tandb\t%cl, %al\n    11cc: c3                           \tretq\n    11cd: 31 c0                        \txorl\t%eax, %eax\n    11cf: c3                           \tretq"
+    }
+  }
+}

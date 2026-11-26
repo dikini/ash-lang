@@ -452,3 +452,6 @@ fn check_controls(program: &SharedProgram, cases: &[Case], core: &ValidatedEffec
         }
     }
 }
+
+#[path = "shared-bench.rs"]
+mod benchmark;
