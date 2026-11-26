@@ -149,12 +149,144 @@ main : Unit -> Bool
 main () = invert false
 ```
 
-The Boolean list fold needs a separate production slice for the list layout,
-construction, and lifetime. The prepared-list experiment supplies worker
-evidence. A product fold check must also charge source list preparation
-through the real entry and preserve its managed behavior. General retained
-control, mixed evaluator/native execution, and compiled Ash library linking
-need their own admission and runtime contracts.
+The prepared-list experiment supplies evidence for the fold worker.
+[The follow-on slices](#follow-on-production-slices) cover source list
+construction and lifetime, retained ordinary callables, and native libraries.
+
+### Follow-on production slices
+
+These proposed slices start after the four first production slices pass on
+the same Linux x86-64 GNU profile. Each slice exercises the file compiler,
+validated Core, LLVM admission and lowering, the linked host, and execution.
+Use the existing whole-program source linker for imports. Reuse checked
+bindings, capture and evidence facts, and managed runtime operations at their
+existing boundaries. Mixed evaluator/native execution, separately compiled Ash
+libraries, and the tagged-return optimization are outside this sequence.
+
+For each slice, build the same entry with `ash build --backend llvm` and with
+the evaluator backend as the Core reference. Use the same source roots and
+native inputs. Compare the result bytes and exit status, and compare any
+structured failure by kind and causal source site. For instrumented cases,
+compare the named event sequence as well. Give each native run fresh fixture
+state and use the C fixture as an independent ABI and call-order check.
+Verify that the generated host enters the compiled Ash body. Rerun the
+positive executables after removing their copied Ash sources and build
+scratch, keeping any explicit shared libraries available. Record the source,
+target, toolchain, commands, and observations with each acceptance check.
+
+#### Ordinary pure programs
+
+1. **P1. Mathematical integers and entry results.** Depends on the initial
+   production profile. Extend the private entry ABI and host observation to
+   carry `Int` with owned backing through output. Lower literals, equality,
+   addition, and multiplication through the existing integer semantics.
+   Build the [imported `42` example][llvm-imported-int] unchanged and compare
+   its output with Core. Add signed and beyond-machine-range results. Under
+   controlled refusal while preparing a large result, compare the failure
+   and require empty result output.
+2. **P2. Managed data and direct recursion.** Depends on P1. Lower tuple and
+   constructor creation, structural patterns and results, recursive groups
+   and direct recursive calls. Preserve evaluation and initialization order,
+   actual backing reservations, and the lifetime of shared and guarded cyclic
+   data. Build [`factorial.ash`][llvm-factorial] unchanged and compare the
+   complete decimal result for `400!`. Compare a shared tail and finite
+   rendering of a guarded cycle against Core. Inject a reservation refusal
+   during construction and check that no partial result is published.
+   Exercise deep recursion under the admitted execution limits.
+3. **P3. Function values and captures.** Depends on P2. Lower indirect
+   calls through checked function values and retain actual captures through
+   invocation, including after a creator returns. Build
+   [`boolean_map_fold.ash`][llvm-boolean-map-fold] unchanged and compare
+   `false` with Core. The built entry must construct, map, and fold its own
+   list. Add a returned closure with a nonempty capture and invoke it after
+   the creator returns. The benchmark callbacks are capture-free.
+4. **P4. Generic and library code.** Depends on P3. Lower linked rank-1
+   instantiations and selected interface evidence. Admit the managed
+   `Bytes` and `String` operations and result representations used by the
+   library fixtures. Compare one imported generic function instantiated at
+   two types, an imported call whose result distinguishes the selected
+   evidence, and byte and string construction and UTF-8 conversion with
+   Core. Use the [polymorphism][llvm-polymorphism] and
+   [byte and string][llvm-bytes-strings] tests as fixture sources. Rerun
+   factorial, Boolean map/fold and [numeric map/fold][llvm-numeric-map-fold]
+   through both build paths as the pure-program gate.
+
+#### Effects
+
+Use Ash's [ordinary continuation protocols][llvm-ordinary-control].
+The checked callable and its actual captures carry the authority to enter,
+omit, or reuse an action. Preserve exact handler routes and explicit
+completion through the ordinary call path.
+
+1. **E1. Exact handler routing.** Depends on P4 and the initial fixed
+   handler slice. Extend one known route to imported fixed callables, nested
+   handlers, and multiple published slots. Preserve slot order and identity
+   when instantiation makes keys equal. Build the [equal-key][llvm-equal-key]
+   and [payload-forwarding][llvm-payload-forwarding] fixtures. Compare the
+   result and selected method sequence with Core. Keep the
+   [restricted equal-key case][llvm-restricted-key] as a source rejection.
+2. **E2. Resume, decline, and suffix work.** Depends on E1. Carry ordinary
+   success callables through non-tail resume, decline, and forwarding to an
+   outer handler. Build the [Memory and exception fixtures][llvm-std-control]
+   through their checked `with`, `try`, and `catch` paths. Compare results
+   and event order with Core. Check that decline skips the protected suffix,
+   that a non-tail caller continues after its callback returns, and that a
+   request from a catch body reaches the surrounding handler.
+3. **E3. Retained and qualified callables.** Depends on E2. Retain checked
+   captures and lexical evidence through storage and later invocation.
+   Preserve the permitted reuse and explicit completion of the admitted
+   callable. Build the [search syntax fixture][llvm-search] and compare route
+   results, visitation order, and empty frontiers for depth-first,
+   breadth-first, and A* search. Run the [pure Ticket case][llvm-ticket]
+   through both backends and compare completion and result. Require source
+   rejection for copying an [abstract handler capture][llvm-abstract-capture].
+
+#### Native libraries
+
+Carry the checked symbol and signature from the linked `NativeInterpret`
+boundary to the existing typed bridge. Preserve synchronous invocation,
+argument order, and the preparation and ownership obligations of the
+[native execution rules][llvm-native-rules].
+
+1. **N1. Static linking and scalar calls.** Depends on P2 and the initial
+   production profile. Link a static archive and lower calls for
+   `Unit`/C `void` and admitted by-value machine scalars. Return to the
+   compiled Ash caller. Use the static-archive cases from the
+   [scalar ABI fixture][llvm-scalar-abi] to compare signed, unsigned, and
+   floating-point results with Core and C. Add a no-argument C void call with
+   an observable event. Compare exact call order and counts. Remove a required
+   symbol and require link failure with a retained diagnostic, zero native
+   invocations, and preservation of the previous executable.
+2. **N2. Addresses, Bytes, and shared linking.** Depends on N1 and P4.
+   Lower opaque addresses, readonly `Bytes` arguments, and admitted mixed
+   flat arguments. Retain Bytes backing until the synchronous call and
+   result conversion complete. Enable the existing shared-library link
+   input. Build the [pointer and binding fixtures][llvm-pointer-hosts] with
+   static and shared inputs. Compare null handling, pointer equality and
+   exact native traces with Core. Run the full scalar and libm fixture with
+   its shared dependency. With the fixture library off the loader path,
+   require the same loader refusal before any C call.
+3. **N3. Pointer-pair replies and scoped authority.** Depends on N2.
+   Finish actual managed reply preparation before calling C. Publish the
+   ordered pair on return and preserve the checked Scope and phase contract
+   through acquisition, use, and explicit release. Build the
+   [pointer-pair][llvm-pointer-pair] and [scoped resource][llvm-completion]
+   cases. Compare pair field order and release order with Core and C.
+   Inject refusal at reply-storage preparation and require zero calls to
+   the affected symbol and no result publication on either backend.
+
+#### Combined effects and native resource gate
+
+Depends on E3 and N3. Build the existing [owned-search entry][llvm-owned-entry]
+against the same native fixture on both backends. Compare `(231, 20, true)`
+and the C oracle's event order for yield, the two entries, pruning, saved
+completion, stream close, and arena release. Run both existing mutations
+that omit the ticket close or move it before the saved action. Both must
+fail with their corresponding C oracle diagnostic and empty result output.
+Keep source rejection for dropping the mandatory remainder as a separate
+control. The [existing owned-search tests][llvm-owned-oracle] supply the
+Core reference and failure mutations. Run the combined gate with the pure,
+effect, and native regressions on one pinned integration candidate.
 
 ### Tagged-return enablement
 
@@ -207,6 +339,27 @@ already removes the callback from ordinary native code.
 [production-managed]: ../../spec/dynamic-semantics.md#managed-construction
 [production-recursive]: ../../spec/dynamic-semantics.md#recursive-bindings
 [production-scalars]: ../../spec/dynamic-semantics.md#machine-scalar-operations
+[llvm-imported-int]: ../tools/ash.md#complete-module-tree-example
+[llvm-factorial]: ../../benchmarks/pure/factorial.ash
+[llvm-boolean-map-fold]: ../../benchmarks/pure/boolean_map_fold.ash
+[llvm-numeric-map-fold]: ../../benchmarks/pure/map_fold.ash
+[llvm-polymorphism]: ../../tests/polymorphism.rs
+[llvm-bytes-strings]: ../../tests/bytes_strings.rs
+[llvm-ordinary-control]: ../../spec/static-semantics.md#local-interface-backed-requests-and-handlers
+[llvm-equal-key]: ../../tests/fixtures/interface-effects/coalesced.ash
+[llvm-restricted-key]: ../../tests/fixtures/interface-effects/coalesced_restricted.ash
+[llvm-payload-forwarding]: ../../tests/fixtures/interface-effects/handler_payload_forwarding.ash
+[llvm-std-control]: ../../libraries/README.md#standard-continuation-libraries
+[llvm-search]: ../../tests/fixtures/std-search/syntax_entry.ash
+[llvm-ticket]: ../../tests/fixtures/generic-capture/pure_coroutine.ash
+[llvm-abstract-capture]: ../../tests/fixtures/std-search/abstract_capture.ash
+[llvm-native-rules]: ../../spec/dynamic-semantics.md#native-symbol-execution
+[llvm-scalar-abi]: ../../tests/machine_numerics.rs
+[llvm-pointer-hosts]: ../../tests/program_build_native.rs
+[llvm-pointer-pair]: ../../tests/foreign_pointer_pair.rs
+[llvm-completion]: ../tasks/effects-resources-requirements-gap-audit.md#completion-paths-and-disposal-order-2026-11-21
+[llvm-owned-entry]: ../../tests/fixtures/continuation-control/owned_entry.ash
+[llvm-owned-oracle]: ../../src/driver/continuation_control_tests.rs
 
 ## Question
 
