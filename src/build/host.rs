@@ -23,6 +23,16 @@ use super::{
 /// The single native target supported by the first program-build slice.
 pub const NATIVE_TARGET: &str = "x86_64-unknown-linux-gnu";
 
+/// Execution backend for a generated program.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BuildBackend {
+    /// Package checked Core with the evaluator.
+    #[default]
+    Evaluator,
+    /// Lower the admitted program to LLVM.
+    Llvm,
+}
+
 /// Explicit native output and tool-cache selection.
 #[derive(Debug)]
 pub struct BuildConfiguration {
@@ -30,6 +40,8 @@ pub struct BuildConfiguration {
     pub output: PathBuf,
     /// Requested native target; other profiles are refused.
     pub target: String,
+    /// Selected execution backend.
+    pub backend: BuildBackend,
     /// Optional shared Cargo cache. No cache is copied into a generated project.
     pub cargo_target_directory: Option<PathBuf>,
     /// Ordered whole-program linker dependencies; these grant no native dispatch authority.
@@ -44,6 +56,7 @@ impl BuildConfiguration {
         Self {
             output,
             target: NATIVE_TARGET.to_owned(),
+            backend: BuildBackend::Evaluator,
             cargo_target_directory: None,
             native_inputs: Vec::new(),
         }
@@ -84,6 +97,7 @@ pub struct PreparedProgramBuild {
     configuration: BuildConfiguration,
     generated_rust: String,
     native_payloads: Option<emit::NativePayloads>,
+    llvm: Option<String>,
     preparation_work: usize,
     compilation_work: CompilationWork,
 }
@@ -154,6 +168,8 @@ enum Failure {
     UnsupportedTarget,
     UnsupportedCompilerConfiguration,
     UnsupportedProgram,
+    UnsupportedLlvm,
+    Llvm(super::llvm::Failure),
     InvalidOutput,
     InvalidNativeInput(usize),
     PreparationResource,
@@ -174,6 +190,10 @@ impl BuildFailure {
             Failure::UnsupportedTarget => "build.unsupported-target",
             Failure::UnsupportedCompilerConfiguration => "build.unsupported-compiler-configuration",
             Failure::UnsupportedProgram => "build.unsupported-program",
+            Failure::UnsupportedLlvm => "build.llvm-toolchain",
+            Failure::Llvm(super::llvm::Failure::Unsupported) => "build.llvm-unsupported-program",
+            Failure::Llvm(super::llvm::Failure::Resource) => "build.preparation-resource",
+            Failure::Llvm(super::llvm::Failure::Invalid) => "build.llvm-validation",
             Failure::InvalidOutput => "build.invalid-output",
             Failure::InvalidNativeInput(_) => "build.native-input",
             Failure::PreparationResource => "build.preparation-resource",
@@ -192,12 +212,14 @@ impl BuildFailure {
             Failure::UnsupportedTarget
             | Failure::UnsupportedCompilerConfiguration
             | Failure::UnsupportedProgram
+            | Failure::UnsupportedLlvm
+            | Failure::Llvm(super::llvm::Failure::Unsupported)
             | Failure::InvalidOutput => "invocation",
             Failure::InvalidNativeInput(_) => "input",
             Failure::PreparationResource | Failure::Bridge(_) => "compiler",
             Failure::Io(_) | Failure::NativeTool(_) => "input",
             Failure::Source(_) => "source",
-            Failure::Image(_) | Failure::Emission(_) => "compiler",
+            Failure::Image(_) | Failure::Emission(_) | Failure::Llvm(_) => "compiler",
         }
     }
 
@@ -234,6 +256,18 @@ impl fmt::Display for BuildFailure {
             Failure::UnsupportedProgram => formatter.write_str(
                 "native program build requires retained supported Pure or scalar/void Effect Core",
             ),
+            Failure::UnsupportedLlvm => {
+                formatter.write_str("the LLVM backend requires clang-21 version 21.1.8 and opt-21")
+            }
+            Failure::Llvm(super::llvm::Failure::Unsupported) => {
+                formatter.write_str("program is outside the admitted LLVM profile")
+            }
+            Failure::Llvm(super::llvm::Failure::Resource) => {
+                formatter.write_str("LLVM lowering work or storage admission refused")
+            }
+            Failure::Llvm(super::llvm::Failure::Invalid) => {
+                formatter.write_str("independent LLVM block validation failed")
+            }
             Failure::InvalidOutput => {
                 formatter.write_str("native program output must name an executable file")
             }
@@ -314,6 +348,12 @@ pub fn prepare_program(
         // The established non-native Pure path keeps its existing policy.
         TypeWorkBudget::default()
     };
+    let mut llvm = None;
+    if configuration.backend == BuildBackend::Llvm && !configuration.native_inputs.is_empty() {
+        return Err(BuildFailure(Failure::Llvm(
+            super::llvm::Failure::Unsupported,
+        )));
+    }
     // Native filesystem inputs are checked before emission/tool execution. This
     // check grants no source contract authority and performs no Ash checking.
     for (index, input) in configuration.native_inputs.iter_mut().enumerate() {
@@ -336,6 +376,11 @@ pub fn prepare_program(
     let (generated_rust, native_payloads) =
         if let Some((core, provenance)) = program.pure_build_input() {
             // Keep the established Pure path unchanged, including its unsafe policy.
+            if configuration.backend == BuildBackend::Llvm {
+                return Err(BuildFailure(Failure::Llvm(
+                    super::llvm::Failure::Unsupported,
+                )));
+            }
             if !configuration.native_inputs.is_empty() {
                 return Err(BuildFailure(Failure::UnsupportedProgram));
             }
@@ -363,8 +408,24 @@ pub fn prepare_program(
                     image::NativeImageFailure::Bridge(error) => Failure::Bridge(error),
                 })
             })?;
-            let emission = emit::native_host(&image, &super::runtime_fingerprint(), &mut work)
-                .map_err(|error| BuildFailure(Failure::Emission(error)))?;
+            if configuration.backend == BuildBackend::Llvm {
+                if !image.libraries.is_empty() || !guards.is_empty() {
+                    return Err(BuildFailure(Failure::Llvm(
+                        super::llvm::Failure::Unsupported,
+                    )));
+                }
+                llvm = Some(
+                    super::llvm::compile(core, &image.coordinates, &mut work)
+                        .map_err(|error| BuildFailure(Failure::Llvm(error)))?,
+                );
+            }
+            let emission = emit::native_host_for_backend(
+                &image,
+                &super::runtime_fingerprint(),
+                &mut work,
+                llvm.is_some(),
+            )
+            .map_err(|error| BuildFailure(Failure::Emission(error)))?;
             (emission.rust_source, Some(emission.payloads))
         } else {
             return Err(BuildFailure(Failure::UnsupportedProgram));
@@ -373,6 +434,7 @@ pub fn prepare_program(
         configuration,
         generated_rust,
         native_payloads,
+        llvm,
         preparation_work: work.used(),
         compilation_work: *program.compilation_work(),
     })
@@ -514,6 +576,11 @@ pub fn build_prepared(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Bu
     };
     let build_log = project.join("native-build.log");
     let log = fs::File::create(&build_log)?;
+    let llvm_object = if let Some(ir) = prepared.llvm {
+        Some(compile_llvm(&project, &build_log, &log, &ir)?)
+    } else {
+        None
+    };
     let error_log = log.try_clone()?;
     let mut command = Command::new("cargo");
     // cargo rustc scopes native file arguments to this generated binary; no
@@ -538,6 +605,11 @@ pub fn build_prepared(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Bu
             validate_native_input(input, index)?;
         }
         command.arg("--");
+        if let Some(object) = llvm_object {
+            let mut argument = std::ffi::OsString::from("link-arg=");
+            argument.push(object);
+            command.arg("-C").arg(argument);
+        }
         for input in &prepared.configuration.native_inputs {
             let mut argument = std::ffi::OsString::from("link-arg=");
             argument.push(input.path().as_os_str());
@@ -578,6 +650,60 @@ pub fn build_prepared(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Bu
         preparation_work: prepared.preparation_work,
         compilation_work: prepared.compilation_work,
     })
+}
+
+fn compile_llvm(
+    project: &Path,
+    log_path: &Path,
+    log: &fs::File,
+    ir: &str,
+) -> Result<PathBuf, BuildFailure> {
+    use io::Write;
+    let version = Command::new("clang-21")
+        .arg("--version")
+        .output()
+        .map_err(|_| BuildFailure(Failure::UnsupportedLlvm))?;
+    let first_line = version
+        .stdout
+        .split(|&byte| byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    if !version.status.success()
+        || !String::from_utf8_lossy(first_line)
+            .split_whitespace()
+            .any(|word| word == "21.1.8")
+    {
+        return Err(BuildFailure(Failure::UnsupportedLlvm));
+    }
+    let mut diagnostics = log.try_clone()?;
+    diagnostics.write_all(&version.stdout)?;
+    let source = project.join("ash-module.ll");
+    let object = project.join("ash-module.o");
+    fs::write(&source, ir)?;
+    let mut verifier = Command::new("opt-21");
+    verifier
+        .args(["-passes=verify", "-disable-output"])
+        .arg(&source);
+    let mut compiler = Command::new("clang-21");
+    compiler
+        .arg(format!("--target={NATIVE_TARGET}"))
+        .args(["-O2", "-fPIC", "-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object);
+    for mut tool in [verifier, compiler] {
+        let status = tool
+            .stdout(Stdio::from(log.try_clone()?))
+            .stderr(Stdio::from(log.try_clone()?))
+            .status();
+        if !status.as_ref().is_ok_and(|status| status.success()) {
+            if let Err(error) = status {
+                writeln!(diagnostics, "{error}")?;
+            }
+            return Err(BuildFailure(Failure::NativeTool(log_path.to_path_buf())));
+        }
+    }
+    Ok(object)
 }
 
 /// Compiles Ash once, prepares its checked Core, and links a native executable.

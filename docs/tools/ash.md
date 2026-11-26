@@ -18,7 +18,8 @@ calls support Address/Bytes pointer arguments, Address or flat Address-pair
 results, Unit as C void, and by-value machine scalars.
 
 ```text
-ash build --output ./program [--target TARGET] [--cargo-target-dir PATH] \
+ash build --output ./program [--backend evaluator|llvm] \
+    [--target TARGET] [--cargo-target-dir PATH] \
     [--native-static PATH]... [--native-shared PATH]... entry.ash
 ./program
 ```
@@ -60,6 +61,20 @@ a PR or checkpoint is live, then preserve lasting conclusions and scoped results
 in documentation and discard obsolete build/review history when the PR closes.
 Keep records needed by another live PR or checkpoint until that need ends.
 The generator does not infer PR closure or delete published executables.
+
+### LLVM builds
+
+Select the opt-in LLVM backend with `ash build --backend llvm`. The scalar
+profile takes closed programs with a Boolean result, function-only
+initialization, direct calls, and scalar matches. It uses the same
+validated Effect Core and prepares the runtime state before invoking the
+compiled entry. The default backend is `evaluator`.
+
+The LLVM path uses `clang-21` 21.1.8 and `opt-21` on the supported GNU target.
+It retains the input IR and object beside the generated host in
+`.ash-build`. Unsupported programs fail during preparation. It accepts
+the generated program's own object and refuses explicit native link inputs.
+Build diagnostics and publication follow the same rules as evaluator builds.
 
 ### Native link inputs
 

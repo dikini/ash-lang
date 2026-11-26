@@ -3073,6 +3073,183 @@ fn matches_pattern_with_work(
     Ok(true)
 }
 
+/// Runtime operations used by an admitted, matching LLVM object.
+///
+/// The generated host keeps this state live for one synchronous invocation.
+#[doc(hidden)]
+pub struct LlvmRuntime<'a> {
+    checked: &'a ValidatedEffectProgram,
+    program: ExecutableProgram,
+    environment: Environment,
+    scopes: Vec<Environment>,
+    callees: Vec<Value>,
+    heap: Vec<HeapCell>,
+    work: TypeWorkBudget,
+    failure: Option<RuntimeFailure>,
+}
+
+impl LlvmRuntime<'_> {
+    /// Executes one prepared runtime operation. An all-ones result signals
+    /// terminal failure, and the host retains its structured cause.
+    pub fn step(&mut self, operation: u32, coordinate: u32, value: u32) -> u32 {
+        if self.failure.is_some() {
+            return u32::MAX;
+        }
+        match self.perform(operation, coordinate, value) {
+            Ok(value) => value,
+            Err(error) => {
+                self.failure = Some(error);
+                u32::MAX
+            }
+        }
+    }
+
+    fn scope(&mut self, environment: Environment) -> Result<(), RuntimeFailure> {
+        reserve_managed(&mut self.scopes, 1, RuntimeResource::FrameStorage, false)?;
+        self.scopes
+            .push(std::mem::replace(&mut self.environment, environment));
+        Ok(())
+    }
+
+    fn perform(
+        &mut self,
+        operation: u32,
+        coordinate: u32,
+        value: u32,
+    ) -> Result<u32, RuntimeFailure> {
+        disposal::check()?;
+        let scalar = |value| match value {
+            0 => Ok(Value::Boolean(false)),
+            1 => Ok(Value::Boolean(true)),
+            2 => Ok(Value::Unit),
+            _ => Err(RuntimeFailure::InvalidControlState),
+        };
+        let coordinate = || {
+            self.checked
+                .node_id_at(coordinate)
+                .ok_or(RuntimeFailure::MissingNode)
+        };
+        match operation {
+            0 | 1 => {
+                let PureExprKind::Variable(variable) =
+                    pure_expression(&self.program, coordinate()?)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let value = self
+                    .environment
+                    .lookup_with_work(variable.binder(), &self.program, &mut self.work)?
+                    .ok_or(RuntimeFailure::MissingBinding)?;
+                if operation == 1 {
+                    if !matches!(value, Value::Function(_)) {
+                        return Err(RuntimeFailure::UnexpectedFunctionValue);
+                    }
+                    reserve_managed(&mut self.callees, 1, RuntimeResource::FrameStorage, false)?;
+                    self.callees.push(value);
+                    return Ok(0);
+                }
+                match value {
+                    Value::Boolean(bit) => Ok(u32::from(bit)),
+                    Value::Unit => Ok(2),
+                    _ => Err(RuntimeFailure::InvalidControlState),
+                }
+            }
+            2 => {
+                let function = self
+                    .callees
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                let transition =
+                    return_application_argument(function, scalar(value)?, &mut self.heap)?;
+                let Control::Evaluate(_, environment) = transition.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                self.scope(environment)?;
+                Ok(0)
+            }
+            3 => {
+                self.environment = self
+                    .scopes
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                Ok(0)
+            }
+            4 => {
+                let PureExprKind::Computation(PureComputation::Match(matcher)) =
+                    pure_expression(&self.program, coordinate()?)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let (transition, arm) = return_match_selected(
+                    matcher.arms().to_vec().into_boxed_slice(),
+                    self.environment.clone(),
+                    scalar(value)?,
+                    &self.heap,
+                )?;
+                let Control::Evaluate(_, environment) = transition.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                self.scope(environment)?;
+                u32::try_from(arm).map_err(|_| RuntimeFailure::ResourceCapacity)
+            }
+            _ => Err(RuntimeFailure::InvalidControlState),
+        }
+    }
+}
+
+pub(crate) fn run_llvm_effect(
+    checked: &ValidatedEffectProgram,
+    native: impl FnOnce(&mut LlvmRuntime<'_>) -> u32,
+) -> Result<bool, RuntimeFailure> {
+    let disposal = disposal::Scope::enter();
+    let result = (|| {
+        let mut state = LlvmRuntime {
+            checked,
+            program: ExecutableProgram::Effect(checked.shared()),
+            environment: Environment::new(),
+            scopes: Vec::new(),
+            callees: Vec::new(),
+            heap: Vec::new(),
+            work: TypeWorkBudget::unbounded(),
+            failure: None,
+        };
+        let mut node = checked.root();
+        while let PureExprKind::Computation(PureComputation::RecursiveBind(group)) =
+            pure_expression(&state.program, node)?
+        {
+            let transition = enter_recursive_binding(
+                &state.program,
+                group,
+                std::mem::replace(&mut state.environment, Environment::new()),
+                &mut state.heap,
+                &mut state.work,
+            )?;
+            if transition.frame.is_some() {
+                return Err(RuntimeFailure::InvalidControlState);
+            }
+            let Control::Evaluate(next, environment) = transition.control else {
+                return Err(RuntimeFailure::InvalidControlState);
+            };
+            state.environment = environment;
+            node = next;
+        }
+        disposal::check()?;
+        let result = native(&mut state);
+        if let Some(failure) = state.failure.take() {
+            return Err(failure);
+        }
+        if !state.scopes.is_empty() || !state.callees.is_empty() {
+            return Err(RuntimeFailure::InvalidControlState);
+        }
+        match result {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(RuntimeFailure::InvalidControlState),
+        }
+    })();
+    disposal.finish(result)
+}
+
 /// Evaluates one compiler-validated pure Core program.
 ///
 /// # Errors

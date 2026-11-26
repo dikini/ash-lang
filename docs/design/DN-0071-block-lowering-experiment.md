@@ -8,8 +8,205 @@
   [AD-0007](../decisions/AD-0007-typed-core-dialects.md),
   [AD-0013](../decisions/AD-0013-generated-native-bridges-and-program-builds.md)
 
-> This exploratory note proposes a disposable comparison. The specification
-> governs current Ash. A decision and task would govern any production backend.
+> This note proposes an opt-in production LLVM backend and retains the
+> experiments that inform it. The specification governs current Ash.
+> Adopting the backend would require an architectural decision and a task.
+
+## Production LLVM backend proposal
+
+Add an opt-in Linux x86-64 GNU backend for whole programs. Start from the
+independently validated Core already produced by the file compiler. Lower
+ordinary applications to calls and lexical control to typed blocks. Emit
+an LLVM object and link it through the native build path. The Core evaluator
+remains the default and the reference for behavior. Adoption would amend the
+backend exclusion in [AD-0013][production-native-builds] for this profile.
+
+### Entry, admission, and build
+
+The proposed invocation adds `--backend llvm` to `ash build`. The default
+build keeps the evaluator host and its existing tool requirements.
+
+```sh
+ash build --backend llvm --output program entry.ash
+```
+
+Start with the `x86_64-unknown-linux-gnu` target and qualify the LLVM toolchain
+on the version used by the probe, LLVM 21.1.8. An explicit LLVM build reports
+unsupported Core, target, or toolchain as a build refusal. Source errors keep
+their existing diagnostics. A later tool or linker failure retains its
+diagnostic log and preserves the destination. Use the current build phases
+and publication contract. [Current tool contract][production-tool]
+
+```text
+driver::compile_path
+    -> CompiledProgram with validated Core and source provenance
+build::prepare_program, LLVM selection
+    -> admit the entry and required definitions and initializers
+    -> lower and independently validate typed blocks
+    -> prepare LLVM and the matching generated host
+build::build_prepared
+    -> verify LLVM, compile the object, link the host, publish the executable
+executable
+    -> prepare runtime state, call the compiled entry, report the result
+```
+
+- The driver supplies checked binders, types, call and capture facts, and source
+  provenance. Resolve lowering targets by these facts. Start with the closed
+  Effect Core profile needed by the file compiler. Classify the input at
+  preparation and check the entry, every reachable callee, and every initializer
+  that executes. Stateful startup and opaque or unsupported calls require an
+  admitted lowering or an explicit build refusal. [Core boundary][production-core]
+- The backend owns block validation and LLVM emission. Validate function and
+  call signatures, definitions and dominance, edge arguments, and the
+  provenance of checked operations and handler selection. Emitter and linker
+  inputs come from this validated result. Known callees use direct calls.
+  Admitted function values use an ordinary call with their certified environment.
+  Co-locate the supported Ash code in one LLVM module for the first build.
+- Preparation owns the generated inputs and a matched host and object contract.
+  For the first entry, use a private typed C call returning status and an output
+  byte for `Bool`, with one host-owned runtime state for setup and failure
+  reporting. Generate the declaration and definition from the same ABI plan.
+  The host validates the result byte, reports terminal runtime failures through
+  the existing diagnostic path, and renders successful values using the same
+  observation contract. Retain the prepared entry type and source provenance.
+  Keep the typed native call inside the generated bridge boundary.
+  [Observation rules][production-observation]
+- Reuse the existing output publication and cleanup path. Record the exact
+  backend, target, ABI, optimization flags, and toolchain identity with the
+  build inputs and in any matching-artifact key. The produced executable
+  runs with its linked host and owned state after the source and build scratch
+  are removed. The internal ABI belongs to the matching generated build.
+
+Validate Core transformations again if a slice changes Core. A checked
+program supplies the proof for lowering. It does not itself justify dropping
+required runtime admission or cleanup. Even a function-only recursive group
+has managed preparation. For the first scalar slice, retain the existing
+preparation operations for that group and any required call-entry work at the
+same semantic points. Factor and reuse the relevant runtime operations in the
+generated host. Carry terminal failures with their original kind and origin.
+Stack or scalar representations for managed data need a proof that preserves
+the reservation, lifetime, and observable failure obligations at their uses.
+[Managed construction][production-managed] · [Recursive bindings][production-recursive]
+
+### First production slices
+
+Each slice has one acceptance path through the real build entry. The build
+owner owns admission, preparation, linking, and publication. The backend
+owner supplies validated emissions and parity evidence. The evaluator supplies
+the reference outcomes, including failures. The following are proposed
+commit boundaries for a future implementation task.
+
+1. **Publish one native scalar executable.** Admit `main : Unit -> Bool`,
+   Boolean literals and branches, and direct calls to known capture-free
+   Boolean functions. Retain supported function-only startup preparation.
+   Use the fixture below with both Boolean arguments. Build each using the
+   opt-in path and run the executable after its source is removed. Compare
+   the result and exit with the evaluator build. Verify the direct call in the
+   input to LLVM optimization and the host's use of the compiled entry.
+   Exercise structured startup failure under controlled resource refusal.
+   Check that an unsupported entry or failed link preserves an existing output.
+   Keep the default build covered by its current integration checks.
+2. **Lower checked I32 calls and their boundary.** Admit an authenticated
+   checked add and multiply beneath the canonical `i32_handle`. The fixture
+   may match its result to return `Bool` through the scalar host ABI. Use
+   typed success and failure edges and retain managed preparation and the
+   exact numerical result or failure disposition. Check success, signed
+   extremes, add overflow, multiply overflow, and nearest-boundary selection
+   against Core through a built executable. In an observed build, assert
+   that add overflow skips the multiply site. Reject a mismatched callee
+   and an invalid checked-success use at their respective boundaries.
+   [Machine scalar rules][production-scalars]
+3. **Add ordinary calls for a fixed handler.** Admit one exact published
+   slot and a selected checked method whose body uses the supported profile.
+   Retain the slot and method facts from the production compiler's checked
+   linkage and bind them to the validated Core consumed by lowering.
+   Pass the installed handler, scalarized payload where justified, and
+   ordinary success callable. Check capture ownership and lifetime through
+   invocation. Run the two DN-0071 callers across the 32 inputs through the
+   built entry, using individual Boolean observations. Exercise
+   `Done(true)`, count success entries and replies in instrumented builds,
+   and cover a non-tail success call in the ordinary profile. Reject an
+   unresolved slot or method and exercise the equal-key fixture at admission
+   so slot order and identity are preserved.
+   [Fixed callables][fixed-callable-rules]
+4. **Qualify the ordinary backend profile.** Run the default and opt-in
+   build regressions on the chosen target. Inspect calls and checked edges
+   in emitted IR and optimized code. Record end-to-end build and execution
+   results, including compile, link, startup, text size, and representative
+   steady execution. Use the intended release packaging. Retain a split
+   control to identify calls that disappear when LLVM sees both bodies.
+   Record the supported profile and diagnostics in the tool guide before
+   proposing broader admission.
+
+```ash
+invert : Bool -> Bool
+invert value = match value {
+    true => false
+    false => true
+}
+
+main : Unit -> Bool
+main () = invert false
+```
+
+The Boolean list fold needs a separate production slice for the list layout,
+construction, and lifetime. The prepared-list experiment supplies worker
+evidence. A product fold check must also charge source list preparation
+through the real entry and preserve its managed behavior. General retained
+control, mixed evaluator/native execution, and compiled Ash library linking
+need their own admission and runtime contracts.
+
+### Tagged-return enablement
+
+Keep ordinary calls in the initial profile. Consider a private tagged return
+only for a hot method boundary where the shipping LLVM pipeline still
+retains the ordinary callback, after giving LLVM the visibility the build can
+afford. DN-0071 measured a repeatable gain for the split optimized fixture and
+a cost at `-O0`. Its combined ordinary build removed the callback and was
+faster than the split tagged build in the review comparison.
+See the [shared handler measurements](#measured-shared-handler-comparison).
+
+1. **Prove the rewrite before partitioning.** Use the exact validated slot,
+   method body, and callers. Prove that each returning path either declines
+   with a final answer or invokes success once in tail position. Establish
+   that success cannot escape or be used elsewhere, and that the caller has
+   the required live captures and permissions. Preserve the order of
+   evaluation, failure, cleanup, and scope release across the transfer.
+   Keep ordinary calls if the method is opaque to Ash or if the proof fails.
+2. **Verify the replacement and its ABI.** Return typed `Resume(reply)` or
+   `Done(answer)` from the shared method and branch to the caller's local
+   block. Validate tag refinement and both call signatures. Choose the
+   layout for the target and keep it private to the backend. The best
+   candidates keep the answer and reply cheap to return and captures cheap
+   to keep live. Retain the ordinary entry for other callers and count any
+   extra text and build cost. Check both forms against Core, including both
+   decline payloads, entry counts and replies, and the escape, repeated,
+   and non-tail controls.
+3. **Require a measured win in the shipping configuration.** Compare with
+   the same-partition ordinary build and with a combined or LTO ordinary
+   build if that packaging is viable. Check optimized code for a retained
+   indirect transfer in the ordinary candidate. Use predeclared workloads
+   with representative acceptance rates, capture sizes, and result layouts.
+   Run at least two independent paired optimized comparisons and an
+   ordinary-versus-ordinary noise control. Set the allowable text, build,
+   and startup costs from the target's requirements before testing.
+   Enable the rewrite for a measured class of sites only when the median
+   paired hot-path gain exceeds the measured noise in both repeats and
+   the costs fit those limits. Recheck when the ABI, LLVM pipeline,
+   or packaging changes.
+
+Keep cold, unoptimized, and unmeasured sites on ordinary calls. Track block
+interpreter benefit separately if that execution lane adopts typed blocks.
+The block gain can come from fewer worker activations even where LLVM
+already removes the callback from ordinary native code.
+
+[production-native-builds]: ../decisions/AD-0013-generated-native-bridges-and-program-builds.md#decision
+[production-tool]: ../tools/ash.md#building-an-executable
+[production-core]: ../decisions/AD-0007-typed-core-dialects.md#decision
+[production-observation]: ../../spec/dynamic-semantics.md#observation
+[production-managed]: ../../spec/dynamic-semantics.md#managed-construction
+[production-recursive]: ../../spec/dynamic-semantics.md#recursive-bindings
+[production-scalars]: ../../spec/dynamic-semantics.md#machine-scalar-operations
 
 ## Question
 
@@ -975,50 +1172,12 @@ ordinary control has no calls reachable from either dispatch.
 
 ### Implications for a production LLVM backend
 
-Use ordinary calls as the starting point for a backend that lowers validated
-Core into typed blocks. Give LLVM visibility into the handler and its callers
-when the build can put them in the same optimization unit. In the first
-handler experiment LLVM emitted identical optimized workers for both forms.
-In the shared experiment both dispatches in the combined ordinary build
-became call-free, and the review timing favored that build. Current native
-builds package checked Core and the evaluator under [AD-0013][native-builds].
-
-Consider a tagged return for a hot handler boundary that stays split in the
-shipping LLVM pipeline. The strongest candidate has a known shared method,
-small reply and answer representations, and captures that the caller can
-keep live across the call without expensive spills. In this fixture it
-removed the indirect tail jump and shrank optimized worker text from 112
-to 75 bytes. Both optimized forms still made a direct call and reached a
-16-byte peak worker stack depth. Both archived runs gained about 4 ns per
-mixed input at `-O2` and lost about 3.3 ns at `-O0`. The decline path also
-gained at `-O2`, so the timings measure the whole calling convention change.
-Keep ordinary calls by default for cold or unoptimized paths.
-
-Establish eligibility while Ash still has the checked method body. Confirm
-the exact slot and method, prove zero or one tail use per path, and check
-that the continuation and its captures cannot escape. Returning a decision
-must preserve strict evaluation order and the ownership, cleanup, and
-dynamic scope visible to the success body. Use ordinary calls when those
-facts are unavailable, including an opaque provider without a checked body
-or when the method has work after resuming.
-
-Keep `Resume(reply)` and `Done(answer)` typed in the block IR, with the
-payload available on its corresponding edge. Choose their machine layout
-from the target calling convention and emit both sides from one validated
-signature. Keep the convention private to the backend. The packed `i8`
-is the layout of this Boolean probe. Reuse a shared tagged entry for
-compatible callers. Where some callers still need ordinary calls, charge
-any extra entry and code duplication to the choice.
-
-Before adopting the rewrite, compare ordinary and tagged forms under the
-proposed packaging, including a co-visible or LTO build if it will ship.
-Measure representative hot boundaries with realistic acceptance rates,
-capture sizes, reply and answer layouts, and link settings. Track spills,
-extra text, and build and startup cost alongside steady execution. Use
-the `Done(true)` control to check that a nonzero final answer survives
-the tagged return without entering success.
-
-[native-builds]: ../decisions/AD-0013-generated-native-bridges-and-program-builds.md#decision
+The two handler experiments motivate the
+[ordinary-call baseline](#production-llvm-backend-proposal) and the
+[tagged-return gate](#tagged-return-enablement). The combined worker
+timings favor giving LLVM visibility where the packaging permits.
+The split results justify testing the tagged form at hot boundaries
+that retain the callback after optimization.
 
 ## Open questions
 

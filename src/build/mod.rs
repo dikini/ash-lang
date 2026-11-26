@@ -10,11 +10,12 @@ mod emit;
 mod gas;
 mod host;
 mod image;
+mod llvm;
 
 pub(crate) use image::AdmittedImageEffectProgram;
 
 pub use host::{
-    BuildConfiguration, BuildFailure, BuiltProgram, NATIVE_TARGET, NativeLinkInput,
+    BuildBackend, BuildConfiguration, BuildFailure, BuiltProgram, NATIVE_TARGET, NativeLinkInput,
     PreparedProgramBuild, build_path, build_prepared, prepare_program,
 };
 
@@ -92,6 +93,33 @@ pub const fn __private_runtime_matches(expected: &[u8; 32]) -> bool {
         index += 1;
     }
     true
+}
+
+/// Runs a generated LLVM entry with the matching image's managed startup state.
+#[doc(hidden)]
+pub fn __run_private_llvm_image(
+    expected_runtime: &[u8; 32],
+    bytes: &[u8],
+    expected_facts: &'static [u8],
+    native: impl FnOnce(&mut crate::eval::LlvmRuntime<'_>) -> u32,
+) -> Result<bool, PrivateProgramFailure> {
+    if !__private_runtime_matches(expected_runtime) {
+        return Err(PrivateProgramFailure(PrivateFailure::RuntimeMismatch));
+    }
+    let image_error = |error| PrivateProgramFailure(PrivateFailure::Image(error));
+    let mut work = gas::startup(bytes.len(), expected_facts.len())
+        .map_err(|()| image_error(image::ImageFailure::Resource))?;
+    let image = image::PureImage::decode_bytes(bytes, &mut work).map_err(image_error)?;
+    let restored = image
+        .restore_effect_checked(expected_facts, &[], &mut work)
+        .map_err(image_error)?;
+    let (program, guards) = restored.into_program_and_quote_guards();
+    if !guards.is_empty() {
+        return Err(image_error(image::ImageFailure::InvalidRecord));
+    }
+    drop(image);
+    crate::eval::run_llvm_effect(&program, native)
+        .map_err(|error| PrivateProgramFailure(PrivateFailure::Evaluation(error)))
 }
 
 /// Reconstructs matching-compiler verified Core and runs it.

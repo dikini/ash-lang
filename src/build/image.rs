@@ -10963,6 +10963,7 @@ pub(crate) struct NativeLibraryEmission {
     pub(crate) members: Vec<usize>,
 }
 pub(crate) struct NativeBuildImage {
+    pub(super) coordinates: Vec<Option<u32>>,
     pub(crate) image: PureImage,
     pub(crate) bridges: Vec<NativeBridgeEmission>,
     pub(crate) libraries: Vec<NativeLibraryEmission>,
@@ -11316,6 +11317,7 @@ fn encode_native_preparation(
         )?;
     }
     Ok(NativeBuildImage {
+        coordinates: encoder.remapped,
         image: encoder.image,
         bridges,
         libraries,
