@@ -123,7 +123,9 @@ enum Scalar {
 
 impl Scalar {
     fn from_type(ty: &Type) -> Result<Self> {
-        match ty {
+        // The checked type and capture layout retain usage and support.
+        // Qualification does not change the private runtime representation.
+        match ty.unqualified_shape() {
             Type::Bool => Ok(Self::Bool),
             Type::Unit => Ok(Self::Unit),
             Type::Int => Ok(Self::Int),
@@ -133,13 +135,13 @@ impl Scalar {
             Type::Function(_, _) | Type::EffectfulFunction(_, _) => Ok(Self::Callable),
             Type::Forall(_, _) => Ok(Self::Polymorphic),
             Type::Variable(_) => Ok(Self::Variable),
-            Type::Nominal(id) if id.module().is_builtin_machine() => {
-                Ok(if *ty == ScalarKind::I32.nominal(id.module()) {
+            Type::Nominal(id) if id.module().is_builtin_machine() => Ok(
+                if *ty.unqualified_shape() == ScalarKind::I32.nominal(id.module()) {
                     Self::I32
                 } else {
                     Self::Managed
-                })
-            }
+                },
+            ),
             Type::Nominal(_) => Ok(Self::Managed),
             _ => Err(Failure::Unsupported),
         }

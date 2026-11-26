@@ -750,3 +750,69 @@ fn llvm_standard_resume_and_decline_match_core() {
         assert_eq!(core.stdout, expected.as_bytes());
     }
 }
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn llvm_retained_search_and_ticket_match_core() {
+    let fixture = Fixture::new();
+    let search = fixture.compare_modules_after_source_removal(
+        include_str!("fixtures/std-search/syntax_entry.ash"),
+        &[("routes.ash", include_str!("fixtures/std-search/routes.ash"))],
+    );
+    assert_eq!(
+        search.stdout,
+        concat!(
+            "(Solution(Route(HallExit, 5, Via(Via(FromStart, Hall), HallExit))), ",
+            "Solution(Route(TollExit, 20, Via(FromStart, TollExit))), ",
+            "Solution(Route(GardenExit, 2, Via(FromStart, GardenExit))), ",
+            "NoSolution, NoSolution, NoSolution)\n"
+        )
+        .as_bytes(),
+    );
+    let ticket = fixture.compare_modules_after_source_removal(
+        include_str!("fixtures/generic-capture/pure_coroutine_entry.ash"),
+        &[(
+            "pure_coroutine.ash",
+            include_str!("fixtures/generic-capture/pure_coroutine.ash"),
+        )],
+    );
+    assert_eq!(
+        ticket.stdout,
+        concat!(
+            "((11, 101101, 10991199), (12, 101102, 10991199), (50, 104, 1099), ",
+            "(1031, 101201, 102099219999), ((11, 22), (101101, 101102), 1099209921991199))\n"
+        )
+        .as_bytes(),
+    );
+    for (name, library, entry, expected) in [
+        (
+            "depth_first.ash",
+            include_str!("fixtures/amb/depth_first.ash"),
+            include_str!("fixtures/amb/depth_first_entry.ash"),
+            b"11\n",
+        ),
+        (
+            "breadth_first.ash",
+            include_str!("fixtures/amb/breadth_first.ash"),
+            include_str!("fixtures/amb/breadth_first_entry.ash"),
+            b"20\n",
+        ),
+    ] {
+        let result = fixture.compare_modules_after_source_removal(entry, &[(name, library)]);
+        assert_eq!(&result.stdout, expected);
+    }
+    let restricted = fixture.0.join("restricted.ash");
+    fs::write(
+        &restricted,
+        include_str!("fixtures/std-search/abstract_capture.ash"),
+    )
+    .unwrap();
+    for llvm in [false, true] {
+        let output = fixture.0.join("refused");
+        let refused = fixture.build(&restricted, &output, llvm, false);
+        assert!(!refused.status.success());
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("type.value-usage"), "{stderr}");
+        assert!(!output.exists());
+    }
+}

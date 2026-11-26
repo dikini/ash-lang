@@ -3619,7 +3619,11 @@ pub(crate) fn run_llvm_effect(
             return Err(RuntimeFailure::InvalidControlState);
         }
         let value = state.unpack(result)?;
-        let result_type = &checked.node(node).ok_or(RuntimeFailure::MissingNode)?.ty;
+        let result_type = checked
+            .node(node)
+            .ok_or(RuntimeFailure::MissingNode)?
+            .ty
+            .unqualified_shape();
         if !matches!(
             (result_type, &value),
             (crate::types::Type::Bool, Value::Boolean(_))
