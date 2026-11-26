@@ -357,16 +357,6 @@ fn prepare_program_with_linkage(
         TypeWorkBudget::default()
     };
     let mut llvm = None;
-    if configuration.backend == BuildBackend::Llvm
-        && configuration
-            .native_inputs
-            .iter()
-            .any(|input| matches!(input, NativeLinkInput::SharedLibrary(_)))
-    {
-        return Err(BuildFailure(Failure::Llvm(
-            super::llvm::Failure::Unsupported,
-        )));
-    }
     // Native filesystem inputs are checked before emission/tool execution. This
     // check grants no source contract authority and performs no Ash checking.
     for (index, input) in configuration.native_inputs.iter_mut().enumerate() {

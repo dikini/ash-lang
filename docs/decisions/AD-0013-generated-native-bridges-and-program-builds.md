@@ -35,8 +35,9 @@ a matching generated host. The host owns managed startup, capture and call
 preparation, and failure reporting.
 
 The admitted profile uses a private synchronous entry ABI and one LLVM
-module at `-O2`. Scalar and void foreign calls through static archives use
-the same typed bridges and checked symbol identity as the evaluator host.
+module at `-O2`. Foreign calls with scalar, address, and readonly Bytes
+arguments use the same typed bridges and checked symbol identity as the
+evaluator host. The build supports static archives and shared libraries.
 The build uses the same diagnostics and publication phase as evaluator
 builds. Broader source admission and the tagged-return optimization remain
 design work.

@@ -68,13 +68,12 @@ Select the opt-in LLVM backend with `ash build --backend llvm`. The profile
 takes closed programs with `Bool`, `Unit`, `Int`, `Bytes`, `String`, tuple
 and nominal data results. It supports direct recursive calls, ordinary
 function values with captures, calls through function arguments, construction
-and structural matching, and guarded recursive data in local bindings. Linked rank-1
-instantiations and selected interface evidence use the checked lexical
-environment. Managed byte and string operations use the existing runtime.
-Integer addition, multiplication, and equality use mathematical integers.
-It uses the same
-validated Effect Core and prepares the runtime state before invoking the
-compiled entry. It supports authenticated checked I32 add and multiply inside
+and structural matching, and guarded recursive data in local bindings.
+Linked rank-1 instantiations and selected interface evidence use the checked
+lexical environment. Managed byte and string operations use the existing
+runtime. Integer addition, multiplication, and equality use mathematical
+integers. The host prepares runtime state before invoking the compiled entry.
+The backend supports authenticated checked I32 add and multiply inside
 `i32_handle`, including nested boundaries, and the conversions used by the
 checked I32 profile. The ordinary call path supports checked fixed handler
 routes across source modules and nested handlers, including separate slots
@@ -87,9 +86,11 @@ of 512 ordinary calls and instantiation bodies. The default backend is
 
 The LLVM path uses `clang-21` 21.1.8 and `opt-21` on the supported GNU target.
 It retains the input IR and object beside the generated host in
-`.ash-build`. Static archive inputs support authenticated native calls
-with by-value machine scalars, no arguments for whole `Unit`, and C void
-replies. Unsupported programs fail during preparation.
+`.ash-build`. Static archives and shared libraries support authenticated
+native calls with by-value machine scalars, opaque addresses, and readonly
+`Bytes` arguments. Whole `Unit` passes no C arguments. In this profile C
+can return a scalar, an address, or void. Unsupported programs fail during
+preparation.
 Build diagnostics and publication follow the same rules as evaluator builds.
 Rust callers can use `build::build_path` to compile a fixed handler with its
 checked linkage and lower it to LLVM in one build.

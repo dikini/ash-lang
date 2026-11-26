@@ -17,7 +17,7 @@ use crate::{
     },
     eval::LLVM_CALL_BODY_TAG,
     evidence_validation::ValidatedInterfaceProgram,
-    foreign::checked_source::{NativeArgument, NativeResult},
+    foreign::checked_source::NativeResult,
     machine_scalar::{MachineOperation, ScalarKind},
     resolved::{BinderId, EffectMethodMode},
     types::{KindedArgument, Type, TypeWorkBudget},
@@ -464,8 +464,12 @@ impl Lowering<'_> {
                             _,
                             MachineOperation::Construct
                                 | MachineOperation::Inspect
+                                | MachineOperation::Add
                                 | MachineOperation::Sub
                         ) | Intrinsic::IntegerArithmetic(_)
+                            | Intrinsic::AddressNull
+                            | Intrinsic::AddressIsNull
+                            | Intrinsic::AddressEqual
                             | Intrinsic::BytesEmpty
                             | Intrinsic::BytesAppendByte { .. }
                             | Intrinsic::BytesAt { .. }
@@ -528,15 +532,7 @@ impl Lowering<'_> {
                     .registry()
                     .native_symbol(request.operation())
                     .ok_or(Failure::Unsupported)?;
-                if !symbol
-                    .arguments()
-                    .iter()
-                    .all(|argument| matches!(argument, NativeArgument::Scalar(_)))
-                    || !matches!(
-                        symbol.result(),
-                        NativeResult::Scalar(_) | NativeResult::Void
-                    )
-                {
+                if symbol.result() == NativeResult::PointerPair {
                     return Err(Failure::Unsupported);
                 }
                 ExprKind::NativeRequest {
