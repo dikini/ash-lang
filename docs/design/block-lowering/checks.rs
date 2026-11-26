@@ -304,3 +304,147 @@ fn checked_chain() {
         expected.len()
     );
 }
+
+#[test]
+#[ignore = "run via the DN-0071 verification script"]
+fn fixed_handler() {
+    use super::{
+        blocks::Instruction,
+        lower::handler::{FixedSlot, lower_handler},
+    };
+    use crate::driver::compile_path_observing_linked_interfaces_for_test;
+
+    let compile_handler = |entry: &Path| {
+        let mut slot = None;
+        let compiled = compile_path_observing_linked_interfaces_for_test(
+            RunConfiguration {
+                entry: entry.to_path_buf(),
+                roots: ModuleRoots::empty(),
+            },
+            |linked| slot = Some(FixedSlot::from_linked(linked)),
+        )
+        .expect("fixed handler source compiles and validates");
+        (compiled, slot.expect("observed checked linked interfaces"))
+    };
+
+    #[derive(Deserialize)]
+    struct HandlerCases {
+        handler: Vec<[bool; 4]>,
+    }
+
+    let entry = env::var_os("ASH_DN0071_ENTRY").expect("verification script provides fixture");
+    let entry = Path::new(&entry);
+    let cases: HandlerCases = serde_json::from_str(include_str!("cases.json")).unwrap();
+    let observation = |values: Vec<String>| format!("({})", values.join(", "));
+    let (compiled, fixed) = compile_handler(entry);
+    let fixed = fixed.expect("checked fixed slot");
+    let (core, sources) = compiled.effect_build_input().unwrap();
+    let source = sources
+        .iter()
+        .find(|(_, source)| Path::new(source.display_path()) == entry)
+        .expect("entry source provenance");
+    let mut program =
+        lower_handler(core, source.0, &source.1, &fixed).expect("fixed handler is admitted");
+    let executable = program
+        .validate(core)
+        .expect("independent block validation");
+    let evaluated = execute(&compiled).unwrap().value_display();
+    let mut expected = Vec::new();
+    let mut interpreted = Vec::new();
+    for &[accept, payload, mask, result] in &cases.handler {
+        expected.push(result.to_string());
+        interpreted.push(executable.dispatch([accept, payload, mask]).to_string());
+    }
+    assert_eq!(evaluated, observation(expected));
+    assert_eq!(evaluated, observation(interpreted));
+
+    let llvm = executable.emit_llvm();
+    assert!(
+        llvm.contains("alloca i1"),
+        "dispatch materializes the capture"
+    );
+    assert!(llvm.contains("ptr @after_ask"), "success code address");
+    assert!(
+        llvm.contains("call i1 @ask("),
+        "ordinary call to selected method"
+    );
+    assert!(llvm.contains("call i1 %code"), "indirect success call");
+    assert!(llvm.contains("load i1, ptr"), "success reads captured mask");
+    fs::write(entry.with_extension("lowered.ll"), llvm).unwrap();
+
+    let (_, Instruction::Call { arguments, .. }) = &mut program.dispatch.blocks[0].instructions[1]
+    else {
+        panic!("dispatch contains a direct method call");
+    };
+    arguments[2] = arguments[0];
+    assert_eq!(program.validate(core).err(), Some("direct call signature"));
+
+    let text = fs::read_to_string(entry).unwrap();
+    let changed = entry.with_file_name("decline_true.ash");
+    fs::write(
+        &changed,
+        text.replacen("false => false", "false => true", 1),
+    )
+    .unwrap();
+    let (changed, fixed) = compile_handler(&changed);
+    let fixed = fixed.unwrap();
+    let (core, sources) = changed.effect_build_input().unwrap();
+    let source = sources.last().unwrap();
+    let program =
+        lower_handler(core, source.0, &source.1, &fixed).expect("Boolean decline is supported");
+    let executable = program.validate(core).unwrap();
+    let interpreted = cases
+        .handler
+        .iter()
+        .map(|&[accept, payload, mask, _]| executable.dispatch([accept, payload, mask]).to_string())
+        .collect();
+    assert!(executable.dispatch([false, false, false]));
+    assert!(executable.emit_llvm().contains("ret i1 true"));
+    assert_eq!(
+        execute(&changed).unwrap().value_display(),
+        observation(interpreted)
+    );
+
+    let changed = entry.with_file_name("non_identity_finish.ash");
+    fs::write(
+        &changed,
+        text.replacen("finish value = value", "finish value = false", 1),
+    )
+    .unwrap();
+    let (changed, fixed) = compile_handler(&changed);
+    let fixed = fixed.unwrap();
+    let (core, sources) = changed.effect_build_input().unwrap();
+    let source = sources.last().unwrap();
+    assert_eq!(
+        lower_handler(core, source.0, &source.1, &fixed).err(),
+        Some("runner finish is not identity")
+    );
+
+    // A second effect using the same method cannot change the published key.
+    let changed = entry.with_file_name("other_slot.ash");
+    fs::write(&changed, text.replacen(
+        "effect Answer handler<H, A> uses IAnswer<H, A>",
+        "effect Answer handler<H, A> uses IAnswer<H, A>\neffect OtherAnswer<E> handler<H, A> uses IAnswer<H, A>",
+        1,
+    )).unwrap();
+    let (changed, fixed) = compile_handler(&changed);
+    let (core, sources) = changed.effect_build_input().unwrap();
+    let source = sources.last().unwrap();
+    assert!(lower_handler(core, source.0, &source.1, &fixed.unwrap()).is_ok());
+
+    let changed = entry.with_file_name("parameterized_slot.ash");
+    let with_parameter = text
+        .replacen("effect Answer handler", "effect Answer<E> handler", 1)
+        .replace("{Answer}", "{Answer<Bool>}")
+        .replace("(Answer : Bool)", "(Answer<Bool> : Bool)")
+        .replace("perform Answer.ask", "perform Answer<Bool>.ask")
+        .replace("handle (Answer)", "handle (Answer<Bool>)");
+    fs::write(&changed, with_parameter).unwrap();
+    let (_, fixed) = compile_handler(&changed);
+    assert_eq!(fixed.err(), Some("unsupported fixed handler slot"));
+
+    println!(
+        "Block interpreter matched Core on {} fixed handler inputs",
+        cases.handler.len()
+    );
+}

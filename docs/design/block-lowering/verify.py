@@ -157,13 +157,17 @@ def check_native_chain(library, observed=False):
             assert list(entered) == [1, int(case["multiply"])], (a, b, factor)
 
 
+def check_dispatch(dispatch):
+    dispatch.argtypes = [c.c_int] * 3
+    for *inputs, expected in CASES["handler"]:
+        assert dispatch(*inputs) == expected, inputs
+
+
 def check_native_reference(library):
     check_native_fold(library)
     check_native_chain(library)
-    for dispatch in (library.test_dispatch, library.test_dispatch_calls):
-        dispatch.argtypes = [c.c_int] * 3
-        for *inputs, expected in CASES["handler"]:
-            assert dispatch(*inputs) == expected, inputs
+    check_dispatch(library.test_dispatch)
+    check_dispatch(library.test_dispatch_calls)
 
 
 def run_native(source, directory, tools, check):
@@ -219,6 +223,16 @@ def lower_chain(directory, tools):
                    partial(check_native_chain, observed=observed))
 
 
+def lower_handler(directory, tools):
+    entry = lower_worker(directory, "handler", "fixed_handler")
+    native = directory / "lowered-handler"
+    native.mkdir()
+    source = entry.with_suffix(".lowered.ll").read_text()
+    print("Checking fixed-handler LLVM emitted from validated Core", flush=True)
+    run_native(source + "\n" + (HERE / "handler-abi.ll").read_text(), native, tools,
+               lambda library: check_dispatch(library.test_dispatch_calls))
+
+
 def main():
     if not __debug__:
         raise SystemExit("DN-0071 verification requires Python assertions")
@@ -227,6 +241,7 @@ def main():
     parser.add_argument("--ash", type=Path, required=True)
     parser.add_argument("--lower-fold", action="store_true")
     parser.add_argument("--lower-chain", action="store_true")
+    parser.add_argument("--lower-handler", action="store_true")
     parser.add_argument("--clang", default="clang-21")
     parser.add_argument("--llvm-as", default="llvm-as-21")
     parser.add_argument("--opt", default="opt-21")
@@ -236,13 +251,15 @@ def main():
         reference_ash(args.ash.resolve(), directory)
         source = "\n".join(
             (HERE / file).read_text()
-            for file in ("reference.ll", "fold-abi.ll", "chain-abi.ll", "reference-abi.ll")
+            for file in ("reference.ll", "fold-abi.ll", "chain-abi.ll", "reference-abi.ll", "handler-abi.ll")
         )
         run_native(source, directory, args, check_native_reference)
         if args.lower_fold:
             lower_fold(directory, args)
         if args.lower_chain:
             lower_chain(directory, args)
+        if args.lower_handler:
+            lower_handler(directory, args)
 
 
 if __name__ == "__main__":

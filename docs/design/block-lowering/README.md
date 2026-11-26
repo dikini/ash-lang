@@ -70,3 +70,32 @@ against Core as a reference control.
 
 On the pinned LLVM 21.1.8 x86-64 toolchain, the uninstrumented `-O2`
 assembly branches on add overflow before the multiply instruction.
+
+## Fixed handler through ordinary calls
+
+Run the fixed handler through Core, the block interpreter, and emitted LLVM.
+
+```sh
+python3 -B docs/design/block-lowering/verify.py --ash target/release/ash --lower-handler
+```
+
+The lowerer follows the validated fixed entry's single slot and the selected
+method's Core binder. The test observes the published slot key and checked
+method mapping before Core validation, then matches both binders in validated
+Core. Admission checks the runner, identity finish, and success captures.
+The block program retains separate dispatch, method, and success functions.
+Dispatch stores the Boolean mask in the environment and
+passes the success code and environment together. The method calls through
+the closure on its accepting branch. Its declining branch returns directly.
+
+The runner checks all eight pinned inputs through the block interpreter and
+through emitted LLVM at `-O0` and `-O2`. It checks the call and capture shape
+before LLVM optimization. The tests also change the Core decline value,
+reject a nonidentity finish, a parameterized slot, and a call whose closure
+operand has the wrong type. A second effect backed by the same method leaves
+the exact checked slot selection intact. The equal-key case remains
+a Core reference control for separate published slots.
+
+On LLVM 21.1.8, the `default<O2>` pipeline reduces the emitted dispatch
+to an XOR, a select, and a return. The unoptimized IR preserves the call
+and capture baseline for the next slice.

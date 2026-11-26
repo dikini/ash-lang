@@ -16,14 +16,17 @@ pub(super) enum Type {
     Flags,
     Cons,
     I32,
+    Closure,
+    Environment,
 }
 
 impl Type {
     fn llvm(self) -> &'static str {
         match self {
             Self::Bool => "i1",
-            Self::Flags | Self::Cons => "ptr",
+            Self::Flags | Self::Cons | Self::Environment => "ptr",
             Self::I32 => "i32",
+            Self::Closure => "{ ptr, ptr }",
         }
     }
 }
@@ -60,6 +63,25 @@ pub(super) enum Instruction {
     Xor {
         left: Register,
         right: Register,
+        result: Register,
+    },
+    MakeClosure {
+        code: Worker,
+        capture: Register,
+        result: Register,
+    },
+    LoadCapture {
+        environment: Register,
+        result: Register,
+    },
+    Call {
+        callee: Worker,
+        arguments: [Register; 3],
+        result: Register,
+    },
+    CallClosure {
+        closure: Register,
+        argument: Register,
         result: Register,
     },
 }
@@ -108,7 +130,13 @@ pub(super) enum Exit {
         success: Edge,
         failure: Edge,
     },
+    Branch {
+        condition: Register,
+        yes: Edge,
+        no: Edge,
+    },
     Return(Register),
+    ReturnBool(bool),
     Overflow,
 }
 
@@ -126,7 +154,10 @@ impl Exit {
                 Some((success, EdgeValue::CheckedResult)),
                 Some((failure, EdgeValue::None)),
             ],
-            Self::Return(_) | Self::Overflow => [None, None],
+            Self::Branch { yes, no, .. } => {
+                [Some((yes, EdgeValue::None)), Some((no, EdgeValue::None))]
+            }
+            Self::Return(_) | Self::ReturnBool(_) | Self::Overflow => [None, None],
         }
     }
 }
@@ -142,6 +173,9 @@ pub(super) struct Block {
 pub(super) enum Worker {
     Fold,
     Chain,
+    Dispatch,
+    Ask,
+    AfterAsk,
 }
 
 impl Worker {
@@ -149,13 +183,26 @@ impl Worker {
         match self {
             Self::Fold => &[Type::Bool, Type::Flags],
             Self::Chain => &[Type::I32; 3],
+            Self::Dispatch => &[Type::Bool; 3],
+            Self::Ask => &[Type::Bool, Type::Bool, Type::Closure],
+            Self::AfterAsk => &[Type::Environment, Type::Bool],
+        }
+    }
+
+    fn llvm_name(self) -> &'static str {
+        match self {
+            Self::Fold => "fold",
+            Self::Chain => "chain",
+            Self::Dispatch => "dispatch_calls",
+            Self::Ask => "ask",
+            Self::AfterAsk => "after_ask",
         }
     }
 
     fn success_type(self) -> Type {
         match self {
-            Self::Fold => Type::Bool,
             Self::Chain => Type::I32,
+            Self::Fold | Self::Dispatch | Self::Ask | Self::AfterAsk => Type::Bool,
         }
     }
 }
@@ -219,6 +266,59 @@ impl Program {
                         }
                         define(&mut types, &mut definitions, result, Type::Bool)?;
                     }
+                    Instruction::MakeClosure {
+                        code,
+                        capture,
+                        result,
+                    } => {
+                        if self.worker != Worker::Dispatch
+                            || code != Worker::AfterAsk
+                            || types[usize::from(capture)] != Some(Type::Bool)
+                        {
+                            return Err("closure signature");
+                        }
+                        define(&mut types, &mut definitions, result, Type::Closure)?;
+                    }
+                    Instruction::LoadCapture {
+                        environment,
+                        result,
+                    } => {
+                        if self.worker != Worker::AfterAsk
+                            || types[usize::from(environment)] != Some(Type::Environment)
+                        {
+                            return Err("capture operand type");
+                        }
+                        define(&mut types, &mut definitions, result, Type::Bool)?;
+                    }
+                    Instruction::Call {
+                        callee,
+                        arguments,
+                        result,
+                    } => {
+                        if self.worker != Worker::Dispatch
+                            || callee != Worker::Ask
+                            || !arguments
+                                .iter()
+                                .map(|&reg| types[usize::from(reg)])
+                                .eq(callee.parameter_types().iter().copied().map(Some))
+                        {
+                            return Err("direct call signature");
+                        }
+                        define(&mut types, &mut definitions, result, Type::Bool)?;
+                    }
+                    Instruction::CallClosure {
+                        closure,
+                        argument,
+                        result,
+                    } => {
+                        if self.worker != Worker::Ask
+                            || types[usize::from(closure)] != Some(Type::Closure)
+                            || types[usize::from(argument)] != Some(Type::Bool)
+                        {
+                            return Err("indirect call signature");
+                        }
+                        define(&mut types, &mut definitions, result, Type::Bool)?;
+                    }
                 }
             }
 
@@ -258,6 +358,14 @@ impl Program {
                         return Err("checked operation provenance");
                     }
                 }
+                Exit::Branch { condition, yes, no } => {
+                    if types[usize::from(*condition)] != Some(Type::Bool) {
+                        return Err("branch operand type");
+                    }
+                    if yes.target == no.target {
+                        return Err("branch edges have the same target");
+                    }
+                }
                 Exit::Return(reg)
                     if types[usize::from(*reg)] != Some(self.worker.success_type()) =>
                 {
@@ -266,7 +374,10 @@ impl Program {
                 Exit::Overflow if self.worker != Worker::Chain => {
                     return Err("overflow result type");
                 }
-                Exit::Jump(_) | Exit::Return(_) | Exit::Overflow => {}
+                Exit::ReturnBool(_) if self.worker.success_type() != Type::Bool => {
+                    return Err("return operand type");
+                }
+                Exit::Jump(_) | Exit::Return(_) | Exit::ReturnBool(_) | Exit::Overflow => {}
             }
 
             for (edge, value) in block.exit.1.edges().into_iter().flatten() {
@@ -331,6 +442,8 @@ enum Value {
     Bool(bool),
     List(Option<usize>),
     I32(i32),
+    Closure { code: Worker, capture: bool },
+    Environment(bool),
 }
 
 impl Value {
@@ -359,14 +472,19 @@ impl Value {
 impl Validated<'_> {
     pub fn fold(&self, cells: &[Cell], seed: bool, head: Option<usize>) -> bool {
         assert_eq!(self.0.worker, Worker::Fold);
-        self.run(cells, &[Value::Bool(seed), Value::List(head)], |_| {})
-            .expect("fold returns Bool")
-            .boolean()
+        self.run(
+            cells,
+            &[Value::Bool(seed), Value::List(head)],
+            &mut |_| {},
+            None,
+        )
+        .expect("fold returns Bool")
+        .boolean()
     }
 
-    pub fn chain(&self, inputs: [i32; 3], observe: impl FnMut(CheckedOp)) -> Option<i32> {
+    pub fn chain(&self, inputs: [i32; 3], mut observe: impl FnMut(CheckedOp)) -> Option<i32> {
         assert_eq!(self.0.worker, Worker::Chain);
-        self.run(&[], &inputs.map(Value::I32), observe)
+        self.run(&[], &inputs.map(Value::I32), &mut observe, None)
             .map(Value::i32)
     }
 
@@ -374,7 +492,8 @@ impl Validated<'_> {
         &self,
         cells: &[Cell],
         inputs: &[Value],
-        mut observe: impl FnMut(CheckedOp),
+        observe: &mut dyn FnMut(CheckedOp),
+        handler: Option<&ValidatedHandler<'_>>,
     ) -> Option<Value> {
         let blocks = &self.0.blocks;
         let mut registers = [Value::Bool(false); 256];
@@ -406,6 +525,53 @@ impl Validated<'_> {
                                 ^ registers[usize::from(right)].boolean(),
                         );
                     }
+                    Instruction::MakeClosure {
+                        code,
+                        capture,
+                        result,
+                    } => {
+                        registers[usize::from(result)] = Value::Closure {
+                            code,
+                            capture: registers[usize::from(capture)].boolean(),
+                        };
+                    }
+                    Instruction::LoadCapture {
+                        environment,
+                        result,
+                    } => {
+                        let Value::Environment(bit) = registers[usize::from(environment)] else {
+                            unreachable!("validated environment operand");
+                        };
+                        registers[usize::from(result)] = Value::Bool(bit);
+                    }
+                    Instruction::Call {
+                        callee,
+                        arguments,
+                        result,
+                    } => {
+                        let arguments = arguments.map(|reg| registers[usize::from(reg)]);
+                        registers[usize::from(result)] = handler
+                            .expect("validated handler module")
+                            .call(callee, &arguments);
+                    }
+                    Instruction::CallClosure {
+                        closure,
+                        argument,
+                        result,
+                    } => {
+                        let Value::Closure { code, capture } = registers[usize::from(closure)]
+                        else {
+                            unreachable!("validated closure operand");
+                        };
+                        registers[usize::from(result)] =
+                            handler.expect("validated handler module").call(
+                                code,
+                                &[
+                                    Value::Environment(capture),
+                                    registers[usize::from(argument)],
+                                ],
+                            );
+                    }
                 }
             }
             let mut checked = None;
@@ -434,7 +600,15 @@ impl Validated<'_> {
                     };
                     if checked.is_some() { success } else { failure }
                 }
+                Exit::Branch { condition, yes, no } => {
+                    if registers[usize::from(*condition)].boolean() {
+                        yes
+                    } else {
+                        no
+                    }
+                }
                 Exit::Return(reg) => return Some(registers[usize::from(*reg)]),
+                Exit::ReturnBool(value) => return Some(Value::Bool(*value)),
                 Exit::Overflow => return None,
             };
             arguments.extend(edge.arguments.iter().map(|arg| match *arg {
@@ -456,12 +630,8 @@ impl Validated<'_> {
 
     fn emit(&self, observe: bool) -> String {
         let mut llvm = String::from("target triple = \"x86_64-pc-linux-gnu\"\n\n");
-        let blocks = &self.0.blocks;
-        let (name, result) = match self.0.worker {
-            Worker::Fold => {
-                llvm.push_str("%Cons = type { i8, ptr }\n\n");
-                ("fold", "i1")
-            }
+        match self.0.worker {
+            Worker::Fold => llvm.push_str("%Cons = type { i8, ptr }\n\n"),
             Worker::Chain => {
                 for operation in [CheckedOp::Add, CheckedOp::Multiply] {
                     writeln!(
@@ -471,8 +641,26 @@ impl Validated<'_> {
                     )
                     .unwrap();
                 }
-                ("chain", "{ i1, i32 }")
             }
+            _ => unreachable!("handler functions are emitted by their module"),
+        }
+        self.emit_function(&mut llvm, observe);
+        llvm
+    }
+
+    fn emit_function(&self, llvm: &mut String, observe: bool) {
+        let blocks = &self.0.blocks;
+        let worker = self.0.worker;
+        let name = worker.llvm_name();
+        let result = if worker == Worker::Chain {
+            "{ i1, i32 }"
+        } else {
+            "i1"
+        };
+        let linkage = if matches!(worker, Worker::Ask | Worker::AfterAsk) {
+            "internal "
+        } else {
+            ""
         };
         let mut parameters: Vec<_> = blocks[0]
             .parameters
@@ -484,7 +672,7 @@ impl Validated<'_> {
         }
         writeln!(
             llvm,
-            "define {result} @{name}({}) {{",
+            "define {linkage}{result} @{name}({}) {{",
             parameters.join(", ")
         )
         .unwrap();
@@ -534,6 +722,62 @@ impl Validated<'_> {
                         result,
                     } => {
                         writeln!(llvm, "  %r{result} = xor i1 %r{left}, %r{right}").unwrap();
+                    }
+                    Instruction::MakeClosure {
+                        code,
+                        capture,
+                        result,
+                    } => {
+                        writeln!(llvm, "  %env{result} = alloca i1").unwrap();
+                        writeln!(llvm, "  store i1 %r{capture}, ptr %env{result}").unwrap();
+                        writeln!(
+                            llvm,
+                            "  %code{result} = insertvalue {{ ptr, ptr }} poison, ptr @{}, 0",
+                            code.llvm_name()
+                        )
+                        .unwrap();
+                        writeln!(llvm, "  %r{result} = insertvalue {{ ptr, ptr }} %code{result}, ptr %env{result}, 1").unwrap();
+                    }
+                    Instruction::LoadCapture {
+                        environment,
+                        result,
+                    } => {
+                        writeln!(llvm, "  %r{result} = load i1, ptr %r{environment}").unwrap();
+                    }
+                    Instruction::Call {
+                        callee,
+                        arguments,
+                        result,
+                    } => {
+                        let arguments: Vec<_> = arguments
+                            .iter()
+                            .zip(callee.parameter_types())
+                            .map(|(reg, ty)| format!("{} %r{reg}", ty.llvm()))
+                            .collect();
+                        writeln!(
+                            llvm,
+                            "  %r{result} = call i1 @{}({})",
+                            callee.llvm_name(),
+                            arguments.join(", ")
+                        )
+                        .unwrap();
+                    }
+                    Instruction::CallClosure {
+                        closure,
+                        argument,
+                        result,
+                    } => {
+                        writeln!(
+                            llvm,
+                            "  %code{result} = extractvalue {{ ptr, ptr }} %r{closure}, 0"
+                        )
+                        .unwrap();
+                        writeln!(
+                            llvm,
+                            "  %env{result} = extractvalue {{ ptr, ptr }} %r{closure}, 1"
+                        )
+                        .unwrap();
+                        writeln!(llvm, "  %r{result} = call i1 %code{result}(ptr %env{result}, i1 %r{argument})").unwrap();
                     }
                 }
             }
@@ -588,19 +832,83 @@ impl Validated<'_> {
                     )
                     .unwrap();
                 }
-                Exit::Return(reg) => match self.0.worker {
-                    Worker::Fold => writeln!(llvm, "  ret i1 %r{reg}").unwrap(),
-                    Worker::Chain => {
-                        writeln!(llvm, "  %out{index} = insertvalue {{ i1, i32 }} {{ i1 true, i32 0 }}, i32 %r{reg}, 1").unwrap();
-                        writeln!(llvm, "  ret {{ i1, i32 }} %out{index}").unwrap();
-                    }
-                },
+                Exit::Branch { condition, yes, no } => {
+                    writeln!(
+                        llvm,
+                        "  br i1 %r{condition}, label %b{}, label %b{}",
+                        yes.target, no.target
+                    )
+                    .unwrap();
+                }
+                Exit::Return(reg) if worker == Worker::Chain => {
+                    writeln!(llvm, "  %out{index} = insertvalue {{ i1, i32 }} {{ i1 true, i32 0 }}, i32 %r{reg}, 1").unwrap();
+                    writeln!(llvm, "  ret {{ i1, i32 }} %out{index}").unwrap();
+                }
+                Exit::Return(reg) => writeln!(llvm, "  ret i1 %r{reg}").unwrap(),
+                Exit::ReturnBool(value) => writeln!(llvm, "  ret i1 {value}").unwrap(),
                 Exit::Overflow => {
                     writeln!(llvm, "  ret {{ i1, i32 }} {{ i1 false, i32 0 }}").unwrap()
                 }
             }
         }
         llvm.push_str("}\n");
+    }
+}
+
+pub(super) struct HandlerProgram {
+    pub dispatch: Program,
+    pub ask: Program,
+    pub after_ask: Program,
+}
+
+pub(super) struct ValidatedHandler<'a> {
+    dispatch: Validated<'a>,
+    ask: Validated<'a>,
+    after_ask: Validated<'a>,
+}
+
+impl HandlerProgram {
+    pub fn validate(
+        &self,
+        core: &ValidatedEffectProgram,
+    ) -> Result<ValidatedHandler<'_>, &'static str> {
+        if self.dispatch.worker != Worker::Dispatch
+            || self.ask.worker != Worker::Ask
+            || self.after_ask.worker != Worker::AfterAsk
+        {
+            return Err("handler callable layout");
+        }
+        Ok(ValidatedHandler {
+            dispatch: self.dispatch.validate(core)?,
+            ask: self.ask.validate(core)?,
+            after_ask: self.after_ask.validate(core)?,
+        })
+    }
+}
+
+impl ValidatedHandler<'_> {
+    pub fn dispatch(&self, inputs: [bool; 3]) -> bool {
+        self.call(Worker::Dispatch, &inputs.map(Value::Bool))
+            .boolean()
+    }
+
+    fn call(&self, callee: Worker, arguments: &[Value]) -> Value {
+        let function = match callee {
+            Worker::Dispatch => &self.dispatch,
+            Worker::Ask => &self.ask,
+            Worker::AfterAsk => &self.after_ask,
+            _ => unreachable!("validated handler call target"),
+        };
+        function
+            .run(&[], arguments, &mut |_| {}, Some(self))
+            .expect("handler returns Bool")
+    }
+
+    pub fn emit_llvm(&self) -> String {
+        let mut llvm = String::from("target triple = \"x86_64-pc-linux-gnu\"\n\n");
+        for function in [&self.after_ask, &self.ask, &self.dispatch] {
+            function.emit_function(&mut llvm, false);
+        }
         llvm
     }
 }

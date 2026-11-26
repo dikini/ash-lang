@@ -476,3 +476,6 @@ fn checked_operands(
     };
     pair.elements().try_into().map_err(|_| error)
 }
+
+#[path = "handler.rs"]
+pub(super) mod handler;

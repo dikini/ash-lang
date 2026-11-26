@@ -960,6 +960,24 @@ pub fn compile_path(configuration: RunConfiguration) -> Result<CompiledProgram, 
 }
 
 #[cfg(test)]
+pub(crate) fn compile_path_observing_linked_interfaces_for_test(
+    configuration: RunConfiguration,
+    observe: impl FnOnce(&ValidatedInterfaceProgram),
+) -> Result<CompiledProgram, FileFailure> {
+    compile_path_with_consumers_internal(
+        configuration,
+        &mut InterfaceConstraintBudget::default(),
+        validate_interface_evidence_with_budget,
+        |program, sources, modules, linked| {
+            observe(linked);
+            validate_modular_effect_core(program, sources, modules, linked)
+        },
+        true,
+        ProvenanceRetention::Retain,
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn compile_path_with_effect_validation_for_test(
     configuration: RunConfiguration,
     validator: impl FnOnce(
