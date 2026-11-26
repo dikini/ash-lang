@@ -327,6 +327,14 @@ pub fn prepare_program(
     program: &CompiledProgram,
     configuration: BuildConfiguration,
 ) -> Result<PreparedProgramBuild, BuildFailure> {
+    prepare_program_with_linkage(program, configuration, None)
+}
+
+fn prepare_program_with_linkage(
+    program: &CompiledProgram,
+    configuration: BuildConfiguration,
+    fixed: Option<super::llvm::FixedHandler>,
+) -> Result<PreparedProgramBuild, BuildFailure> {
     if configuration.target != NATIVE_TARGET
         || !cfg!(all(
             target_os = "linux",
@@ -415,7 +423,7 @@ pub fn prepare_program(
                     )));
                 }
                 llvm = Some(
-                    super::llvm::compile(core, &image.coordinates, &mut work)
+                    super::llvm::compile(core, &image.coordinates, fixed, &mut work)
                         .map_err(|error| BuildFailure(Failure::Llvm(error)))?,
                 );
             }
@@ -714,6 +722,24 @@ pub fn build_path(
     source: RunConfiguration,
     configuration: BuildConfiguration,
 ) -> Result<BuiltProgram, BuildFailure> {
-    let program = compile_path(source).map_err(|error| BuildFailure(Failure::Source(error)))?;
-    build_prepared(prepare_program(&program, configuration)?)
+    let (program, fixed) = if configuration.backend == BuildBackend::Llvm {
+        let (program, linkage) = crate::driver::compile_path_with_linkage(
+            source,
+            super::llvm::FixedHandler::from_linked,
+        )
+        .map_err(|error| BuildFailure(Failure::Source(error)))?;
+        let fixed = linkage
+            .transpose()
+            .map_err(|error| BuildFailure(Failure::Llvm(error)))?
+            .flatten();
+        (program, fixed)
+    } else {
+        let program = compile_path(source).map_err(|error| BuildFailure(Failure::Source(error)))?;
+        (program, None)
+    };
+    build_prepared(prepare_program_with_linkage(
+        &program,
+        configuration,
+        fixed,
+    )?)
 }

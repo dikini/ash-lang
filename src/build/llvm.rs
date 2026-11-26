@@ -1,6 +1,9 @@
 //! Closed scalar lowering for the opt-in LLVM program builder.
 
-use std::{collections::HashMap, fmt::Write};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
 
 use crate::{
     core::{
@@ -11,9 +14,10 @@ use crate::{
         packed::Intrinsic,
         primitive::{Primitive, PrimitiveNode},
     },
+    evidence_validation::ValidatedInterfaceProgram,
     machine_scalar::{MachineOperation, ScalarKind},
-    resolved::BinderId,
-    types::{Type, TypeWorkBudget},
+    resolved::{BinderId, EffectMethodMode},
+    types::{KindedArgument, Type, TypeWorkBudget},
 };
 
 #[derive(Debug)]
@@ -25,12 +29,91 @@ pub(super) enum Failure {
 
 type Result<T> = std::result::Result<T, Failure>;
 
+/// Binders selected by checked linkage for one local, monomorphic published
+/// Bool/Bool installation. The lowerer ties these to the very same Core.
+pub(super) struct FixedHandler {
+    entry: BinderId,
+    method: BinderId,
+}
+
+impl FixedHandler {
+    pub(super) fn from_linked(linked: &ValidatedInterfaceProgram) -> Result<Option<Self>> {
+        let group = linked
+            .groups()
+            .iter()
+            .find(|group| group.module() == linked.entry())
+            .ok_or(Failure::Invalid)?;
+        let mut entries = group
+            .schemes()
+            .iter()
+            .filter_map(|scheme| Some((scheme.binder, scheme.fixed_effects.as_deref()?)));
+        let Some((entry, fixed)) = entries.next() else {
+            return Ok(None);
+        };
+        let [slot] = fixed.slots.as_ref() else {
+            return Err(Failure::Unsupported);
+        };
+        if entries.next().is_some()
+            || !fixed.parameters.is_empty()
+            || !slot.key.arguments().is_empty()
+        {
+            return Err(Failure::Unsupported);
+        }
+        let effect = linked
+            .registry()
+            .effect(slot.key.effect())
+            .ok_or(Failure::Invalid)?;
+        let contract = effect
+            .interface_contract
+            .as_ref()
+            .ok_or(Failure::Unsupported)?;
+        let [(method, EffectMethodMode::Resumable)] = contract.methods.as_ref() else {
+            return Err(Failure::Unsupported);
+        };
+        let [handler, answer] = &contract.installation_parameters;
+        if effect.id.module() != group.module()
+            || !effect.parameters.is_empty()
+            || !matches!(contract.backing.arguments.as_ref(), [h, a]
+                if h.ty == KindedArgument::TypeArg(Type::Variable(handler.id))
+                    && a.ty == KindedArgument::TypeArg(Type::Variable(answer.id)))
+        {
+            return Err(Failure::Unsupported);
+        }
+        let mut methods = group
+            .implementation_facts()
+            .iter()
+            .filter(|implementation| {
+                implementation.interface() == contract.backing.interface.id
+                    && implementation.head_parameters.is_empty()
+                    && implementation.prerequisites.is_empty()
+                    && matches!(
+                        implementation.arguments(),
+                        [
+                            KindedArgument::TypeArg(Type::Bool),
+                            KindedArgument::TypeArg(Type::Bool),
+                        ]
+                    )
+            })
+            .flat_map(|implementation| implementation.methods.iter())
+            .filter(|candidate| candidate.method == *method);
+        let selected = methods.next().ok_or(Failure::Unsupported)?;
+        if methods.next().is_some() {
+            return Err(Failure::Unsupported);
+        }
+        Ok(Some(Self {
+            entry,
+            method: selected.binder,
+        }))
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Scalar {
     Bool,
     Unit,
     I32,
     Managed,
+    Callable,
 }
 
 impl Scalar {
@@ -39,6 +122,7 @@ impl Scalar {
             Type::Bool => Ok(Self::Bool),
             Type::Unit => Ok(Self::Unit),
             Type::Int | Type::Tuple(_) => Ok(Self::Managed),
+            Type::Function(_, _) => Ok(Self::Callable),
             Type::Nominal(id) if id.module().is_builtin_machine() => {
                 Ok(if *ty == ScalarKind::I32.nominal(id.module()) {
                     Self::I32
@@ -60,6 +144,12 @@ enum ExprKind {
     Immediate(u32),
     Read(u32),
     Literal(u32),
+    Indirect {
+        function: Box<Expr>,
+        argument: Box<Expr>,
+        input: Scalar,
+        output: Scalar,
+    },
     Tuple {
         site: u32,
         elements: Vec<Expr>,
@@ -102,6 +192,8 @@ enum ExprKind {
 struct Definition {
     input: Scalar,
     output: Scalar,
+    coordinate: u32,
+    is_fixed_method: bool,
 }
 
 struct Lowering<'a> {
@@ -109,11 +201,14 @@ struct Lowering<'a> {
     coordinates: &'a [Option<u32>],
     members: HashMap<BinderId, NodeId>,
     functions: Vec<Definition>,
-    selected: HashMap<BinderId, usize>,
-    active: Vec<BinderId>,
+    selected: HashMap<NodeId, usize>,
+    active: Vec<NodeId>,
     code: Vec<Option<Expr>>,
     work: &'a mut TypeWorkBudget,
     handle: Option<crate::module::ModuleId>,
+    fixed_method: Option<NodeId>,
+    fixed_entry: Option<NodeId>,
+    calls_fixed_method: bool,
 }
 
 impl Lowering<'_> {
@@ -140,7 +235,24 @@ impl Lowering<'_> {
                 ExprKind::Immediate(u32::from(value.value()))
             }
             EffectExprKind::Pure(PureExprKind::Value(PureValue::Unit(_))) => ExprKind::Immediate(2),
-            EffectExprKind::Pure(PureExprKind::Variable(_)) => ExprKind::Read(self.coordinate(id)?),
+            EffectExprKind::Pure(PureExprKind::Variable(variable)) => {
+                if ty == Scalar::Callable && self.fixed_method.is_none() {
+                    return Err(Failure::Unsupported);
+                }
+                if ty == Scalar::Callable
+                    && let Some(&member) = self.members.get(&variable.binder())
+                {
+                    self.function(member, depth + 1)?;
+                }
+                ExprKind::Read(self.coordinate(id)?)
+            }
+            EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_))) => {
+                if self.fixed_method.is_none() {
+                    return Err(Failure::Unsupported);
+                }
+                self.function(id, depth + 1)?;
+                ExprKind::Literal(self.coordinate(id)?)
+            }
             EffectExprKind::Pure(PureExprKind::Value(
                 PureValue::Integer(_) | PureValue::Constructor(_),
             )) => ExprKind::Literal(self.coordinate(id)?),
@@ -170,15 +282,13 @@ impl Lowering<'_> {
             EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(call))) => {
                 let coordinate = self.coordinate(call.function())?;
                 let callee = self.core.node(call.function()).ok_or(Failure::Invalid)?;
-                let EffectExprKind::Pure(PureExprKind::Variable(callee)) = &callee.kind else {
-                    return Err(Failure::Unsupported);
-                };
-                let member = self
-                    .members
-                    .get(&callee.binder())
-                    .ok_or(Failure::Unsupported)?;
-                let implementation = self.core.node(*member).ok_or(Failure::Invalid)?;
                 let argument = call.argument();
+                let definition =
+                    if let EffectExprKind::Pure(PureExprKind::Variable(variable)) = &callee.kind {
+                        self.members.get(&variable.binder()).copied()
+                    } else {
+                        None
+                    };
                 if let Some(LoweredCall::Integer(operation)) =
                     self.core.shared().lowered_integer_call(id)
                 {
@@ -205,9 +315,10 @@ impl Lowering<'_> {
                         left: Box::new(self.expr(left, depth + 1)?),
                         right: Box::new(self.expr(right, depth + 1)?),
                     }
-                } else if let EffectExprKind::Pure(PureExprKind::Value(PureValue::Intrinsic(
-                    intrinsic,
-                ))) = &implementation.kind
+                } else if let Some(member) = definition
+                    && let EffectExprKind::Pure(PureExprKind::Value(PureValue::Intrinsic(
+                        intrinsic,
+                    ))) = &self.core.node(member).ok_or(Failure::Invalid)?.kind
                 {
                     let Intrinsic::Machine(kind, op) = intrinsic.operation() else {
                         return Err(Failure::Unsupported);
@@ -247,13 +358,36 @@ impl Lowering<'_> {
                             argument: Box::new(self.expr(argument, depth + 1)?),
                         }
                     }
-                } else {
-                    let target = self.function(callee.binder(), depth + 1)?;
+                } else if let Some(member) = definition {
+                    if Some(member) == self.fixed_method {
+                        if self.active.last().copied() != self.fixed_entry {
+                            return Err(Failure::Unsupported);
+                        }
+                        self.calls_fixed_method = true;
+                    }
+                    let target = self.function(member, depth + 1)?;
                     let argument = Box::new(self.expr(argument, depth + 1)?);
                     ExprKind::Call {
                         function: coordinate,
                         target,
                         argument,
+                    }
+                } else {
+                    if self.fixed_method.is_none() {
+                        return Err(Failure::Unsupported);
+                    }
+                    let Type::Function(input, output) = &callee.ty else {
+                        return Err(Failure::Unsupported);
+                    };
+                    let input = Scalar::from_type(input)?;
+                    let output = Scalar::from_type(output)?;
+                    let function = Box::new(self.expr(call.function(), depth + 1)?);
+                    let argument = Box::new(self.expr(argument, depth + 1)?);
+                    ExprKind::Indirect {
+                        function,
+                        argument,
+                        input,
+                        output,
                     }
                 }
             }
@@ -283,14 +417,13 @@ impl Lowering<'_> {
         })
     }
 
-    fn function(&mut self, binder: BinderId, depth: usize) -> Result<usize> {
-        if self.active.contains(&binder) || depth >= 128 {
+    fn function(&mut self, initializer: NodeId, depth: usize) -> Result<usize> {
+        if self.active.contains(&initializer) || depth >= 128 {
             return Err(Failure::Unsupported);
         }
-        if let Some(&index) = self.selected.get(&binder) {
+        if let Some(&index) = self.selected.get(&initializer) {
             return Ok(index);
         }
-        let initializer = *self.members.get(&binder).ok_or(Failure::Unsupported)?;
         let expression = self.core.node(initializer).ok_or(Failure::Invalid)?;
         let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) =
             &expression.kind
@@ -298,11 +431,11 @@ impl Lowering<'_> {
             return Err(Failure::Unsupported);
         };
         let layout = self.core.shared();
-        if layout
+        let captures = layout
             .function_capture_binders(initializer)
-            .ok_or(Failure::Invalid)?
-            .iter()
-            .any(|free| !self.members.contains_key(free))
+            .ok_or(Failure::Invalid)?;
+        if self.fixed_method.is_none()
+            && captures.iter().any(|free| !self.members.contains_key(free))
         {
             return Err(Failure::Unsupported);
         }
@@ -318,10 +451,15 @@ impl Lowering<'_> {
             .map_err(|_| Failure::Resource)?;
         self.active.try_reserve(1).map_err(|_| Failure::Resource)?;
         self.code.try_reserve(1).map_err(|_| Failure::Resource)?;
-        self.functions.push(Definition { input, output });
-        self.selected.insert(binder, index);
+        self.functions.push(Definition {
+            input,
+            output,
+            coordinate: self.coordinate(body)?,
+            is_fixed_method: self.fixed_method == Some(initializer),
+        });
+        self.selected.insert(initializer, index);
         self.code.push(None);
-        self.active.push(binder);
+        self.active.push(initializer);
         let old = self.handle.take();
         let code = self.expr(body, depth + 1)?;
         self.handle = old;
@@ -387,6 +525,18 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             }
             verify(body, definitions, true)?;
         }
+        ExprKind::Indirect {
+            function,
+            argument,
+            input,
+            output,
+        } => {
+            if function.ty != Scalar::Callable || argument.ty != *input || expr.ty != *output {
+                return Err(Failure::Invalid);
+            }
+            verify(function, definitions, handled)?;
+            verify(argument, definitions, handled)?;
+        }
         ExprKind::Call {
             target, argument, ..
         } => {
@@ -412,6 +562,7 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
 pub(super) fn compile(
     core: &ValidatedEffectProgram,
     coordinates: &[Option<u32>],
+    fixed: Option<FixedHandler>,
     work: &mut TypeWorkBudget,
 ) -> Result<String> {
     if !core.scope_nominals().is_empty() {
@@ -449,6 +600,14 @@ pub(super) fn compile(
         }
         root = group.body();
     }
+    let fixed_method = fixed
+        .as_ref()
+        .map(|fixed| members.get(&fixed.method).copied().ok_or(Failure::Invalid))
+        .transpose()?;
+    let fixed_entry = fixed
+        .as_ref()
+        .map(|fixed| members.get(&fixed.entry).copied().ok_or(Failure::Invalid))
+        .transpose()?;
     let mut lower = Lowering {
         core,
         coordinates,
@@ -459,9 +618,19 @@ pub(super) fn compile(
         code: Vec::new(),
         work,
         handle: None,
+        fixed_method,
+        fixed_entry,
+        calls_fixed_method: false,
     };
     let entry = lower.expr(root, 0)?;
     if entry.ty != Scalar::Bool {
+        return Err(Failure::Unsupported);
+    }
+    if let Some((entry, method)) = fixed_entry.zip(fixed_method)
+        && !(lower.calls_fixed_method
+            && lower.selected.contains_key(&entry)
+            && lower.selected.contains_key(&method))
+    {
         return Err(Failure::Unsupported);
     }
     verify(&entry, &lower.functions, false)?;
@@ -478,12 +647,35 @@ pub(super) fn compile(
         verify(expr, &lower.functions, false)?;
         emit(
             &mut output,
-            &format!("ash_llvm_fn_{index}"),
+            &lower.functions[index].symbol(index),
             "internal ",
             expr,
+            &lower.functions,
         );
     }
-    emit(&mut output, "ash_llvm_entry", "", &entry);
+    if fixed_method.is_some() {
+        output.push_str("define internal ptr @ash_llvm_lookup(i64 %body) {\nentry:\n  switch i64 %body, label %missing [\n");
+        let mut bodies = HashSet::new();
+        bodies
+            .try_reserve(lower.functions.len())
+            .map_err(|_| Failure::Resource)?;
+        for (i, definition) in lower.functions.iter().enumerate() {
+            if bodies.insert(definition.coordinate) {
+                writeln!(
+                    output,
+                    "    i64 {}, label %target_{i}",
+                    definition.coordinate
+                )
+                .unwrap();
+            }
+        }
+        output.push_str("  ]\nmissing:\n  ret ptr null\n");
+        for (i, definition) in lower.functions.iter().enumerate() {
+            writeln!(output, "target_{i}:\n  ret ptr @{}", definition.symbol(i)).unwrap();
+        }
+        output.push_str("}\n");
+    }
+    emit(&mut output, "ash_llvm_entry", "", &entry, &lower.functions);
     lower
         .work
         .charge(output.len())
@@ -491,7 +683,17 @@ pub(super) fn compile(
     Ok(output)
 }
 
-fn emit(output: &mut String, name: &str, linkage: &str, expr: &Expr) {
+impl Definition {
+    fn symbol(&self, index: usize) -> String {
+        if self.is_fixed_method {
+            "ash_llvm_handler_method".to_owned()
+        } else {
+            format!("ash_llvm_fn_{index}")
+        }
+    }
+}
+
+fn emit(output: &mut String, name: &str, linkage: &str, expr: &Expr, definitions: &[Definition]) {
     writeln!(
         output,
         "define {linkage}i64 @{name}(ptr %ctx, ptr %step) {{\nentry:"
@@ -501,6 +703,7 @@ fn emit(output: &mut String, name: &str, linkage: &str, expr: &Expr) {
         output,
         next: 0,
         overflow: None,
+        definitions,
     };
     let result = emitter.expr(expr);
     writeln!(
@@ -514,6 +717,7 @@ struct Emitter<'a> {
     output: &'a mut String,
     next: usize,
     overflow: Option<usize>,
+    definitions: &'a [Definition],
 }
 
 impl Emitter<'_> {
@@ -611,6 +815,19 @@ impl Emitter<'_> {
                 writeln!(self.output, "  br label %rejected_{id}\nrejected_{id}:\n  br label %result_{id}\nresult_{id}:\n  %outcome{id} = phi i64 [ {ok}, %completed_{id} ], [ {failed}, %rejected_{id} ]").unwrap();
                 format!("%outcome{id}")
             }
+            ExprKind::Indirect {
+                function, argument, ..
+            } => {
+                let function = self.expr(function);
+                self.step(12, 0, &function);
+                let arg = self.expr(argument);
+                let body = self.step(2, 0, &arg);
+                let id = self.fresh();
+                writeln!(self.output, "  %target{id} = call ptr @ash_llvm_lookup(i64 {body})\n  %valid{id} = icmp ne ptr %target{id}, null\n  br i1 %valid{id}, label %callee_{id}, label %failed\ncallee_{id}:").unwrap();
+                let answer = self.checked(&format!("call i64 %target{id}(ptr %ctx, ptr %step)"));
+                self.step(14, 0, "0");
+                answer
+            }
             ExprKind::Call {
                 function,
                 target,
@@ -620,9 +837,10 @@ impl Emitter<'_> {
                 let arg = self.expr(argument);
                 self.step(2, 0, &arg);
                 let answer = self.checked(&format!(
-                    "call i64 @ash_llvm_fn_{target}(ptr %ctx, ptr %step)"
+                    "call i64 @{}(ptr %ctx, ptr %step)",
+                    self.definitions[*target].symbol(*target)
                 ));
-                self.step(3, 0, "0");
+                self.step(14, 0, "0");
                 answer
             }
             ExprKind::Match { site, input, arms } => {

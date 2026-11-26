@@ -959,6 +959,26 @@ pub fn compile_path(configuration: RunConfiguration) -> Result<CompiledProgram, 
     )
 }
 
+pub(crate) fn compile_path_with_linkage<T>(
+    configuration: RunConfiguration,
+    inspect: impl FnOnce(&ValidatedInterfaceProgram) -> T,
+) -> Result<(CompiledProgram, Option<T>), FileFailure> {
+    let mut linkage = None;
+    let compiled = compile_path_with_consumers_internal(
+        configuration,
+        &mut InterfaceConstraintBudget::default(),
+        validate_interface_evidence_with_budget,
+        |program, sources, modules, linked| {
+            let checked = validate_modular_effect_core(program, sources, modules, linked)?;
+            linkage = Some(inspect(linked));
+            Ok(checked)
+        },
+        true,
+        ProvenanceRetention::Retain,
+    )?;
+    Ok((compiled, linkage))
+}
+
 #[cfg(test)]
 pub(crate) fn compile_path_observing_linked_interfaces_for_test(
     configuration: RunConfiguration,

@@ -3087,6 +3087,7 @@ pub struct LlvmRuntime<'a> {
     tuples: Vec<Frame>,
     handlers: Vec<LlvmArithmeticBoundary>,
     equality_left: Option<Value>,
+    native_calls: usize,
     heap: Vec<HeapCell>,
     work: TypeWorkBudget,
     failure: Option<RuntimeFailure>,
@@ -3187,19 +3188,37 @@ impl LlvmRuntime<'_> {
                 self.pack(value)
             }
             2 => {
+                // Keep an unexpected dynamic cycle within the host stack budget.
+                const MAX_NATIVE_CALLS: usize = 128;
+                if self.native_calls == MAX_NATIVE_CALLS {
+                    return Err(resource_failure(
+                        ResourceFailureCause::ConfiguredCapacity,
+                        RuntimePhase::Evaluation,
+                        RuntimeResource::FrameStorage,
+                        Some(1),
+                        Some(0),
+                    ));
+                }
                 let function = self
                     .callees
                     .pop()
                     .ok_or(RuntimeFailure::InvalidControlState)?;
                 let argument = self.unpack(value)?;
                 let transition = return_application_argument(function, argument, &mut self.heap)?;
-                let Control::Evaluate(_, environment) = transition.control else {
+                let Control::Evaluate(body, environment) = transition.control else {
                     return Err(RuntimeFailure::InvalidControlState);
                 };
                 self.scope(environment)?;
-                Ok(0)
+                self.native_calls += 1;
+                Ok(u64::from(body.value()))
             }
-            3 => {
+            3 | 14 => {
+                if operation == 14 {
+                    self.native_calls = self
+                        .native_calls
+                        .checked_sub(1)
+                        .ok_or(RuntimeFailure::InvalidControlState)?;
+                }
                 self.environment = self
                     .scopes
                     .pop()
@@ -3395,6 +3414,15 @@ impl LlvmRuntime<'_> {
                 )?;
                 self.pack(result)
             }
+            12 => {
+                let function = self.unpack(value)?;
+                if !matches!(function, Value::Function(_)) {
+                    return Err(RuntimeFailure::UnexpectedFunctionValue);
+                }
+                reserve_managed(&mut self.callees, 1, RuntimeResource::FrameStorage, false)?;
+                self.callees.push(function);
+                Ok(0)
+            }
             _ => Err(RuntimeFailure::InvalidControlState),
         }
     }
@@ -3416,6 +3444,7 @@ pub(crate) fn run_llvm_effect(
             tuples: Vec::new(),
             handlers: Vec::new(),
             equality_left: None,
+            native_calls: 0,
             heap: Vec::new(),
             work: TypeWorkBudget::unbounded(),
             failure: None,

@@ -15,13 +15,18 @@ struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "ash-llvm-build-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        loop {
+            let path = std::env::temp_dir().join(format!(
+                "ash-llvm-build-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("LLVM build fixture: {error}"),
+            }
+        }
     }
 
     fn build_command(&self, entry: &Path, output: &Path, llvm: bool) -> Command {
@@ -38,8 +43,30 @@ impl Fixture {
         if llvm {
             command.args(["--backend", "llvm"]);
         }
-        command.arg(entry);
         command
+            .args([
+                "--root",
+                concat!("std=", env!("CARGO_MANIFEST_DIR"), "/libraries/std"),
+            ])
+            .arg(entry);
+        command
+    }
+
+    fn clang_probe(&self, script: &str) -> (std::ffi::OsString, PathBuf) {
+        let paths = std::env::var_os("PATH").unwrap();
+        let clang = std::env::split_paths(&paths)
+            .map(|directory| directory.join("clang-21"))
+            .find(|candidate| candidate.is_file())
+            .unwrap();
+        let tools = self.0.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        let wrapper = tools.join("clang-21");
+        fs::write(&wrapper, script).unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        let path =
+            std::env::join_paths(std::iter::once(tools).chain(std::env::split_paths(&paths)))
+                .unwrap();
+        (path, clang)
     }
 
     fn build(&self, entry: &Path, output: &Path, llvm: bool, refuse: bool) -> Output {
@@ -189,15 +216,7 @@ fn checked_i32_executable_matches_core_and_add_overflow_skips_multiply() {
 
     // Instrument the real module handed to clang. If a multiply site executes,
     // the published executable traps. The successful input checks the probe.
-    let tools = fixture.0.join("tools");
-    fs::create_dir(&tools).unwrap();
-    let clang = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|directory| directory.join("clang-21"))
-        .find(|candidate| candidate.is_file())
-        .unwrap();
-    let wrapper = tools.join("clang-21");
-    fs::write(
-        &wrapper,
+    let (path, clang) = fixture.clang_probe(
         r#"#!/usr/bin/env python3
 import os
 import pathlib
@@ -219,12 +238,7 @@ for argument in arguments:
         source.write_text("\n".join(lines) + "\n")
 os.execv(os.environ["ASH_TEST_LLVM_CLANG"], [os.environ["ASH_TEST_LLVM_CLANG"], *arguments])
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
-    let paths = std::env::var_os("PATH").unwrap();
-    let path =
-        std::env::join_paths(std::iter::once(tools).chain(std::env::split_paths(&paths))).unwrap();
+    );
     let probe = |source: &str| {
         fs::write(&entry, source).unwrap();
         let output = fixture
@@ -241,4 +255,193 @@ os.execv(os.environ["ASH_TEST_LLVM_CLANG"], [os.environ["ASH_TEST_LLVM_CLANG"], 
     assert_eq!(skipped.stdout, b"true\n");
     let reached = overflow_probe.replace("i32_checked_add(max, one)", "i32_checked_add(zero, one)");
     assert!(!probe(&reached).status.success());
+}
+
+const SHARED_HANDLER: &str = include_str!("../docs/design/block-lowering/shared-handler.ash");
+
+#[derive(serde::Deserialize)]
+struct HandlerCase {
+    op: String,
+    inputs: [bool; 4],
+    expected: bool,
+    reply: Option<bool>,
+}
+
+fn handler_main(cases: &[HandlerCase], variant: &str) -> String {
+    use std::fmt::Write;
+
+    let mut main = String::from("\nmain : Unit -> Bool\nmain () = match (\n");
+    for (i, case) in cases.iter().enumerate() {
+        let [accept, payload, flip, mask] = case.inputs;
+        write!(
+            main,
+            "    dispatch_{}({accept}, {payload}, {flip}, {mask})",
+            case.op
+        )
+        .unwrap();
+        main.push_str(if i + 1 == cases.len() { "\n" } else { ",\n" });
+    }
+    main.push_str(") {\n    (");
+    for (i, case) in cases.iter().enumerate() {
+        if i != 0 {
+            main.push_str(", ");
+        }
+        let [accept, ..] = case.inputs;
+        let answer = match variant {
+            "done_true" if !accept => true,
+            "non_tail" if accept => !case.expected,
+            _ => case.expected,
+        };
+        write!(main, "{answer}").unwrap();
+    }
+    main.push_str(") => true\n    _ => false\n}\n");
+    main
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn fixed_handler_preserves_each_checked_call_and_success_reply() {
+    let cases: Vec<HandlerCase> = serde_json::from_str(include_str!(
+        "../docs/design/block-lowering/shared-handler-cases.json"
+    ))
+    .unwrap();
+    assert_eq!(cases.len(), 32);
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("entry.ash");
+    let native = fixture.0.join("llvm");
+    let evaluator = fixture.0.join("core");
+
+    // Count calls to the selected method and observe its ordinary success
+    // argument just before invocation. The marker identifies each input,
+    // including a decline which never calls success.
+    let (path, clang) = fixture.clang_probe(
+        r#"#!/usr/bin/env python3
+import os
+import pathlib
+import re
+import sys
+
+arguments = sys.argv[1:]
+for argument in arguments:
+    if argument.endswith("ash-module.ll"):
+        source = pathlib.Path(argument)
+        text = source.read_text()
+        marker = "define internal i64 @ash_llvm_handler_method("
+        assert text.count(marker) == 1
+        assert text.count("call i64 @ash_llvm_handler_method(") == 1
+        head, tail = text.split(marker)
+        method, tail = tail.split("\n}\n", 1)
+        method = method.replace(
+            "\nentry:\n",
+            "\nentry:\n  call i32 @putchar(i32 58)\n  call i32 @fflush(ptr null)\n",
+            1,
+        )
+        argument = re.findall(r"call i64 %step\(ptr %ctx, i32 2, i32 0, i64 (%v[0-9]+)\)", method)
+        assert len(argument) == 2, argument
+        call = re.compile(r"(  %v[0-9]+ = call i64 %target[0-9]+\()")
+        assert len(call.findall(method)) == 1
+        before_call = (
+            f"  %observedReply = trunc i64 {argument[-1]} to i32\n"
+            "  %observedDigit = add i32 %observedReply, 48\n"
+            "  call i32 @putchar(i32 %observedDigit)\n"
+            "  call i32 @fflush(ptr null)\n"
+        )
+        method = call.sub(lambda match: before_call + match[0], method)
+        source.write_text(head + marker + method + "\n}\n" + tail
+                          + "\ndeclare i32 @putchar(i32)\ndeclare i32 @fflush(ptr)\n")
+os.execv(os.environ["ASH_TEST_LLVM_CLANG"], [os.environ["ASH_TEST_LLVM_CLANG"], *arguments])
+"#,
+    );
+    let mut observations = String::new();
+    for case in &cases {
+        observations.push(':');
+        if let Some(reply) = case.reply {
+            observations.push(if reply { '1' } else { '0' });
+        }
+    }
+    observations.push_str("true\n");
+
+    for variant in ["baseline", "done_true", "non_tail"] {
+        let source = match variant {
+            "done_true" => SHARED_HANDLER.replacen(
+                "false => false\n    }\n}\n\nfinish",
+                "false => true\n    }\n}\n\nfinish",
+                1,
+            ),
+            "non_tail" => SHARED_HANDLER.replacen(
+                "true => next (xor (payload, flip))",
+                "true => match next (xor (payload, flip)) {\n            true => false\n            false => true\n        }",
+                1,
+            ),
+            _ => SHARED_HANDLER.to_owned(),
+        };
+        if variant != "baseline" {
+            assert_ne!(source, SHARED_HANDLER);
+        }
+        fs::write(&entry, source + &handler_main(&cases, variant)).unwrap();
+        check_success(&fixture.build(&entry, &evaluator, false, false));
+        check_success(&fixture.build(&entry, &native, true, false));
+        let core = Command::new(&evaluator).output().unwrap();
+        let compiled = Command::new(&native).output().unwrap();
+        check_success(&core);
+        check_success(&compiled);
+        assert_eq!(core.stdout, b"true\n", "{variant}");
+        assert_eq!(compiled.stdout, core.stdout, "{variant}");
+        let instrumented = fixture
+            .build_command(&entry, &native, true)
+            .env("PATH", &path)
+            .env("ASH_TEST_LLVM_CLANG", &clang)
+            .output()
+            .unwrap();
+        check_success(&instrumented);
+        let observed = Command::new(&native).output().unwrap();
+        check_success(&observed);
+        assert_eq!(observed.stdout, observations.as_bytes(), "{variant}");
+    }
+
+    let (_, rest) = SHARED_HANDLER
+        .split_once("impl IAnswer<Bool, Bool>")
+        .unwrap();
+    let (_, finish) = rest.split_once("\nfinish :").unwrap();
+    let unresolved = format!(
+        "{}\nfinish :{finish}{}",
+        SHARED_HANDLER
+            .split_once("impl IAnswer<Bool, Bool>")
+            .unwrap()
+            .0,
+        handler_main(&cases, "baseline")
+    );
+    let before = fs::read(&native).unwrap();
+    fs::write(&entry, unresolved).unwrap();
+    assert!(!fixture.build(&entry, &native, true, false).status.success());
+    assert_eq!(fs::read(&native).unwrap(), before);
+
+    let coalesced = include_str!("fixtures/interface-effects/coalesced.ash")
+        .replace("main : Unit -> (Int, Int)", "pair : Unit -> (Int, Int)")
+        .replace("main () =", "pair () =");
+    fs::write(
+        fixture.0.join("fixed_choice.ash"),
+        include_str!("fixtures/interface-effects/fixed_choice.ash"),
+    )
+    .unwrap();
+    fs::write(
+        &entry,
+        coalesced
+            + "\nmain : Unit -> Bool\nmain () = match pair () {\n    (left, right) => left == right\n}\n",
+    )
+    .unwrap();
+    let core = Command::new(env!("CARGO_BIN_EXE_ash"))
+        .args([
+            "--root",
+            concat!("std=", env!("CARGO_MANIFEST_DIR"), "/libraries/std"),
+        ])
+        .arg(&entry)
+        .output()
+        .unwrap();
+    check_success(&core);
+    assert_eq!(core.stdout, b"true : Bool\n");
+    let refused = fixture.build(&entry, &native, true, false);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("does not support RegistryMetadata"));
+    assert_eq!(fs::read(&native).unwrap(), before);
 }
