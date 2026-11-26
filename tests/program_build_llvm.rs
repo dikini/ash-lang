@@ -726,3 +726,27 @@ fn llvm_exact_handler_routes_match_core() {
         assert!(!output.exists());
     }
 }
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn llvm_standard_resume_and_decline_match_core() {
+    let fixture = Fixture::new();
+    let cases = [
+        (
+            include_str!("fixtures/interface-effects/memory_syntax.ash"),
+            "(42, 42)\n",
+        ),
+        (
+            include_str!("fixtures/interface-effects/exception_syntax.ash"),
+            "(Err(42), Ok(42), Err(42))\n",
+        ),
+        (
+            include_str!("fixtures/interface-effects/exception_outward_syntax.ash"),
+            "(Err(true), Err(true))\n",
+        ),
+    ];
+    for (source, expected) in cases {
+        let core = fixture.compare_after_source_removal(source);
+        assert_eq!(core.stdout, expected.as_bytes());
+    }
+}
