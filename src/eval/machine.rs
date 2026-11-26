@@ -57,7 +57,7 @@ use crate::{
         NodeId, Primitive, PureComputation, PureExprKind, PureValue, ValidatedEffectProgram,
         ValidatedProgram,
     },
-    machine_scalar::{MachineOperation, Scalar},
+    machine_scalar::{MachineOperation, Scalar, ScalarKind},
     module::ModuleId,
     resolved::BinderId,
     types::{EffectInstance, OperationId, TypeWorkBudget},
@@ -3083,23 +3083,34 @@ pub struct LlvmRuntime<'a> {
     environment: Environment,
     scopes: Vec<Environment>,
     callees: Vec<Value>,
+    values: Vec<Value>,
+    tuples: Vec<Frame>,
+    handlers: Vec<LlvmArithmeticBoundary>,
+    equality_left: Option<Value>,
     heap: Vec<HeapCell>,
     work: TypeWorkBudget,
     failure: Option<RuntimeFailure>,
 }
 
+struct LlvmArithmeticBoundary {
+    module: ModuleId,
+    scopes: usize,
+    callees: usize,
+    tuples: usize,
+}
+
 impl LlvmRuntime<'_> {
     /// Executes one prepared runtime operation. An all-ones result signals
     /// terminal failure, and the host retains its structured cause.
-    pub fn step(&mut self, operation: u32, coordinate: u32, value: u32) -> u32 {
+    pub fn step(&mut self, operation: u32, coordinate: u32, value: u64) -> u64 {
         if self.failure.is_some() {
-            return u32::MAX;
+            return u64::MAX;
         }
         match self.perform(operation, coordinate, value) {
             Ok(value) => value,
             Err(error) => {
                 self.failure = Some(error);
-                u32::MAX
+                u64::MAX
             }
         }
     }
@@ -3111,19 +3122,44 @@ impl LlvmRuntime<'_> {
         Ok(())
     }
 
+    fn pack(&mut self, value: Value) -> Result<u64, RuntimeFailure> {
+        match value {
+            Value::Boolean(bit) => Ok(u64::from(bit)),
+            Value::Unit => Ok(2),
+            Value::MachineScalar(Scalar::I32(value)) => Ok((1 << 32) | u64::from(value as u32)),
+            value => {
+                let index = u32::try_from(self.values.len())
+                    .map_err(|_| RuntimeFailure::ResourceCapacity)?;
+                reserve_managed(&mut self.values, 1, RuntimeResource::FrameStorage, false)?;
+                self.values.push(value);
+                Ok((2 << 32) | u64::from(index))
+            }
+        }
+    }
+
+    fn unpack(&self, raw: u64) -> Result<Value, RuntimeFailure> {
+        match raw {
+            0 => Ok(Value::Boolean(false)),
+            1 => Ok(Value::Boolean(true)),
+            2 => Ok(Value::Unit),
+            raw if raw >> 32 == 1 => Ok(Value::MachineScalar(Scalar::I32(raw as i32))),
+            raw if raw >> 32 == 2 => self
+                .values
+                .get(raw as u32 as usize)
+                .cloned()
+                .ok_or(RuntimeFailure::InvalidControlState),
+            _ => Err(RuntimeFailure::InvalidControlState),
+        }
+    }
+
     fn perform(
         &mut self,
         operation: u32,
         coordinate: u32,
-        value: u32,
-    ) -> Result<u32, RuntimeFailure> {
+        value: u64,
+    ) -> Result<u64, RuntimeFailure> {
         disposal::check()?;
-        let scalar = |value| match value {
-            0 => Ok(Value::Boolean(false)),
-            1 => Ok(Value::Boolean(true)),
-            2 => Ok(Value::Unit),
-            _ => Err(RuntimeFailure::InvalidControlState),
-        };
+        let flag = coordinate;
         let coordinate = || {
             self.checked
                 .node_id_at(coordinate)
@@ -3141,26 +3177,22 @@ impl LlvmRuntime<'_> {
                     .lookup_with_work(variable.binder(), &self.program, &mut self.work)?
                     .ok_or(RuntimeFailure::MissingBinding)?;
                 if operation == 1 {
-                    if !matches!(value, Value::Function(_)) {
+                    if !matches!(value, Value::Function(_) | Value::Intrinsic(_)) {
                         return Err(RuntimeFailure::UnexpectedFunctionValue);
                     }
                     reserve_managed(&mut self.callees, 1, RuntimeResource::FrameStorage, false)?;
                     self.callees.push(value);
                     return Ok(0);
                 }
-                match value {
-                    Value::Boolean(bit) => Ok(u32::from(bit)),
-                    Value::Unit => Ok(2),
-                    _ => Err(RuntimeFailure::InvalidControlState),
-                }
+                self.pack(value)
             }
             2 => {
                 let function = self
                     .callees
                     .pop()
                     .ok_or(RuntimeFailure::InvalidControlState)?;
-                let transition =
-                    return_application_argument(function, scalar(value)?, &mut self.heap)?;
+                let argument = self.unpack(value)?;
+                let transition = return_application_argument(function, argument, &mut self.heap)?;
                 let Control::Evaluate(_, environment) = transition.control else {
                     return Err(RuntimeFailure::InvalidControlState);
                 };
@@ -3183,14 +3215,185 @@ impl LlvmRuntime<'_> {
                 let (transition, arm) = return_match_selected(
                     matcher.arms().to_vec().into_boxed_slice(),
                     self.environment.clone(),
-                    scalar(value)?,
+                    self.unpack(value)?,
                     &self.heap,
                 )?;
                 let Control::Evaluate(_, environment) = transition.control else {
                     return Err(RuntimeFailure::InvalidControlState);
                 };
                 self.scope(environment)?;
-                u32::try_from(arm).map_err(|_| RuntimeFailure::ResourceCapacity)
+                Ok(arm as u64)
+            }
+            5 => {
+                let transition = dispatch_entry(
+                    &self.program,
+                    coordinate()?,
+                    self.environment.clone(),
+                    &mut self.heap,
+                    &mut self.work,
+                )?;
+                let Control::Return(result) = transition.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                self.pack(result)
+            }
+            6 => {
+                let PureExprKind::Computation(PureComputation::Tuple(tuple)) =
+                    pure_expression(&self.program, coordinate()?)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let transition = enter_tuple(tuple, self.environment.clone(), &mut self.work)?;
+                reserve_managed(&mut self.tuples, 1, RuntimeResource::FrameStorage, false)?;
+                self.tuples.push(
+                    transition
+                        .frame
+                        .ok_or(RuntimeFailure::InvalidControlState)?,
+                );
+                Ok(0)
+            }
+            7 => {
+                let Frame::Tuple {
+                    elements,
+                    next,
+                    values,
+                    environment,
+                } = self
+                    .tuples
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let item = self.unpack(value)?;
+                let transition =
+                    return_tuple(elements, next, values, environment, item, &mut self.heap)?;
+                if let Some(frame) = transition.frame {
+                    self.tuples.push(frame);
+                    Ok(0)
+                } else if let Control::Return(value) = transition.control {
+                    self.pack(value)
+                } else {
+                    Err(RuntimeFailure::InvalidControlState)
+                }
+            }
+            8 => {
+                let PureExprKind::Computation(PureComputation::Bind(binding)) =
+                    pure_expression(&self.program, coordinate()?)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let environment = self
+                    .environment
+                    .clone()
+                    .extend(binding.binder().id(), self.unpack(value)?)?;
+                self.scope(environment)?;
+                Ok(0)
+            }
+            9 => {
+                let Value::Intrinsic(intrinsic) = self
+                    .callees
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?
+                else {
+                    return Err(RuntimeFailure::UnexpectedFunctionValue);
+                };
+                let argument = self.unpack(value)?;
+                let result = apply_intrinsic(intrinsic, argument, &mut self.heap, &mut self.work)?;
+                self.pack(result)
+            }
+            10 => {
+                let Value::Intrinsic(intrinsic) = self
+                    .callees
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?
+                else {
+                    return Err(RuntimeFailure::UnexpectedFunctionValue);
+                };
+                if !intrinsic.authentic_module()
+                    || intrinsic.operation()
+                        != crate::core::packed::Intrinsic::Machine(
+                            ScalarKind::I32,
+                            MachineOperation::Handle,
+                        )
+                {
+                    return Err(RuntimeFailure::InvalidControlState);
+                }
+                let thunk = dispatch_entry(
+                    &self.program,
+                    coordinate()?,
+                    self.environment.clone(),
+                    &mut self.heap,
+                    &mut self.work,
+                )?;
+                let Control::Return(thunk) = thunk.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let entered = return_application_argument(thunk, Value::Unit, &mut self.heap)?;
+                let Control::Evaluate(_, environment) = entered.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                charge_runtime_work(&mut self.work, 1, RuntimePhase::Evaluation)?;
+                reserve_control(&mut self.handlers, 1, RuntimeResource::FrameStorage, false)?;
+                self.handlers.push(LlvmArithmeticBoundary {
+                    module: intrinsic.module(),
+                    scopes: self.scopes.len(),
+                    callees: self.callees.len(),
+                    tuples: self.tuples.len(),
+                });
+                self.scope(environment)?;
+                Ok(0)
+            }
+            11 => {
+                let boundary = self
+                    .handlers
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                let result = if flag == 0 {
+                    let Value::MachineScalar(result @ Scalar::I32(_)) = self.unpack(value)? else {
+                        return Err(RuntimeFailure::InvalidControlState);
+                    };
+                    Some(result)
+                } else {
+                    None
+                };
+                while self.scopes.len() > boundary.scopes {
+                    self.environment = self
+                        .scopes
+                        .pop()
+                        .ok_or(RuntimeFailure::InvalidControlState)?;
+                    disposal::check()?;
+                }
+                self.callees.truncate(boundary.callees);
+                self.tuples.truncate(boundary.tuples);
+                let value = machine_outcome(
+                    boundary.module,
+                    ScalarKind::I32,
+                    MachineOperation::Handle,
+                    if result.is_some() { 0 } else { 2 },
+                    result,
+                    &mut self.heap,
+                )?;
+                self.pack(value)
+            }
+            13 => {
+                let value = self.unpack(value)?;
+                if flag == 0 {
+                    self.equality_left = Some(value);
+                    return Ok(0);
+                }
+                let left = self
+                    .equality_left
+                    .take()
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                let result = apply_primitive(
+                    Primitive::Equal,
+                    left,
+                    value,
+                    &mut self.heap,
+                    &mut self.work,
+                )?;
+                self.pack(result)
             }
             _ => Err(RuntimeFailure::InvalidControlState),
         }
@@ -3199,7 +3402,7 @@ impl LlvmRuntime<'_> {
 
 pub(crate) fn run_llvm_effect(
     checked: &ValidatedEffectProgram,
-    native: impl FnOnce(&mut LlvmRuntime<'_>) -> u32,
+    native: impl FnOnce(&mut LlvmRuntime<'_>) -> u64,
 ) -> Result<bool, RuntimeFailure> {
     let disposal = disposal::Scope::enter();
     let result = (|| {
@@ -3209,6 +3412,10 @@ pub(crate) fn run_llvm_effect(
             environment: Environment::new(),
             scopes: Vec::new(),
             callees: Vec::new(),
+            values: Vec::new(),
+            tuples: Vec::new(),
+            handlers: Vec::new(),
+            equality_left: None,
             heap: Vec::new(),
             work: TypeWorkBudget::unbounded(),
             failure: None,
@@ -3238,7 +3445,11 @@ pub(crate) fn run_llvm_effect(
         if let Some(failure) = state.failure.take() {
             return Err(failure);
         }
-        if !state.scopes.is_empty() || !state.callees.is_empty() {
+        if !state.scopes.is_empty()
+            || !state.callees.is_empty()
+            || !state.tuples.is_empty()
+            || !state.handlers.is_empty()
+        {
             return Err(RuntimeFailure::InvalidControlState);
         }
         match result {

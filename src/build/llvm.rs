@@ -4,9 +4,14 @@ use std::{collections::HashMap, fmt::Write};
 
 use crate::{
     core::{
-        CorePatternKind, EffectExprKind, NodeId, PureComputation, PureExprKind, PureValue,
-        ValidatedEffectProgram,
+        EffectExprKind, NodeId, PureComputation, PureExprKind, PureValue, ValidatedEffectProgram,
     },
+    core::{
+        LoweredCall,
+        packed::Intrinsic,
+        primitive::{Primitive, PrimitiveNode},
+    },
+    machine_scalar::{MachineOperation, ScalarKind},
     resolved::BinderId,
     types::{Type, TypeWorkBudget},
 };
@@ -24,6 +29,8 @@ type Result<T> = std::result::Result<T, Failure>;
 enum Scalar {
     Bool,
     Unit,
+    I32,
+    Managed,
 }
 
 impl Scalar {
@@ -31,6 +38,14 @@ impl Scalar {
         match ty {
             Type::Bool => Ok(Self::Bool),
             Type::Unit => Ok(Self::Unit),
+            Type::Int | Type::Tuple(_) => Ok(Self::Managed),
+            Type::Nominal(id) if id.module().is_builtin_machine() => {
+                Ok(if *ty == ScalarKind::I32.nominal(id.module()) {
+                    Self::I32
+                } else {
+                    Self::Managed
+                })
+            }
             _ => Err(Failure::Unsupported),
         }
     }
@@ -44,6 +59,34 @@ struct Expr {
 enum ExprKind {
     Immediate(u32),
     Read(u32),
+    Literal(u32),
+    Tuple {
+        site: u32,
+        elements: Vec<Expr>,
+    },
+    Bind {
+        site: u32,
+        value: Box<Expr>,
+        body: Box<Expr>,
+    },
+    Intrinsic {
+        function: u32,
+        argument: Box<Expr>,
+    },
+    Equal {
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Checked {
+        operation: MachineOperation,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Handle {
+        function: u32,
+        thunk: u32,
+        body: Box<Expr>,
+    },
     Call {
         function: u32,
         target: usize,
@@ -70,6 +113,7 @@ struct Lowering<'a> {
     active: Vec<BinderId>,
     code: Vec<Option<Expr>>,
     work: &'a mut TypeWorkBudget,
+    handle: Option<crate::module::ModuleId>,
 }
 
 impl Lowering<'_> {
@@ -87,7 +131,7 @@ impl Lowering<'_> {
         }
         self.work.charge(48).map_err(|_| Failure::Resource)?;
         let node = self.core.node(id).ok_or(Failure::Invalid)?;
-        if !node.effects().is_empty() {
+        if !node.effects().is_empty() && self.handle.is_none() {
             return Err(Failure::Unsupported);
         }
         let ty = Scalar::from_type(&node.ty)?;
@@ -97,18 +141,120 @@ impl Lowering<'_> {
             }
             EffectExprKind::Pure(PureExprKind::Value(PureValue::Unit(_))) => ExprKind::Immediate(2),
             EffectExprKind::Pure(PureExprKind::Variable(_)) => ExprKind::Read(self.coordinate(id)?),
+            EffectExprKind::Pure(PureExprKind::Value(
+                PureValue::Integer(_) | PureValue::Constructor(_),
+            )) => ExprKind::Literal(self.coordinate(id)?),
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Bind(binding))) => {
+                ExprKind::Bind {
+                    site: self.coordinate(id)?,
+                    value: Box::new(self.expr(binding.initializer(), depth + 1)?),
+                    body: Box::new(self.expr(binding.body(), depth + 1)?),
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) => {
+                let mut elements = Vec::new();
+                elements
+                    .try_reserve_exact(tuple.elements().len())
+                    .map_err(|_| Failure::Resource)?;
+                for &element in tuple.elements() {
+                    elements.push(self.expr(element, depth + 1)?);
+                }
+                ExprKind::Tuple {
+                    site: self.coordinate(id)?,
+                    elements,
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Primitive(
+                operation,
+            ))) => self.equal(*operation, depth)?,
             EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(call))) => {
+                let coordinate = self.coordinate(call.function())?;
                 let callee = self.core.node(call.function()).ok_or(Failure::Invalid)?;
                 let EffectExprKind::Pure(PureExprKind::Variable(callee)) = &callee.kind else {
                     return Err(Failure::Unsupported);
                 };
-                let function = self.coordinate(call.function())?;
-                let target = self.function(callee.binder(), depth + 1)?;
-                let argument = Box::new(self.expr(call.argument(), depth + 1)?);
-                ExprKind::Call {
-                    function,
-                    target,
-                    argument,
+                let member = self
+                    .members
+                    .get(&callee.binder())
+                    .ok_or(Failure::Unsupported)?;
+                let implementation = self.core.node(*member).ok_or(Failure::Invalid)?;
+                let argument = call.argument();
+                if let Some(LoweredCall::Integer(operation)) =
+                    self.core.shared().lowered_integer_call(id)
+                {
+                    self.equal(operation, depth)?
+                } else if let Some(LoweredCall::CheckedI32 { module, kernel }) =
+                    self.core.shared().lowered_integer_call(id)
+                {
+                    if self.handle != Some(module)
+                        || !matches!(kernel, MachineOperation::Add | MachineOperation::Mul)
+                    {
+                        return Err(Failure::Unsupported);
+                    }
+                    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(
+                        tuple,
+                    ))) = &self.core.node(argument).ok_or(Failure::Invalid)?.kind
+                    else {
+                        return Err(Failure::Invalid);
+                    };
+                    let [left, right] = *tuple.elements() else {
+                        return Err(Failure::Invalid);
+                    };
+                    ExprKind::Checked {
+                        operation: kernel,
+                        left: Box::new(self.expr(left, depth + 1)?),
+                        right: Box::new(self.expr(right, depth + 1)?),
+                    }
+                } else if let EffectExprKind::Pure(PureExprKind::Value(PureValue::Intrinsic(
+                    intrinsic,
+                ))) = &implementation.kind
+                {
+                    let Intrinsic::Machine(kind, op) = intrinsic.operation() else {
+                        return Err(Failure::Unsupported);
+                    };
+                    if !intrinsic.authentic_module()
+                        || kind != ScalarKind::I32
+                        || !matches!(
+                            op,
+                            MachineOperation::Handle
+                                | MachineOperation::Construct
+                                | MachineOperation::Inspect
+                                | MachineOperation::Sub
+                        )
+                    {
+                        return Err(Failure::Unsupported);
+                    }
+                    if op == MachineOperation::Handle {
+                        let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(thunk))) =
+                            &self.core.node(argument).ok_or(Failure::Invalid)?.kind
+                        else {
+                            return Err(Failure::Unsupported);
+                        };
+                        if kind != ScalarKind::I32 || thunk.parameter().ty() != &Type::Unit {
+                            return Err(Failure::Unsupported);
+                        }
+                        let old = self.handle.replace(intrinsic.module());
+                        let body = self.expr(thunk.body(), depth + 1)?;
+                        self.handle = old;
+                        ExprKind::Handle {
+                            function: coordinate,
+                            thunk: self.coordinate(argument)?,
+                            body: Box::new(body),
+                        }
+                    } else {
+                        ExprKind::Intrinsic {
+                            function: coordinate,
+                            argument: Box::new(self.expr(argument, depth + 1)?),
+                        }
+                    }
+                } else {
+                    let target = self.function(callee.binder(), depth + 1)?;
+                    let argument = Box::new(self.expr(argument, depth + 1)?);
+                    ExprKind::Call {
+                        function: coordinate,
+                        target,
+                        argument,
+                    }
                 }
             }
             EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Match(matcher))) => {
@@ -118,15 +264,6 @@ impl Lowering<'_> {
                 arms.try_reserve_exact(matcher.arms().len())
                     .map_err(|_| Failure::Resource)?;
                 for arm in matcher.arms() {
-                    if !matches!(
-                        arm.pattern().kind,
-                        CorePatternKind::Unit
-                            | CorePatternKind::Boolean(_)
-                            | CorePatternKind::Binder(_)
-                            | CorePatternKind::Wildcard
-                    ) {
-                        return Err(Failure::Unsupported);
-                    }
                     arms.push(self.expr(arm.body(), depth + 1)?);
                 }
                 ExprKind::Match { site, input, arms }
@@ -134,6 +271,16 @@ impl Lowering<'_> {
             _ => return Err(Failure::Unsupported),
         };
         Ok(Expr { ty, kind })
+    }
+
+    fn equal(&mut self, operation: PrimitiveNode, depth: usize) -> Result<ExprKind> {
+        if operation.primitive() != Primitive::Equal {
+            return Err(Failure::Unsupported);
+        }
+        Ok(ExprKind::Equal {
+            left: Box::new(self.expr(operation.left(), depth + 1)?),
+            right: Box::new(self.expr(operation.right(), depth + 1)?),
+        })
     }
 
     fn function(&mut self, binder: BinderId, depth: usize) -> Result<usize> {
@@ -175,7 +322,9 @@ impl Lowering<'_> {
         self.selected.insert(binder, index);
         self.code.push(None);
         self.active.push(binder);
+        let old = self.handle.take();
         let code = self.expr(body, depth + 1)?;
+        self.handle = old;
         self.active.pop();
         self.code[index] = Some(code);
         Ok(index)
@@ -183,7 +332,7 @@ impl Lowering<'_> {
 }
 
 // Independently check the representation passed to the emitter.
-fn verify(expr: &Expr, definitions: &[Definition]) -> Result<()> {
+fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> {
     match &expr.kind {
         ExprKind::Immediate(value) => {
             if (*value < 2 && expr.ty == Scalar::Bool) || (*value == 2 && expr.ty == Scalar::Unit) {
@@ -191,7 +340,53 @@ fn verify(expr: &Expr, definitions: &[Definition]) -> Result<()> {
             }
             return Err(Failure::Invalid);
         }
-        ExprKind::Read(_) => {}
+        ExprKind::Read(_) | ExprKind::Literal(_) => {}
+        ExprKind::Tuple { elements, .. } => {
+            if expr.ty != Scalar::Managed || elements.is_empty() {
+                return Err(Failure::Invalid);
+            }
+            for element in elements {
+                verify(element, definitions, handled)?;
+            }
+        }
+        ExprKind::Bind { value, body, .. } => {
+            if body.ty != expr.ty {
+                return Err(Failure::Invalid);
+            }
+            verify(value, definitions, handled)?;
+            verify(body, definitions, handled)?;
+        }
+        ExprKind::Intrinsic { argument, .. } => verify(argument, definitions, handled)?,
+        ExprKind::Equal { left, right } => {
+            if expr.ty != Scalar::Bool || left.ty != Scalar::Managed || right.ty != Scalar::Managed
+            {
+                return Err(Failure::Invalid);
+            }
+            verify(left, definitions, handled)?;
+            verify(right, definitions, handled)?;
+        }
+        ExprKind::Checked {
+            operation,
+            left,
+            right,
+        } => {
+            if !handled
+                || !matches!(operation, MachineOperation::Add | MachineOperation::Mul)
+                || expr.ty != Scalar::I32
+                || left.ty != Scalar::I32
+                || right.ty != Scalar::I32
+            {
+                return Err(Failure::Invalid);
+            }
+            verify(left, definitions, handled)?;
+            verify(right, definitions, handled)?;
+        }
+        ExprKind::Handle { body, .. } => {
+            if expr.ty != Scalar::Managed || body.ty != Scalar::I32 {
+                return Err(Failure::Invalid);
+            }
+            verify(body, definitions, true)?;
+        }
         ExprKind::Call {
             target, argument, ..
         } => {
@@ -199,15 +394,15 @@ fn verify(expr: &Expr, definitions: &[Definition]) -> Result<()> {
             if callee.input != argument.ty || callee.output != expr.ty {
                 return Err(Failure::Invalid);
             }
-            verify(argument, definitions)?;
+            verify(argument, definitions, handled)?;
         }
         ExprKind::Match { input, arms, .. } => {
             if arms.is_empty() || arms.iter().any(|arm| arm.ty != expr.ty) {
                 return Err(Failure::Invalid);
             }
-            verify(input, definitions)?;
+            verify(input, definitions, handled)?;
             for arm in arms {
-                verify(arm, definitions)?;
+                verify(arm, definitions, handled)?;
             }
         }
     }
@@ -234,7 +429,14 @@ pub(super) fn compile(
             .try_reserve(group.members().len())
             .map_err(|_| Failure::Resource)?;
         for member in group.members() {
-            let expr = core.node(member.initializer()).ok_or(Failure::Invalid)?;
+            let mut expr = core.node(member.initializer()).ok_or(Failure::Invalid)?;
+            while let EffectExprKind::Pure(PureExprKind::Computation(
+                PureComputation::TypeAbstraction(abstraction),
+            )) = &expr.kind
+            {
+                work.charge(1).map_err(|_| Failure::Resource)?;
+                expr = core.node(abstraction.body()).ok_or(Failure::Invalid)?;
+            }
             if !matches!(
                 expr.kind,
                 EffectExprKind::Pure(PureExprKind::Value(
@@ -256,19 +458,24 @@ pub(super) fn compile(
         active: Vec::new(),
         code: Vec::new(),
         work,
+        handle: None,
     };
     let entry = lower.expr(root, 0)?;
     if entry.ty != Scalar::Bool {
         return Err(Failure::Unsupported);
     }
-    verify(&entry, &lower.functions)?;
-    let mut output = String::from("target triple = \"x86_64-unknown-linux-gnu\"\n\n");
+    verify(&entry, &lower.functions, false)?;
+    let mut output = String::from(concat!(
+        "target triple = \"x86_64-unknown-linux-gnu\"\n\n",
+        "declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)\n",
+        "declare { i32, i1 } @llvm.smul.with.overflow.i32(i32, i32)\n\n",
+    ));
     for (index, expr) in lower.code.iter().enumerate() {
         let expr = expr.as_ref().ok_or(Failure::Invalid)?;
         if expr.ty != lower.functions[index].output {
             return Err(Failure::Invalid);
         }
-        verify(expr, &lower.functions)?;
+        verify(expr, &lower.functions, false)?;
         emit(
             &mut output,
             &format!("ash_llvm_fn_{index}"),
@@ -287,14 +494,18 @@ pub(super) fn compile(
 fn emit(output: &mut String, name: &str, linkage: &str, expr: &Expr) {
     writeln!(
         output,
-        "define {linkage}i32 @{name}(ptr %ctx, ptr %step) {{\nentry:"
+        "define {linkage}i64 @{name}(ptr %ctx, ptr %step) {{\nentry:"
     )
     .unwrap();
-    let mut emitter = Emitter { output, next: 0 };
+    let mut emitter = Emitter {
+        output,
+        next: 0,
+        overflow: None,
+    };
     let result = emitter.expr(expr);
     writeln!(
         emitter.output,
-        "  ret i32 {result}\nfailed:\n  ret i32 -1\n}}\n"
+        "  ret i64 {result}\nfailed:\n  ret i64 -1\n}}\n"
     )
     .unwrap();
 }
@@ -302,6 +513,7 @@ fn emit(output: &mut String, name: &str, linkage: &str, expr: &Expr) {
 struct Emitter<'a> {
     output: &'a mut String,
     next: usize,
+    overflow: Option<usize>,
 }
 
 impl Emitter<'_> {
@@ -313,13 +525,13 @@ impl Emitter<'_> {
 
     fn checked(&mut self, call: &str) -> String {
         let id = self.fresh();
-        writeln!(self.output, "  %v{id} = {call}\n  %ok{id} = icmp ne i32 %v{id}, -1\n  br i1 %ok{id}, label %ok_{id}, label %failed\nok_{id}:").unwrap();
+        writeln!(self.output, "  %v{id} = {call}\n  %ok{id} = icmp ne i64 %v{id}, -1\n  br i1 %ok{id}, label %ok_{id}, label %failed\nok_{id}:").unwrap();
         format!("%v{id}")
     }
 
     fn step(&mut self, op: u32, site: u32, arg: &str) -> String {
         self.checked(&format!(
-            "call i32 %step(ptr %ctx, i32 {op}, i32 {site}, i32 {arg})"
+            "call i64 %step(ptr %ctx, i32 {op}, i32 {site}, i64 {arg})"
         ))
     }
 
@@ -327,6 +539,78 @@ impl Emitter<'_> {
         match &expr.kind {
             ExprKind::Immediate(value) => value.to_string(),
             ExprKind::Read(site) => self.step(0, *site, "0"),
+            ExprKind::Literal(site) => self.step(5, *site, "0"),
+            ExprKind::Tuple { site, elements } => {
+                self.step(6, *site, "0");
+                let mut result = String::new();
+                for element in elements {
+                    let element = self.expr(element);
+                    result = self.step(7, 0, &element);
+                }
+                result
+            }
+            ExprKind::Bind { site, value, body } => {
+                let value = self.expr(value);
+                self.step(8, *site, &value);
+                let answer = self.expr(body);
+                self.step(3, 0, "0");
+                answer
+            }
+            ExprKind::Intrinsic { function, argument } => {
+                self.step(1, *function, "0");
+                let value = self.expr(argument);
+                self.step(9, 0, &value)
+            }
+            ExprKind::Equal { left, right } => {
+                let left = self.expr(left);
+                let right = self.expr(right);
+                self.step(13, 0, &left);
+                self.step(13, 1, &right)
+            }
+            ExprKind::Checked {
+                operation,
+                left,
+                right,
+            } => {
+                let left = self.expr(left);
+                let right = self.expr(right);
+                let id = self.fresh();
+                let overflow = self.overflow.expect("validated checked region");
+                let op = if *operation == MachineOperation::Add {
+                    "sadd"
+                } else {
+                    "smul"
+                };
+                writeln!(self.output, concat!(
+                    "  %left{0} = trunc i64 {1} to i32\n",
+                    "  %right{0} = trunc i64 {2} to i32\n",
+                    "  %pair{0} = call {{ i32, i1 }} @llvm.{3}.with.overflow.i32(i32 %left{0}, i32 %right{0})\n",
+                    "  %overflow{0} = extractvalue {{ i32, i1 }} %pair{0}, 1\n",
+                    "  br i1 %overflow{0}, label %overflow_{4}, label %arithmetic_{0}\n",
+                    "arithmetic_{0}:\n",
+                    "  %value{0} = extractvalue {{ i32, i1 }} %pair{0}, 0\n",
+                    "  %bits{0} = zext i32 %value{0} to i64\n",
+                    "  %scalar{0} = or i64 %bits{0}, 4294967296",
+                ),id,left,right,op,overflow).unwrap();
+                format!("%scalar{id}")
+            }
+            ExprKind::Handle {
+                function,
+                thunk,
+                body,
+            } => {
+                self.step(1, *function, "0");
+                self.step(10, *thunk, "0");
+                let id = self.fresh();
+                let old = self.overflow.replace(id);
+                let value = self.expr(body);
+                self.overflow = old;
+                let ok = self.step(11, 0, &value);
+                writeln!(self.output, "  br label %completed_{id}\ncompleted_{id}:\n  br label %result_{id}\noverflow_{id}:").unwrap();
+                let failed = self.step(11, 1, "0");
+                writeln!(self.output, "  br label %rejected_{id}\nrejected_{id}:\n  br label %result_{id}\nresult_{id}:\n  %outcome{id} = phi i64 [ {ok}, %completed_{id} ], [ {failed}, %rejected_{id} ]").unwrap();
+                format!("%outcome{id}")
+            }
             ExprKind::Call {
                 function,
                 target,
@@ -336,7 +620,7 @@ impl Emitter<'_> {
                 let arg = self.expr(argument);
                 self.step(2, 0, &arg);
                 let answer = self.checked(&format!(
-                    "call i32 @ash_llvm_fn_{target}(ptr %ctx, ptr %step)"
+                    "call i64 @ash_llvm_fn_{target}(ptr %ctx, ptr %step)"
                 ));
                 self.step(3, 0, "0");
                 answer
@@ -345,9 +629,9 @@ impl Emitter<'_> {
                 let input = self.expr(input);
                 let choice = self.step(4, *site, &input);
                 let id = self.fresh();
-                writeln!(self.output, "  switch i32 {choice}, label %failed [").unwrap();
+                writeln!(self.output, "  switch i64 {choice}, label %failed [").unwrap();
                 for index in 0..arms.len() {
-                    writeln!(self.output, "    i32 {index}, label %arm_{id}_{index}").unwrap();
+                    writeln!(self.output, "    i64 {index}, label %arm_{id}_{index}").unwrap();
                 }
                 self.output.push_str("  ]\n");
                 let mut incoming = Vec::new();
@@ -364,7 +648,7 @@ impl Emitter<'_> {
                 }
                 writeln!(
                     self.output,
-                    "join_{id}:\n  %match{id} = phi i32 {}",
+                    "join_{id}:\n  %match{id} = phi i64 {}",
                     incoming.join(", ")
                 )
                 .unwrap();

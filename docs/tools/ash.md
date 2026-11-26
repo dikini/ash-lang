@@ -68,7 +68,9 @@ Select the opt-in LLVM backend with `ash build --backend llvm`. The scalar
 profile takes closed programs with a Boolean result, function-only
 initialization, direct calls, and scalar matches. It uses the same
 validated Effect Core and prepares the runtime state before invoking the
-compiled entry. The default backend is `evaluator`.
+compiled entry. It supports authenticated checked I32 add and multiply inside
+`i32_handle`, including nested boundaries, and the conversions used by the
+checked I32 profile. The default backend is `evaluator`.
 
 The LLVM path uses `clang-21` 21.1.8 and `opt-21` on the supported GNU target.
 It retains the input IR and object beside the generated host in
