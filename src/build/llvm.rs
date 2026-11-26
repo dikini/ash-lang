@@ -116,6 +116,8 @@ enum Scalar {
     I32,
     Managed,
     Callable,
+    Polymorphic,
+    Variable,
 }
 
 impl Scalar {
@@ -124,8 +126,12 @@ impl Scalar {
             Type::Bool => Ok(Self::Bool),
             Type::Unit => Ok(Self::Unit),
             Type::Int => Ok(Self::Int),
-            Type::Tuple(_) => Ok(Self::Managed),
+            Type::Tuple(_) | Type::Bytes | Type::String | Type::Application(_, _) => {
+                Ok(Self::Managed)
+            }
             Type::Function(_, _) => Ok(Self::Callable),
+            Type::Forall(_, _) => Ok(Self::Polymorphic),
+            Type::Variable(_) => Ok(Self::Variable),
             Type::Nominal(id) if id.module().is_builtin_machine() => {
                 Ok(if *ty == ScalarKind::I32.nominal(id.module()) {
                     Self::I32
@@ -148,6 +154,14 @@ enum ExprKind {
     Immediate(u32),
     Read(u32),
     Literal(u32),
+    Abstract {
+        site: u32,
+        forwarding: Option<Box<Expr>>,
+    },
+    Instantiate {
+        site: u32,
+        function: Box<Expr>,
+    },
     Indirect {
         function: Box<Expr>,
         argument: Box<Expr>,
@@ -251,10 +265,16 @@ impl Lowering<'_> {
             }
             EffectExprKind::Pure(PureExprKind::Value(PureValue::Unit(_))) => ExprKind::Immediate(2),
             EffectExprKind::Pure(PureExprKind::Variable(variable)) => {
-                if ty == Scalar::Callable
-                    && let Some(&member) = self.members.get(&variable.binder())
-                {
-                    self.function(member, depth + 1)?;
+                if let Some(&member) = self.members.get(&variable.binder()) {
+                    match ty {
+                        Scalar::Callable => {
+                            self.function(member, depth + 1)?;
+                        }
+                        Scalar::Polymorphic => {
+                            self.abstraction(member, depth + 1)?;
+                        }
+                        _ => {}
+                    }
                 }
                 ExprKind::Read(self.coordinate(id)?)
             }
@@ -263,8 +283,42 @@ impl Lowering<'_> {
                 ExprKind::Literal(self.coordinate(id)?)
             }
             EffectExprKind::Pure(PureExprKind::Value(
-                PureValue::Integer(_) | PureValue::Constructor(_),
+                PureValue::Integer(_) | PureValue::String(_) | PureValue::Constructor(_),
             )) => ExprKind::Literal(self.coordinate(id)?),
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+                abstraction,
+            ))) => {
+                self.abstraction(id, depth + 1)?;
+                let body = abstraction.body();
+                let forwarding = match &self.core.node(body).ok_or(Failure::Invalid)?.kind {
+                    EffectExprKind::Pure(PureExprKind::Variable(_)) => Some(body),
+                    EffectExprKind::Pure(PureExprKind::Computation(
+                        PureComputation::TypeApplication(application),
+                    )) if matches!(
+                        self.core
+                            .node(application.function())
+                            .ok_or(Failure::Invalid)?
+                            .kind,
+                        EffectExprKind::Pure(PureExprKind::Variable(_))
+                    ) =>
+                    {
+                        Some(application.function())
+                    }
+                    _ => None,
+                };
+                ExprKind::Abstract {
+                    site: self.coordinate(id)?,
+                    forwarding: forwarding
+                        .map(|base| self.expr(base, depth + 1).map(Box::new))
+                        .transpose()?,
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+                application,
+            ))) => ExprKind::Instantiate {
+                site: self.coordinate(id)?,
+                function: Box::new(self.expr(application.function(), depth + 1)?),
+            },
             EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Bind(binding))) => {
                 ExprKind::Bind {
                     site: self.coordinate(id)?,
@@ -374,28 +428,17 @@ impl Lowering<'_> {
                         intrinsic,
                     ))) = &self.core.node(member).ok_or(Failure::Invalid)?.kind
                 {
-                    let Intrinsic::Machine(kind, op) = intrinsic.operation() else {
-                        return Err(Failure::Unsupported);
-                    };
-                    if !intrinsic.authentic_module()
-                        || kind != ScalarKind::I32
-                        || !matches!(
-                            op,
-                            MachineOperation::Handle
-                                | MachineOperation::Construct
-                                | MachineOperation::Inspect
-                                | MachineOperation::Sub
-                        )
-                    {
+                    if !intrinsic.authentic_module() {
                         return Err(Failure::Unsupported);
                     }
-                    if op == MachineOperation::Handle {
+                    let operation = intrinsic.operation();
+                    if operation == Intrinsic::Machine(ScalarKind::I32, MachineOperation::Handle) {
                         let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(thunk))) =
                             &self.core.node(argument).ok_or(Failure::Invalid)?.kind
                         else {
                             return Err(Failure::Unsupported);
                         };
-                        if kind != ScalarKind::I32 || thunk.parameter().ty() != &Type::Unit {
+                        if thunk.parameter().ty() != &Type::Unit {
                             return Err(Failure::Unsupported);
                         }
                         let old = self.handle.replace(intrinsic.module());
@@ -406,11 +449,30 @@ impl Lowering<'_> {
                             thunk: self.coordinate(argument)?,
                             body: Box::new(body),
                         }
-                    } else {
+                    } else if matches!(
+                        operation,
+                        Intrinsic::Machine(
+                            ScalarKind::I32,
+                            MachineOperation::Construct
+                                | MachineOperation::Inspect
+                                | MachineOperation::Sub
+                        ) | Intrinsic::IntegerArithmetic(_)
+                            | Intrinsic::BytesEmpty
+                            | Intrinsic::BytesAppendByte { .. }
+                            | Intrinsic::BytesAt { .. }
+                            | Intrinsic::BytesLength
+                            | Intrinsic::BytesEqual
+                            | Intrinsic::StringToUtf8
+                            | Intrinsic::StringFromUtf8 { .. }
+                            | Intrinsic::StringByteLength
+                            | Intrinsic::StringEqual
+                    ) {
                         ExprKind::Intrinsic {
                             function: coordinate,
                             argument: Box::new(self.expr(argument, depth + 1)?),
                         }
+                    } else {
+                        return Err(Failure::Unsupported);
                     }
                 } else if let Some(member) = definition {
                     if Some(member) == self.fixed_method {
@@ -490,7 +552,30 @@ impl Lowering<'_> {
             .function_capture_binders(initializer)
             .ok_or(Failure::Invalid)?;
         let input = Scalar::from_type(function.parameter().ty())?;
-        let body = function.body();
+        self.definition(initializer, function.body(), input, depth)
+    }
+
+    fn abstraction(&mut self, initializer: NodeId, depth: usize) -> Result<usize> {
+        if let Some(&index) = self.selected.get(&initializer) {
+            return Ok(index);
+        }
+        let node = self.core.node(initializer).ok_or(Failure::Invalid)?;
+        let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+            abstraction,
+        ))) = &node.kind
+        else {
+            return Err(Failure::Unsupported);
+        };
+        self.definition(initializer, abstraction.body(), Scalar::Unit, depth)
+    }
+
+    fn definition(
+        &mut self,
+        initializer: NodeId,
+        body: NodeId,
+        input: Scalar,
+        depth: usize,
+    ) -> Result<usize> {
         let output = Scalar::from_type(&self.core.node(body).ok_or(Failure::Invalid)?.ty)?;
         let index = self.functions.len();
         self.functions
@@ -529,6 +614,20 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             return Err(Failure::Invalid);
         }
         ExprKind::Read(_) | ExprKind::Literal(_) => {}
+        ExprKind::Abstract { forwarding, .. } => {
+            if expr.ty != Scalar::Polymorphic {
+                return Err(Failure::Invalid);
+            }
+            if let Some(forwarding) = forwarding {
+                verify(forwarding, definitions, handled)?;
+            }
+        }
+        ExprKind::Instantiate { function, .. } => {
+            if function.ty != Scalar::Polymorphic {
+                return Err(Failure::Invalid);
+            }
+            verify(function, definitions, handled)?;
+        }
         ExprKind::Tuple { elements, .. } => {
             if expr.ty != Scalar::Managed || elements.is_empty() {
                 return Err(Failure::Invalid);
@@ -818,11 +917,35 @@ impl Emitter<'_> {
         ))
     }
 
+    fn dispatch(&mut self, dispatch: &str) -> String {
+        let id = self.fresh();
+        writeln!(self.output,
+            "  %entered{id} = icmp uge i64 {dispatch}, {LLVM_CALL_BODY_TAG}\n  br i1 %entered{id}, label %dispatch_{id}, label %value_{id}\nvalue_{id}:\n  br label %returned_{id}\ndispatch_{id}:\n  %target{id} = call ptr @ash_llvm_lookup(i64 {dispatch})\n  %valid{id} = icmp ne ptr %target{id}, null\n  br i1 %valid{id}, label %callee_{id}, label %failed\ncallee_{id}:"
+        ).unwrap();
+        let answer = self.checked(&format!("call i64 %target{id}(ptr %ctx, ptr %step)"));
+        self.step(14, 0, "0");
+        writeln!(self.output,
+            "  br label %completed_call_{id}\ncompleted_call_{id}:\n  br label %returned_{id}\nreturned_{id}:\n  %return{id} = phi i64 [ {dispatch}, %value_{id} ], [ {answer}, %completed_call_{id} ]"
+        ).unwrap();
+        format!("%return{id}")
+    }
+
     fn expr(&mut self, expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Immediate(value) => value.to_string(),
             ExprKind::Read(site) => self.step(0, *site, "0"),
             ExprKind::Literal(site) => self.step(5, *site, "0"),
+            ExprKind::Abstract { site, forwarding } => {
+                if let Some(forwarding) = forwarding {
+                    self.expr(forwarding);
+                }
+                self.step(20, *site, "0")
+            }
+            ExprKind::Instantiate { site, function } => {
+                let function = self.expr(function);
+                let dispatch = self.step(19, *site, &function);
+                self.dispatch(&dispatch)
+            }
             ExprKind::Tuple { site, elements } => {
                 self.step(6, *site, "0");
                 let mut result = String::new();
@@ -926,16 +1049,7 @@ impl Emitter<'_> {
                 self.step(12, 0, &function);
                 let arg = self.expr(argument);
                 let dispatch = self.step(2, 0, &arg);
-                let id = self.fresh();
-                writeln!(self.output,
-                    "  %entered{id} = icmp uge i64 {dispatch}, {LLVM_CALL_BODY_TAG}\n  br i1 %entered{id}, label %dispatch_{id}, label %value_{id}\nvalue_{id}:\n  br label %returned_{id}\ndispatch_{id}:\n  %target{id} = call ptr @ash_llvm_lookup(i64 {dispatch})\n  %valid{id} = icmp ne ptr %target{id}, null\n  br i1 %valid{id}, label %callee_{id}, label %failed\ncallee_{id}:"
-                ).unwrap();
-                let answer = self.checked(&format!("call i64 %target{id}(ptr %ctx, ptr %step)"));
-                self.step(14, 0, "0");
-                writeln!(self.output,
-                    "  br label %completed_call_{id}\ncompleted_call_{id}:\n  br label %returned_{id}\nreturned_{id}:\n  %return{id} = phi i64 [ {dispatch}, %value_{id} ], [ {answer}, %completed_call_{id} ]"
-                ).unwrap();
-                format!("%return{id}")
+                self.dispatch(&dispatch)
             }
             ExprKind::Call {
                 function,

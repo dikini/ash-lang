@@ -1375,63 +1375,15 @@ impl<'runtime> Machine<'runtime> {
         caller: &Instantiation,
         value: Value,
     ) -> Result<(), RuntimeFailure> {
-        let program = self.program.clone();
-        let PureExprKind::Computation(PureComputation::TypeApplication(application)) =
-            pure_expression(&program, node)?
-        else {
-            return Err(RuntimeFailure::InvalidControlState);
-        };
-        if let Value::Location(location) = &value {
-            // The validated constructor node, registry fact and returned cell
-            // must agree before a nullary constructor can erase its arguments.
-            charge_runtime_work(&mut self.instantiation_work, 3, RuntimePhase::Evaluation)?;
-            if let PureExprKind::Value(PureValue::Constructor(constructor)) =
-                pure_expression(&program, application.function())?
-            {
-                let identity = constructor.constructor();
-                if !program
-                    .registry()
-                    .constructor(identity)
-                    .is_some_and(|fact| fact.payload.is_none())
-                    || !matches!(
-                        self.heap.get(*location).and_then(HeapCell::constructor_fields),
-                        Some((found, None)) if found == identity
-                    )
-                {
-                    return Err(RuntimeFailure::InvalidControlState);
-                }
-                self.apply(Transition::direct(Control::Return(value)));
-                return Ok(());
-            }
-        }
-        match value {
-            Value::Polymorphic {
-                abstraction,
-                mut environment,
-            } => {
-                let PureExprKind::Computation(PureComputation::TypeAbstraction(abstraction)) =
-                    pure_expression(&self.program, abstraction)?
-                else {
-                    return Err(RuntimeFailure::InvalidControlState);
-                };
-                environment.instantiation = environment.instantiation.apply(
-                    caller,
-                    abstraction.parameters(),
-                    application.arguments(),
-                    application.row_arguments(),
-                    &mut self.instantiation_work,
-                )?;
-                self.apply(Transition::direct(Control::Evaluate(
-                    abstraction.body(),
-                    environment,
-                )));
-            }
-
-            value @ Value::ConstructorFunction(_) => {
-                self.apply(Transition::direct(Control::Return(value)))
-            }
-            _ => return Err(RuntimeFailure::InvalidControlState),
-        }
+        let control = instantiated_control(
+            &self.program,
+            node,
+            caller,
+            value,
+            &self.heap,
+            &mut self.instantiation_work,
+        )?;
+        self.apply(Transition::direct(control));
         Ok(())
     }
 
@@ -2511,6 +2463,66 @@ fn return_primitive_right(
     )?)))
 }
 
+fn instantiated_control(
+    program: &ExecutableProgram,
+    node: NodeId,
+    caller: &Instantiation,
+    value: Value,
+    heap: &[HeapCell],
+    work: &mut TypeWorkBudget,
+) -> Result<Control, RuntimeFailure> {
+    let PureExprKind::Computation(PureComputation::TypeApplication(application)) =
+        pure_expression(program, node)?
+    else {
+        return Err(RuntimeFailure::InvalidControlState);
+    };
+    if let Value::Location(location) = &value {
+        // The validated constructor node, registry fact and returned cell
+        // must agree before a nullary constructor can erase its arguments.
+        charge_runtime_work(work, 3, RuntimePhase::Evaluation)?;
+        if let PureExprKind::Value(PureValue::Constructor(constructor)) =
+            pure_expression(program, application.function())?
+        {
+            let identity = constructor.constructor();
+            if !program
+                .registry()
+                .constructor(identity)
+                .is_some_and(|fact| fact.payload.is_none())
+                || !matches!(
+                    heap.get(*location).and_then(HeapCell::constructor_fields),
+                    Some((found, None)) if found == identity
+                )
+            {
+                return Err(RuntimeFailure::InvalidControlState);
+            }
+            return Ok(Control::Return(value));
+        }
+    }
+    match value {
+        Value::Polymorphic {
+            abstraction,
+            mut environment,
+        } => {
+            let PureExprKind::Computation(PureComputation::TypeAbstraction(abstraction)) =
+                pure_expression(program, abstraction)?
+            else {
+                return Err(RuntimeFailure::InvalidControlState);
+            };
+            environment.instantiation = environment.instantiation.apply(
+                caller,
+                abstraction.parameters(),
+                application.arguments(),
+                application.row_arguments(),
+                work,
+            )?;
+            Ok(Control::Evaluate(abstraction.body(), environment))
+        }
+
+        value @ Value::ConstructorFunction(_) => Ok(Control::Return(value)),
+        _ => Err(RuntimeFailure::InvalidControlState),
+    }
+}
+
 fn return_application_function(
     argument: NodeId,
     caller_environment: Environment,
@@ -3165,6 +3177,28 @@ impl LlvmRuntime<'_> {
         }
     }
 
+    fn compiled_control(&mut self, control: Control) -> Result<u64, RuntimeFailure> {
+        match control {
+            Control::Evaluate(body, environment) => {
+                // Compiled calls and instantiation bodies use the host stack.
+                const MAX_NATIVE_CALLS: usize = 512;
+                if self.native_calls == MAX_NATIVE_CALLS {
+                    return Err(resource_failure(
+                        ResourceFailureCause::ConfiguredCapacity,
+                        RuntimePhase::Evaluation,
+                        RuntimeResource::FrameStorage,
+                        Some(1),
+                        Some(0),
+                    ));
+                }
+                self.scope(environment)?;
+                self.native_calls += 1;
+                Ok(LLVM_CALL_BODY_TAG | u64::from(body.value()))
+            }
+            Control::Return(value) => self.pack(value),
+        }
+    }
+
     fn perform(
         &mut self,
         operation: u32,
@@ -3204,28 +3238,9 @@ impl LlvmRuntime<'_> {
                     .callees
                     .pop()
                     .ok_or(RuntimeFailure::InvalidControlState)?;
-                // Compiled calls use the host stack. Bound recursive entry as
-                // well as calls through a computed target.
-                const MAX_NATIVE_CALLS: usize = 512;
-                if matches!(function, Value::Function(_)) && self.native_calls == MAX_NATIVE_CALLS {
-                    return Err(resource_failure(
-                        ResourceFailureCause::ConfiguredCapacity,
-                        RuntimePhase::Evaluation,
-                        RuntimeResource::FrameStorage,
-                        Some(1),
-                        Some(0),
-                    ));
-                }
                 let argument = self.unpack(value)?;
                 let transition = return_application_argument(function, argument, &mut self.heap)?;
-                match transition.control {
-                    Control::Evaluate(body, environment) => {
-                        self.scope(environment)?;
-                        self.native_calls += 1;
-                        Ok(LLVM_CALL_BODY_TAG | u64::from(body.value()))
-                    }
-                    Control::Return(value) => self.pack(value),
-                }
+                self.compiled_control(transition.control)
             }
             3 | 14 => {
                 if operation == 14 {
@@ -3517,6 +3532,31 @@ impl LlvmRuntime<'_> {
                 }
                 Ok(0)
             }
+            19 => {
+                let value = self.unpack(value)?;
+                let control = instantiated_control(
+                    &self.program,
+                    coordinate()?,
+                    &self.environment.instantiation,
+                    value,
+                    &self.heap,
+                    &mut self.work,
+                )?;
+                self.compiled_control(control)
+            }
+            20 => {
+                let abstraction = coordinate()?;
+                let environment = project_type_abstraction(
+                    &self.program,
+                    abstraction,
+                    self.environment.clone(),
+                    &mut self.work,
+                )?;
+                self.pack(Value::Polymorphic {
+                    abstraction,
+                    environment,
+                })
+            }
             _ => Err(RuntimeFailure::InvalidControlState),
         }
     }
@@ -3585,9 +3625,15 @@ pub(crate) fn run_llvm_effect(
             (crate::types::Type::Bool, Value::Boolean(_))
                 | (crate::types::Type::Unit, Value::Unit)
                 | (
-                    crate::types::Type::Tuple(_) | crate::types::Type::Nominal(_),
+                    crate::types::Type::Tuple(_)
+                        | crate::types::Type::Nominal(_)
+                        | crate::types::Type::Application(_, _)
+                        | crate::types::Type::Bytes
+                        | crate::types::Type::String,
                     Value::Location(_)
                 )
+                | (crate::types::Type::Bytes, Value::Bytes(_))
+                | (crate::types::Type::String, Value::String(_))
                 | (
                     crate::types::Type::Int,
                     Value::SmallInteger(_) | Value::PackedInteger { .. }

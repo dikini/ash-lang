@@ -96,13 +96,27 @@ impl Fixture {
     }
 
     fn compare_after_source_removal(&self, source: &str) -> Output {
+        self.compare_modules_after_source_removal(source, &[])
+    }
+
+    fn compare_modules_after_source_removal(
+        &self,
+        source: &str,
+        imports: &[(&str, &str)],
+    ) -> Output {
         let entry = self.0.join("entry.ash");
         let core = self.0.join("core");
         let native = self.0.join("llvm");
         fs::write(&entry, source).unwrap();
+        for (name, source) in imports {
+            fs::write(self.0.join(name), source).unwrap();
+        }
         check_success(&self.build(&entry, &core, false, false));
         check_success(&self.build(&entry, &native, true, false));
         fs::remove_file(&entry).unwrap();
+        for (name, _) in imports {
+            fs::remove_file(self.0.join(name)).unwrap();
+        }
         fs::remove_dir_all(self.0.join(".ash-build")).unwrap();
         let core = Command::new(core).output().unwrap();
         let native = Command::new(native).output().unwrap();
@@ -174,7 +188,11 @@ exec cc "$@"
         assert_eq!(compiled.stdout, core.stdout);
     }
     let before = fs::read(&native).unwrap();
-    fs::write(&entry, "main : Unit -> String\nmain () = \"hello\"\n").unwrap();
+    fs::write(
+        &entry,
+        "main : Unit -> (Bool -> Bool)\nmain () = fn(value) {\n    value\n}\n",
+    )
+    .unwrap();
     let refused = fixture.build(&entry, &native, true, false);
     assert!(!refused.status.success());
     assert_eq!(fs::read(&native).unwrap(), before);
@@ -348,6 +366,76 @@ main () = {
 "#,
     );
     assert_eq!(captures.stdout, b"(true, false, Flag(true))\n");
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn llvm_generic_imports_and_packed_values_match_core() {
+    let fixture = Fixture::new();
+    let generic = fixture.compare_modules_after_source_removal(
+        r#"import library as Library
+import library (impl Equal)
+
+main : Unit -> (Int, Bool, Bool, Bool)
+main () = (Library.identity 42, Library.identity true, Library.same(1, 1), Library.same(false, false))
+"#,
+        &[(
+            "library.ash",
+            r#"pub interface Equal<A> {
+    equal : (A, A) -> Bool
+}
+
+pub impl Equal<Int> {
+    equal (left, right) = left == right
+}
+
+pub impl Equal<Bool> {
+    equal (left, _) = left
+}
+
+pub identity : A -> A
+identity value = value
+
+pub same : (A, A) -> Bool where Equal<A>
+same pair = equal pair
+"#,
+        )],
+    );
+    assert_eq!(generic.stdout, b"(42, true, true, false)\n");
+    let packed = fixture.compare_after_source_removal(
+        r#"import @builtin.bytes as B
+import @builtin.string as T
+
+main : Unit -> (String, Bytes, Bool, Int, Int)
+main () = {
+    let original = "héllo 世界\0"
+    let bytes = T.to_utf8 original
+    match T.from_utf8 bytes {
+        T.Decoded(text) => (text, bytes, T.equal(text, original), T.byte_length text, B.length bytes)
+        T.InvalidUtf8 => ("", B.empty (), false, 0, 0)
+    }
+}
+"#,
+    );
+    assert!(packed.stdout.ends_with(b", true, 14, 14)\n"));
+    let invalid = fixture.compare_after_source_removal(
+        r#"import @builtin.bytes as B
+import @builtin.string as T
+
+main : Unit -> Bool
+main () = match B.append_byte(B.empty (), 255) {
+    B.BytesAppended(bytes) => match T.from_utf8 bytes {
+        T.InvalidUtf8 => true
+        T.Decoded(_) => false
+    }
+    B.InvalidByte => false
+}
+"#,
+    );
+    assert_eq!(invalid.stdout, b"true\n");
+    let mapped =
+        fixture.compare_after_source_removal(include_str!("../benchmarks/pure/map_fold.ash"));
+    assert_eq!(mapped.stdout, b"21656800\n");
 }
 
 const CHECKED: &str = include_str!("fixtures/program-build-llvm/checked-i32.ash");

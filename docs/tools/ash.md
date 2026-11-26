@@ -65,11 +65,14 @@ The generator does not infer PR closure or delete published executables.
 ### LLVM builds
 
 Select the opt-in LLVM backend with `ash build --backend llvm`. The profile
-takes closed programs with `Bool`, `Unit`, `Int`, tuple and nominal data
-results. It supports direct recursive calls, ordinary function values with
-captures, calls through function arguments, construction and structural
-matching, and guarded recursive data in local bindings. Integer addition,
-multiplication, and equality use mathematical integers. It uses the same
+takes closed programs with `Bool`, `Unit`, `Int`, `Bytes`, `String`, tuple
+and nominal data results. It supports direct recursive calls, ordinary
+function values with captures, calls through function arguments, construction
+and structural matching, and guarded recursive data in local bindings. Linked rank-1
+instantiations and selected interface evidence use the checked lexical
+environment. Managed byte and string operations use the existing runtime.
+Integer addition, multiplication, and equality use mathematical integers.
+It uses the same
 validated Effect Core and prepares the runtime state before invoking the
 compiled entry. It supports authenticated checked I32 add and multiply inside
 `i32_handle`, including nested boundaries, and the conversions used by the
