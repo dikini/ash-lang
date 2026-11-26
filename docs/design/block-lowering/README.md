@@ -42,3 +42,31 @@ table, and admits the same helper under a different name. The emitted
 worker has one loop with scalar and cursor `phi` nodes. The test checks for
 a backedge and the absence of calls and allocation or store instructions
 in the worker. List preparation remains in the harness.
+
+## Checked I32 chain lowerer
+
+Run the checked chain through Core, the block interpreter, and emitted LLVM.
+
+```sh
+python3 -B docs/design/block-lowering/verify.py --ash target/release/ash --lower-chain
+```
+
+The lowerer admits the canonical `i32_handle` and reuses Core's authenticated
+direct-call metadata for checked add and multiply. A checked result can flow
+only along a success edge. Both overflow edges return the private
+`(false, 0)` result. The validator rejects forwarding a checked result along
+a failure edge and requires each checked opcode to match its recorded Core
+site. Admission rejects a different checked operation and a same-typed
+wrapper around the handler.
+
+The six pinned inputs cover success, both overflow sites, and signed
+extremes. The Core trace observes entry to the add and evaluation of the
+multiply's right operand. The block interpreter records each checked
+operation, and an instrumented LLVM variant records each checked block
+entry with a volatile byte store. On add overflow all three observations
+show that the multiply path was skipped. Both LLVM variants run at
+`-O0` and `-O2`. The nested-boundary and division-order fixture still runs
+against Core as a reference control.
+
+On the pinned LLVM 21.1.8 x86-64 toolchain, the uninstrumented `-O2`
+assembly branches on add overflow before the multiply instruction.

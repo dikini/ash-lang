@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Run the pinned DN-0071 Ash and handwritten LLVM reference cases."""
+"""Check the DN-0071 references and optional validated-Core lowerings."""
 
 import argparse
 import ctypes as c
 import hashlib
 import json
 import os
+from functools import partial
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -81,11 +82,11 @@ def reference_ash(ash, directory):
             "chain",
             reference_source(
                 "chain", "M.I32Arithmetic",
-                [f"chain {ash_tuple(map(word, (a, b, d)))}" for a, b, d, _ in CASES["chain"]],
+                [f"chain {ash_tuple(map(word, case['inputs']))}" for case in CASES["chain"]],
             ),
             ash_tuple(
-                "I32Unrepresentable" if result is None else f"I32Value({result})"
-                for *_, result in CASES["chain"]
+                "I32Unrepresentable" if case["expected"] is None else f"I32Value({case['expected']})"
+                for case in CASES["chain"]
             ),
         ),
         (
@@ -137,14 +138,28 @@ def check_native_fold(library):
             assert fold(seed, head) == expected, (case["name"], seed)
 
 
-def check_native_reference(library):
-    check_native_fold(library)
+def check_native_chain(library, observed=False):
     chain = library.test_chain
     chain.argtypes = [c.c_int] * 3 + [c.POINTER(c.c_int)]
-    for a, b, d, expected in CASES["chain"]:
+    if observed:
+        chain.argtypes += [c.POINTER(c.c_uint8)]
+    for case in CASES["chain"]:
+        a, b, factor = case["inputs"]
+        expected = case["expected"]
         value = c.c_int()
-        assert chain(a, b, d, c.byref(value)) == (expected is not None), (a, b, d)
-        assert value.value == (0 if expected is None else expected), (a, b, d)
+        args = [a, b, factor, c.byref(value)]
+        if observed:
+            entered = (c.c_uint8 * 2)()
+            args.append(entered)
+        assert chain(*args) == (expected is not None), (a, b, factor)
+        assert value.value == (0 if expected is None else expected), (a, b, factor)
+        if observed:
+            assert list(entered) == [1, int(case["multiply"])], (a, b, factor)
+
+
+def check_native_reference(library):
+    check_native_fold(library)
+    check_native_chain(library)
     for dispatch in (library.test_dispatch, library.test_dispatch_calls):
         dispatch.argtypes = [c.c_int] * 3
         for *inputs, expected in CASES["handler"]:
@@ -168,22 +183,40 @@ def run_native(source, directory, tools, check):
         print(f"Native {level}: all pinned inputs agree", flush=True)
 
 
-
-def lower_fold(directory, tools):
-    entry = directory / "fold.ash"
+def lower_worker(directory, name, test):
+    entry = directory / f"{name}.ash"
     environment = dict(os.environ, ASH_DN0071_ENTRY=str(entry))
     subprocess.run(
-        ["cargo", "test", "--lib", "--offline", "--locked", "dn0071::checks::boolean_fold",
+        ["cargo", "test", "--lib", "--offline", "--locked", f"dn0071::checks::{test}",
          "--", "--exact", "--ignored", "--nocapture"],
         cwd=ROOT,
         env=environment,
         check=True,
     )
-    native = directory / "lowered"
+    return entry
+
+
+def lower_fold(directory, tools):
+    entry = lower_worker(directory, "fold", "boolean_fold")
+    native = directory / "lowered-fold"
     native.mkdir()
     source = entry.with_suffix(".lowered.ll").read_text()
-    print("Checking LLVM emitted from validated Core", flush=True)
+    print("Checking Boolean fold LLVM emitted from validated Core", flush=True)
     run_native(source + "\n" + (HERE / "fold-abi.ll").read_text(), native, tools, check_native_fold)
+
+
+def lower_chain(directory, tools):
+    entry = lower_worker(directory, "chain", "checked_chain")
+    for observed, name, suffix, adapter in (
+        (False, "lowered-chain", ".lowered.ll", "chain-abi.ll"),
+        (True, "observed-chain", ".observed.ll", "chain-observed-abi.ll"),
+    ):
+        native = directory / name
+        native.mkdir()
+        source = entry.with_suffix(suffix).read_text()
+        print(f"Checking {name} LLVM emitted from validated Core", flush=True)
+        run_native(source + "\n" + (HERE / adapter).read_text(), native, tools,
+                   partial(check_native_chain, observed=observed))
 
 
 def main():
@@ -193,6 +226,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ash", type=Path, required=True)
     parser.add_argument("--lower-fold", action="store_true")
+    parser.add_argument("--lower-chain", action="store_true")
     parser.add_argument("--clang", default="clang-21")
     parser.add_argument("--llvm-as", default="llvm-as-21")
     parser.add_argument("--opt", default="opt-21")
@@ -202,11 +236,13 @@ def main():
         reference_ash(args.ash.resolve(), directory)
         source = "\n".join(
             (HERE / file).read_text()
-            for file in ("reference.ll", "fold-abi.ll", "reference-abi.ll")
+            for file in ("reference.ll", "fold-abi.ll", "chain-abi.ll", "reference-abi.ll")
         )
         run_native(source, directory, args, check_native_reference)
         if args.lower_fold:
             lower_fold(directory, args)
+        if args.lower_chain:
+            lower_chain(directory, args)
 
 
 if __name__ == "__main__":

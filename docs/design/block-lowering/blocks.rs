@@ -3,7 +3,10 @@
 
 use std::{collections::HashSet, fmt::Write};
 
-use crate::core::{NodeId, ValidatedEffectProgram};
+use crate::{
+    core::{LoweredCall, NodeId, ValidatedEffectProgram},
+    machine_scalar::MachineOperation,
+};
 
 pub(super) type Register = u8;
 
@@ -12,6 +15,7 @@ pub(super) enum Type {
     Bool,
     Flags,
     Cons,
+    I32,
 }
 
 impl Type {
@@ -19,6 +23,7 @@ impl Type {
         match self {
             Self::Bool => "i1",
             Self::Flags | Self::Cons => "ptr",
+            Self::I32 => "i32",
         }
     }
 }
@@ -27,12 +32,14 @@ impl Type {
 pub(super) enum Argument {
     Register(Register),
     NonEmpty(Register),
+    CheckedResult,
 }
 
 impl Argument {
-    fn register(self) -> Register {
+    fn llvm(self, predecessor: usize) -> String {
         match self {
-            Self::Register(register) | Self::NonEmpty(register) => register,
+            Self::Register(reg) | Self::NonEmpty(reg) => format!("%r{reg}"),
+            Self::CheckedResult => format!("%checked{predecessor}"),
         }
     }
 }
@@ -57,6 +64,35 @@ pub(super) enum Instruction {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CheckedOp {
+    Add,
+    Multiply,
+}
+
+impl CheckedOp {
+    fn intrinsic(self) -> &'static str {
+        match self {
+            Self::Add => "llvm.sadd.with.overflow.i32",
+            Self::Multiply => "llvm.smul.with.overflow.i32",
+        }
+    }
+
+    fn observation_slot(self) -> usize {
+        match self {
+            Self::Add => 0,
+            Self::Multiply => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EdgeValue {
+    None,
+    NonEmpty(Register),
+    CheckedResult,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Exit {
     Jump(Edge),
@@ -65,15 +101,32 @@ pub(super) enum Exit {
         empty: Edge,
         cons: Edge,
     },
+    Checked {
+        operation: CheckedOp,
+        left: Register,
+        right: Register,
+        success: Edge,
+        failure: Edge,
+    },
     Return(Register),
+    Overflow,
 }
 
 impl Exit {
-    fn edges(&self) -> [Option<(&Edge, Option<Register>)>; 2] {
+    fn edges(&self) -> [Option<(&Edge, EdgeValue)>; 2] {
         match self {
-            Self::Jump(edge) => [Some((edge, None)), None],
-            Self::Switch { list, empty, cons } => [Some((empty, None)), Some((cons, Some(*list)))],
-            Self::Return(_) => [None, None],
+            Self::Jump(edge) => [Some((edge, EdgeValue::None)), None],
+            Self::Switch { list, empty, cons } => [
+                Some((empty, EdgeValue::None)),
+                Some((cons, EdgeValue::NonEmpty(*list))),
+            ],
+            Self::Checked {
+                success, failure, ..
+            } => [
+                Some((success, EdgeValue::CheckedResult)),
+                Some((failure, EdgeValue::None)),
+            ],
+            Self::Return(_) | Self::Overflow => [None, None],
         }
     }
 }
@@ -85,8 +138,31 @@ pub(super) struct Block {
     pub exit: (NodeId, Exit),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Worker {
+    Fold,
+    Chain,
+}
+
+impl Worker {
+    fn parameter_types(self) -> &'static [Type] {
+        match self {
+            Self::Fold => &[Type::Bool, Type::Flags],
+            Self::Chain => &[Type::I32; 3],
+        }
+    }
+
+    fn success_type(self) -> Type {
+        match self {
+            Self::Fold => Type::Bool,
+            Self::Chain => Type::I32,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Program {
+    pub worker: Worker,
     pub blocks: Vec<Block>,
 }
 
@@ -97,14 +173,17 @@ impl Program {
         let Some(entry) = self.blocks.first() else {
             return Err("entry signature");
         };
-        if !matches!(
-            entry.parameters.as_slice(),
-            [(_, Type::Bool), (_, Type::Flags)]
-        ) {
+        if !entry.parameters.iter().map(|&(_, ty)| ty).eq(self
+            .worker
+            .parameter_types()
+            .iter()
+            .copied())
+        {
             return Err("entry signature");
         }
 
         let mut definitions = HashSet::new();
+        let checked_core = core.shared();
         let origin = |node| core.node(node).map(|_| ()).ok_or("Core provenance");
         for block in &self.blocks {
             let mut types = [None; 256];
@@ -153,13 +232,44 @@ impl Program {
                         return Err("switch edges have the same target");
                     }
                 }
-                Exit::Return(reg) if types[usize::from(*reg)] != Some(Type::Bool) => {
+                Exit::Checked {
+                    operation,
+                    left,
+                    right,
+                    success,
+                    failure,
+                } => {
+                    if self.worker != Worker::Chain
+                        || [*left, *right].map(|reg| types[usize::from(reg)])
+                            != [Some(Type::I32); 2]
+                    {
+                        return Err("checked operand type");
+                    }
+                    if success.target == failure.target {
+                        return Err("checked edges have the same target");
+                    }
+                    let expected = match operation {
+                        CheckedOp::Add => MachineOperation::Add,
+                        CheckedOp::Multiply => MachineOperation::Mul,
+                    };
+                    if !matches!(checked_core.lowered_integer_call(block.exit.0),
+                        Some(LoweredCall::CheckedI32 { kernel, .. }) if kernel == expected)
+                    {
+                        return Err("checked operation provenance");
+                    }
+                }
+                Exit::Return(reg)
+                    if types[usize::from(*reg)] != Some(self.worker.success_type()) =>
+                {
                     return Err("return operand type");
                 }
-                Exit::Jump(_) | Exit::Return(_) => {}
+                Exit::Overflow if self.worker != Worker::Chain => {
+                    return Err("overflow result type");
+                }
+                Exit::Jump(_) | Exit::Return(_) | Exit::Overflow => {}
             }
 
-            for (edge, refined) in block.exit.1.edges().into_iter().flatten() {
+            for (edge, value) in block.exit.1.edges().into_iter().flatten() {
                 if edge.target == 0 {
                     return Err("edge enters the function entry");
                 }
@@ -170,8 +280,16 @@ impl Program {
                 for (argument, &(_, ty)) in edge.arguments.iter().zip(&target.parameters) {
                     let actual = match *argument {
                         Argument::Register(reg) => types[usize::from(reg)],
-                        Argument::NonEmpty(reg) if Some(reg) == refined => Some(Type::Cons),
+                        Argument::NonEmpty(reg) if value == EdgeValue::NonEmpty(reg) => {
+                            Some(Type::Cons)
+                        }
                         Argument::NonEmpty(_) => return Err("invalid constructor refinement"),
+                        Argument::CheckedResult if value == EdgeValue::CheckedResult => {
+                            Some(Type::I32)
+                        }
+                        Argument::CheckedResult => {
+                            return Err("checked result outside success edge");
+                        }
                     };
                     if actual != Some(ty) {
                         return Err("edge argument type");
@@ -212,12 +330,20 @@ pub(super) struct Cell {
 enum Value {
     Bool(bool),
     List(Option<usize>),
+    I32(i32),
 }
 
 impl Value {
     fn boolean(self) -> bool {
         let Self::Bool(value) = self else {
             unreachable!("validated Bool operand");
+        };
+        value
+    }
+
+    fn i32(self) -> i32 {
+        let Self::I32(value) = self else {
+            unreachable!("validated I32 operand");
         };
         value
     }
@@ -232,11 +358,29 @@ impl Value {
 
 impl Validated<'_> {
     pub fn fold(&self, cells: &[Cell], seed: bool, head: Option<usize>) -> bool {
+        assert_eq!(self.0.worker, Worker::Fold);
+        self.run(cells, &[Value::Bool(seed), Value::List(head)], |_| {})
+            .expect("fold returns Bool")
+            .boolean()
+    }
+
+    pub fn chain(&self, inputs: [i32; 3], observe: impl FnMut(CheckedOp)) -> Option<i32> {
+        assert_eq!(self.0.worker, Worker::Chain);
+        self.run(&[], &inputs.map(Value::I32), observe)
+            .map(Value::i32)
+    }
+
+    fn run(
+        &self,
+        cells: &[Cell],
+        inputs: &[Value],
+        mut observe: impl FnMut(CheckedOp),
+    ) -> Option<Value> {
         let blocks = &self.0.blocks;
         let mut registers = [Value::Bool(false); 256];
         let mut arguments =
             Vec::with_capacity(blocks.iter().map(|b| b.parameters.len()).max().unwrap());
-        arguments.extend([Value::Bool(seed), Value::List(head)]);
+        arguments.extend_from_slice(inputs);
         let mut index = 0;
         loop {
             let block = &blocks[index];
@@ -264,6 +408,7 @@ impl Validated<'_> {
                     }
                 }
             }
+            let mut checked = None;
             let edge = match &block.exit.1 {
                 Exit::Jump(edge) => edge,
                 Exit::Switch { list, empty, cons } => {
@@ -273,25 +418,76 @@ impl Validated<'_> {
                         cons
                     }
                 }
-                Exit::Return(reg) => return registers[usize::from(*reg)].boolean(),
+                Exit::Checked {
+                    operation,
+                    left,
+                    right,
+                    success,
+                    failure,
+                } => {
+                    observe(*operation);
+                    let left = registers[usize::from(*left)].i32();
+                    let right = registers[usize::from(*right)].i32();
+                    checked = match operation {
+                        CheckedOp::Add => left.checked_add(right),
+                        CheckedOp::Multiply => left.checked_mul(right),
+                    };
+                    if checked.is_some() { success } else { failure }
+                }
+                Exit::Return(reg) => return Some(registers[usize::from(*reg)]),
+                Exit::Overflow => return None,
             };
-            arguments.extend(
-                edge.arguments
-                    .iter()
-                    .map(|arg| registers[usize::from(arg.register())]),
-            );
+            arguments.extend(edge.arguments.iter().map(|arg| match *arg {
+                Argument::Register(reg) | Argument::NonEmpty(reg) => registers[usize::from(reg)],
+                Argument::CheckedResult => Value::I32(checked.expect("validated success edge")),
+            }));
             index = edge.target;
         }
     }
 
     pub fn emit_llvm(&self) -> String {
-        let mut llvm =
-            String::from("target triple = \"x86_64-pc-linux-gnu\"\n\n%Cons = type { i8, ptr }\n\n");
+        self.emit(false)
+    }
+
+    pub fn emit_observed_chain(&self) -> String {
+        assert_eq!(self.0.worker, Worker::Chain);
+        self.emit(true)
+    }
+
+    fn emit(&self, observe: bool) -> String {
+        let mut llvm = String::from("target triple = \"x86_64-pc-linux-gnu\"\n\n");
         let blocks = &self.0.blocks;
-        let [(seed, _), (head, _)] = blocks[0].parameters.as_slice() else {
-            unreachable!("validated entry signature");
+        let (name, result) = match self.0.worker {
+            Worker::Fold => {
+                llvm.push_str("%Cons = type { i8, ptr }\n\n");
+                ("fold", "i1")
+            }
+            Worker::Chain => {
+                for operation in [CheckedOp::Add, CheckedOp::Multiply] {
+                    writeln!(
+                        llvm,
+                        "declare {{ i32, i1 }} @{}(i32, i32)",
+                        operation.intrinsic()
+                    )
+                    .unwrap();
+                }
+                ("chain", "{ i1, i32 }")
+            }
         };
-        writeln!(llvm, "define i1 @fold(i1 %r{seed}, ptr %r{head}) {{").unwrap();
+        let mut parameters: Vec<_> = blocks[0]
+            .parameters
+            .iter()
+            .map(|&(reg, ty)| format!("{} %r{reg}", ty.llvm()))
+            .collect();
+        if observe {
+            parameters.push("ptr %entered".to_owned());
+        }
+        writeln!(
+            llvm,
+            "define {result} @{name}({}) {{",
+            parameters.join(", ")
+        )
+        .unwrap();
         for (index, block) in blocks.iter().enumerate() {
             writeln!(llvm, "b{index}:").unwrap();
             if index != 0 {
@@ -300,8 +496,8 @@ impl Validated<'_> {
                     for (pred, predecessor) in blocks.iter().enumerate() {
                         for (edge, _) in predecessor.exit.1.edges().into_iter().flatten() {
                             if edge.target == index {
-                                let arg = edge.arguments[position].register();
-                                incoming.push(format!("[ %r{arg}, %b{pred} ]"));
+                                let arg = edge.arguments[position].llvm(pred);
+                                incoming.push(format!("[ {arg}, %b{pred} ]"));
                             }
                         }
                     }
@@ -353,7 +549,55 @@ impl Validated<'_> {
                     )
                     .unwrap();
                 }
-                Exit::Return(reg) => writeln!(llvm, "  ret i1 %r{reg}").unwrap(),
+                Exit::Checked {
+                    operation,
+                    left,
+                    right,
+                    success,
+                    failure,
+                } => {
+                    if observe {
+                        let slot = operation.observation_slot();
+                        writeln!(
+                            llvm,
+                            "  %site{index} = getelementptr i8, ptr %entered, i32 {slot}"
+                        )
+                        .unwrap();
+                        writeln!(llvm, "  store volatile i8 1, ptr %site{index}").unwrap();
+                    }
+                    writeln!(
+                        llvm,
+                        "  %pair{index} = call {{ i32, i1 }} @{}(i32 %r{left}, i32 %r{right})",
+                        operation.intrinsic()
+                    )
+                    .unwrap();
+                    writeln!(
+                        llvm,
+                        "  %checked{index} = extractvalue {{ i32, i1 }} %pair{index}, 0"
+                    )
+                    .unwrap();
+                    writeln!(
+                        llvm,
+                        "  %failed{index} = extractvalue {{ i32, i1 }} %pair{index}, 1"
+                    )
+                    .unwrap();
+                    writeln!(
+                        llvm,
+                        "  br i1 %failed{index}, label %b{}, label %b{}",
+                        failure.target, success.target
+                    )
+                    .unwrap();
+                }
+                Exit::Return(reg) => match self.0.worker {
+                    Worker::Fold => writeln!(llvm, "  ret i1 %r{reg}").unwrap(),
+                    Worker::Chain => {
+                        writeln!(llvm, "  %out{index} = insertvalue {{ i1, i32 }} {{ i1 true, i32 0 }}, i32 %r{reg}, 1").unwrap();
+                        writeln!(llvm, "  ret {{ i1, i32 }} %out{index}").unwrap();
+                    }
+                },
+                Exit::Overflow => {
+                    writeln!(llvm, "  ret {{ i1, i32 }} {{ i1 false, i32 0 }}").unwrap()
+                }
             }
         }
         llvm.push_str("}\n");

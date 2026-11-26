@@ -1,13 +1,14 @@
-//! Recognize the bounded fold shape from checked Core before selecting block
-//! instructions. Global and pattern occurrences are compared by binder ID.
+//! Select block operations from validated Core. Global and pattern
+//! occurrences are compared by binder ID.
 
-use super::blocks::{Argument, Block, Edge, Exit, Instruction, Program, Type};
+use super::blocks::{Argument, Block, CheckedOp, Edge, Exit, Instruction, Program, Type, Worker};
 use crate::{
     core::{
-        CorePattern, CorePatternKind, EffectExprKind, MatchNode, NodeId, PureComputation,
-        PureExprKind, PureValue, RecursiveBindingMember, ValidatedEffectProgram,
-        function::FunctionNode,
+        CorePattern, CorePatternKind, EffectExprKind, LoweredCall, MatchNode, NodeId,
+        PureComputation, PureExprKind, PureValue, RecursiveBindingMember, ValidatedEffectProgram,
+        function::FunctionNode, packed::Intrinsic,
     },
+    machine_scalar::{MachineOperation, ScalarKind},
     module::ModuleId,
     resolved::BinderId,
     source::SourceFile,
@@ -22,20 +23,7 @@ pub(super) fn lower_fold(
     source: &SourceFile,
 ) -> Result<Program> {
     let workers = entry_members(core, module)?;
-    let mut entries = workers.iter().filter(|worker| {
-        let span = worker.binder().origin().primary_span();
-        let bytes = span.range();
-        worker.binder().id().module() == Some(module)
-            && span.source() == source.id()
-            && source
-                .text()
-                .get(bytes.start() as usize..bytes.end() as usize)
-                == Some("fold")
-    });
-    let fold = entries.next().ok_or("missing fold definition")?;
-    if entries.next().is_some() {
-        return Err("ambiguous fold definition");
-    }
+    let fold = named_worker(workers, module, source, "fold")?;
 
     let function = function(core, fold.initializer())?;
     let matcher = match_parameter(core, function)?;
@@ -100,6 +88,7 @@ pub(super) fn lower_fold(
         arguments: args.iter().copied().map(Argument::Register).collect(),
     };
     Ok(Program {
+        worker: Worker::Fold,
         blocks: vec![
             Block {
                 parameters: vec![(0, Type::Bool), (1, Type::Flags)],
@@ -150,6 +139,30 @@ pub(super) fn lower_fold(
             },
         ],
     })
+}
+
+fn named_worker<'a>(
+    workers: &'a [RecursiveBindingMember],
+    module: ModuleId,
+    source: &SourceFile,
+    name: &str,
+) -> Result<&'a RecursiveBindingMember> {
+    let mut entries = workers.iter().filter(|worker| {
+        let span = worker.binder().origin().primary_span();
+        let bytes = span.range();
+        worker.binder().id().module() == Some(module)
+            && span.source() == source.id()
+            && source
+                .text()
+                .get(bytes.start() as usize..bytes.end() as usize)
+                == Some(name)
+    });
+    let worker = entries.next().ok_or("missing worker definition")?;
+    if entries.next().is_some() {
+        return Err("ambiguous worker definition");
+    }
+
+    Ok(worker)
 }
 
 fn entry_members(
@@ -287,4 +300,179 @@ fn boolean(
         }
         _ => Err("unsupported Boolean helper expression"),
     }
+}
+
+pub(super) struct ChainSites {
+    pub add: NodeId,
+    pub multiply_right: NodeId,
+}
+
+pub(super) fn lower_chain(
+    core: &ValidatedEffectProgram,
+    module: ModuleId,
+    source: &SourceFile,
+) -> Result<(Program, ChainSites)> {
+    let chain = named_worker(entry_members(core, module)?, module, source, "chain")?;
+    let worker = function(core, chain.initializer())?;
+    let [arm] = match_parameter(core, worker)?.arms() else {
+        return Err("expected one chain parameter arm");
+    };
+    let handle_site = arm.body();
+    let PureExprKind::Computation(PureComputation::Apply(handle)) = pure(core, handle_site)? else {
+        return Err("expected canonical i32_handle");
+    };
+    let machine = checked_handler_module(core, handle.function())?;
+    let scalar = ScalarKind::I32.nominal(machine);
+    let CorePatternKind::Tuple(fields) = &arm.pattern().kind else {
+        return Err("expected three I32 parameters");
+    };
+    let [a, b, c] = fields.as_ref() else {
+        return Err("expected three I32 parameters");
+    };
+    let [a, b, c] = [
+        pattern_binder(a, &scalar)?,
+        pattern_binder(b, &scalar)?,
+        pattern_binder(c, &scalar)?,
+    ];
+
+    let thunk = function(core, handle.argument())?;
+    let Some(EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Match(matcher)))) =
+        core.node(thunk.body()).map(|node| &node.kind)
+    else {
+        return Err("expected a Unit wildcard thunk");
+    };
+    let [thunk_arm] = matcher.arms() else {
+        return Err("expected a Unit wildcard thunk");
+    };
+    if *thunk.parameter().ty() != CoreType::Unit
+        || variable(core, matcher.scrutinee())? != thunk.parameter().id()
+        || !matches!(thunk_arm.pattern().kind, CorePatternKind::Wildcard)
+    {
+        return Err("expected a Unit wildcard thunk");
+    }
+
+    let multiply = thunk_arm.body();
+    let [add, multiply_right] = checked_operands(core, multiply, machine, MachineOperation::Mul)?;
+    let [add_left, add_right] = checked_operands(core, add, machine, MachineOperation::Add)?;
+    if [add_left, add_right, multiply_right].map(|node| variable(core, node))
+        != [Ok(a), Ok(b), Ok(c)]
+    {
+        return Err("expected chain operands in order");
+    }
+
+    let overflow = Edge {
+        target: 3,
+        arguments: vec![],
+    };
+    let blocks = vec![
+        Block {
+            parameters: vec![(0, Type::I32), (1, Type::I32), (2, Type::I32)],
+            instructions: vec![],
+            exit: (
+                add,
+                Exit::Checked {
+                    operation: CheckedOp::Add,
+                    left: 0,
+                    right: 1,
+                    success: Edge {
+                        target: 1,
+                        arguments: vec![Argument::CheckedResult, Argument::Register(2)],
+                    },
+                    failure: overflow.clone(),
+                },
+            ),
+        },
+        Block {
+            parameters: vec![(3, Type::I32), (4, Type::I32)],
+            instructions: vec![],
+            exit: (
+                multiply,
+                Exit::Checked {
+                    operation: CheckedOp::Multiply,
+                    left: 3,
+                    right: 4,
+                    success: Edge {
+                        target: 2,
+                        arguments: vec![Argument::CheckedResult],
+                    },
+                    failure: overflow,
+                },
+            ),
+        },
+        Block {
+            parameters: vec![(5, Type::I32)],
+            instructions: vec![],
+            exit: (multiply, Exit::Return(5)),
+        },
+        Block {
+            parameters: vec![],
+            instructions: vec![],
+            exit: (handle_site, Exit::Overflow),
+        },
+    ];
+    Ok((
+        Program {
+            worker: Worker::Chain,
+            blocks,
+        },
+        ChainSites {
+            add,
+            multiply_right,
+        },
+    ))
+}
+
+fn checked_handler_module(core: &ValidatedEffectProgram, callee: NodeId) -> Result<ModuleId> {
+    let error = "expected canonical i32_handle";
+    let binder = variable(core, callee)?;
+    let module = binder
+        .module()
+        .filter(|module| module.is_builtin_machine())
+        .ok_or(error)?;
+    let definition = entry_members(core, module)?
+        .iter()
+        .find(|member| member.binder().id() == binder)
+        .ok_or(error)?;
+    match pure(core, definition.initializer())? {
+        PureExprKind::Value(PureValue::Intrinsic(intrinsic))
+            if intrinsic.module() == module
+                && intrinsic.authentic_module()
+                && intrinsic.operation()
+                    == Intrinsic::Machine(ScalarKind::I32, MachineOperation::Handle) =>
+        {
+            Ok(module)
+        }
+        _ => Err(error),
+    }
+}
+
+fn checked_operands(
+    core: &ValidatedEffectProgram,
+    site: NodeId,
+    machine: ModuleId,
+    expected: MachineOperation,
+) -> Result<[NodeId; 2]> {
+    // This is the same authenticated direct-call classification used by Core
+    // evaluation. The retained application supplies its strict operand order.
+    let error = if expected == MachineOperation::Add {
+        "expected canonical checked add"
+    } else {
+        "expected canonical checked multiply"
+    };
+    if !matches!(core.shared().lowered_integer_call(site),
+        Some(LoweredCall::CheckedI32 { module, kernel }) if module == machine && kernel == expected)
+    {
+        return Err(error);
+    }
+    let Some(EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(call)))) =
+        core.node(site).map(|node| &node.kind)
+    else {
+        return Err(error);
+    };
+    let Some(EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(pair)))) =
+        core.node(call.argument()).map(|node| &node.kind)
+    else {
+        return Err(error);
+    };
+    pair.elements().try_into().map_err(|_| error)
 }
