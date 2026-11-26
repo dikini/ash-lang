@@ -19,6 +19,7 @@ pub(super) enum Type {
     Flags,
     Cons,
     I32,
+    U8,
     Closure,
     Environment,
 }
@@ -29,6 +30,7 @@ impl Type {
             Self::Bool => "i1",
             Self::Flags | Self::Cons | Self::Environment => "ptr",
             Self::I32 => "i32",
+            Self::U8 => "i8",
             Self::Closure => "{ ptr, ptr }",
         }
     }
@@ -58,6 +60,10 @@ pub(super) struct Edge {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Instruction {
+    WidenByte {
+        byte: Register,
+        result: Register,
+    },
     Fields {
         cell: Register,
         bit: Register,
@@ -176,6 +182,7 @@ pub(super) struct Block {
 pub(super) enum Worker {
     Fold,
     Chain,
+    ByteChain,
     Dispatch,
     LocalDispatch,
     Ask,
@@ -184,10 +191,15 @@ pub(super) enum Worker {
 }
 
 impl Worker {
+    fn is_chain(self) -> bool {
+        matches!(self, Self::Chain | Self::ByteChain)
+    }
+
     fn parameter_types(self) -> &'static [Type] {
         match self {
             Self::Fold => &[Type::Bool, Type::Flags],
             Self::Chain => &[Type::I32; 3],
+            Self::ByteChain => &[Type::U8; 3],
             Self::Dispatch | Self::LocalDispatch => &[Type::Bool; 3],
             Self::Ask | Self::ReturningAsk => &[Type::Bool, Type::Bool, Type::Closure],
             Self::AfterAsk => &[Type::Environment, Type::Bool],
@@ -198,6 +210,7 @@ impl Worker {
         match self {
             Self::Fold => "fold",
             Self::Chain => "chain",
+            Self::ByteChain => "chain_bytes",
             Self::Dispatch => "dispatch_calls",
             Self::LocalDispatch => "dispatch",
             Self::Ask | Self::ReturningAsk => "ask",
@@ -207,7 +220,7 @@ impl Worker {
 
     fn success_type(self) -> Type {
         match self {
-            Self::Chain => Type::I32,
+            Self::Chain | Self::ByteChain => Type::I32,
             Self::ReturningAsk => Type::Closure,
             Self::Fold | Self::Dispatch | Self::LocalDispatch | Self::Ask | Self::AfterAsk => {
                 Type::Bool
@@ -257,6 +270,14 @@ impl Program {
             for &(node, instruction) in &block.instructions {
                 origin(node)?;
                 match instruction {
+                    Instruction::WidenByte { byte, result } => {
+                        if self.worker != Worker::ByteChain
+                            || types[usize::from(byte)] != Some(Type::U8)
+                        {
+                            return Err("byte widening operand type");
+                        }
+                        define(&mut types, &mut definitions, result, Type::I32)?;
+                    }
                     Instruction::Fields { cell, bit, rest } => {
                         if types[usize::from(cell)] != Some(Type::Cons) {
                             return Err("instruction operand type");
@@ -348,7 +369,7 @@ impl Program {
                     success,
                     failure,
                 } => {
-                    if self.worker != Worker::Chain
+                    if !self.worker.is_chain()
                         || [*left, *right].map(|reg| types[usize::from(reg)])
                             != [Some(Type::I32); 2]
                     {
@@ -380,7 +401,7 @@ impl Program {
                 {
                     return Err("return operand type");
                 }
-                Exit::Overflow if self.worker != Worker::Chain => {
+                Exit::Overflow if !self.worker.is_chain() => {
                     return Err("overflow result type");
                 }
                 Exit::ReturnBool(_) if self.worker.success_type() != Type::Bool => {
@@ -451,6 +472,7 @@ enum Value {
     Bool(bool),
     List(Option<usize>),
     I32(i32),
+    U8(u8),
     Closure { code: Worker, capture: bool },
     Environment(bool),
 }
@@ -504,6 +526,12 @@ impl Validated<'_> {
             .map(Value::i32)
     }
 
+    pub fn chain_bytes(&self, inputs: [u8; 3]) -> Option<i32> {
+        assert_eq!(self.0.worker, Worker::ByteChain);
+        self.run(&[], &inputs.map(Value::U8), &mut |_| {}, None)
+            .map(Value::i32)
+    }
+
     fn run(
         &self,
         cells: &[Cell],
@@ -524,6 +552,12 @@ impl Validated<'_> {
             }
             for &(_, instruction) in &block.instructions {
                 match instruction {
+                    Instruction::WidenByte { byte, result } => {
+                        let Value::U8(value) = registers[usize::from(byte)] else {
+                            unreachable!("validated U8 operand");
+                        };
+                        registers[usize::from(result)] = Value::I32(i32::from(value));
+                    }
                     Instruction::Fields { cell, bit, rest } => {
                         let cell = cells[registers[usize::from(cell)]
                             .list()
@@ -648,7 +682,7 @@ impl Validated<'_> {
         let mut llvm = String::from("target triple = \"x86_64-pc-linux-gnu\"\n\n");
         match self.0.worker {
             Worker::Fold => llvm.push_str("%Cons = type { i8, ptr }\n\n"),
-            Worker::Chain => {
+            Worker::Chain | Worker::ByteChain => {
                 for operation in [CheckedOp::Add, CheckedOp::Multiply] {
                     writeln!(
                         llvm,
@@ -669,7 +703,7 @@ impl Validated<'_> {
         let blocks = &self.0.blocks;
         let worker = self.0.worker;
         let name = worker.llvm_name();
-        let result = if worker == Worker::Chain {
+        let result = if worker.is_chain() {
             "{ i1, i32 }"
         } else {
             worker.success_type().llvm()
@@ -721,6 +755,9 @@ impl Validated<'_> {
             for &(origin, instruction) in &block.instructions {
                 writeln!(llvm, "  ; Core node {}", origin.value()).unwrap();
                 match instruction {
+                    Instruction::WidenByte { byte, result } => {
+                        writeln!(llvm, "  %r{result} = zext i8 %r{byte} to i32").unwrap();
+                    }
                     Instruction::Fields { cell, bit, rest } => {
                         writeln!(
                             llvm,
@@ -861,7 +898,7 @@ impl Validated<'_> {
                     )
                     .unwrap();
                 }
-                Exit::Return(reg) if worker == Worker::Chain => {
+                Exit::Return(reg) if worker.is_chain() => {
                     writeln!(llvm, "  %out{index} = insertvalue {{ i1, i32 }} {{ i1 true, i32 0 }}, i32 %r{reg}, 1").unwrap();
                     writeln!(llvm, "  ret {{ i1, i32 }} %out{index}").unwrap();
                 }

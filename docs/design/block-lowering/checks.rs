@@ -308,6 +308,87 @@ fn checked_chain() {
     );
 }
 
+#[test]
+#[ignore = "run via the DN-0071 verification script"]
+fn checked_byte_chain() {
+    use super::{blocks::Instruction, lower::lower_byte_chain};
+    use crate::eval::evaluate_effect;
+
+    #[derive(Deserialize)]
+    struct ByteCases {
+        chain_bytes: Vec<ByteCase>,
+    }
+
+    #[derive(Deserialize)]
+    struct ByteCase {
+        inputs: [u8; 3],
+        expected: i32,
+    }
+
+    let entry = env::var_os("ASH_DN0071_ENTRY").expect("verification script provides the fixture");
+    let entry = Path::new(&entry);
+    let compiled = compile(entry);
+    let (core, sources) = compiled.effect_build_input().unwrap();
+    let source = sources
+        .iter()
+        .find(|(_, source)| Path::new(source.display_path()) == entry)
+        .expect("entry source provenance");
+    let program = lower_byte_chain(core, source.0, &source.1).expect("byte chain is admitted");
+    let executable = program
+        .validate(core)
+        .expect("independent block validation");
+    let cases: ByteCases = serde_json::from_str(include_str!("cases.json")).unwrap();
+    let mut expected = Vec::new();
+    for case in &cases.chain_bytes {
+        assert_eq!(
+            executable.chain_bytes(case.inputs),
+            Some(case.expected),
+            "{:?}",
+            case.inputs
+        );
+        expected.push(format!("I32Value({})", case.expected));
+    }
+    assert_eq!(
+        evaluate_effect(core)
+            .expect("Core reference executes")
+            .value
+            .to_string(),
+        format!("({})", expected.join(", "))
+    );
+
+    let mut invalid = program.clone();
+    invalid.blocks[1].instructions[0].1 = Instruction::WidenByte { byte: 3, result: 8 };
+    assert_eq!(
+        invalid.validate(core).err(),
+        Some("byte widening operand type")
+    );
+
+    let alternate = entry.with_file_name("altered-byte-chain.ash");
+    let text = fs::read_to_string(entry).unwrap();
+    fs::write(
+        &alternate,
+        text.replacen("M.i32_from_int (M.u8_to_int value)", "M.i32_from_int 1", 1),
+    )
+    .unwrap();
+    let alternate = compile(&alternate);
+    let (core, sources) = alternate.effect_build_input().unwrap();
+    let source = sources.last().unwrap();
+    assert_eq!(
+        lower_byte_chain(core, source.0, &source.1).err(),
+        Some("expected direct scalar call")
+    );
+
+    let llvm = executable.emit_llvm();
+    assert_eq!(llvm.matches("zext i8").count(), 3);
+    assert!(llvm.contains("call { i32, i1 } @llvm.sadd.with.overflow.i32"));
+    assert!(llvm.contains("call { i32, i1 } @llvm.smul.with.overflow.i32"));
+    fs::write(entry.with_extension("lowered.ll"), llvm).unwrap();
+    println!(
+        "Block interpreter matched Core on {} widened-byte inputs",
+        cases.chain_bytes.len()
+    );
+}
+
 pub(super) fn compile_handler(entry: &Path) -> (CompiledProgram, Result<FixedSlot, &'static str>) {
     let mut slot = None;
     let compiled = compile_path_observing_linked_interfaces_for_test(

@@ -71,6 +71,17 @@ against Core as a reference control.
 On the pinned LLVM 21.1.8 x86-64 toolchain, the uninstrumented `-O2`
 assembly branches on add overflow before the multiply instruction.
 
+The same command also checks four runtime triples for the widened-byte worker.
+The lowerer verifies the `U8` operands and the exact canonical conversion
+path in Core, and emits three typed zero extensions. The validator rejects a
+widening from the wrong scalar type. The optimized worker has no overflow test,
+while both checks remain in the unrestricted worker.
+
+Three constant adapters pass the pinned success, add-overflow, and
+multiply-overflow inputs to the unrestricted worker emitted from Core. Native
+results agree with Core at both optimization levels. At `-O2` each adapter
+stores and returns the expected constants without evaluating the chain.
+
 ## Fixed handler through ordinary calls
 
 Run the fixed handler through Core, the block interpreter, and emitted LLVM.

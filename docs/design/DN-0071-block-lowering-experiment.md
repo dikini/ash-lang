@@ -246,6 +246,49 @@ overflow:
 }
 ```
 
+#### Local overflow-check comparison
+
+Compare the unrestricted `I32` worker above with a variant that takes three
+dynamic `U8` inputs. In Ash, widen each input with `u8_to_int` and
+`i32_from_int`. Recognize the canonical conversion sequence in validated Core.
+Every `U8` value is in `[0, 255]`, so the conversion succeeds and can lower to
+`zext i8` to `i32`. The sum is in `[0, 510]` and the product is in
+`[0, 130050]`. Connect the same checked add and multiply edges in both workers
+and let LLVM use the widened input types. The bound comes from the local
+operand producers. [Machine scalar rules](../../spec/dynamic-semantics.md#machine-scalar-operations)
+
+The preliminary comparison used the handwritten worker above on Linux x86-64
+with LLVM 21.1.8. It changed selected inputs to `i8` followed by `zext`,
+substituted constants, or called an internal copy with the three constant
+triples from `main`. It inspected IR after `opt -passes='default<O2>' -S` and
+x86-64 assembly from `llc -O2`.
+
+| Inputs visible to LLVM | Observed result |
+| --- | --- |
+| Three unrestricted `i32` values | Both overflow checks remain, with two overflow jumps in the assembly. |
+| Three widened bytes | LLVM replaces both checked operations with plain add and multiply. The assembly has no overflow jumps. |
+| Widened bytes for `a` and `b`, unrestricted `c` | LLVM removes the add check. The multiply still tests overflow. |
+| Dynamic `a` and `b`, constant `c` of `0` or `1` | LLVM removes the multiply check. The add's overflow flag still determines success. |
+| Three constant triples from `main` | LLVM inlines and folds the calls to `(true, 20)`, `(false, 0)`, and `(false, 0)`. The add overflow in the second case takes precedence over multiplication by zero. |
+
+The [Core-derived comparison][checked-chain-probe] reproduced the
+unrestricted, three-byte, and three-constant-triple results in the table with
+LLVM 21.1.8. Core, the block interpreter, and native execution at `-O0` and
+`-O2` agreed on six unrestricted and four dynamic byte cases. The native
+constant adapters call the emitted unrestricted worker with the same triples
+used by Core. LLVM folded all three adapters at `-O2`, including the failed
+addition with a zero multiplier. Before optimization the byte worker contains
+both checked operations and three zero extensions. After optimization it
+contains ordinary add and multiply and no overflow tests. The mixed-width and
+single-constant rows describe the handwritten comparison.
+
+The probe derives the bound from the local widening operation. A separate
+interval pass would need evidence that the block interpreter benefits or that
+checked LLVM lowering retains a redundant test after the bound is exposed.
+The comparison measures code shape and agreement across execution paths.
+
+[checked-chain-probe]: block-lowering/README.md#checked-i32-chain-lowerer
+
 ### Fixed handler and local success continuation
 
 Use a resumable `Answer.ask` whose known handler can omit the success function
@@ -421,6 +464,9 @@ execution and `ash build`.
    multiply, and enclosing boundary. Add typed success edges and the overflow
    envelope. Compare success, signed extremes, and both overflow sites. In an
    instrumented run, overflow at the add must bypass the multiply block.
+   Repeat the [local overflow-check comparison](#local-overflow-check-comparison)
+   with the widened-byte variant and constant controls. Compare the Core,
+   block, and native results and inspect the optimized overflow edges.
    Reject use of the sum on the failure edge and reject unsupported callees.
    Run the existing nested-boundary and division-order fixture as a Core
    reference control.

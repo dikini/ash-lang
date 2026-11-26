@@ -312,7 +312,27 @@ pub(super) fn lower_chain(
     module: ModuleId,
     source: &SourceFile,
 ) -> Result<(Program, ChainSites)> {
-    let chain = named_worker(entry_members(core, module)?, module, source, "chain")?;
+    lower_chain_worker(core, module, source, "chain", Worker::Chain)
+}
+
+pub(super) fn lower_byte_chain(
+    core: &ValidatedEffectProgram,
+    module: ModuleId,
+    source: &SourceFile,
+) -> Result<Program> {
+    lower_chain_worker(core, module, source, "chain_bytes", Worker::ByteChain)
+        .map(|(program, _)| program)
+}
+
+fn lower_chain_worker(
+    core: &ValidatedEffectProgram,
+    module: ModuleId,
+    source: &SourceFile,
+    name: &str,
+    kind: Worker,
+) -> Result<(Program, ChainSites)> {
+    let members = entry_members(core, module)?;
+    let chain = named_worker(members, module, source, name)?;
     let worker = function(core, chain.initializer())?;
     let [arm] = match_parameter(core, worker)?.arms() else {
         return Err("expected one chain parameter arm");
@@ -322,12 +342,17 @@ pub(super) fn lower_chain(
         return Err("expected canonical i32_handle");
     };
     let machine = checked_handler_module(core, handle.function())?;
-    let scalar = ScalarKind::I32.nominal(machine);
+    let (input_kind, input_type) = if kind == Worker::ByteChain {
+        (ScalarKind::U8, Type::U8)
+    } else {
+        (ScalarKind::I32, Type::I32)
+    };
+    let scalar = input_kind.nominal(machine);
     let CorePatternKind::Tuple(fields) = &arm.pattern().kind else {
-        return Err("expected three I32 parameters");
+        return Err("expected three scalar parameters");
     };
     let [a, b, c] = fields.as_ref() else {
-        return Err("expected three I32 parameters");
+        return Err("expected three scalar parameters");
     };
     let [a, b, c] = [
         pattern_binder(a, &scalar)?,
@@ -354,11 +379,33 @@ pub(super) fn lower_chain(
     let multiply = thunk_arm.body();
     let [add, multiply_right] = checked_operands(core, multiply, machine, MachineOperation::Mul)?;
     let [add_left, add_right] = checked_operands(core, add, machine, MachineOperation::Add)?;
-    if [add_left, add_right, multiply_right].map(|node| variable(core, node))
-        != [Ok(a), Ok(b), Ok(c)]
-    {
-        return Err("expected chain operands in order");
-    }
+    let operands = [add_left, add_right, multiply_right];
+    let mut before_add = Vec::new();
+    let mut before_multiply = Vec::new();
+    let (left, right, factor) = if kind == Worker::ByteChain {
+        let widen = named_worker(members, module, source, "widen_byte")?;
+        verify_byte_widening(core, machine, widen.initializer())?;
+        for (operand, binder) in operands.into_iter().zip([a, b, c]) {
+            let (callee, argument) = direct_call(core, operand)?;
+            if callee != widen.binder().id() || variable(core, argument)? != binder {
+                return Err("expected widened chain operands in order");
+            }
+        }
+        before_add.extend([
+            (add_left, Instruction::WidenByte { byte: 0, result: 6 }),
+            (add_right, Instruction::WidenByte { byte: 1, result: 7 }),
+        ]);
+        before_multiply.push((
+            multiply_right,
+            Instruction::WidenByte { byte: 4, result: 8 },
+        ));
+        (6, 7, 8)
+    } else {
+        if operands.map(|node| variable(core, node)) != [Ok(a), Ok(b), Ok(c)] {
+            return Err("expected chain operands in order");
+        }
+        (0, 1, 4)
+    };
 
     let overflow = Edge {
         target: 3,
@@ -366,14 +413,14 @@ pub(super) fn lower_chain(
     };
     let blocks = vec![
         Block {
-            parameters: vec![(0, Type::I32), (1, Type::I32), (2, Type::I32)],
-            instructions: vec![],
+            parameters: vec![(0, input_type), (1, input_type), (2, input_type)],
+            instructions: before_add,
             exit: (
                 add,
                 Exit::Checked {
                     operation: CheckedOp::Add,
-                    left: 0,
-                    right: 1,
+                    left,
+                    right,
                     success: Edge {
                         target: 1,
                         arguments: vec![Argument::CheckedResult, Argument::Register(2)],
@@ -383,14 +430,14 @@ pub(super) fn lower_chain(
             ),
         },
         Block {
-            parameters: vec![(3, Type::I32), (4, Type::I32)],
-            instructions: vec![],
+            parameters: vec![(3, Type::I32), (4, input_type)],
+            instructions: before_multiply,
             exit: (
                 multiply,
                 Exit::Checked {
                     operation: CheckedOp::Multiply,
                     left: 3,
-                    right: 4,
+                    right: factor,
                     success: Edge {
                         target: 2,
                         arguments: vec![Argument::CheckedResult],
@@ -412,7 +459,7 @@ pub(super) fn lower_chain(
     ];
     Ok((
         Program {
-            worker: Worker::Chain,
+            worker: kind,
             blocks,
         },
         ChainSites {
@@ -420,6 +467,87 @@ pub(super) fn lower_chain(
             multiply_right,
         },
     ))
+}
+
+fn direct_call(core: &ValidatedEffectProgram, node: NodeId) -> Result<(BinderId, NodeId)> {
+    match pure(core, node)? {
+        PureExprKind::Computation(PureComputation::Apply(call)) => {
+            Ok((variable(core, call.function())?, call.argument()))
+        }
+        _ => Err("expected direct scalar call"),
+    }
+}
+
+fn machine_argument(
+    core: &ValidatedEffectProgram,
+    machine: ModuleId,
+    node: NodeId,
+    expected: Intrinsic,
+) -> Result<NodeId> {
+    let (callee, argument) = direct_call(core, node)?;
+    let error = "expected canonical scalar conversion";
+    let definition = entry_members(core, machine)?
+        .iter()
+        .find(|member| member.binder().id() == callee)
+        .ok_or(error)?;
+    if matches!(pure(core, definition.initializer())?,
+        PureExprKind::Value(PureValue::Intrinsic(intrinsic))
+        if intrinsic.module() == machine && intrinsic.authentic_module()
+            && intrinsic.operation() == expected)
+    {
+        Ok(argument)
+    } else {
+        Err(error)
+    }
+}
+
+fn verify_byte_widening(
+    core: &ValidatedEffectProgram,
+    machine: ModuleId,
+    helper: NodeId,
+) -> Result<()> {
+    let error = "expected canonical U8 to I32 widening";
+    let function = function(core, helper)?;
+    if function.parameter().ty() != &ScalarKind::U8.nominal(machine) {
+        return Err(error);
+    }
+    let byte = function.parameter().id();
+    let PureExprKind::Computation(PureComputation::Match(conversion)) =
+        pure(core, function.body())?
+    else {
+        return Err(error);
+    };
+    let integer = machine_argument(
+        core,
+        machine,
+        conversion.scrutinee(),
+        Intrinsic::Machine(ScalarKind::I32, MachineOperation::Construct),
+    )?;
+    let input = machine_argument(
+        core,
+        machine,
+        integer,
+        Intrinsic::Machine(ScalarKind::U8, MachineOperation::Inspect),
+    )?;
+    let [success, _] = conversion.arms() else {
+        return Err(error);
+    };
+    let CorePatternKind::Constructor {
+        constructor,
+        payload: Some(payload),
+    } = &success.pattern().kind
+    else {
+        return Err(error);
+    };
+    if variable(core, input)? != byte
+        || Some(*constructor)
+            != MachineOperation::Construct.result_constructor(ScalarKind::I32, machine, 0)
+        || variable(core, success.body())?
+            != pattern_binder(payload, &ScalarKind::I32.nominal(machine))?
+    {
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn checked_handler_module(core: &ValidatedEffectProgram, callee: NodeId) -> Result<ModuleId> {

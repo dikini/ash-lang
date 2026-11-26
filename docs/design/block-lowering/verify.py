@@ -90,6 +90,17 @@ def reference_ash(ash, directory):
             ),
         ),
         (
+            "chain-bytes",
+            reference_source(
+                "chain", "M.I32Arithmetic",
+                [
+                    f"chain_bytes {ash_tuple(f'byte {value}' for value in case['inputs'])}"
+                    for case in CASES["chain_bytes"]
+                ],
+            ),
+            ash_tuple(f"I32Value({case['expected']})" for case in CASES["chain_bytes"]),
+        ),
+        (
             "handler",
             reference_source(
                 "handler", "Bool",
@@ -138,12 +149,12 @@ def check_native_fold(library):
             assert fold(seed, head) == expected, (case["name"], seed)
 
 
-def check_native_chain(library, observed=False):
+def check_native_chain(library, observed=False, cases=None):
     chain = library.test_chain
     chain.argtypes = [c.c_int] * 3 + [c.POINTER(c.c_int)]
     if observed:
         chain.argtypes += [c.POINTER(c.c_uint8)]
-    for case in CASES["chain"]:
+    for case in CASES["chain"] if cases is None else cases:
         a, b, factor = case["inputs"]
         expected = case["expected"]
         value = c.c_int()
@@ -223,6 +234,73 @@ def lower_chain(directory, tools):
         print(f"Checking {name} LLVM emitted from validated Core", flush=True)
         run_native(source + "\n" + (HERE / adapter).read_text(), native, tools,
                    partial(check_native_chain, observed=observed))
+
+
+    source = entry.with_suffix(".lowered.ll").read_text()
+    optimized = optimize(source, tools)
+    for operation in ("sadd", "smul"):
+        assert f"call {{ i32, i1 }} @llvm.{operation}.with.overflow.i32" in optimized
+
+    byte_entry = lower_worker(directory, "chain-bytes", "checked_byte_chain")
+    byte_worker = byte_entry.with_suffix(".lowered.ll").read_text()
+    byte_optimized = optimize(byte_worker, tools)
+    assert "with.overflow" not in byte_optimized
+    assert "br i1" not in byte_optimized and "select i1" not in byte_optimized
+    assert "add nuw nsw i32" in byte_optimized and "mul nuw nsw i32" in byte_optimized
+    print("Optimized LLVM keeps both overflow tests for I32 and removes both for widened bytes")
+    native = directory / "lowered-chain-bytes"
+    native.mkdir()
+    run_native(
+        byte_worker + "\n" + (HERE / "chain-bytes-abi.ll").read_text(), native, tools,
+        partial(check_native_chain, cases=CASES["chain_bytes"]),
+    )
+
+    check_constant_chains(source, directory, tools)
+
+
+def optimize(source, tools):
+    return subprocess.run(
+        [tools.opt, "-passes=default<O2>", "-S", "-o", "-", "-"],
+        input=source, capture_output=True, check=True, text=True,
+    ).stdout
+
+
+def check_constant_chains(source, directory, tools):
+    # Each adapter calls the unrestricted worker emitted from validated Core.
+    # Private linkage gives LLVM the same view as the handwritten controls.
+    signature = "define { i1, i32 } @chain("
+    assert source.count(signature) == 1
+    module = source.replace(signature, "define internal { i1, i32 } @chain(")
+    cases = CASES["chain"][:3]
+    adapter = (HERE / "chain-abi.ll").read_text()
+    for index, case in enumerate(cases):
+        args = ", ".join(f"i32 {value}" for value in case["inputs"])
+        template = adapter.replace(
+            "@test_chain(i32 %a, i32 %b, i32 %c, ptr %out)", f"@test_constant_{index}(ptr %out)"
+        )
+        module += "\n" + template.replace("@chain(i32 %a, i32 %b, i32 %c)", f"@chain({args})")
+
+    optimized = optimize(module, tools)
+    assert "with.overflow" not in optimized and "@chain(" not in optimized
+    for index, case in enumerate(cases):
+        expected = case["expected"]
+        function = optimized.split(f"@test_constant_{index}(", 1)[1].split("\n}", 1)[0]
+        assert f"store i32 {expected or 0}, ptr " in function
+        assert f"ret i32 {int(expected is not None)}" in function
+    print("Optimized LLVM folds all three constant controls to their pinned results")
+
+    def check(library):
+        for index, case in enumerate(cases):
+            worker = getattr(library, f"test_constant_{index}")
+            worker.argtypes = [c.POINTER(c.c_int)]
+            value = c.c_int()
+            expected = case["expected"]
+            assert worker(c.byref(value)) == (expected is not None), case
+            assert value.value == (expected or 0), case
+
+    native = directory / "lowered-chain-constants"
+    native.mkdir()
+    run_native(module, native, tools, check)
 
 
 def lower_handler(directory, tools):
