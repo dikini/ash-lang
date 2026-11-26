@@ -167,3 +167,9 @@ The check follows both Core callers through the same published slot to the
 checked method binder.
 
 [shared-cases]: shared-handler-cases.json
+
+Both lowered dispatch entries share the validated method and retain their
+own success functions. The block check observes each input separately and
+compares the success entry count with the Core trace. It compares each
+transferred reply with the pinned payload. A malformed call operand must
+fail independent block validation.

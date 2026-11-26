@@ -250,6 +250,14 @@ fn pair_call(core: &ValidatedEffectProgram, id: NodeId) -> Result<(BinderId, [No
 }
 
 fn verify_xor(core: &ValidatedEffectProgram, helper: NodeId) -> Result<()> {
+    verify_boolean_helper(core, helper, |a, b| a ^ b).map_err(|_| "helper is not XOR")
+}
+
+fn verify_boolean_helper(
+    core: &ValidatedEffectProgram,
+    helper: NodeId,
+    expected: impl Fn(bool, bool) -> bool,
+) -> Result<()> {
     let matcher = match_parameter(core, function(core, helper)?)?;
     let [arm] = matcher.arms() else {
         return Err("expected one helper parameter arm");
@@ -259,8 +267,8 @@ fn verify_xor(core: &ValidatedEffectProgram, helper: NodeId) -> Result<()> {
     let right = pattern_binder(right, &CoreType::Bool)?;
     for a in [false, true] {
         for b in [false, true] {
-            if boolean(core, arm.body(), &[(left, a), (right, b)], 8)? != a ^ b {
-                return Err("helper is not XOR");
+            if boolean(core, arm.body(), &[(left, a), (right, b)], 8)? != expected(a, b) {
+                return Err("wrong Boolean helper truth table");
             }
         }
     }

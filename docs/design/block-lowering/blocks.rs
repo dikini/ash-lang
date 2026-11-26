@@ -3,6 +3,9 @@
 
 #[path = "local.rs"]
 mod local;
+#[path = "shared-blocks.rs"]
+mod shared;
+pub(super) use shared::{SharedOp, SharedProgram};
 
 use std::{collections::HashSet, fmt::Write};
 
@@ -59,6 +62,21 @@ pub(super) struct Edge {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(super) enum CallArguments {
+    Three([Register; 3]),
+    Four([Register; 4]),
+}
+
+impl CallArguments {
+    fn as_slice(&self) -> &[Register] {
+        match self {
+            Self::Three(arguments) => arguments,
+            Self::Four(arguments) => arguments,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Instruction {
     WidenByte {
         byte: Register,
@@ -74,6 +92,11 @@ pub(super) enum Instruction {
         right: Register,
         result: Register,
     },
+    And {
+        left: Register,
+        right: Register,
+        result: Register,
+    },
     MakeClosure {
         code: Worker,
         capture: Register,
@@ -85,7 +108,7 @@ pub(super) enum Instruction {
     },
     Call {
         callee: Worker,
-        arguments: [Register; 3],
+        arguments: CallArguments,
         result: Register,
     },
     CallClosure {
@@ -188,6 +211,9 @@ pub(super) enum Worker {
     Ask,
     ReturningAsk,
     AfterAsk,
+    SharedDispatch(SharedOp),
+    SharedAsk,
+    SharedAfter(SharedOp),
 }
 
 impl Worker {
@@ -202,7 +228,9 @@ impl Worker {
             Self::ByteChain => &[Type::U8; 3],
             Self::Dispatch | Self::LocalDispatch => &[Type::Bool; 3],
             Self::Ask | Self::ReturningAsk => &[Type::Bool, Type::Bool, Type::Closure],
-            Self::AfterAsk => &[Type::Environment, Type::Bool],
+            Self::SharedDispatch(_) => &[Type::Bool; 4],
+            Self::SharedAsk => &[Type::Bool, Type::Bool, Type::Bool, Type::Closure],
+            Self::AfterAsk | Self::SharedAfter(_) => &[Type::Environment, Type::Bool],
         }
     }
 
@@ -215,6 +243,11 @@ impl Worker {
             Self::LocalDispatch => "dispatch",
             Self::Ask | Self::ReturningAsk => "ask",
             Self::AfterAsk => "after_ask",
+            Self::SharedDispatch(SharedOp::Xor) => "shared_xor",
+            Self::SharedDispatch(SharedOp::And) => "shared_and",
+            Self::SharedAfter(SharedOp::Xor) => "shared_after_xor",
+            Self::SharedAfter(SharedOp::And) => "shared_after_and",
+            Self::SharedAsk => "shared_ask",
         }
     }
 
@@ -222,9 +255,14 @@ impl Worker {
         match self {
             Self::Chain | Self::ByteChain => Type::I32,
             Self::ReturningAsk => Type::Closure,
-            Self::Fold | Self::Dispatch | Self::LocalDispatch | Self::Ask | Self::AfterAsk => {
-                Type::Bool
-            }
+            Self::Fold
+            | Self::Dispatch
+            | Self::LocalDispatch
+            | Self::Ask
+            | Self::AfterAsk
+            | Self::SharedDispatch(_)
+            | Self::SharedAfter(_)
+            | Self::SharedAsk => Type::Bool,
         }
     }
 }
@@ -289,6 +327,11 @@ impl Program {
                         left,
                         right,
                         result,
+                    }
+                    | Instruction::And {
+                        left,
+                        right,
+                        result,
                     } => {
                         if [left, right].map(|reg| types[usize::from(reg)]) != [Some(Type::Bool); 2]
                         {
@@ -301,10 +344,12 @@ impl Program {
                         capture,
                         result,
                     } => {
-                        if self.worker != Worker::Dispatch
-                            || code != Worker::AfterAsk
-                            || types[usize::from(capture)] != Some(Type::Bool)
-                        {
+                        let expected = match self.worker {
+                            Worker::Dispatch => Worker::AfterAsk,
+                            Worker::SharedDispatch(op) => Worker::SharedAfter(op),
+                            _ => return Err("closure signature"),
+                        };
+                        if code != expected || types[usize::from(capture)] != Some(Type::Bool) {
                             return Err("closure signature");
                         }
                         define(&mut types, &mut definitions, result, Type::Closure)?;
@@ -313,7 +358,7 @@ impl Program {
                         environment,
                         result,
                     } => {
-                        if self.worker != Worker::AfterAsk
+                        if !matches!(self.worker, Worker::AfterAsk | Worker::SharedAfter(_))
                             || types[usize::from(environment)] != Some(Type::Environment)
                         {
                             return Err("capture operand type");
@@ -325,9 +370,16 @@ impl Program {
                         arguments,
                         result,
                     } => {
-                        if self.worker != Worker::Dispatch
-                            || !matches!(callee, Worker::Ask | Worker::ReturningAsk)
+                        let supported = match self.worker {
+                            Worker::Dispatch => {
+                                matches!(callee, Worker::Ask | Worker::ReturningAsk)
+                            }
+                            Worker::SharedDispatch(_) => callee == Worker::SharedAsk,
+                            _ => false,
+                        };
+                        if !supported
                             || !arguments
+                                .as_slice()
                                 .iter()
                                 .map(|&reg| types[usize::from(reg)])
                                 .eq(callee.parameter_types().iter().copied().map(Some))
@@ -341,8 +393,10 @@ impl Program {
                         argument,
                         result,
                     } => {
-                        if !matches!(self.worker, Worker::Ask | Worker::Dispatch)
-                            || types[usize::from(closure)] != Some(Type::Closure)
+                        if !matches!(
+                            self.worker,
+                            Worker::Ask | Worker::Dispatch | Worker::SharedAsk
+                        ) || types[usize::from(closure)] != Some(Type::Closure)
                             || types[usize::from(argument)] != Some(Type::Bool)
                         {
                             return Err("indirect call signature");
@@ -537,7 +591,7 @@ impl Validated<'_> {
         cells: &[Cell],
         inputs: &[Value],
         observe: &mut dyn FnMut(CheckedOp),
-        handler: Option<&ValidatedHandler<'_>>,
+        mut call: Option<&mut dyn FnMut(Worker, &[Value]) -> Value>,
     ) -> Option<Value> {
         let blocks = &self.0.blocks;
         let mut registers = [Value::Bool(false); 256];
@@ -575,6 +629,16 @@ impl Validated<'_> {
                                 ^ registers[usize::from(right)].boolean(),
                         );
                     }
+                    Instruction::And {
+                        left,
+                        right,
+                        result,
+                    } => {
+                        registers[usize::from(result)] = Value::Bool(
+                            registers[usize::from(left)].boolean()
+                                & registers[usize::from(right)].boolean(),
+                        );
+                    }
                     Instruction::MakeClosure {
                         code,
                         capture,
@@ -599,10 +663,16 @@ impl Validated<'_> {
                         arguments,
                         result,
                     } => {
-                        let arguments = arguments.map(|reg| registers[usize::from(reg)]);
-                        registers[usize::from(result)] = handler
-                            .expect("validated handler module")
-                            .call(callee, &arguments);
+                        let supplied = arguments.as_slice();
+                        let mut operands = [Value::Bool(false); 4];
+                        for (operand, reg) in operands.iter_mut().zip(supplied) {
+                            *operand = registers[usize::from(*reg)];
+                        }
+                        registers[usize::from(result)] =
+                            call.as_deref_mut().expect("validated handler module")(
+                                callee,
+                                &operands[..supplied.len()],
+                            );
                     }
                     Instruction::CallClosure {
                         closure,
@@ -614,7 +684,7 @@ impl Validated<'_> {
                             unreachable!("validated closure operand");
                         };
                         registers[usize::from(result)] =
-                            handler.expect("validated handler module").call(
+                            call.as_deref_mut().expect("validated handler module")(
                                 code,
                                 &[
                                     Value::Environment(capture),
@@ -780,6 +850,13 @@ impl Validated<'_> {
                     } => {
                         writeln!(llvm, "  %r{result} = xor i1 %r{left}, %r{right}").unwrap();
                     }
+                    Instruction::And {
+                        left,
+                        right,
+                        result,
+                    } => {
+                        writeln!(llvm, "  %r{result} = and i1 %r{left}, %r{right}").unwrap();
+                    }
                     Instruction::MakeClosure {
                         code,
                         capture,
@@ -807,6 +884,7 @@ impl Validated<'_> {
                         result,
                     } => {
                         let arguments: Vec<_> = arguments
+                            .as_slice()
                             .iter()
                             .zip(callee.parameter_types())
                             .map(|(reg, ty)| format!("{} %r{reg}", ty.llvm()))
@@ -966,7 +1044,12 @@ impl ValidatedHandler<'_> {
             _ => unreachable!("validated handler call target"),
         };
         function
-            .run(&[], arguments, &mut |_| {}, Some(self))
+            .run(
+                &[],
+                arguments,
+                &mut |_| {},
+                Some(&mut |callee, arguments| self.call(callee, arguments)),
+            )
             .expect("ordinary handler call returns a value")
     }
 

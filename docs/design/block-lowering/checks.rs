@@ -405,7 +405,10 @@ pub(super) fn compile_handler(entry: &Path) -> (CompiledProgram, Result<FixedSlo
 #[test]
 #[ignore = "run via the DN-0071 verification script"]
 fn fixed_handler() {
-    use super::{blocks::Instruction, lower::handler::lower_handler};
+    use super::{
+        blocks::{CallArguments, Instruction},
+        lower::handler::lower_handler,
+    };
 
     #[derive(Deserialize)]
     struct HandlerCases {
@@ -482,7 +485,13 @@ fn fixed_handler() {
     assert!(llvm.contains("load i1, ptr"), "success reads captured mask");
     fs::write(entry.with_extension("lowered.ll"), llvm).unwrap();
 
-    let (_, Instruction::Call { arguments, .. }) = &mut program.dispatch.blocks[0].instructions[1]
+    let (
+        _,
+        Instruction::Call {
+            arguments: CallArguments::Three(arguments),
+            ..
+        },
+    ) = &mut program.dispatch.blocks[0].instructions[1]
     else {
         panic!("dispatch contains a direct method call");
     };

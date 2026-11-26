@@ -1,7 +1,10 @@
 //! Contify the bounded handler call graph. The method may decline or use its
 //! continuation once in a tail call. Every other shape keeps the call graph.
 
-use super::{Argument, Block, Edge, Exit, Instruction, Program, Type, ValidatedHandler, Worker};
+use super::{
+    Argument, Block, CallArguments, Edge, Exit, Instruction, Program, Type, ValidatedHandler,
+    Worker,
+};
 use crate::core::NodeId;
 
 impl ValidatedHandler<'_> {
@@ -22,7 +25,7 @@ impl ValidatedHandler<'_> {
                 _,
                 Instruction::Call {
                     callee: Worker::Ask,
-                    arguments: [accept, payload, next],
+                    arguments: CallArguments::Three([accept, payload, next]),
                     result,
                 },
             ),

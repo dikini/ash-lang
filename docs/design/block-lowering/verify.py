@@ -336,6 +336,10 @@ def check_shared_fixture(ash, directory):
     entry.write_text(shared_source(rows))
     check_ash(ash, entry, ash_tuple(ash_bool(row["expected"]) for row in rows))
     lower_worker(directory, "shared-handler", "lower::handler::shared::shared_fixture")
+    for index, row in enumerate(rows):
+        (directory / f"shared-case-{index}.ash").write_text(shared_source([row]))
+    lower_worker(directory, "shared-handler", "lower::handler::shared::shared_blocks")
+
 
 
 def main():

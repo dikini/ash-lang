@@ -19,7 +19,7 @@ use crate::{
 };
 
 use super::super::blocks::{
-    Argument, Block, Edge, Exit, HandlerProgram, Instruction, Program, Type, Worker,
+    Argument, Block, CallArguments, Edge, Exit, HandlerProgram, Instruction, Program, Type, Worker,
 };
 
 pub(in crate::dn0071) struct FixedSlot {
@@ -167,7 +167,7 @@ pub(in crate::dn0071) fn lower_handler(
                         request,
                         Instruction::Call {
                             callee: Worker::Ask,
-                            arguments: [0, 1, 3],
+                            arguments: CallArguments::Three([0, 1, 3]),
                             result: 4,
                         },
                     ),
