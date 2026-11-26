@@ -64,9 +64,10 @@ The generator does not infer PR closure or delete published executables.
 
 ### LLVM builds
 
-Select the opt-in LLVM backend with `ash build --backend llvm`. The scalar
-profile takes closed programs with a Boolean result, function-only
-initialization, direct calls, and scalar matches. It uses the same
+Select the opt-in LLVM backend with `ash build --backend llvm`. The profile
+takes closed programs with a `Bool` or `Int` result, function-only
+initialization, direct calls, and scalar matches. Integer addition,
+multiplication, and equality use mathematical integers. It uses the same
 validated Effect Core and prepares the runtime state before invoking the
 compiled entry. It supports authenticated checked I32 add and multiply inside
 `i32_handle`, including nested boundaries, and the conversions used by the

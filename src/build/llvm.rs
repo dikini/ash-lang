@@ -111,6 +111,7 @@ impl FixedHandler {
 enum Scalar {
     Bool,
     Unit,
+    Int,
     I32,
     Managed,
     Callable,
@@ -121,7 +122,8 @@ impl Scalar {
         match ty {
             Type::Bool => Ok(Self::Bool),
             Type::Unit => Ok(Self::Unit),
-            Type::Int | Type::Tuple(_) => Ok(Self::Managed),
+            Type::Int => Ok(Self::Int),
+            Type::Tuple(_) => Ok(Self::Managed),
             Type::Function(_, _) => Ok(Self::Callable),
             Type::Nominal(id) if id.module().is_builtin_machine() => {
                 Ok(if *ty == ScalarKind::I32.nominal(id.module()) {
@@ -163,7 +165,9 @@ enum ExprKind {
         function: u32,
         argument: Box<Expr>,
     },
-    Equal {
+    Integer {
+        site: u32,
+        primitive: Primitive,
         left: Box<Expr>,
         right: Box<Expr>,
     },
@@ -278,7 +282,7 @@ impl Lowering<'_> {
             }
             EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Primitive(
                 operation,
-            ))) => self.equal(*operation, depth)?,
+            ))) => self.integer(id, *operation, depth)?,
             EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(call))) => {
                 let coordinate = self.coordinate(call.function())?;
                 let callee = self.core.node(call.function()).ok_or(Failure::Invalid)?;
@@ -292,7 +296,7 @@ impl Lowering<'_> {
                 if let Some(LoweredCall::Integer(operation)) =
                     self.core.shared().lowered_integer_call(id)
                 {
-                    self.equal(operation, depth)?
+                    self.integer(id, operation, depth)?
                 } else if let Some(LoweredCall::CheckedI32 { module, kernel }) =
                     self.core.shared().lowered_integer_call(id)
                 {
@@ -407,11 +411,15 @@ impl Lowering<'_> {
         Ok(Expr { ty, kind })
     }
 
-    fn equal(&mut self, operation: PrimitiveNode, depth: usize) -> Result<ExprKind> {
-        if operation.primitive() != Primitive::Equal {
-            return Err(Failure::Unsupported);
-        }
-        Ok(ExprKind::Equal {
+    fn integer(
+        &mut self,
+        site: NodeId,
+        operation: PrimitiveNode,
+        depth: usize,
+    ) -> Result<ExprKind> {
+        Ok(ExprKind::Integer {
+            site: self.coordinate(site)?,
+            primitive: operation.primitive(),
             left: Box::new(self.expr(operation.left(), depth + 1)?),
             right: Box::new(self.expr(operation.right(), depth + 1)?),
         })
@@ -495,9 +503,17 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             verify(body, definitions, handled)?;
         }
         ExprKind::Intrinsic { argument, .. } => verify(argument, definitions, handled)?,
-        ExprKind::Equal { left, right } => {
-            if expr.ty != Scalar::Bool || left.ty != Scalar::Managed || right.ty != Scalar::Managed
-            {
+        ExprKind::Integer {
+            primitive,
+            left,
+            right,
+            ..
+        } => {
+            let result = match primitive {
+                Primitive::Equal => Scalar::Bool,
+                Primitive::Add | Primitive::Multiply => Scalar::Int,
+            };
+            if expr.ty != result || left.ty != Scalar::Int || right.ty != Scalar::Int {
                 return Err(Failure::Invalid);
             }
             verify(left, definitions, handled)?;
@@ -623,7 +639,7 @@ pub(super) fn compile(
         calls_fixed_method: false,
     };
     let entry = lower.expr(root, 0)?;
-    if entry.ty != Scalar::Bool {
+    if !matches!(entry.ty, Scalar::Bool | Scalar::Int) {
         return Err(Failure::Unsupported);
     }
     if let Some((entry, method)) = fixed_entry.zip(fixed_method)
@@ -765,11 +781,13 @@ impl Emitter<'_> {
                 let value = self.expr(argument);
                 self.step(9, 0, &value)
             }
-            ExprKind::Equal { left, right } => {
+            ExprKind::Integer {
+                site, left, right, ..
+            } => {
                 let left = self.expr(left);
                 let right = self.expr(right);
                 self.step(13, 0, &left);
-                self.step(13, 1, &right)
+                self.step(15, *site, &right)
             }
             ExprKind::Checked {
                 operation,
@@ -878,10 +896,14 @@ impl Emitter<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::{LoweredCall, Primitive};
     use crate::{
         build::{__run_private_llvm_image, runtime_fingerprint},
         driver::{RunConfiguration, compile_path},
-        eval::{ResourceFailureCause, RuntimeFailure, machine_test_hooks, run_llvm_effect},
+        eval::{
+            ResourceFailureCause, RuntimeFailure, RuntimeResource, evaluate_effect,
+            machine_test_hooks, run_llvm_effect,
+        },
         module::ModuleRoots,
     };
 
@@ -916,5 +938,59 @@ mod tests {
             report.primary.resource().unwrap().cause,
             ResourceFailureCause::AllocatorRefused
         );
+    }
+
+    #[test]
+    fn llvm_integer_result_reservation_refusal_matches_core() {
+        let path =
+            std::env::temp_dir().join(format!("ash-llvm-int-result-{}.ash", std::process::id()));
+        std::fs::write(
+            &path,
+            "main : Unit -> Int\nmain () = 18446744073709551616 * 18446744073709551616\n",
+        )
+        .unwrap();
+        let compiled = compile_path(RunConfiguration {
+            entry: path.clone(),
+            roots: ModuleRoots::empty(),
+        });
+        std::fs::remove_file(path).unwrap();
+        let compiled = compiled.unwrap();
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let shared = core.shared();
+        let (site, multiply) = (0..u32::try_from(core.node_count()).unwrap())
+            .find_map(|index| {
+                let node = core.node_id_at(index)?;
+                let LoweredCall::Integer(operation) = shared.lowered_integer_call(node)? else {
+                    return None;
+                };
+                (operation.primitive() == Primitive::Multiply).then_some((index, operation))
+            })
+            .unwrap();
+        let is_result_refusal = |failure: RuntimeFailure| {
+            matches!(failure, RuntimeFailure::Report(report) if report.primary.resource().is_some_and(
+                |resource| resource.resource == RuntimeResource::PackedBytes
+                    && resource.cause == ResourceFailureCause::AllocatorRefused
+            ))
+        };
+        let core_failure = (0..64)
+            .find_map(|after| {
+                machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(after));
+                let result = evaluate_effect(core);
+                machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+                result.err().filter(|&error| is_result_refusal(error))
+            })
+            .expect("Core refusal during preparation of the packed result");
+        let native_failure = run_llvm_effect(core, |runtime| {
+            let left = runtime.step(5, multiply.left().value(), 0);
+            let right = runtime.step(5, multiply.right().value(), 0);
+            assert_ne!(left, u64::MAX);
+            assert_ne!(right, u64::MAX);
+            assert_eq!(runtime.step(13, 0, left), 0);
+            machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(0));
+            runtime.step(15, site, right)
+        })
+        .unwrap_err();
+        machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+        assert_eq!(native_failure, core_failure);
     }
 }

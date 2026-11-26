@@ -419,6 +419,26 @@ impl Evaluation {
     }
 }
 
+fn own_observed_value(
+    program: &ExecutableProgram,
+    cells: Vec<HeapCell>,
+    value: Value,
+) -> Result<(ObservedHeapOwner, Value), RuntimeFailure> {
+    let heap = ObservedHeap::with_cells(Arc::clone(program.registry()), cells)?;
+    let value = match value {
+        Value::Location(root) => {
+            Value::Data(ObservedValue::new(ObservedHeapOwner::clone(&heap), root))
+        }
+        Value::PackedInteger { digits, negative } => Value::Data(ObservedValue::integer(
+            ObservedHeapOwner::clone(&heap),
+            digits,
+            negative,
+        )),
+        value => value,
+    };
+    Ok((heap, value))
+}
+
 /// A structured evaluator invariant or runtime resource failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeFailure {
@@ -1027,24 +1047,11 @@ impl<'runtime> Machine<'runtime> {
                             1,
                             RuntimePhase::Evaluation,
                         )?;
-                        let heap = ObservedHeap::with_cells(
-                            Arc::clone(self.program.registry()),
+                        let (heap, value) = own_observed_value(
+                            &self.program,
                             std::mem::take(&mut self.heap),
+                            value,
                         )?;
-                        let value = match value {
-                            Value::Location(root) => Value::Data(ObservedValue::new(
-                                ObservedHeapOwner::clone(&heap),
-                                root,
-                            )),
-                            Value::PackedInteger { digits, negative } => {
-                                Value::Data(ObservedValue::integer(
-                                    ObservedHeapOwner::clone(&heap),
-                                    digits,
-                                    negative,
-                                ))
-                            }
-                            value => value,
-                        };
                         return Ok(Evaluation {
                             value,
                             trace: std::mem::take(&mut self.trace),
@@ -3086,7 +3093,7 @@ pub struct LlvmRuntime<'a> {
     values: Vec<Value>,
     tuples: Vec<Frame>,
     handlers: Vec<LlvmArithmeticBoundary>,
-    equality_left: Option<Value>,
+    integer_left: Option<Value>,
     native_calls: usize,
     heap: Vec<HeapCell>,
     work: TypeWorkBudget,
@@ -3397,18 +3404,36 @@ impl LlvmRuntime<'_> {
             }
             13 => {
                 let value = self.unpack(value)?;
-                if flag == 0 {
-                    self.equality_left = Some(value);
-                    return Ok(0);
+                if self.integer_left.replace(value).is_some() {
+                    return Err(RuntimeFailure::InvalidControlState);
                 }
+                Ok(0)
+            }
+            15 => {
+                let site = coordinate()?;
+                let ExecutableProgram::Effect(core) = &self.program else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let primitive = match pure_expression(&self.program, site)? {
+                    PureExprKind::Computation(PureComputation::Primitive(node)) => *node,
+                    PureExprKind::Computation(PureComputation::Apply(_)) => {
+                        let Some(LoweredCall::Integer(node)) = core.lowered_integer_call(site)
+                        else {
+                            return Err(RuntimeFailure::InvalidControlState);
+                        };
+                        node
+                    }
+                    _ => return Err(RuntimeFailure::InvalidControlState),
+                };
+                let right = self.unpack(value)?;
                 let left = self
-                    .equality_left
+                    .integer_left
                     .take()
                     .ok_or(RuntimeFailure::InvalidControlState)?;
                 let result = apply_primitive(
-                    Primitive::Equal,
+                    primitive.primitive(),
                     left,
-                    value,
+                    right,
                     &mut self.heap,
                     &mut self.work,
                 )?;
@@ -3431,7 +3456,7 @@ impl LlvmRuntime<'_> {
 pub(crate) fn run_llvm_effect(
     checked: &ValidatedEffectProgram,
     native: impl FnOnce(&mut LlvmRuntime<'_>) -> u64,
-) -> Result<bool, RuntimeFailure> {
+) -> Result<Evaluation, RuntimeFailure> {
     let disposal = disposal::Scope::enter();
     let result = (|| {
         let mut state = LlvmRuntime {
@@ -3443,7 +3468,7 @@ pub(crate) fn run_llvm_effect(
             values: Vec::new(),
             tuples: Vec::new(),
             handlers: Vec::new(),
-            equality_left: None,
+            integer_left: None,
             native_calls: 0,
             heap: Vec::new(),
             work: TypeWorkBudget::unbounded(),
@@ -3478,14 +3503,36 @@ pub(crate) fn run_llvm_effect(
             || !state.callees.is_empty()
             || !state.tuples.is_empty()
             || !state.handlers.is_empty()
+            || state.integer_left.is_some()
         {
             return Err(RuntimeFailure::InvalidControlState);
         }
-        match result {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err(RuntimeFailure::InvalidControlState),
+        let value = state.unpack(result)?;
+        let result_type = &checked.node(node).ok_or(RuntimeFailure::MissingNode)?.ty;
+        if !matches!(
+            (result_type, &value),
+            (crate::types::Type::Bool, Value::Boolean(_))
+                | (
+                    crate::types::Type::Int,
+                    Value::SmallInteger(_) | Value::PackedInteger { .. }
+                )
+        ) {
+            return Err(RuntimeFailure::InvalidControlState);
         }
+        charge_runtime_work(&mut state.work, 1, RuntimePhase::Evaluation)?;
+        let (heap, value) =
+            own_observed_value(&state.program, std::mem::take(&mut state.heap), value)?;
+        Ok(Evaluation {
+            value,
+            trace: Vec::new(),
+            max_frame_depth: 0,
+            effect_trace: None,
+            heap,
+            #[cfg(test)]
+            runtime_work: state.work.used(),
+            #[cfg(test)]
+            allocation_frames: AllocationFrameObservations::default(),
+        })
     })();
     disposal.finish(result)
 }

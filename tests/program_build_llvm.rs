@@ -30,6 +30,21 @@ impl Fixture {
     }
 
     fn build_command(&self, entry: &Path, output: &Path, llvm: bool) -> Command {
+        self.build_command_with_std(
+            entry,
+            output,
+            llvm,
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/libraries/std")),
+        )
+    }
+
+    fn build_command_with_std(
+        &self,
+        entry: &Path,
+        output: &Path,
+        llvm: bool,
+        std: &Path,
+    ) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ash"));
         let cache = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)
@@ -44,10 +59,8 @@ impl Fixture {
             command.args(["--backend", "llvm"]);
         }
         command
-            .args([
-                "--root",
-                concat!("std=", env!("CARGO_MANIFEST_DIR"), "/libraries/std"),
-            ])
+            .arg("--root")
+            .arg(format!("std={}", std.display()))
             .arg(entry);
         command
     }
@@ -143,7 +156,7 @@ exec cc "$@"
         assert_eq!(compiled.stdout, core.stdout);
     }
     let before = fs::read(&native).unwrap();
-    fs::write(&entry, "main : Unit -> Int\nmain () = 42\n").unwrap();
+    fs::write(&entry, "main : Unit -> String\nmain () = \"hello\"\n").unwrap();
     let refused = fixture.build(&entry, &native, true, false);
     assert!(!refused.status.success());
     assert_eq!(fs::read(&native).unwrap(), before);
@@ -174,6 +187,78 @@ exec cc "$@"
     let result = Command::new(native).output().unwrap();
     check_success(&result);
     assert_eq!(result.stdout, b"false\n");
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn llvm_integer_results_match_core_after_source_removal() {
+    let fixture = Fixture::new();
+    let app = fixture.0.join("app");
+    let standard = fixture.0.join("standard");
+    fs::create_dir(&app).unwrap();
+    fs::create_dir(&standard).unwrap();
+    fs::write(
+        standard.join("answer.ash"),
+        "pub value : Unit -> Int\nvalue () = 42\n",
+    )
+    .unwrap();
+    let entry = app.join("main.ash");
+    let cases = [
+        (
+            "import @std.answer as Answer\n\nmain : Unit -> Int\nmain () = Answer.value(())\n",
+            "42\n",
+        ),
+        (
+            r#"import @builtin.machine as M
+
+main : Unit -> Int
+main () = match (M.i32_from_int 0, M.i32_from_int 42) {
+    (M.I32Converted(zero), M.I32Converted(positive)) => match M.i32_sub(zero, positive) {
+        M.I32Value(negative) => (M.i32_to_int negative) * 1
+        _ => 0
+    }
+    _ => 0
+}
+"#,
+            "-42\n",
+        ),
+        (
+            r#"main : Unit -> Int
+main () = match 18446744073709551616 + 1 == 18446744073709551617 {
+    true => 18446744073709551616 * 18446744073709551616
+    false => 0
+}
+"#,
+            "340282366920938463463374607431768211456\n",
+        ),
+    ];
+    let mut executables = Vec::new();
+    for (index, (source, expected)) in cases.into_iter().enumerate() {
+        fs::write(&entry, source).unwrap();
+        let core = fixture.0.join(format!("int-{index}-core"));
+        let native = fixture.0.join(format!("int-{index}-llvm"));
+        for (output, llvm) in [(&core, false), (&native, true)] {
+            check_success(
+                &fixture
+                    .build_command_with_std(&entry, output, llvm, &standard)
+                    .output()
+                    .unwrap(),
+            );
+        }
+        executables.push((core, native, expected));
+    }
+    fs::remove_dir_all(app).unwrap();
+    fs::remove_dir_all(standard).unwrap();
+    fs::remove_dir_all(fixture.0.join(".ash-build")).unwrap();
+    for (core, native, expected) in executables {
+        let core = Command::new(core).output().unwrap();
+        let native = Command::new(native).output().unwrap();
+        check_success(&core);
+        check_success(&native);
+        assert_eq!(core.stdout, expected.as_bytes());
+        assert_eq!(native.stdout, core.stdout);
+        assert_eq!(native.stderr, core.stderr);
+    }
 }
 
 const CHECKED: &str = include_str!("fixtures/program-build-llvm/checked-i32.ash");

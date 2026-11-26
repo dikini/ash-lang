@@ -102,7 +102,7 @@ pub fn __run_private_llvm_image(
     bytes: &[u8],
     expected_facts: &'static [u8],
     native: impl FnOnce(&mut crate::eval::LlvmRuntime<'_>) -> u64,
-) -> Result<bool, PrivateProgramFailure> {
+) -> Result<PrivateProgramOutput, PrivateProgramFailure> {
     if !__private_runtime_matches(expected_runtime) {
         return Err(PrivateProgramFailure(PrivateFailure::RuntimeMismatch));
     }
@@ -119,6 +119,7 @@ pub fn __run_private_llvm_image(
     }
     drop(image);
     crate::eval::run_llvm_effect(&program, native)
+        .map(PrivateProgramOutput)
         .map_err(|error| PrivateProgramFailure(PrivateFailure::Evaluation(error)))
 }
 
