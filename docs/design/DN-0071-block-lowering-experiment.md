@@ -57,8 +57,8 @@ more a typed execution representation can expose. [Direct-call derivation](../..
   that depends on runtime values still needs its branch or a proof that the
   branch is unreachable. Construction outside the lowered workers keeps the
   managed reservation, initialization, and publication rules.
-- Limit the experiment to the three worker shapes below on Linux x86-64. The
-  harness supplies prepared inputs and converts results for comparison. Its
+- Limit the first experiment to the three worker shapes below on Linux x86-64.
+  The harness supplies prepared inputs and converts results for comparison. Its
   layouts and status codes are private. General recursive data construction,
   a foreign ABI for Ash values, arbitrary indirect calls, and runtime reclamation
   are outside the experiment.
@@ -265,11 +265,14 @@ x86-64 assembly from `llc -O2`.
 
 | Inputs visible to LLVM | Observed result |
 | --- | --- |
-| Three unrestricted `i32` values | Both overflow checks remain, with two overflow jumps in the assembly. |
-| Three widened bytes | LLVM replaces both checked operations with plain add and multiply. The assembly has no overflow jumps. |
-| Widened bytes for `a` and `b`, unrestricted `c` | LLVM removes the add check. The multiply still tests overflow. |
-| Dynamic `a` and `b`, constant `c` of `0` or `1` | LLVM removes the multiply check. The add's overflow flag still determines success. |
-| Three constant triples from `main` | LLVM inlines and folds the calls to `(true, 20)`, `(false, 0)`, and `(false, 0)`. The add overflow in the second case takes precedence over multiplication by zero. |
+| Three unrestricted `i32` values | Two overflow jumps remain. |
+| Three widened bytes | Plain add and multiply, with no overflow jumps. |
+| Widened `a` and `b`, unrestricted `c` | Only multiply checks overflow. |
+| Dynamic `a` and `b`, constant `c` at 0 or 1 | Only add checks overflow. |
+| Three constant triples from `main` | LLVM inlines and folds all results. |
+
+The constant results are `(true, 20)`, `(false, 0)`, and `(false, 0)`.
+The second case fails at the add before it reaches multiplication by zero.
 
 The [Core-derived comparison][checked-chain-probe] reproduced the
 unrestricted, three-byte, and three-constant-triple results in the table with
@@ -613,6 +616,207 @@ The local rewrite cut steady block interpretation by 59% in this probe,
 where fewer worker activations also mean less register and argument setup.
 The native `-O0` loop took 56% less time. At `-O2`, the measured ranges
 overlap.
+
+## Follow-up experiment
+
+Can Ash remove a success callback at a shared handler boundary that LLVM
+compiles separately from its callers? The measured handler let LLVM see the
+method and its one continuation together. Here two callers share one checked
+method, and the native build keeps the method in a separate object. LLVM
+can see the body of each continuation in the caller object and only its
+function signature at the indirect call site. The hypothesis is that
+ordinary `-O2` keeps the indirect transfer across this boundary.
+
+A scratch C model matched all 32 expected results in both forms on LLVM
+21.1.8. The split method kept an indirect call in optimized IR. An `-O2`
+pass over the combined modules removed calls from both ordinary dispatches.
+The experiment will test these shapes when derived from validated Core.
+
+### Fixture and Core shape
+
+Use one fixed `Answer` request with Boolean reply and answer types. Reuse
+the Boolean handler slot and the runner with identity finish. Give
+`ask` a `(Bool, Bool)` payload containing `payload` and `flip`. Two
+ordinary wrappers install the handler with the runtime `accept` bit.
+Their success functions capture the runtime `mask` and compute XOR or AND.
+Keep the call and its success work inside the handler body in both
+wrappers so decline skips that work.
+
+```ash
+dispatch_xor (flag, payload, flip, mask) = handle (Answer) using (run flag) {
+    let reply = request (payload, flip)
+    xor (reply, mask)
+}
+```
+
+The following projection shows the validated Core calls after resolving the
+slot, method evidence, and identity finish. The fixed entry and both calls
+select the same checked `ask` binder. [Elaboration rules][fixed-callable-rules]
+
+```text
+request.entry(h: Bool, args: (Bool, Bool), next: Bool -> Bool) -> Bool =
+    apply checked_ask (h, args, next)
+
+checked_ask(h: Bool, args: (Bool, Bool), next: Bool -> Bool) -> Bool =
+    match h
+        true  => let reply = xor(args.payload, args.flip)
+                 apply next reply
+        false => false
+
+dispatch_xor(accept, payload, flip, mask) =
+    apply request.entry (accept, (payload, flip), fun reply => xor(reply, mask))
+
+dispatch_and(accept, payload, flip, mask) =
+    apply request.entry (accept, (payload, flip), fun reply => and(reply, mask))
+```
+
+Pin all 16 Boolean inputs for each wrapper. The expected value is false on
+decline. On acceptance, apply the wrapper's operation to
+`payload XOR flip` and `mask`. The prepared harness invokes both wrapper
+entries with runtime inputs. Observe one input at a time. Use the Core
+node-entry trace for the wrapper's success expression to check one entry
+on acceptance and zero on decline. Check those counts in the block and
+native observed runs and compare the reply they transfer with the
+independent `payload XOR flip` expectation.
+
+[fixed-callable-rules]: ../../spec/elaboration.md#interface-backed-requests-and-fixed-callables
+
+### Block shapes at the object boundary
+
+The ordinary baseline specializes the known fixed entry and
+closure-converts each success function. The two dispatches call the same
+shared `ask` symbol. Its accepting path transfers through the callback it
+received. A tail jump still counts as an indirect transfer.
+
+```text
+caller object, one entry for each op in {xor, and}
+dispatch_op(accept: bool, payload: bool, flip: bool, mask: bool) -> bool
+entry:
+    next = closure after_op [mask]
+    answer = call ask(accept, payload, flip, next)
+    return answer
+after_op(env: {mask: bool}, reply: bool) -> bool
+entry:
+    return op(reply, env.mask)
+
+method object
+ask(accept: bool, payload: bool, flip: bool, next: bool -> bool) -> bool
+entry:
+    branch accept -> resume(payload, flip, next), decline
+resume(payload: bool, flip: bool, next: bool -> bool):
+    reply = xor(payload, flip)
+    answer = call_indirect next(reply)
+    return answer
+decline:
+    return false
+```
+
+The alternative returns the control decision across the same boundary.
+The caller branches to its local continuation with the reply and the live
+mask. `Step` is a private block result with one tag bit and one Boolean
+payload. The block validator checks its signature, tag refinement, and
+edge arguments. Both callers share one `ask_step` body. The native method
+returns an `i8` with the payload in bit zero, the `Resume` tag in bit one,
+and zeros in the other bits. Emit each method declaration and definition
+from the same validated signature, calling convention, and ABI attributes.
+
+```text
+caller object, one entry for each op in {xor, and}
+dispatch_op(accept: bool, payload: bool, flip: bool, mask: bool) -> bool
+entry:
+    step = call ask_step(accept, payload, flip)
+    switch step -> Resume: success(step.reply, mask), Done: done(step.answer)
+success(reply: bool, mask: bool):
+    return op(reply, mask)
+done(answer: bool):
+    return answer
+
+method object
+ask_step(accept: bool, payload: bool, flip: bool) -> Step
+entry:
+    branch accept -> resume(payload, flip), decline
+resume(payload: bool, flip: bool):
+    return Resume(xor(payload, flip))
+decline:
+    return Done(false)
+```
+
+Use validated Core to establish the fixed entry, selected method, and
+call sites. Check the rewrite on the validated ordinary block graph before
+partitioning LLVM. The fixed entry forwards `next` only to the checked
+method. Each declining path returns a final value without using `next`.
+Each resuming path uses it once and returns that call's result directly.
+Check escape, use permissions, strict operand order, and capture
+availability at each caller. Escaping, repeated, or non-tail uses and an
+unavailable method body all fail rewrite admission. Keep the validated
+ordinary graph for the pair if the rewrite fails. Revalidate the resulting
+block graph. A direct-style tagged return can express the same transformation.
+
+### Measurements and decision
+
+- Extend the [handler benchmark harness][shared-benchmark] to invoke both
+  four-input entries. Compare Core and both block variants with native
+  builds of both forms at `-O0` and `-O2`. Keep one shared method body per
+  split form, the same caller and method object partition, and the same
+  LLVM build, target, symbol visibility, and ABI adapter. Compile without
+  LTO or inlining restrictions. For the visibility control, link the two
+  ordinary IR modules before the `-O2` pipeline. Keep the harness separate.
+- Compare all 32 results with Core and the pinned expectations. In a
+  separate observed run, check the success entry count and reply per
+  input. For steady execution, time accepted inputs, declined inputs, and
+  the mixed matrix as three batches with the same case order in each lane.
+  Generate a Core `main` for each batch. Report per-input Core time as a share
+  of executing that `main`, including evaluator setup and its result tuple.
+  Use runtime inputs for the block and native workers, identical warmups,
+  and nine paired samples with alternating lane order.
+- Record medians and ranges for prepared execution and one mixed batch
+  from source to checked result. Break out source compilation through Core
+  validation, lowering and IR emission, native object compilation,
+  linking, and startup. Time the uninstrumented workers.
+- Inspect optimized IR and final machine code from both entries through
+  the shared method. Count direct calls, indirect calls and tail jumps,
+  and any capture stores or loads by path. Report caller and method text
+  bytes separately, the peak worker stack footprint, interpreter activation
+  depth, and managed heap publications separately from host scratch.
+  Include tag handling and the caller branch in the local form's cost.
+- Record a native runtime benefit only when the ordinary split-object
+  `-O2` path retains the indirect transfer, the local path removes it,
+  and paired timing differences show an improvement on an independent
+  repeat. If only the split ordinary build retains it, attribute the
+  difference to visibility at this boundary. Record timing separately
+  when the differences are within measurement noise or the tag and
+  branch cost more.
+
+[shared-benchmark]: block-lowering/README.md#handler-benchmark
+
+### Follow-up commit slices
+
+1. **Pin the shared handler fixture.** Check in the source, the 32-input
+   matrix, and independently computed expectations. Verify the Core result
+   and the checked slot and method identity for both wrappers.
+2. **Lower the ordinary block graph.** Bind both dispatch entries to one
+   checked method and their own success functions. Derive the graph from
+   validated Core and validate its signatures and targets. Compare all
+   results and entry counts with Core and check observed replies against
+   the fixture. Exercise a mismatched target or signature at validation.
+3. **Emit the split-object baseline.** Use the same external worker
+   signatures for both future forms. Verify the method interface before
+   splitting the native build. Check both native entries on the full
+   matrix at `-O0` and `-O2`. Run the same matrix with the combined `-O2`
+   control and record which transfers remain reachable from each dispatch.
+   If the split `-O2` baseline loses its indirect transfer, record that
+   the hypothesis failed.
+4. **Lower the method result and local joins.** Add the typed `Step`
+   signature and refined edges, then check the method interface and emit
+   the local form through the same native harness. Check both forms'
+   outputs and success observations. Use validated ordinary block
+   controls for escaping, repeated, and non-tail uses, with an expected
+   outcome for each. Verify that these controls keep their call path and
+   malformed tag uses fail validation.
+5. **Measure both forms and record the outcome.** Run the paired comparison,
+   retain timings and optimized artifacts, and record what survives LLVM
+   and what changes runtime. Keep the probe as an isolated reproduction
+   while it supplies evidence for a later backend decision.
 
 ## Open questions
 

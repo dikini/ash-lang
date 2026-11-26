@@ -152,3 +152,18 @@ disassembly, and Clang stack reports. The [measured comparison][comparison]
 defines the scope of each measurement.
 
 [comparison]: ../DN-0071-block-lowering-experiment.md#measured-handler-comparison
+
+## Shared handler follow-up
+
+The [shared handler fixture](shared-handler.ash) gives both wrappers one
+fixed request and one checked method. The [case manifest][shared-cases]
+pins all 32 inputs and results and the reply on each accepting path.
+
+```sh
+python3 -B docs/design/block-lowering/verify.py --ash target/release/ash --shared-handler
+```
+
+The check follows both Core callers through the same published slot to the
+checked method binder.
+
+[shared-cases]: shared-handler-cases.json

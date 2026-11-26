@@ -204,7 +204,7 @@ def lower_worker(directory, name, test):
     entry = directory / f"{name}.ash"
     environment = dict(os.environ, ASH_DN0071_ENTRY=str(entry))
     subprocess.run(
-        ["cargo", "test", "--lib", "--offline", "--locked", f"dn0071::checks::{test}",
+        ["cargo", "test", "--lib", "--offline", "--locked", f"dn0071::{test}",
          "--", "--exact", "--ignored", "--nocapture"],
         cwd=ROOT,
         env=environment,
@@ -214,7 +214,7 @@ def lower_worker(directory, name, test):
 
 
 def lower_fold(directory, tools):
-    entry = lower_worker(directory, "fold", "boolean_fold")
+    entry = lower_worker(directory, "fold", "checks::boolean_fold")
     native = directory / "lowered-fold"
     native.mkdir()
     source = entry.with_suffix(".lowered.ll").read_text()
@@ -223,7 +223,7 @@ def lower_fold(directory, tools):
 
 
 def lower_chain(directory, tools):
-    entry = lower_worker(directory, "chain", "checked_chain")
+    entry = lower_worker(directory, "chain", "checks::checked_chain")
     for observed, name, suffix, adapter in (
         (False, "lowered-chain", ".lowered.ll", "chain-abi.ll"),
         (True, "observed-chain", ".observed.ll", "chain-observed-abi.ll"),
@@ -241,7 +241,7 @@ def lower_chain(directory, tools):
     for operation in ("sadd", "smul"):
         assert f"call {{ i32, i1 }} @llvm.{operation}.with.overflow.i32" in optimized
 
-    byte_entry = lower_worker(directory, "chain-bytes", "checked_byte_chain")
+    byte_entry = lower_worker(directory, "chain-bytes", "checks::checked_byte_chain")
     byte_worker = byte_entry.with_suffix(".lowered.ll").read_text()
     byte_optimized = optimize(byte_worker, tools)
     assert "with.overflow" not in byte_optimized
@@ -304,7 +304,7 @@ def check_constant_chains(source, directory, tools):
 
 
 def lower_handler(directory, tools):
-    entry = lower_worker(directory, "handler", "fixed_handler")
+    entry = lower_worker(directory, "handler", "checks::fixed_handler")
     for name, suffix, control in (
         ("ordinary-handler", ".lowered.ll", None),
         ("local-handler", ".local.ll", None),
@@ -323,6 +323,21 @@ def lower_handler(directory, tools):
                    lambda library: check_dispatch(getattr(library, symbol), control))
 
 
+def shared_source(rows):
+    return reference_source(
+        "shared-handler", "Bool",
+        [f"dispatch_{row['op']} {ash_tuple(map(ash_bool, row['inputs']))}" for row in rows],
+    )
+
+
+def check_shared_fixture(ash, directory):
+    rows = json.loads((HERE / "shared-handler-cases.json").read_text())
+    entry = directory / "shared-handler.ash"
+    entry.write_text(shared_source(rows))
+    check_ash(ash, entry, ash_tuple(ash_bool(row["expected"]) for row in rows))
+    lower_worker(directory, "shared-handler", "lower::handler::shared::shared_fixture")
+
+
 def main():
     if not __debug__:
         raise SystemExit("DN-0071 verification requires Python assertions")
@@ -332,6 +347,7 @@ def main():
     parser.add_argument("--lower-fold", action="store_true")
     parser.add_argument("--lower-chain", action="store_true")
     parser.add_argument("--lower-handler", action="store_true")
+    parser.add_argument("--shared-handler", action="store_true")
     parser.add_argument("--clang", default="clang-21")
     parser.add_argument("--llvm-as", default="llvm-as-21")
     parser.add_argument("--opt", default="opt-21")
@@ -350,6 +366,8 @@ def main():
             lower_chain(directory, args)
         if args.lower_handler:
             lower_handler(directory, args)
+        if args.shared_handler:
+            check_shared_fixture(args.ash.resolve(), directory)
 
 
 if __name__ == "__main__":

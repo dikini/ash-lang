@@ -428,3 +428,6 @@ fn expect_variables<const N: usize>(
     }
     Ok(())
 }
+
+#[path = "shared-handler.rs"]
+mod shared;
