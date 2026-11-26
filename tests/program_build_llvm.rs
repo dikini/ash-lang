@@ -94,6 +94,24 @@ impl Fixture {
         }
         command.output().unwrap()
     }
+
+    fn compare_after_source_removal(&self, source: &str) -> Output {
+        let entry = self.0.join("entry.ash");
+        let core = self.0.join("core");
+        let native = self.0.join("llvm");
+        fs::write(&entry, source).unwrap();
+        check_success(&self.build(&entry, &core, false, false));
+        check_success(&self.build(&entry, &native, true, false));
+        fs::remove_file(&entry).unwrap();
+        fs::remove_dir_all(self.0.join(".ash-build")).unwrap();
+        let core = Command::new(core).output().unwrap();
+        let native = Command::new(native).output().unwrap();
+        check_success(&core);
+        check_success(&native);
+        assert_eq!(native.stdout, core.stdout);
+        assert_eq!(native.stderr, core.stderr);
+        core
+    }
 }
 
 impl Drop for Fixture {
@@ -265,7 +283,6 @@ main () = match 18446744073709551616 + 1 == 18446744073709551617 {
 #[ignore = "requires the qualified LLVM toolchain and native build cache"]
 fn llvm_recursive_programs_match_core_after_source_removal() {
     let fixture = Fixture::new();
-    let entry = fixture.0.join("entry.ash");
     let cases = [
         (include_str!("../benchmarks/pure/factorial.ash"), None),
         (
@@ -294,26 +311,43 @@ main () = count(0, 500)
             Some("500\n"),
         ),
     ];
-    let native = fixture.0.join("recursive-llvm");
-    let core = fixture.0.join("recursive-core");
     for (source, expected) in cases {
-        fs::write(&entry, source).unwrap();
-        check_success(&fixture.build(&entry, &core, false, false));
-        check_success(&fixture.build(&entry, &native, true, false));
-        fs::remove_file(&entry).unwrap();
-        fs::remove_dir_all(fixture.0.join(".ash-build")).unwrap();
-        let core = Command::new(&core).output().unwrap();
-        let native = Command::new(&native).output().unwrap();
-        check_success(&core);
-        check_success(&native);
+        let core = fixture.compare_after_source_removal(source);
         if let Some(expected) = expected {
             assert_eq!(core.stdout, expected.as_bytes());
         } else {
             assert_eq!(core.stdout.len(), 870, "400! has 869 decimal digits");
         }
-        assert_eq!(native.stdout, core.stdout);
-        assert_eq!(native.stderr, core.stderr);
     }
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn llvm_higher_order_programs_match_core_after_source_removal() {
+    let fixture = Fixture::new();
+    let fold = fixture
+        .compare_after_source_removal(include_str!("../benchmarks/pure/boolean_map_fold.ash"));
+    assert_eq!(fold.stdout, b"false\n");
+    let captures = fixture.compare_after_source_removal(
+        r#"type Flag = Flag(Bool)
+
+keep : Bool -> (Unit -> Bool)
+keep flag = fn(()) {
+    flag
+}
+
+apply : ((Bool -> Flag), Bool) -> Flag
+apply (f, flag) = f flag
+
+main : Unit -> (Bool, Bool, Flag)
+main () = {
+    let held = keep true
+    let other = keep false
+    (held (), other (), apply(Flag, true))
+}
+"#,
+    );
+    assert_eq!(captures.stdout, b"(true, false, Flag(true))\n");
 }
 
 const CHECKED: &str = include_str!("fixtures/program-build-llvm/checked-i32.ash");

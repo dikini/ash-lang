@@ -3101,6 +3101,9 @@ pub struct LlvmRuntime<'a> {
     failure: Option<RuntimeFailure>,
 }
 
+/// Distinguishes a newly entered body coordinate from an ordinary return value.
+pub(crate) const LLVM_CALL_BODY_TAG: u64 = 3 << 32;
+
 struct LlvmArithmeticBoundary {
     module: ModuleId,
     scopes: usize,
@@ -3197,10 +3200,14 @@ impl LlvmRuntime<'_> {
                 self.pack(value)
             }
             2 => {
+                let function = self
+                    .callees
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
                 // Compiled calls use the host stack. Bound recursive entry as
                 // well as calls through a computed target.
                 const MAX_NATIVE_CALLS: usize = 512;
-                if self.native_calls == MAX_NATIVE_CALLS {
+                if matches!(function, Value::Function(_)) && self.native_calls == MAX_NATIVE_CALLS {
                     return Err(resource_failure(
                         ResourceFailureCause::ConfiguredCapacity,
                         RuntimePhase::Evaluation,
@@ -3209,18 +3216,16 @@ impl LlvmRuntime<'_> {
                         Some(0),
                     ));
                 }
-                let function = self
-                    .callees
-                    .pop()
-                    .ok_or(RuntimeFailure::InvalidControlState)?;
                 let argument = self.unpack(value)?;
                 let transition = return_application_argument(function, argument, &mut self.heap)?;
-                let Control::Evaluate(body, environment) = transition.control else {
-                    return Err(RuntimeFailure::InvalidControlState);
-                };
-                self.scope(environment)?;
-                self.native_calls += 1;
-                Ok(u64::from(body.value()))
+                match transition.control {
+                    Control::Evaluate(body, environment) => {
+                        self.scope(environment)?;
+                        self.native_calls += 1;
+                        Ok(LLVM_CALL_BODY_TAG | u64::from(body.value()))
+                    }
+                    Control::Return(value) => self.pack(value),
+                }
             }
             3 | 14 => {
                 if operation == 14 {

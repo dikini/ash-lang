@@ -29,4 +29,4 @@ pub use value::{Address, Closure, ExecutableNode, ExecutableProgram, ObservedVal
 
 #[doc(hidden)]
 pub use machine::LlvmRuntime;
-pub(crate) use machine::run_llvm_effect;
+pub(crate) use machine::{LLVM_CALL_BODY_TAG, run_llvm_effect};

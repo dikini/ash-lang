@@ -14,6 +14,7 @@ use crate::{
         packed::Intrinsic,
         primitive::{Primitive, PrimitiveNode},
     },
+    eval::LLVM_CALL_BODY_TAG,
     evidence_validation::ValidatedInterfaceProgram,
     machine_scalar::{MachineOperation, ScalarKind},
     resolved::{BinderId, EffectMethodMode},
@@ -250,9 +251,6 @@ impl Lowering<'_> {
             }
             EffectExprKind::Pure(PureExprKind::Value(PureValue::Unit(_))) => ExprKind::Immediate(2),
             EffectExprKind::Pure(PureExprKind::Variable(variable)) => {
-                if ty == Scalar::Callable && self.fixed_method.is_none() {
-                    return Err(Failure::Unsupported);
-                }
                 if ty == Scalar::Callable
                     && let Some(&member) = self.members.get(&variable.binder())
                 {
@@ -261,9 +259,6 @@ impl Lowering<'_> {
                 ExprKind::Read(self.coordinate(id)?)
             }
             EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_))) => {
-                if self.fixed_method.is_none() {
-                    return Err(Failure::Unsupported);
-                }
                 self.function(id, depth + 1)?;
                 ExprKind::Literal(self.coordinate(id)?)
             }
@@ -432,9 +427,6 @@ impl Lowering<'_> {
                         argument,
                     }
                 } else {
-                    if self.fixed_method.is_none() {
-                        return Err(Failure::Unsupported);
-                    }
                     let Type::Function(input, output) = &callee.ty else {
                         return Err(Failure::Unsupported);
                     };
@@ -494,14 +486,9 @@ impl Lowering<'_> {
             return Err(Failure::Unsupported);
         };
         let layout = self.core.shared();
-        let captures = layout
+        layout
             .function_capture_binders(initializer)
             .ok_or(Failure::Invalid)?;
-        if self.fixed_method.is_none()
-            && captures.iter().any(|free| !self.members.contains_key(free))
-        {
-            return Err(Failure::Unsupported);
-        }
         let input = Scalar::from_type(function.parameter().ty())?;
         let body = function.body();
         let output = Scalar::from_type(&self.core.node(body).ok_or(Failure::Invalid)?.ty)?;
@@ -751,28 +738,22 @@ pub(super) fn compile(
             &lower.functions,
         );
     }
-    if fixed_method.is_some() {
-        output.push_str("define internal ptr @ash_llvm_lookup(i64 %body) {\nentry:\n  switch i64 %body, label %missing [\n");
-        let mut bodies = HashSet::new();
-        bodies
-            .try_reserve(lower.functions.len())
-            .map_err(|_| Failure::Resource)?;
-        for (i, definition) in lower.functions.iter().enumerate() {
-            if bodies.insert(definition.coordinate) {
-                writeln!(
-                    output,
-                    "    i64 {}, label %target_{i}",
-                    definition.coordinate
-                )
-                .unwrap();
-            }
+    output.push_str("define internal ptr @ash_llvm_lookup(i64 %body) {\nentry:\n  switch i64 %body, label %missing [\n");
+    let mut bodies = HashSet::new();
+    bodies
+        .try_reserve(lower.functions.len())
+        .map_err(|_| Failure::Resource)?;
+    for (i, definition) in lower.functions.iter().enumerate() {
+        if bodies.insert(definition.coordinate) {
+            let entry = LLVM_CALL_BODY_TAG | u64::from(definition.coordinate);
+            writeln!(output, "    i64 {entry}, label %target_{i}").unwrap();
         }
-        output.push_str("  ]\nmissing:\n  ret ptr null\n");
-        for (i, definition) in lower.functions.iter().enumerate() {
-            writeln!(output, "target_{i}:\n  ret ptr @{}", definition.symbol(i)).unwrap();
-        }
-        output.push_str("}\n");
     }
+    output.push_str("  ]\nmissing:\n  ret ptr null\n");
+    for (i, definition) in lower.functions.iter().enumerate() {
+        writeln!(output, "target_{i}:\n  ret ptr @{}", definition.symbol(i)).unwrap();
+    }
+    output.push_str("}\n");
     emit(&mut output, "ash_llvm_entry", "", &entry, &lower.functions);
     lower
         .work
@@ -944,12 +925,17 @@ impl Emitter<'_> {
                 let function = self.expr(function);
                 self.step(12, 0, &function);
                 let arg = self.expr(argument);
-                let body = self.step(2, 0, &arg);
+                let dispatch = self.step(2, 0, &arg);
                 let id = self.fresh();
-                writeln!(self.output, "  %target{id} = call ptr @ash_llvm_lookup(i64 {body})\n  %valid{id} = icmp ne ptr %target{id}, null\n  br i1 %valid{id}, label %callee_{id}, label %failed\ncallee_{id}:").unwrap();
+                writeln!(self.output,
+                    "  %entered{id} = icmp uge i64 {dispatch}, {LLVM_CALL_BODY_TAG}\n  br i1 %entered{id}, label %dispatch_{id}, label %value_{id}\nvalue_{id}:\n  br label %returned_{id}\ndispatch_{id}:\n  %target{id} = call ptr @ash_llvm_lookup(i64 {dispatch})\n  %valid{id} = icmp ne ptr %target{id}, null\n  br i1 %valid{id}, label %callee_{id}, label %failed\ncallee_{id}:"
+                ).unwrap();
                 let answer = self.checked(&format!("call i64 %target{id}(ptr %ctx, ptr %step)"));
                 self.step(14, 0, "0");
-                answer
+                writeln!(self.output,
+                    "  br label %completed_call_{id}\ncompleted_call_{id}:\n  br label %returned_{id}\nreturned_{id}:\n  %return{id} = phi i64 [ {dispatch}, %value_{id} ], [ {answer}, %completed_call_{id} ]"
+                ).unwrap();
+                format!("%return{id}")
             }
             ExprKind::Call {
                 function,
