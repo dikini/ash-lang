@@ -222,9 +222,11 @@ impl Clone for Origin {
         }
 
         let mut current = self;
-        let mut frames = Vec::new();
+        let mut inline = [None, None, None, None];
+        let mut available = inline.iter_mut();
+        let mut spill = Vec::new();
         let mut cloned = loop {
-            match current {
+            let frame = match current {
                 Self::Source(span) => break Self::Source(*span),
                 Self::Expansion {
                     invocation,
@@ -236,17 +238,26 @@ impl Clone for Origin {
                     };
                 }
                 Self::Generated { cause, reason } => {
-                    frames.push(Frame::Generated(*reason));
                     current = cause;
+                    Frame::Generated(*reason)
                 }
                 Self::Related { primary, related } => {
-                    frames.push(Frame::Related(related));
                     current = primary;
+                    Frame::Related(related)
                 }
+            };
+            if let Some(slot) = available.next() {
+                *slot = Some(frame);
+            } else {
+                spill.push(frame);
             }
         };
 
-        for frame in frames.into_iter().rev() {
+        for frame in spill
+            .into_iter()
+            .rev()
+            .chain(inline.into_iter().rev().flatten())
+        {
             cloned = match frame {
                 Frame::Generated(reason) => Self::Generated {
                     cause: Box::new(cloned),

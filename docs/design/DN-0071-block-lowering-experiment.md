@@ -1025,6 +1025,40 @@ backtrace sample on retained search attributed 36% of Core and 50% of
 LLVM allocations to callable source provenance cloning. The search
 allocation slice uses that finding.
 
+##### Search allocation results
+
+Samples came from unwinding every 1,021st `malloc` or `calloc` on the
+frozen search hosts. The Core profile collected 3,126 samples and LLVM
+collected 4,310. The temporary traversal stack within `Origin::clone`
+accounted for another 13% of the Core samples and 15% of the LLVM samples.
+The larger provenance allocation class includes the actual owned nodes
+and related spans.
+
+Storing only a provenance coordinate in a closure would remove both
+classes and would break the public Rust `Closure` fields and construction
+interface. Keep the public shape. The retained approach holds up to four
+frames of the clone traversal inline and spills longer chains into the
+existing iterative path. Owned result provenance and diagnostics retain
+the same content and order.
+
+The after sample found no traversal-stack allocation in this workload.
+Search allocation calls fell from 3,192,223 to 2,802,843 in Core and
+from 4,401,339 to 3,712,757 in LLVM. Peak RSS was effectively flat at
+about 96 MiB for Core and 327 MiB for LLVM. Both hosts reproduced the
+full labelled route. The existing source and callable capture checks
+and the combined Core, LLVM, and C search and native completion gate
+passed.
+
+| Workload | Core before → after | LLVM before → after | CPython | Core wall change | LLVM wall change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Factorial | 31.59 → 31.03 | 33.22 → 32.64 | 37.77 | −2.1% [−3.0%, −0.9%] | −2.3% [−2.8%, −1.3%] |
+| Fibonacci | 232.63 → 232.91 | 67.69 → 68.06 | 120.53 | +0.1% [−0.1%, +0.3%] | +0.6% [+0.3%, +1.1%] |
+| Numeric map/fold | 95.15 → 95.20 | 109.71 → 108.80 | 25.15 | +0.6% [−0.5%, +1.6%] | −1.1% [−2.0%, −0.3%] |
+| Boolean map/fold | 103.95 → 104.45 | 132.33 → 130.04 | 25.58 | −0.0% [−1.9%, +2.2%] | −2.0% [−2.8%, −0.3%] |
+| Polymorphic map/fold | 135.46 → 134.45 | 215.02 → 213.14 | 25.32 | −0.5% [−3.9%, +0.7%] | −0.9% [−1.8%, +0.1%] |
+| Boolean tree | 103.74 → 105.07 | 112.10 → 108.02 | 21.24 | +1.4% [−1.1%, +2.4%] | −3.2% [−4.1%, −2.4%] |
+| Search, 4,104 vertices | 560.99 → 554.74 | 776.40 → 767.05 | 28.02 | −1.0% [−2.0%, +0.6%] | −1.3% [−1.7%, −0.8%] |
+
 ## Candidate directions
 
 Start with typed blocks and explicit edges. Lower ordinary code in direct style.
