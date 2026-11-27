@@ -1144,6 +1144,34 @@ factorial interval spans improvement and slowdown, in both wall and CPU
 time. Core search timing was also inconclusive. The final search takes
 about 20 times CPython time on Core and 25 times on LLVM.
 
+### Resuming calls and reusing checked instantiations
+
+The allocation profile for `5e8bd665` sampled CPU instruction addresses
+every millisecond across sixteen runs of each frozen executable. Named
+allocation, free, realloc, and shared allocator routines accounted for
+16.5% of Core search and 36.1% of LLVM search. The same routines accounted
+for 12.9% of Core Boolean map/fold and 27.9% of LLVM Boolean map/fold.
+Identifiable destruction code accounted for another 8.6%, 13.7%, 5.0%,
+and 9.5% respectively. Destruction samples include work outside
+teardown. The allocator percentages measure time in those functions and
+give no estimate of the speedup from changing allocators.
+
+1. Prepare a Core resume point for a Boolean match on an ordinary call
+   through a lexical binding. The saved point selects a checked arm
+   when the result arrives. Verify branch order, tail recursion, and the
+   larger search against the existing Core reference.
+2. Allow indirect LLVM calls to use an existing checked local worker.
+   Resolve eligibility from the actual callee before evaluating its
+   operand. Verify Boolean and polymorphic map/fold against Core and
+   check the ordinary call path with the same fixtures.
+3. Reuse the Core instantiation cache in the hosted LLVM invocation.
+   Require the same application, abstraction, and caller and definition
+   snapshots. Verify exact charge and refusal behavior, exercise
+   polymorphic map/fold and search, and run the combined effects and
+   native resource gate.
+
+Each slice uses the existing allocator and resource cleanup paths.
+
 ## Candidate directions
 
 Start with typed blocks and explicit edges. Lower ordinary code in direct style.
