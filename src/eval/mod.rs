@@ -30,6 +30,7 @@ pub use value::{Address, Closure, ExecutableNode, ExecutableProgram, ObservedVal
 #[doc(hidden)]
 pub use machine::LlvmRuntime;
 pub(crate) use machine::{
-    LLVM_CALL_BODY_TAG, LLVM_NATIVE_CALL_DEPTH_LIMIT, LLVM_SMALL_INT_LIMIT, LLVM_SMALL_INT_MASK,
-    LLVM_SMALL_INT_TAG, encode_llvm_small_int, run_llvm_effect,
+    LLVM_CALL_BODY_TAG, LLVM_INDIRECT_LOCAL_MISS, LLVM_NATIVE_CALL_DEPTH_LIMIT,
+    LLVM_SMALL_INT_LIMIT, LLVM_SMALL_INT_MASK, LLVM_SMALL_INT_TAG, encode_llvm_small_int,
+    run_llvm_effect,
 };

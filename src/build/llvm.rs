@@ -18,8 +18,8 @@ use crate::{
         primitive::{Primitive, PrimitiveNode},
     },
     eval::{
-        LLVM_CALL_BODY_TAG, LLVM_NATIVE_CALL_DEPTH_LIMIT, LLVM_SMALL_INT_LIMIT,
-        LLVM_SMALL_INT_MASK, LLVM_SMALL_INT_TAG, encode_llvm_small_int,
+        LLVM_CALL_BODY_TAG, LLVM_INDIRECT_LOCAL_MISS, LLVM_NATIVE_CALL_DEPTH_LIMIT,
+        LLVM_SMALL_INT_LIMIT, LLVM_SMALL_INT_MASK, LLVM_SMALL_INT_TAG, encode_llvm_small_int,
     },
     evidence_validation::ValidatedInterfaceProgram,
     machine_scalar::{MachineOperation, ScalarKind},
@@ -262,6 +262,7 @@ struct Lowering<'a> {
     work: &'a mut TypeWorkBudget,
     handle: Option<crate::module::ModuleId>,
     fixed_method: Option<NodeId>,
+    has_indirect: bool,
 }
 
 impl<'a> Lowering<'a> {
@@ -536,6 +537,7 @@ impl<'a> Lowering<'a> {
                     let output = Scalar::from_type(callee.value())?;
                     let function = Box::new(self.expr(call.function(), depth + 1)?);
                     let argument = Box::new(self.expr(argument, depth + 1)?);
+                    self.has_indirect = true;
                     ExprKind::Indirect {
                         function,
                         argument,
@@ -931,6 +933,62 @@ fn emit_local_worker(output: &mut String, index: usize, plan: &Activation) -> Re
     Ok(())
 }
 
+// Receive the usual argument word. Flat tuple workers read the already
+// published fields before entering their checked activation.
+fn emit_indirect_local(
+    output: &mut String,
+    index: usize,
+    definition: &Definition<'_>,
+) -> Result<()> {
+    let plan = definition.activation.ok_or(Failure::Invalid)?;
+    writeln!(output, "define internal i64 @ash_llvm_indirect_local_{index}(ptr %ctx, ptr %step, i64 %argument) {{\nentry:").unwrap();
+    let mut emitter = Emitter {
+        output,
+        next: 0,
+        overflow: None,
+        calls: CallEntries {
+            definitions: &[],
+            indirect_local: [0; Scalar::Variable as usize + 1],
+        },
+        pair: None,
+    };
+    let mut arguments = String::new();
+    if plan.tuple {
+        for field in 0..plan.inputs {
+            let selector = (u32::from(plan.inputs) << 8) | u32::from(field);
+            let word = emitter.step(32, selector, "%argument");
+            writeln!(emitter.output, "  %inline_{field} = icmp ne i64 {word}, {LLVM_INDIRECT_LOCAL_MISS}\n  br i1 %inline_{field}, label %field_{field}, label %ordinary\nfield_{field}:").unwrap();
+            if field != 0 {
+                arguments.push_str(", ");
+            }
+            write!(arguments, "i64 {word}").unwrap();
+        }
+    } else {
+        arguments.push_str("i64 %argument");
+    }
+    writeln!(emitter.output, "  %local = call {{ i64, i64 }} @ash_llvm_local_{index}({arguments})\n  %answer = extractvalue {{ i64, i64 }} %local, 0\n  %reads = extractvalue {{ i64, i64 }} %local, 1").unwrap();
+    let reads = if plan.tuple {
+        // The ordinary entry reads its tuple parameter before the match.
+        emitter
+            .output
+            .push_str("  %total_reads = add nuw i64 %reads, 1\n");
+        "%total_reads"
+    } else {
+        "%reads"
+    };
+    emitter.step(29, definition.coordinate, reads);
+    emitter.output.push_str("  ret i64 %answer\n");
+    if plan.tuple {
+        writeln!(
+            emitter.output,
+            "ordinary:\n  ret i64 {LLVM_INDIRECT_LOCAL_MISS}"
+        )
+        .unwrap();
+    }
+    emitter.output.push_str("failed:\n  ret i64 -1\n}\n\n");
+    Ok(())
+}
+
 // Independently check the representation passed to the emitter.
 fn verify(
     expr: &Expr,
@@ -1160,6 +1218,7 @@ pub(super) fn compile(
         work,
         handle: None,
         fixed_method,
+        has_indirect: false,
     };
     let entry = lower.expr(root, 0)?;
     if !matches!(
@@ -1193,6 +1252,30 @@ pub(super) fn compile(
         }
         verify(expr, &lower.functions, false, &mut direct_entries)?;
     }
+    let mut indirect_local = [0u8; Scalar::Variable as usize + 1];
+    if lower.has_indirect {
+        for definition in lower
+            .functions
+            .iter()
+            .filter(|definition| definition.activation.is_some())
+        {
+            let inputs = if definition.input == Scalar::Variable {
+                u8::MAX
+            } else {
+                (1 << definition.input as usize) | (1 << Scalar::Variable as usize)
+            };
+            let outputs = if definition.output == Scalar::Variable {
+                u8::MAX
+            } else {
+                (1 << definition.output as usize) | (1 << Scalar::Variable as usize)
+            };
+            for (input, accepted) in indirect_local.iter_mut().enumerate() {
+                if inputs & (1 << input) != 0 {
+                    *accepted |= outputs;
+                }
+            }
+        }
+    }
     let mut output = String::from(concat!(
         "target triple = \"x86_64-unknown-linux-gnu\"\n\n",
         "declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)\n",
@@ -1207,23 +1290,40 @@ pub(super) fn compile(
         "  ret i64 %bytes\n",
         "}\n\n",
     ));
+    let entries = CallEntries {
+        definitions: &lower.functions,
+        indirect_local,
+    };
     for (index, expr) in lower.code.iter().enumerate() {
         let expr = expr.as_ref().ok_or(Failure::Invalid)?;
+        let entry_points = if lower.functions[index].is_fixed_method {
+            // The fixed-handler qualification observes the ordinary success call.
+            CallEntries {
+                indirect_local: [0; Scalar::Variable as usize + 1],
+                ..entries
+            }
+        } else {
+            entries
+        };
         emit(
             &mut output,
             &lower.functions[index].symbol(index),
             "internal ",
             expr,
-            &lower.functions,
+            entry_points,
             None,
             (direct_entries[index] == DirectEntry::Tuple).then_some(index),
         )?;
-        if direct_entries[index] == DirectEntry::Local {
+        let indirect_entry = lower.has_indirect && lower.functions[index].activation.is_some();
+        if direct_entries[index] == DirectEntry::Local || indirect_entry {
             emit_local_worker(
                 &mut output,
                 index,
                 lower.functions[index].activation.ok_or(Failure::Invalid)?,
             )?;
+        }
+        if indirect_entry {
+            emit_indirect_local(&mut output, index, &lower.functions[index])?;
         }
         if direct_entries[index] == DirectEntry::Tuple {
             // The ordinary entry performs the match before calling this
@@ -1233,7 +1333,7 @@ pub(super) fn compile(
                 &format!("ash_llvm_tuple_arm_{index}"),
                 "internal ",
                 single_match_arm(expr).ok_or(Failure::Invalid)?,
-                &lower.functions,
+                entry_points,
                 None,
                 None,
             )?;
@@ -1244,7 +1344,7 @@ pub(super) fn compile(
                 &format!("ash_llvm_pair_{index}"),
                 "internal ",
                 single_match_arm(expr).ok_or(Failure::Invalid)?,
-                &lower.functions,
+                entry_points,
                 Some(fields),
                 None,
             )?;
@@ -1266,12 +1366,34 @@ pub(super) fn compile(
         writeln!(output, "target_{i}:\n  ret ptr @{}", definition.symbol(i)).unwrap();
     }
     output.push_str("}\n");
+    if indirect_local.iter().any(|mask| *mask != 0) {
+        output.push_str("define internal ptr @ash_llvm_lookup_local(i64 %body) {\nentry:\n  switch i64 %body, label %missing [\n");
+        bodies.clear();
+        for (i, definition) in lower.functions.iter().enumerate() {
+            if definition.activation.is_some() && bodies.insert(definition.coordinate) {
+                let entry = LLVM_CALL_BODY_TAG | u64::from(definition.coordinate);
+                writeln!(output, "    i64 {entry}, label %target_{i}").unwrap();
+            }
+        }
+        output.push_str("  ]\nmissing:\n  ret ptr null\n");
+        bodies.clear();
+        for (i, definition) in lower.functions.iter().enumerate() {
+            if definition.activation.is_some() && bodies.insert(definition.coordinate) {
+                writeln!(
+                    output,
+                    "target_{i}:\n  ret ptr @ash_llvm_indirect_local_{i}"
+                )
+                .unwrap();
+            }
+        }
+        output.push_str("}\n");
+    }
     emit(
         &mut output,
         "ash_llvm_entry",
         "",
         &entry,
-        &lower.functions,
+        entries,
         None,
         None,
     )?;
@@ -1292,12 +1414,18 @@ impl Definition<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CallEntries<'a> {
+    definitions: &'a [Definition<'a>],
+    indirect_local: [u8; Scalar::Variable as usize + 1],
+}
+
 fn emit(
     output: &mut String,
     name: &str,
     linkage: &str,
     expr: &Expr,
-    definitions: &[Definition<'_>],
+    calls: CallEntries<'_>,
     pair: Option<[BinderId; 2]>,
     tuple_entry: Option<usize>,
 ) -> Result<()> {
@@ -1315,7 +1443,7 @@ fn emit(
         output,
         next: 0,
         overflow: None,
-        definitions,
+        calls,
         pair,
     };
     let result = if let Some(target) = tuple_entry {
@@ -1349,7 +1477,7 @@ struct Emitter<'a> {
     output: &'a mut String,
     next: usize,
     overflow: Option<usize>,
-    definitions: &'a [Definition<'a>],
+    calls: CallEntries<'a>,
     pair: Option<[BinderId; 2]>,
 }
 
@@ -1485,6 +1613,23 @@ integer_done_{id}:
             "  br label %completed_call_{id}\ncompleted_call_{id}:\n  br label %returned_{id}\nreturned_{id}:\n  %return{id} = phi i64 [ {dispatch}, %value_{id} ], [ {answer}, %completed_call_{id} ]"
         ).unwrap();
         format!("%return{id}")
+    }
+
+    fn indirect_call(&mut self, entry: &str, argument: &str) -> String {
+        let id = self.fresh();
+        writeln!(self.output,
+            "  %local_target{id} = call ptr @ash_llvm_lookup_local(i64 {entry})\n  %local_found{id} = icmp ne ptr %local_target{id}, null\n  br i1 %local_found{id}, label %local_call_{id}, label %ordinary_call_{id}\nlocal_call_{id}:"
+        ).unwrap();
+        let local = self.checked(&format!(
+            "call i64 %local_target{id}(ptr %ctx, ptr %step, i64 {argument})"
+        ));
+        writeln!(self.output, "  %accepted{id} = icmp ne i64 {local}, {LLVM_INDIRECT_LOCAL_MISS}\n  br i1 %accepted{id}, label %local_done_{id}, label %ordinary_call_{id}\nlocal_done_{id}:\n  br label %indirect_done_{id}\nordinary_call_{id}:").unwrap();
+        let dispatch = self.step(2, 0, argument);
+        let ordinary = self.dispatch(&dispatch);
+        writeln!(self.output,
+            "  br label %ordinary_done_{id}\nordinary_done_{id}:\n  br label %indirect_done_{id}\nindirect_done_{id}:\n  %indirect{id} = phi i64 [ {local}, %local_done_{id} ], [ {ordinary}, %ordinary_done_{id} ]"
+        ).unwrap();
+        format!("%indirect{id}")
     }
 
     fn expr(&mut self, expr: &Expr) -> String {
@@ -1634,20 +1779,29 @@ integer_done_{id}:
                 format!("%outcome{id}")
             }
             ExprKind::Indirect {
-                function, argument, ..
+                function,
+                argument,
+                input,
+                output,
             } => {
                 let function = self.expr(function);
-                self.step(12, 0, &function);
-                let arg = self.expr(argument);
-                let dispatch = self.step(2, 0, &arg);
-                self.dispatch(&dispatch)
+                let local =
+                    self.calls.indirect_local[*input as usize] & (1 << *output as usize) != 0;
+                let entry = self.step(if local { 31 } else { 12 }, 0, &function);
+                let argument = self.expr(argument);
+                if local {
+                    self.indirect_call(&entry, &argument)
+                } else {
+                    let dispatch = self.step(2, 0, &argument);
+                    self.dispatch(&dispatch)
+                }
             }
             ExprKind::Call {
                 function,
                 target,
                 argument,
             } => {
-                let definition = &self.definitions[*target];
+                let definition = &self.calls.definitions[*target];
                 if let Some([left, right]) =
                     register_pair(definition, argument, self.pair.is_some())
                 {
@@ -1715,7 +1869,7 @@ integer_done_{id}:
                 self.step(2, 0, &arg);
                 let answer = self.checked(&format!(
                     "call i64 @{}(ptr %ctx, ptr %step, ptr %charge_work)",
-                    self.definitions[*target].symbol(*target)
+                    self.calls.definitions[*target].symbol(*target)
                 ));
                 self.step(14, 0, "0");
                 answer

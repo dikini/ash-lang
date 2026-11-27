@@ -3950,6 +3950,9 @@ pub struct LlvmRuntime<'a> {
 /// Distinguishes a newly entered body coordinate from an ordinary return value.
 pub(crate) const LLVM_CALL_BODY_TAG: u64 = 3 << 32;
 
+// A tuple field would need a new host-table entry. Use the ordinary call.
+pub(crate) const LLVM_INDIRECT_LOCAL_MISS: u64 = u64::MAX - 1;
+
 pub(crate) const LLVM_NATIVE_CALL_DEPTH_LIMIT: usize = 512;
 
 // A location is already backed by the invocation's managed heap. Its word
@@ -4020,17 +4023,21 @@ impl LlvmRuntime<'_> {
     }
 
     fn pack(&mut self, value: Value) -> Result<u64, RuntimeFailure> {
-        if let Value::Location(location) = &value
-            && let Ok(index) = u32::try_from(*location)
-        {
-            return Ok(LLVM_LOCATION_TAG | u64::from(index));
-        }
-        if let Some(inline) = Self::inline_value(&value) {
+        if let Some(inline) = Self::direct_word(&value) {
             return Ok(inline);
         }
         let index = self.prepare_value_slot()?;
         self.values.push(value);
         Ok((2 << 32) | u64::from(index))
+    }
+
+    fn direct_word(value: &Value) -> Option<u64> {
+        if let Value::Location(location) = value
+            && let Ok(index) = u32::try_from(*location)
+        {
+            return Some(LLVM_LOCATION_TAG | u64::from(index));
+        }
+        Self::inline_value(value)
     }
 
     fn inline_value(value: &Value) -> Option<u64> {
@@ -4499,14 +4506,27 @@ impl LlvmRuntime<'_> {
                 )?;
                 self.pack(result)
             }
-            12 => {
+            12 | 31 => {
                 let function = self.unpack(value)?;
-                if !matches!(function, Value::Function(_) | Value::ConstructorFunction(_)) {
-                    return Err(RuntimeFailure::UnexpectedFunctionValue);
-                }
+                let local = match &function {
+                    Value::Function(closure) => {
+                        if operation == 31
+                            && self
+                                .program
+                                .activation(closure.body, closure.parameter)
+                                .is_some()
+                        {
+                            LLVM_CALL_BODY_TAG | u64::from(closure.body.value())
+                        } else {
+                            0
+                        }
+                    }
+                    Value::ConstructorFunction(_) => 0,
+                    _ => return Err(RuntimeFailure::UnexpectedFunctionValue),
+                };
                 reserve_managed(&mut self.callees, 1, RuntimeResource::FrameStorage, false)?;
                 self.callees.push(function);
-                Ok(0)
+                Ok(local)
             }
             16 => {
                 let Some(constructor @ Value::ConstructorFunction(_)) = self.callees.pop() else {
@@ -4645,6 +4665,19 @@ impl LlvmRuntime<'_> {
             28 => self.bind_tuple_arguments(coordinate()?, value),
             29 => self.finish_local_call(coordinate()?, value),
             30 => Err(Self::native_call_depth_failure()),
+            32 => {
+                if value >> 32 != LLVM_LOCATION_TAG >> 32 {
+                    return Ok(LLVM_INDIRECT_LOCAL_MISS);
+                }
+                let field = self
+                    .heap
+                    .get(value as u32 as usize)
+                    .and_then(HeapCell::tuple_fields)
+                    .filter(|fields| fields.len() == (flag >> 8) as usize)
+                    .and_then(|fields| fields.get((flag & 0xff) as usize))
+                    .and_then(Self::direct_word);
+                Ok(field.unwrap_or(LLVM_INDIRECT_LOCAL_MISS))
+            }
             _ => Err(RuntimeFailure::InvalidControlState),
         }
     }
