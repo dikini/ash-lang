@@ -4103,6 +4103,53 @@ impl LlvmRuntime<'_> {
         }
     }
 
+    #[inline]
+    fn stage_callee(&mut self, value: u64) -> Result<(), RuntimeFailure> {
+        let function = self.unpack(value)?;
+        if !matches!(function, Value::Function(_) | Value::ConstructorFunction(_)) {
+            return Err(RuntimeFailure::UnexpectedFunctionValue);
+        }
+        reserve_managed(&mut self.callees, 1, RuntimeResource::FrameStorage, false)?;
+        self.callees.push(function);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn stage_local_callee(&mut self, value: u64) -> Result<u64, RuntimeFailure> {
+        self.stage_callee(value)?;
+        if let Some(Value::Function(closure)) = self.callees.last()
+            && self
+                .program
+                .activation(closure.body, closure.parameter)
+                .is_some()
+        {
+            return Ok(LLVM_CALL_BODY_TAG | u64::from(closure.body.value()));
+        }
+        Ok(0)
+    }
+
+    #[inline(never)]
+    fn instantiate(&mut self, coordinate: u32, value: u64) -> Result<u64, RuntimeFailure> {
+        let value = self.unpack(value)?;
+        let node = self
+            .checked
+            .node_id_at(coordinate)
+            .ok_or(RuntimeFailure::MissingNode)?;
+        let index = node.value() as usize % self.instantiated_views.len();
+        let control = instantiated_control(
+            &self.program,
+            node,
+            &self.environment.instantiation,
+            value,
+            &self.heap,
+            &mut self.work,
+            Some(&mut self.instantiated_views[index]),
+        )?;
+        // A replaced snapshot can report a teardown failure.
+        disposal::check()?;
+        self.compiled_control(control)
+    }
+
     #[inline(never)]
     fn bind_tuple_arguments(&mut self, body: NodeId, last: u64) -> Result<u64, RuntimeFailure> {
         let mut tuple = self
@@ -4515,27 +4562,9 @@ impl LlvmRuntime<'_> {
                 )?;
                 self.pack(result)
             }
-            12 | 31 => {
-                let function = self.unpack(value)?;
-                let local = match &function {
-                    Value::Function(closure) => {
-                        if operation == 31
-                            && self
-                                .program
-                                .activation(closure.body, closure.parameter)
-                                .is_some()
-                        {
-                            LLVM_CALL_BODY_TAG | u64::from(closure.body.value())
-                        } else {
-                            0
-                        }
-                    }
-                    Value::ConstructorFunction(_) => 0,
-                    _ => return Err(RuntimeFailure::UnexpectedFunctionValue),
-                };
-                reserve_managed(&mut self.callees, 1, RuntimeResource::FrameStorage, false)?;
-                self.callees.push(function);
-                Ok(local)
+            12 => {
+                self.stage_callee(value)?;
+                Ok(0)
             }
             16 => {
                 let Some(constructor @ Value::ConstructorFunction(_)) = self.callees.pop() else {
@@ -4596,23 +4625,7 @@ impl LlvmRuntime<'_> {
                 }
                 Ok(0)
             }
-            19 => {
-                let value = self.unpack(value)?;
-                let node = coordinate()?;
-                let index = node.value() as usize % self.instantiated_views.len();
-                let control = instantiated_control(
-                    &self.program,
-                    node,
-                    &self.environment.instantiation,
-                    value,
-                    &self.heap,
-                    &mut self.work,
-                    Some(&mut self.instantiated_views[index]),
-                )?;
-                // A replaced snapshot can report a teardown failure.
-                disposal::check()?;
-                self.compiled_control(control)
-            }
+            19 => self.instantiate(flag, value),
             20 => {
                 let abstraction = coordinate()?;
                 let environment = project_type_abstraction(
@@ -4678,6 +4691,7 @@ impl LlvmRuntime<'_> {
             28 => self.bind_tuple_arguments(coordinate()?, value),
             29 => self.finish_local_call(coordinate()?, value),
             30 => Err(Self::native_call_depth_failure()),
+            31 => self.stage_local_callee(value),
             32 => {
                 if value >> 32 != LLVM_LOCATION_TAG >> 32 {
                     return Ok(LLVM_INDIRECT_LOCAL_MISS);
