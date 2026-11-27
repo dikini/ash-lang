@@ -301,7 +301,7 @@ impl Environment {
         let mut pending: Vec<Projection> = Vec::new();
         let mut completed;
         'resolve: loop {
-            let mut current = source.head.clone();
+            let mut current = source.head.as_ref();
             completed = None;
             while let Some(entry) = current {
                 charge_runtime_work(work, 1, RuntimePhase::Capture)?;
@@ -309,6 +309,13 @@ impl Environment {
                     EnvironmentEntryKind::Binding { binder, value } if *binder == target => {
                         completed = Some(value.clone());
                         break;
+                    }
+                    EnvironmentEntryKind::SmallIntegerPair(pair) => {
+                        if let Some((_, value)) = pair.iter().find(|(binder, _)| *binder == target)
+                        {
+                            completed = Some(Value::SmallInteger(*value));
+                            break;
+                        }
                     }
                     EnvironmentEntryKind::Recursive { code } => {
                         charge_runtime_work(
@@ -370,7 +377,7 @@ impl Environment {
                     }
                     EnvironmentEntryKind::Binding { .. } => {}
                 }
-                current = entry.parent.clone();
+                current = entry.parent.as_ref();
             }
             loop {
                 let Some(mut projection) = pending.pop() else {

@@ -1,4 +1,119 @@
 #[test]
+fn recursive_fibonacci_binds_integer_pair_without_publishing_argument_tuples() {
+    let program = super::tests::effect_program(include_str!("../../benchmarks/pure/fibonacci.ash"));
+    let evaluation = evaluate_effect(&program).unwrap();
+    assert!(matches!(evaluation.value, Value::SmallInteger(17711)));
+    assert_eq!(evaluation.heap.cell_count(), 0);
+}
+
+#[test]
+fn a_call_that_captures_the_whole_pair_keeps_its_tuple() {
+    let program = super::tests::effect_program(
+        r#"remember : (Int, Int) -> (Unit -> (Int, Int))
+remember pair = fn(()) {
+    pair
+}
+
+main : Unit -> (Int, Int)
+main () = (remember(7, 11)) ()
+"#,
+    );
+    let evaluation = evaluate_effect(&program).unwrap();
+    assert_eq!(evaluation.value.to_string(), "(7, 11)");
+    assert_eq!(evaluation.heap.cell_count(), 1);
+}
+
+#[test]
+fn integer_pair_binding_reports_refused_environment_backing() {
+    let program = super::tests::effect_program(
+        r#"first : (Int, Int) -> Int
+first (left, right) = left
+
+main : Unit -> Int
+main () = first(7, 11)
+"#,
+    );
+    let mut machine = Machine::new_effect(&program);
+    let (body, parameter, origin) = program
+        .nodes()
+        .iter()
+        .find_map(|node| {
+            let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) =
+                &node.kind
+            else {
+                return None;
+            };
+            let body = function.body();
+            let parameter = function.parameter().id();
+            PairParameters::derive(&machine.program, body, parameter)?;
+            Some((body, parameter, node.origin.clone()))
+        })
+        .expect("checked pair destructuring");
+    machine.frames.push(Frame::ApplyArgument {
+        function: Value::Function(Closure {
+            body,
+            parameter,
+            program: machine.program.clone(),
+            environment: Environment::new(),
+            origin,
+        }),
+    });
+    machine_test_hooks::FAIL_CONTROL_RESERVATION.set(Some(ResourceFailureCause::AllocatorRefused));
+    let Err(RuntimeFailure::Report(report)) = machine.enter_integer_pair_call(7, 11) else {
+        panic!("paired binding should report the refused reservation");
+    };
+    let resource = report.primary.resource().unwrap();
+    assert_eq!(resource.resource, RuntimeResource::EnvironmentBindings);
+    assert_eq!(resource.cause, ResourceFailureCause::AllocatorRefused);
+    assert!(machine.heap.is_empty());
+    assert!(machine.trace.is_empty());
+}
+
+#[test]
+fn small_integer_operations_preserve_exact_work_and_overflow_results() {
+    use crate::integer::Integer;
+    for (operation, left, right) in [
+        (Primitive::Equal, i128::MIN, i128::MIN),
+        (Primitive::Equal, 0, -1),
+        (Primitive::Add, -256, 255),
+        (Primitive::Add, i128::MAX, 1),
+        (Primitive::Multiply, i128::MIN, -1),
+        (Primitive::Multiply, i128::MIN, 0),
+    ] {
+        let mut immediate_heap = Vec::new();
+        let mut exact_heap = Vec::new();
+        let mut immediate_work = TypeWorkBudget::unbounded();
+        let mut exact_work = TypeWorkBudget::unbounded();
+        let immediate = apply_primitive(
+            operation,
+            Value::SmallInteger(left),
+            Value::SmallInteger(right),
+            &mut immediate_heap,
+            &mut immediate_work,
+        )
+        .unwrap();
+        let exact = apply_integer_arithmetic(
+            operation,
+            Integer::from_i128(left),
+            Integer::from_i128(right),
+            &mut exact_heap,
+            &mut exact_work,
+        )
+        .unwrap();
+        match (&immediate, &exact) {
+            (Value::Boolean(immediate), Value::Boolean(exact)) => assert_eq!(immediate, exact),
+            _ => {
+                assert_eq!(
+                    read_integer(&immediate, &immediate_heap, &mut immediate_work).unwrap(),
+                    read_integer(&exact, &exact_heap, &mut exact_work).unwrap()
+                );
+            }
+        }
+        assert_eq!(immediate_work.used(), exact_work.used());
+    }
+}
+
+#[test]
 fn integer_split_work_budget_refuses_before_result_publication() {
     use crate::core::packed::Intrinsic;
     use crate::integer::Integer;

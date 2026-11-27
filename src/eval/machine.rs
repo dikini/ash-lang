@@ -87,6 +87,7 @@ struct EnvironmentEntry {
 
 enum EnvironmentEntryKind {
     Binding { binder: BinderId, value: Value },
+    SmallIntegerPair([(BinderId, i128); 2]),
     Recursive { code: EnvironmentArc<RecursiveCode> },
 }
 
@@ -163,6 +164,12 @@ impl fmt::Debug for Environment {
         while let Some(entry) = current.filter(|_| binders.len() < BINDER_LIMIT) {
             match &entry.kind {
                 EnvironmentEntryKind::Binding { binder, .. } => binders.push(*binder),
+                EnvironmentEntryKind::SmallIntegerPair(pair) => binders.extend(
+                    pair.iter()
+                        .rev()
+                        .map(|(binder, _)| *binder)
+                        .take(BINDER_LIMIT - binders.len()),
+                ),
                 EnvironmentEntryKind::Recursive { code } => {
                     let members = &code.members;
                     binders.extend(
@@ -235,6 +242,11 @@ impl Environment {
                     binder: entry_binder,
                     value,
                 } if *entry_binder == binder => return Some(value.clone()),
+                EnvironmentEntryKind::SmallIntegerPair(pair) => {
+                    if let Some((_, value)) = pair.iter().find(|(found, _)| *found == binder) {
+                        return Some(Value::SmallInteger(*value));
+                    }
+                }
                 EnvironmentEntryKind::Recursive { code } => {
                     let members = &code.members;
                     if let Ok(index) = members.binary_search_by_key(&binder, |member| member.binder)
@@ -326,6 +338,28 @@ impl Environment {
             self = self.extend(binder, value)?;
         }
         Ok(self)
+    }
+
+    fn extend_small_integer_pair(
+        self,
+        pair: [(BinderId, i128); 2],
+    ) -> Result<Self, RuntimeFailure> {
+        disposal::check()?;
+        let phase = RuntimePhase::Evaluation;
+        let len = checked_environment_len(self.len, 2, phase)?;
+        Ok(Self {
+            head: Some(allocate_environment_storage(
+                EnvironmentEntry {
+                    kind: EnvironmentEntryKind::SmallIntegerPair(pair),
+                    parent: self.head,
+                    visible_len: len,
+                    instantiation: self.instantiation.clone(),
+                },
+                phase,
+            )?),
+            len,
+            instantiation: self.instantiation,
+        })
     }
 
     fn extend_recursive(
@@ -616,7 +650,7 @@ impl Error for RuntimeFailure {}
 #[derive(Debug)]
 enum AdvanceFrame {
     Match {
-        arms: Box<[CoreMatchArm]>,
+        node: NodeId,
         environment: Environment,
         guard: syntax::AdvanceGuard,
     },
@@ -700,7 +734,7 @@ enum Frame {
         environment: Environment,
     },
     Match {
-        arms: Box<[CoreMatchArm]>,
+        node: NodeId,
         environment: Environment,
     },
     InitializeRecursive {
@@ -778,6 +812,7 @@ pub struct Machine<'runtime> {
     effect_trace: Option<Vec<EffectTraceEvent>>,
     heap: Vec<HeapCell>,
     instantiation_work: TypeWorkBudget,
+    pair_parameters: Option<(NodeId, BinderId, Option<PairParameters>)>,
     next_activation: u32,
     #[cfg(test)]
     allocation_frames: AllocationFrameObservations,
@@ -801,6 +836,7 @@ impl<'runtime> Machine<'runtime> {
             heap: Vec::new(),
 
             instantiation_work: TypeWorkBudget::unbounded(),
+            pair_parameters: None,
 
             next_activation: 0,
 
@@ -833,6 +869,7 @@ impl<'runtime> Machine<'runtime> {
             heap: Vec::new(),
 
             instantiation_work: TypeWorkBudget::unbounded(),
+            pair_parameters: None,
 
             next_activation: 0,
 
@@ -987,11 +1024,11 @@ impl<'runtime> Machine<'runtime> {
                         let frame = match (advance, transition.frame.take()) {
                             (
                                 syntax::AdvanceEntry::Completion(site),
-                                Some(Frame::Match { arms, environment }),
+                                Some(Frame::Match { node, environment }),
                             ) => {
                                 let guard = host.begin_advance(site)?;
                                 AdvanceFrame::Match {
-                                    arms,
+                                    node,
                                     environment,
                                     guard,
                                 }
@@ -1090,7 +1127,7 @@ impl<'runtime> Machine<'runtime> {
         }
         match frames.pop().ok_or(RuntimeFailure::InvalidControlState)? {
             AdvanceFrame::Match {
-                arms,
+                node,
                 environment,
                 guard,
             } => {
@@ -1099,7 +1136,12 @@ impl<'runtime> Machine<'runtime> {
                         .as_mut()
                         .ok_or(RuntimeFailure::InvalidControlState)?
                         .verify_advance_guard(&guard)?;
-                    return_match(arms, environment, value, &self.heap)
+                    return_match(
+                        match_arms(&self.program, node)?,
+                        environment,
+                        value,
+                        &self.heap,
+                    )
                 })();
                 if result.is_err()
                     && let Some(host) = &mut self.syntax_host
@@ -1273,14 +1315,87 @@ impl<'runtime> Machine<'runtime> {
                 )?;
                 self.apply(Transition::direct(Control::Return(result)));
             }
+            Frame::Tuple {
+                elements,
+                next: 2,
+                values,
+                environment,
+            } if elements.len() == 2 => {
+                let direct = match (values.as_slice(), &value) {
+                    ([Value::SmallInteger(left)], Value::SmallInteger(right)) => {
+                        self.enter_integer_pair_call(*left, *right)?
+                    }
+                    _ => None,
+                };
+                let transition = if let Some(direct) = direct {
+                    direct
+                } else {
+                    return_tuple(elements, 2, values, environment, value, &mut self.heap)?
+                };
+                disposal::check()?;
+                self.apply(transition);
+            }
             frame => {
-                let transition =
-                    dispatch_return(frame, value, &mut self.heap, &mut self.instantiation_work)?;
+                let transition = dispatch_return(
+                    &self.program,
+                    frame,
+                    value,
+                    &mut self.heap,
+                    &mut self.instantiation_work,
+                )?;
                 disposal::check()?;
                 self.apply(transition);
             }
         }
         Ok(())
+    }
+
+    fn enter_integer_pair_call(
+        &mut self,
+        left: i128,
+        right: i128,
+    ) -> Result<Option<Transition>, RuntimeFailure> {
+        // Compiler-syntax evaluation observes entries and uses its own guards.
+        if self.syntax_host.is_some() || !self.quote_guards.is_empty() {
+            return Ok(None);
+        }
+        let Some(Frame::ApplyArgument {
+            function: Value::Function(closure),
+        }) = self.frames.last()
+        else {
+            return Ok(None);
+        };
+        let (body, parameter) = (closure.body, closure.parameter);
+        let plan = match self.pair_parameters {
+            Some((cached_body, cached_parameter, plan))
+                if (cached_body, cached_parameter) == (body, parameter) =>
+            {
+                plan
+            }
+            _ => {
+                let plan = PairParameters::derive(&self.program, body, parameter);
+                self.pair_parameters = Some((body, parameter, plan));
+                plan
+            }
+        };
+        let Some(plan) = plan else {
+            return Ok(None);
+        };
+        let Some(Frame::ApplyArgument {
+            function: Value::Function(closure),
+        }) = self.frames.pop()
+        else {
+            return Err(RuntimeFailure::InvalidControlState);
+        };
+        let environment = closure
+            .environment
+            .extend_small_integer_pair([(plan.left, left), (plan.right, right)])?;
+        self.trace.push(TraceEvent::Enter(body));
+        self.trace.push(TraceEvent::Enter(plan.scrutinee));
+        Ok(Some(Transition::direct(Control::Evaluate(
+            plan.arm,
+            environment,
+        ))))
     }
 
     fn enter_checked_arithmetic(
@@ -1950,7 +2065,7 @@ fn dispatch_entry(
             enter_tuple(tuple, environment, work)?
         }
         PureExprKind::Computation(PureComputation::Match(match_node)) => {
-            enter_match(match_node, environment)
+            enter_match(node, match_node, environment)
         }
         PureExprKind::Computation(PureComputation::NewtypeConversion(operation)) => {
             Transition::direct(Control::Evaluate(operation.child(), environment))
@@ -2091,13 +2206,14 @@ fn enter_tuple(
     ))
 }
 
-fn enter_match(match_node: &crate::core::data::MatchNode, environment: Environment) -> Transition {
+fn enter_match(
+    node: NodeId,
+    match_node: &crate::core::data::MatchNode,
+    environment: Environment,
+) -> Transition {
     Transition::suspend(
         Control::Evaluate(match_node.scrutinee(), environment.clone()),
-        Frame::Match {
-            arms: match_node.arms().to_vec().into_boxed_slice(),
-            environment,
-        },
+        Frame::Match { node, environment },
     )
 }
 
@@ -2321,7 +2437,81 @@ fn enter_application(
     )
 }
 
+#[derive(Clone, Copy)]
+struct PairParameters {
+    scrutinee: NodeId,
+    arm: NodeId,
+    left: BinderId,
+    right: BinderId,
+}
+
+impl PairParameters {
+    fn derive(program: &ExecutableProgram, body: NodeId, parameter: BinderId) -> Option<Self> {
+        let PureExprKind::Computation(PureComputation::Match(matcher)) =
+            pure_expression(program, body).ok()?
+        else {
+            return None;
+        };
+        let scrutinee = matcher.scrutinee();
+        let PureExprKind::Variable(variable) = pure_expression(program, scrutinee).ok()? else {
+            return None;
+        };
+        let [arm] = matcher.arms() else {
+            return None;
+        };
+        let CorePatternKind::Tuple(fields) = &arm.pattern().kind else {
+            return None;
+        };
+        let [left, right] = fields.as_ref() else {
+            return None;
+        };
+        let (CorePatternKind::Binder(left), CorePatternKind::Binder(right)) =
+            (&left.kind, &right.kind)
+        else {
+            return None;
+        };
+        if variable.binder() != parameter
+            || !Self::parameter_unused(program, arm.body(), parameter, &mut 128, 32)
+        {
+            return None;
+        }
+        Some(Self {
+            scrutinee,
+            arm: arm.body(),
+            left: left.id(),
+            right: right.id(),
+        })
+    }
+
+    fn parameter_unused(
+        program: &ExecutableProgram,
+        node: NodeId,
+        parameter: BinderId,
+        remaining: &mut usize,
+        depth: usize,
+    ) -> bool {
+        // Bounded optional inspection. Unknown or large bodies keep the
+        // ordinary call, and neither path caches a borrowed arena pointer.
+        if *remaining == 0 || depth == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        let Ok(kind) = pure_expression(program, node) else {
+            return false;
+        };
+        if let PureExprKind::Variable(variable) = kind {
+            return variable.binder() != parameter;
+        }
+        (0..kind.child_count()).all(|index| {
+            kind.child_at(index).is_some_and(|child| {
+                Self::parameter_unused(program, child, parameter, remaining, depth - 1)
+            })
+        })
+    }
+}
+
 fn dispatch_return(
+    program: &ExecutableProgram,
     frame: Frame,
     value: Value,
     heap: &mut Vec<HeapCell>,
@@ -2352,9 +2542,9 @@ fn dispatch_return(
             values,
             environment,
         } => return_tuple(elements, next, values, environment, value, heap),
-        Frame::Match {
-            arms, environment, ..
-        } => return_match(arms, environment, value, heap),
+        Frame::Match { node, environment } => {
+            return_match(match_arms(program, node)?, environment, value, heap)
+        }
         Frame::InitializeRecursive {
             pending,
             next,
@@ -2392,8 +2582,20 @@ fn return_tuple(
     }
 }
 
+fn match_arms(
+    program: &ExecutableProgram,
+    node: NodeId,
+) -> Result<&[CoreMatchArm], RuntimeFailure> {
+    let PureExprKind::Computation(PureComputation::Match(matcher)) =
+        pure_expression(program, node)?
+    else {
+        return Err(RuntimeFailure::InvalidControlState);
+    };
+    Ok(matcher.arms())
+}
+
 fn return_match(
-    arms: Box<[crate::core::data::CoreMatchArm]>,
+    arms: &[CoreMatchArm],
     environment: Environment,
     value: Value,
     heap: &[HeapCell],
@@ -2401,17 +2603,31 @@ fn return_match(
     return_match_selected(arms, environment, value, heap).map(|(transition, _)| transition)
 }
 
-#[expect(
-    clippy::boxed_local,
-    reason = "The frame owns these boxed arms to keep the evaluator stack bounded"
-)]
 fn return_match_selected(
-    arms: Box<[crate::core::data::CoreMatchArm]>,
+    arms: &[CoreMatchArm],
     environment: Environment,
     value: Value,
     heap: &[HeapCell],
 ) -> Result<(Transition, usize), RuntimeFailure> {
     for (ordinal, arm) in arms.iter().enumerate() {
+        match arm.pattern().kind {
+            CorePatternKind::Boolean(expected) => {
+                if matches!(value, Value::Boolean(found) if found == expected) {
+                    return Ok((
+                        Transition::direct(Control::Evaluate(arm.body(), environment)),
+                        ordinal,
+                    ));
+                }
+                continue;
+            }
+            CorePatternKind::Wildcard => {
+                return Ok((
+                    Transition::direct(Control::Evaluate(arm.body(), environment)),
+                    ordinal,
+                ));
+            }
+            _ => {}
+        }
         let mut bindings = Vec::new();
         if matches_pattern(arm.pattern(), &value, heap, &mut bindings)? {
             return Ok((
@@ -2780,6 +2996,11 @@ fn apply_intrinsic(
             let Some([left, right]) = heap.get(location).and_then(HeapCell::tuple_fields) else {
                 return Err(RuntimeFailure::InvalidControlState);
             };
+            if let (Value::SmallInteger(left), Value::SmallInteger(right)) = (left, right)
+                && let Some(value) = small_integer_arithmetic(operation, *left, *right, work)?
+            {
+                return Ok(value);
+            }
             let left = read_integer(left, heap, work)?;
             let right = read_integer(right, heap, work)?;
             return apply_integer_arithmetic(operation, left, right, heap, work);
@@ -3387,13 +3608,8 @@ impl LlvmRuntime<'_> {
                 Ok(0)
             }
             4 => {
-                let PureExprKind::Computation(PureComputation::Match(matcher)) =
-                    pure_expression(&self.program, coordinate()?)?
-                else {
-                    return Err(RuntimeFailure::InvalidControlState);
-                };
                 let (transition, arm) = return_match_selected(
-                    matcher.arms().to_vec().into_boxed_slice(),
+                    match_arms(&self.program, coordinate()?)?,
                     self.environment.clone(),
                     self.unpack(value)?,
                     &self.heap,
@@ -4120,9 +4336,41 @@ fn apply_primitive(
     heap: &mut Vec<HeapCell>,
     work: &mut TypeWorkBudget,
 ) -> Result<Value, RuntimeFailure> {
+    if let (Value::SmallInteger(left), Value::SmallInteger(right)) = (&left, &right)
+        && let Some(value) = small_integer_arithmetic(primitive, *left, *right, work)?
+    {
+        return Ok(value);
+    }
     let left = read_integer(&left, heap, work)?;
     let right = read_integer(&right, heap, work)?;
     apply_integer_arithmetic(primitive, left, right, heap, work)
+}
+
+fn small_integer_arithmetic(
+    primitive: Primitive,
+    left: i128,
+    right: i128,
+    work: &mut TypeWorkBudget,
+) -> Result<Option<Value>, RuntimeFailure> {
+    let value = match primitive {
+        Primitive::Add => left.checked_add(right).map(Value::SmallInteger),
+        Primitive::Multiply => left.checked_mul(right).map(Value::SmallInteger),
+        Primitive::Equal => Some(Value::Boolean(left == right)),
+    };
+    if value.is_some() {
+        let magnitude_bytes =
+            |value: i128| (u128::BITS - value.unsigned_abs().leading_zeros()).div_ceil(8) as usize;
+        let left = magnitude_bytes(left);
+        let right = magnitude_bytes(right);
+        // Keep Core's existing magnitude-based work charge on the inline path.
+        let cells = match primitive {
+            Primitive::Add => left + right,
+            Primitive::Multiply => left * right,
+            Primitive::Equal => left.max(right),
+        };
+        charge_runtime_work(work, cells + 1, RuntimePhase::Evaluation)?;
+    }
+    Ok(value)
 }
 
 fn apply_integer_arithmetic(
@@ -5189,7 +5437,7 @@ mod tests {
             &mut Vec<HeapCell>,
         ) -> Result<Transition, RuntimeFailure>;
         type ReturnMatch = fn(
-            Box<[CoreMatchArm]>,
+            &[CoreMatchArm],
             Environment,
             Value,
             &[HeapCell],
@@ -5236,7 +5484,7 @@ mod tests {
             Environment,
             &mut TypeWorkBudget,
         ) -> Result<Transition, RuntimeFailure> = enter_tuple;
-        let _: fn(&crate::core::data::MatchNode, Environment) -> Transition = enter_match;
+        let _: fn(NodeId, &crate::core::data::MatchNode, Environment) -> Transition = enter_match;
         let _: fn(&TypeAbstractionNode, Environment) -> Transition = enter_type_abstraction;
         let _: fn(&TypeApplicationNode, Environment) -> Transition = enter_type_application;
         let _: fn(BinderId, NodeId, Environment, Value) -> Result<Transition, RuntimeFailure> =
@@ -5429,15 +5677,7 @@ mod tests {
             Err(RuntimeFailure::AliasLoop)
         ));
         assert!(matches!(
-            dispatch_return(
-                Frame::Match {
-                    arms: Box::new([]),
-                    environment: Environment::new(),
-                },
-                Value::Boolean(true),
-                &mut Vec::new(),
-                &mut TypeWorkBudget::unbounded(),
-            ),
+            return_match(&[], Environment::new(), Value::Boolean(true), &[],),
             Err(RuntimeFailure::ImpossibleMatch)
         ));
     }
@@ -5505,9 +5745,7 @@ mod tests {
                     value: Value::Location(location),
                     ..
                 } => Some(*location),
-                EnvironmentEntryKind::Binding { .. } | EnvironmentEntryKind::Recursive { .. } => {
-                    None
-                }
+                _ => None,
             })
             .expect("the closure should capture the tuple location");
 
