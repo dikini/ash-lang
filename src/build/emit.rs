@@ -308,7 +308,8 @@ mod llvm_entry {
 
     unsafe extern "C" {
         fn ash_llvm_entry(state: *mut c_void,
-            step: extern "C" fn(*mut c_void, u32, u32, u64) -> u64) -> u64;
+            step: extern "C" fn(*mut c_void, u32, u32, u64) -> u64,
+            charge: extern "C" fn(*mut c_void, u64) -> u64) -> u64;
     }
 
     extern "C" fn step(state: *mut c_void, op: u32, node: u32, argument: u64) -> u64 {
@@ -317,10 +318,16 @@ mod llvm_entry {
         unsafe { &mut *state.cast::<LlvmRuntime<'_>>() }.step(op, node, argument)
     }
 
+    extern "C" fn charge(state: *mut c_void, cells: u64) -> u64 {
+        // SAFETY: the matching object passes the same live exclusive state
+        // synchronously for the work charge.
+        unsafe { &mut *state.cast::<LlvmRuntime<'_>>() }.charge_inline_integer(cells)
+    }
+
     pub fn run(state: &mut LlvmRuntime<'_>) -> u64 {
         // SAFETY: this declaration matches the emitted LLVM entry, and both
-        // state and callback are valid throughout its synchronous invocation.
-        unsafe { ash_llvm_entry(std::ptr::from_mut(state).cast(), step) }
+        // state and callbacks are valid throughout its synchronous invocation.
+        unsafe { ash_llvm_entry(std::ptr::from_mut(state).cast(), step, charge) }
     }
 }
 

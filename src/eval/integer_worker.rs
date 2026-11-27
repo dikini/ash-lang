@@ -53,6 +53,11 @@ impl Worker {
                 {
                     return false;
                 }
+                EnvironmentEntryKind::Indexed(group)
+                    if group.binders().contains(&self.recursive) =>
+                {
+                    return false;
+                }
                 EnvironmentEntryKind::Recursive { code } => {
                     if let Ok(index) = code
                         .members

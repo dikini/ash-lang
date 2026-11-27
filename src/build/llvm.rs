@@ -1133,7 +1133,7 @@ fn emit(
     };
     writeln!(
         output,
-        "define {linkage}i64 @{name}(ptr %ctx, ptr %step{pair_args}) {{\nentry:"
+        "define {linkage}i64 @{name}(ptr %ctx, ptr %step, ptr %charge_work{pair_args}) {{\nentry:"
     )
     .unwrap();
     let mut emitter = Emitter {
@@ -1260,7 +1260,7 @@ small_add_{id}:
             .unwrap();
         }
         writeln!(self.output, "  %charge{id} = add nuw i64 %cells{id}, 1").unwrap();
-        self.step(27, 0, &format!("%charge{id}"));
+        self.checked(&format!("call i64 %charge_work(ptr %ctx, i64 %charge{id})"));
         writeln!(
             self.output,
             "  br label %small_done_{id}
@@ -1289,7 +1289,9 @@ integer_done_{id}:
         writeln!(self.output,
             "  %tag{id} = lshr i64 {dispatch}, 32\n  %entered{id} = icmp eq i64 %tag{id}, {call_tag}\n  br i1 %entered{id}, label %dispatch_{id}, label %value_{id}\nvalue_{id}:\n  br label %returned_{id}\ndispatch_{id}:\n  %target{id} = call ptr @ash_llvm_lookup(i64 {dispatch})\n  %valid{id} = icmp ne ptr %target{id}, null\n  br i1 %valid{id}, label %callee_{id}, label %failed\ncallee_{id}:"
         ).unwrap();
-        let answer = self.checked(&format!("call i64 %target{id}(ptr %ctx, ptr %step)"));
+        let answer = self.checked(&format!(
+            "call i64 %target{id}(ptr %ctx, ptr %step, ptr %charge_work)"
+        ));
         self.step(14, 0, "0");
         writeln!(self.output,
             "  br label %completed_call_{id}\ncompleted_call_{id}:\n  br label %returned_{id}\nreturned_{id}:\n  %return{id} = phi i64 [ {dispatch}, %value_{id} ], [ {answer}, %completed_call_{id} ]"
@@ -1464,14 +1466,14 @@ integer_done_{id}:
                     let left = self.expr(left);
                     let right = self.expr(right);
                     return self.checked(&format!(
-                        "call i64 @ash_llvm_pair_{target}(ptr %ctx, ptr %step, i64 {left}, i64 {right})"
+                        "call i64 @ash_llvm_pair_{target}(ptr %ctx, ptr %step, ptr %charge_work, i64 {left}, i64 {right})"
                     ));
                 }
                 self.step(1, *function, "0");
                 let arg = self.expr(argument);
                 self.step(2, 0, &arg);
                 let answer = self.checked(&format!(
-                    "call i64 @{}(ptr %ctx, ptr %step)",
+                    "call i64 @{}(ptr %ctx, ptr %step, ptr %charge_work)",
                     self.definitions[*target].symbol(*target)
                 ));
                 self.step(14, 0, "0");

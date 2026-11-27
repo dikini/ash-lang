@@ -609,6 +609,205 @@ fn managed_arithmetic_keeps_exact_signed_digits_and_unchanged_heap_on_refusal() 
 }
 
 #[test]
+fn instantiated_view_hits_pay_exact_work_and_keep_short_budget_refusal() {
+    let checked = tests::effect_program(
+        "identity<A> : A -> A\nidentity value = value\n\nmain : Unit -> Int\nmain () = identity 7\n",
+    );
+    let program = ExecutableProgram::Effect(checked.shared());
+    let coordinate = |wanted: fn(&PureExprKind) -> bool| {
+        checked
+            .nodes()
+            .iter()
+            .enumerate()
+            .find_map(|(index, expression)| {
+                let EffectExprKind::Pure(kind) = &expression.kind else {
+                    return None;
+                };
+                wanted(kind).then(|| checked.node_id_at(index as u32).unwrap())
+            })
+            .unwrap()
+    };
+    let application = coordinate(|kind| {
+        matches!(
+            kind,
+            PureExprKind::Computation(PureComputation::TypeApplication(_))
+        )
+    });
+    let abstraction = coordinate(|kind| {
+        matches!(
+            kind,
+            PureExprKind::Computation(PureComputation::TypeAbstraction(_))
+        )
+    });
+    let value = || Value::Polymorphic {
+        abstraction,
+        environment: Environment::new(),
+    };
+    let caller = Instantiation::default();
+    let mut cache = None;
+    let mut cold = TypeWorkBudget::unbounded();
+    instantiated_control(
+        &program,
+        application,
+        &caller,
+        value(),
+        &[],
+        &mut cold,
+        Some(&mut cache),
+    )
+    .unwrap();
+    let required = cold.used();
+    assert!(required > 0);
+    let cold_view = cache.as_ref().unwrap().result.clone();
+    let mut warm = TypeWorkBudget::with_limit(required);
+    let Control::Evaluate(_, environment) = instantiated_control(
+        &program,
+        application,
+        &caller,
+        value(),
+        &[],
+        &mut warm,
+        Some(&mut cache),
+    )
+    .unwrap() else {
+        panic!("instantiated body");
+    };
+    assert!(environment.instantiation.same_snapshot(&cold_view));
+    assert_eq!(warm.used(), required);
+    let mut short = TypeWorkBudget::with_limit(required - 1);
+    let failure = instantiated_control(
+        &program,
+        application,
+        &caller,
+        value(),
+        &[],
+        &mut short,
+        Some(&mut cache),
+    )
+    .unwrap_err();
+    let mut ordinary = TypeWorkBudget::with_limit(required - 1);
+    let reference = instantiated_control(
+        &program,
+        application,
+        &caller,
+        value(),
+        &[],
+        &mut ordinary,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(failure, reference);
+    assert_eq!(short.used(), ordinary.used());
+}
+
+#[test]
+fn grouped_arguments_keep_captured_roots_within_bounded_teardown() {
+    let checked = tests::effect_program("main : Unit -> Bool\nmain () = true\n");
+    let node = checked.root();
+    let origin = checked.node(node).unwrap().origin.clone();
+    let program = ExecutableProgram::Effect(checked.shared());
+    let mut values = (0..8)
+        .map(|index| {
+            Value::Function(Closure {
+                body: node,
+                parameter: BinderId::new(20),
+                program: program.clone(),
+                environment: Environment::new()
+                    .extend(BinderId::new(10 + index), Value::Boolean(true))
+                    .unwrap(),
+                origin: origin.clone(),
+            })
+        })
+        .collect();
+    let environment = Environment::new()
+        .extend(BinderId::new(21), Value::Unit)
+        .unwrap();
+    let environment = environment
+        .extend_indexed(
+            TupleParameters {
+                scrutinee: node,
+                arm: node,
+                arity: 8,
+                binders: std::array::from_fn(|index| BinderId::new(index as u32)),
+            },
+            &mut values,
+        )
+        .unwrap();
+    let scope = disposal::Scope::enter();
+    let limit = disposal::NoGrowth::enter();
+    drop(environment);
+    drop(limit);
+    scope.finish(Ok(())).unwrap();
+}
+
+#[test]
+fn indexed_group_addresses_select_the_exact_binder_and_pay_before_returning() {
+    let program = tests::effect_program("main : Unit -> Bool\nmain () = true\n");
+    let node = program.root();
+    let binders = std::array::from_fn(|i| BinderId::new(i as u32));
+    let mut values = vec![
+        Value::SmallInteger(-(1 << 60)),
+        Value::Boolean(true),
+        Value::Unit,
+    ];
+    let environment = Environment::new()
+        .extend_indexed(
+            TupleParameters {
+                scrutinee: node,
+                arm: node,
+                arity: 3,
+                binders,
+            },
+            &mut values,
+        )
+        .unwrap();
+    let environment = environment
+        .extend(BinderId::new(3), Value::Boolean(false))
+        .unwrap();
+    assert!(values.is_empty());
+    let program = ExecutableProgram::Effect(program.shared());
+    let mut work = TypeWorkBudget::with_limit(2);
+    let mut address = None;
+    assert!(matches!(
+        environment.lookup_recording_address(binders[0], &program, &mut work, Some(&mut address)),
+        Ok(Some(Value::SmallInteger(value))) if value == -(1 << 60)
+    ));
+    assert_eq!(address, Some(0));
+    assert_eq!(work.used(), 2);
+    let mut work = TypeWorkBudget::with_limit(1);
+    assert!(
+        environment
+            .lookup_address(0, binders[0], &mut work)
+            .is_none()
+    );
+    assert!(
+        environment
+            .lookup_address(1, binders[0], &mut work)
+            .is_none()
+    );
+    assert_eq!(work.used(), 0);
+    let mut work = TypeWorkBudget::with_limit(2);
+    assert!(
+        matches!(environment.lookup_address(0, binders[0], &mut work),
+        Some(Value::SmallInteger(value)) if value == -(1 << 60))
+    );
+    assert_eq!(work.used(), 2);
+}
+
+#[test]
+fn result_only_execution_reuses_payload_free_values_from_the_same_site() {
+    let program = tests::effect_program(
+        "type Flag = Stop\nmake : Unit -> Flag\nmake () = Stop\n\nmain : Unit -> (Flag, Flag)\nmain () = (make (), make ())\n",
+    );
+    let ordinary = evaluate_effect(&program).unwrap();
+    let candidate = evaluate_effect_with_quote_guards(&program, &Arc::from([])).unwrap();
+    assert_eq!(candidate.value.to_string(), "(Stop, Stop)");
+    assert_eq!(candidate.value.to_string(), ordinary.value.to_string());
+    assert_eq!(ordinary.heap.cell_count(), 3);
+    assert_eq!(candidate.heap.cell_count(), 2);
+}
+
+#[test]
 fn heap_location_resolution_handles_direct_cells_and_alias_failures() {
     let heap = [
         HeapCell::Tuple(Box::new([Value::Unit])),

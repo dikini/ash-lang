@@ -125,6 +125,14 @@ fn clone_row(
 }
 
 impl Instantiation {
+    pub(super) fn same_snapshot(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     pub(super) fn has_scope_inventory(&self) -> bool {
         self.0
             .as_ref()

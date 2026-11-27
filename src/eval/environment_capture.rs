@@ -299,6 +299,16 @@ impl Environment {
         program: &ExecutableProgram,
         work: &mut TypeWorkBudget,
     ) -> Result<Option<Value>, RuntimeFailure> {
+        self.lookup_recording_address(binder, program, work, None)
+    }
+
+    pub(super) fn lookup_recording_address(
+        &self,
+        binder: BinderId,
+        program: &ExecutableProgram,
+        work: &mut TypeWorkBudget,
+        mut address: Option<&mut Option<usize>>,
+    ) -> Result<Option<Value>, RuntimeFailure> {
         let mut projected_source;
         let mut source = self;
         let mut target = binder;
@@ -311,13 +321,34 @@ impl Environment {
                 charge_runtime_work(work, 1, RuntimePhase::Capture)?;
                 match &entry.kind {
                     EnvironmentEntryKind::Binding { binder, value } if *binder == target => {
+                        if let Some(address) = address.as_deref_mut().filter(|_| pending.is_empty())
+                        {
+                            *address = Some(entry.visible_len - 1);
+                        }
                         completed = Some(value.clone());
                         break;
                     }
                     EnvironmentEntryKind::SmallIntegerPair(pair) => {
-                        if let Some((_, value)) = pair.iter().find(|(binder, _)| *binder == target)
+                        if let Some(index) = pair.iter().position(|(binder, _)| *binder == target) {
+                            if let Some(address) =
+                                address.as_deref_mut().filter(|_| pending.is_empty())
+                            {
+                                *address = Some(entry.visible_len - 2 + index);
+                            }
+                            completed = Some(Value::SmallInteger(pair[index].1));
+                            break;
+                        }
+                    }
+                    EnvironmentEntryKind::Indexed(group) => {
+                        if let Some(index) =
+                            group.binders().iter().position(|binder| *binder == target)
                         {
-                            completed = Some(Value::SmallInteger(*value));
+                            if let Some(address) =
+                                address.as_deref_mut().filter(|_| pending.is_empty())
+                            {
+                                *address = Some(entry.visible_len - group.binders().len() + index);
+                            }
+                            completed = Some(group.value(index));
                             break;
                         }
                     }
@@ -417,5 +448,55 @@ impl Environment {
                 completed = Some(projection.finish(program)?);
             }
         }
+    }
+
+    pub(super) fn lookup_address(
+        &self,
+        address: usize,
+        binder: BinderId,
+        work: &mut TypeWorkBudget,
+    ) -> Option<Value> {
+        let mut entry = self.head.as_deref()?;
+        // Limit speculative lookup when a site is reached with a different
+        // capture layout. Checked lexical scopes contain each BinderId once
+        // even when multiple active calls have the same source parameter.
+        // The exact lookup still owns budget refusals.
+        for visits in 1..=16 {
+            let lower = entry.parent.as_ref().map_or(0, |parent| parent.visible_len);
+            if address < lower {
+                // A recursive group charges more than an ordinary link.
+                if matches!(entry.kind, EnvironmentEntryKind::Recursive { .. }) {
+                    return None;
+                }
+                entry = entry.parent.as_deref()?;
+                continue;
+            }
+            let index = address - lower;
+            if work.remaining() < visits {
+                return None;
+            }
+            let value = match &entry.kind {
+                EnvironmentEntryKind::Binding {
+                    binder: found,
+                    value,
+                } if index == 0 && *found == binder => value.clone(),
+                EnvironmentEntryKind::Indexed(group)
+                    if group.binders().get(index) == Some(&binder) =>
+                {
+                    group.value(index)
+                }
+                EnvironmentEntryKind::SmallIntegerPair(pair) => {
+                    let (found, value) = pair.get(index)?;
+                    if *found != binder {
+                        return None;
+                    }
+                    Value::SmallInteger(*value)
+                }
+                _ => return None,
+            };
+            work.charge(visits).ok()?;
+            return Some(value);
+        }
+        None
     }
 }

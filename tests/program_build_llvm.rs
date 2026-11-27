@@ -292,9 +292,9 @@ main () = (
         assert!(function.contains("call i64 @ash_llvm_pair_"));
         assert!(function.contains("add nsw i64"));
         assert!(function.contains("%small_equal"));
-        assert!(function.contains("%step(ptr %ctx, i32 27,"));
+        assert!(function.contains("%charge_work(ptr %ctx, i64 %charge"));
         assert!(function.contains("%step(ptr %ctx, i32 15,"));
-        for opcode in [0, 1, 2, 4, 5, 6, 7] {
+        for opcode in [0, 1, 2, 4, 5, 6, 7, 27] {
             assert!(!function.contains(&format!("%step(ptr %ctx, i32 {opcode},")));
         }
     }

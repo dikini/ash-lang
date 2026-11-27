@@ -91,6 +91,58 @@ enum EnvironmentEntryKind {
     Binding { binder: BinderId, value: Value },
     SmallIntegerPair([(BinderId, i128); 2]),
     Recursive { code: EnvironmentArc<RecursiveCode> },
+    Indexed(EnvironmentArc<IndexedBindings>),
+}
+
+struct IndexedBindings {
+    binders: [BinderId; 8],
+    count: usize,
+    values: IndexedValues,
+}
+
+enum IndexedValues {
+    Compact([u64; 6]),
+    General(Vec<Value>),
+}
+
+impl IndexedBindings {
+    fn binders(&self) -> &[BinderId] {
+        &self.binders[..self.count]
+    }
+
+    fn value(&self, index: usize) -> Value {
+        match &self.values {
+            IndexedValues::Compact(values) => unpack_local(values[index]),
+            IndexedValues::General(values) => values[index].clone(),
+        }
+    }
+}
+
+fn pack_local(value: &Value) -> Option<u64> {
+    const LIMIT: i128 = 1 << 60;
+    const PAYLOAD: u64 = (1 << 61) - 1;
+    match value {
+        Value::Location(location) => u64::try_from(*location)
+            .ok()
+            .filter(|bits| *bits <= PAYLOAD),
+        Value::SmallInteger(integer) if (-LIMIT..LIMIT).contains(integer) => {
+            Some((1 << 61) | ((*integer as u64) & PAYLOAD))
+        }
+        Value::Unit => Some(2 << 61),
+        Value::Boolean(flag) => Some((3 << 61) | u64::from(*flag)),
+        _ => None,
+    }
+}
+
+fn unpack_local(bits: u64) -> Value {
+    const PAYLOAD: u64 = (1 << 61) - 1;
+    match bits >> 61 {
+        0 => Value::Location(bits as Location),
+        1 => Value::SmallInteger((((bits & PAYLOAD) << 3) as i64 >> 3) as i128),
+        2 => Value::Unit,
+        3 => Value::Boolean(bits & 1 != 0),
+        _ => unreachable!("local storage contains only packed values"),
+    }
 }
 
 struct RecursiveCode {
@@ -173,6 +225,14 @@ impl fmt::Debug for Environment {
                         .map(|(binder, _)| *binder)
                         .take(BINDER_LIMIT - binders.len()),
                 ),
+                EnvironmentEntryKind::Indexed(group) => binders.extend(
+                    group
+                        .binders()
+                        .iter()
+                        .rev()
+                        .copied()
+                        .take(BINDER_LIMIT - binders.len()),
+                ),
                 EnvironmentEntryKind::Recursive { code } => {
                     let members = &code.members;
                     binders.extend(
@@ -248,6 +308,11 @@ impl Environment {
                 EnvironmentEntryKind::SmallIntegerPair(pair) => {
                     if let Some((_, value)) = pair.iter().find(|(found, _)| *found == binder) {
                         return Some(Value::SmallInteger(*value));
+                    }
+                }
+                EnvironmentEntryKind::Indexed(group) => {
+                    if let Some(index) = group.binders().iter().position(|found| *found == binder) {
+                        return Some(group.value(index));
                     }
                 }
                 EnvironmentEntryKind::Recursive { code } => {
@@ -336,11 +401,69 @@ impl Environment {
         })
     }
 
-    fn extend_many(mut self, bindings: Vec<(BinderId, &Value)>) -> Result<Self, RuntimeFailure> {
+    fn extend_many<'value>(
+        mut self,
+        bindings: impl IntoIterator<Item = (BinderId, &'value Value)>,
+    ) -> Result<Self, RuntimeFailure> {
         for (binder, value) in bindings {
             self = self.extend(binder, value.clone())?;
         }
         Ok(self)
+    }
+
+    fn extend_indexed(
+        mut self,
+        plan: TupleParameters,
+        values: &mut Vec<Value>,
+    ) -> Result<Self, RuntimeFailure> {
+        // The existing linked entries detach captured roots one at a time
+        // during teardown. Keep that bound for values that own such roots.
+        if values.iter().any(|value| match value {
+            Value::Function(closure) => closure.environment.head.is_some(),
+            Value::Polymorphic { environment, .. } => environment.head.is_some(),
+            _ => false,
+        }) {
+            for (binder, value) in plan.binders().iter().copied().zip(values.drain(..)) {
+                self = self.extend(binder, value)?;
+            }
+            return Ok(self);
+        }
+        let phase = RuntimePhase::Evaluation;
+        let len = checked_environment_len(self.len, plan.arity, phase)?;
+        let mut compact = [0; 6];
+        let values = if values.len() <= compact.len()
+            && values.iter().zip(&mut compact).all(|(value, slot)| {
+                if let Some(bits) = pack_local(value) {
+                    *slot = bits;
+                    true
+                } else {
+                    false
+                }
+            }) {
+            values.clear();
+            IndexedValues::Compact(compact)
+        } else {
+            IndexedValues::General(std::mem::take(values))
+        };
+        let indexed = allocate_environment_storage(
+            IndexedBindings {
+                binders: plan.binders,
+                count: plan.arity,
+                values,
+            },
+            phase,
+        )?;
+        let entry = EnvironmentEntry {
+            kind: EnvironmentEntryKind::Indexed(indexed),
+            parent: self.head.take(),
+            visible_len: len,
+            instantiation: self.instantiation.clone(),
+        };
+        Ok(Self {
+            head: Some(allocate_environment_storage(entry, phase)?),
+            len,
+            instantiation: self.instantiation,
+        })
     }
 
     fn extend_small_integer_pair(
@@ -819,6 +942,10 @@ pub struct Machine<'runtime> {
     record_trace: bool,
     effect_trace: Option<Vec<EffectTraceEvent>>,
     heap: Vec<HeapCell>,
+    tuple_scratch: Vec<Value>,
+    nullary_values: [Option<(crate::types::ConstructorId, Location)>; 16],
+    lexical_addresses: [Option<(NodeId, usize)>; 64],
+    instantiated_views: [Option<InstantiatedView>; 16],
     instantiation_work: TypeWorkBudget,
     tuple_parameters: [Option<TupleParameterCacheEntry>; 16],
     integer_worker: Option<(NodeId, BinderId, Option<integer_worker::Worker>)>,
@@ -846,6 +973,10 @@ impl<'runtime> Machine<'runtime> {
             record_trace: true,
             effect_trace: None,
             heap: Vec::new(),
+            tuple_scratch: Vec::new(),
+            nullary_values: [None; 16],
+            lexical_addresses: [None; 64],
+            instantiated_views: std::array::from_fn(|_| None),
 
             instantiation_work: TypeWorkBudget::unbounded(),
             tuple_parameters: [None; 16],
@@ -883,6 +1014,10 @@ impl<'runtime> Machine<'runtime> {
             record_trace: true,
             effect_trace: Some(Vec::new()),
             heap: Vec::new(),
+            tuple_scratch: Vec::new(),
+            nullary_values: [None; 16],
+            lexical_addresses: [None; 64],
+            instantiated_views: std::array::from_fn(|_| None),
 
             instantiation_work: TypeWorkBudget::unbounded(),
             tuple_parameters: [None; 16],
@@ -1002,6 +1137,82 @@ impl<'runtime> Machine<'runtime> {
 
                     let expression = self.program.node(node).ok_or(RuntimeFailure::MissingNode)?;
                     match pure_kind(&expression) {
+                        Some(PureExprKind::Variable(variable))
+                            if !self.record_trace && self.syntax_host.is_none() =>
+                        {
+                            let slot = node.value() as usize % self.lexical_addresses.len();
+                            let binder = variable.binder();
+                            let value = self.lexical_addresses[slot]
+                                .filter(|(site, _)| *site == node)
+                                .and_then(|(_, address)| {
+                                    environment.lookup_address(
+                                        address,
+                                        binder,
+                                        &mut self.instantiation_work,
+                                    )
+                                });
+                            let value = if let Some(value) = value {
+                                value
+                            } else {
+                                let mut address = None;
+                                let value = environment
+                                    .lookup_recording_address(
+                                        binder,
+                                        &self.program,
+                                        &mut self.instantiation_work,
+                                        Some(&mut address),
+                                    )?
+                                    .ok_or(RuntimeFailure::MissingBinding)?;
+                                self.lexical_addresses[slot] =
+                                    address.map(|address| (node, address));
+                                value
+                            };
+                            drop(environment);
+                            disposal::check()?;
+                            self.apply(Transition::direct(Control::Return(value)));
+                            continue;
+                        }
+                        Some(PureExprKind::Computation(PureComputation::Tuple(tuple)))
+                            if !self.record_trace && self.syntax_host.is_none() =>
+                        {
+                            let transition = enter_tuple_with_values(
+                                node,
+                                tuple,
+                                environment,
+                                &mut self.instantiation_work,
+                                std::mem::take(&mut self.tuple_scratch),
+                            )?;
+                            disposal::check()?;
+                            self.apply(transition);
+                            continue;
+                        }
+                        Some(PureExprKind::Value(PureValue::Constructor(constructor)))
+                            if !self.record_trace && self.syntax_host.is_none() =>
+                        {
+                            let index = node.value() as usize % self.nullary_values.len();
+                            let identity = constructor.constructor();
+                            let transition = match self.nullary_values[index] {
+                                Some((cached, location)) if cached == identity => {
+                                    Transition::direct(Control::Return(Value::Location(location)))
+                                }
+                                _ => {
+                                    let transition = enter_constructor(
+                                        &self.program,
+                                        *constructor,
+                                        &mut self.heap,
+                                    )?;
+                                    if let Control::Return(Value::Location(location)) =
+                                        &transition.control
+                                    {
+                                        self.nullary_values[index] = Some((identity, *location));
+                                    }
+                                    transition
+                                }
+                            };
+                            disposal::check()?;
+                            self.apply(transition);
+                            continue;
+                        }
                         Some(PureExprKind::Value(PureValue::String(string))) => {
                             charge_runtime_work(
                                 &mut self.instantiation_work,
@@ -1340,6 +1551,13 @@ impl<'runtime> Machine<'runtime> {
             Frame::Tuple(mut tuple) if tuple.next == tuple.arity => {
                 tuple.values.push(value);
                 let transition = if let Some(direct) = self.enter_tuple_call(&mut tuple.values)? {
+                    if !self.record_trace
+                        && (1..=16).contains(&tuple.values.capacity())
+                        && self.tuple_scratch.capacity() <= tuple.values.capacity()
+                    {
+                        tuple.values.clear();
+                        self.tuple_scratch = tuple.values;
+                    }
                     direct
                 } else {
                     publish_tuple(tuple.values, &mut self.heap)?
@@ -1441,14 +1659,11 @@ impl<'runtime> Machine<'runtime> {
         else {
             return Err(RuntimeFailure::InvalidControlState);
         };
-        let mut environment = closure.environment;
-        if let Some(pair) = small_pair {
-            environment = environment.extend_small_integer_pair(pair)?;
+        let environment = if let Some(pair) = small_pair {
+            closure.environment.extend_small_integer_pair(pair)?
         } else {
-            for (binder, value) in plan.binders().iter().copied().zip(values.drain(..)) {
-                environment = environment.extend(binder, value)?;
-            }
-        }
+            closure.environment.extend_indexed(plan, values)?
+        };
         if self.record_trace {
             self.trace.push(TraceEvent::Enter(body));
             self.trace.push(TraceEvent::Enter(plan.scrutinee));
@@ -1544,6 +1759,7 @@ impl<'runtime> Machine<'runtime> {
         caller: &Instantiation,
         value: Value,
     ) -> Result<(), RuntimeFailure> {
+        let index = node.value() as usize % self.instantiated_views.len();
         let control = instantiated_control(
             &self.program,
             node,
@@ -1551,6 +1767,7 @@ impl<'runtime> Machine<'runtime> {
             value,
             &self.heap,
             &mut self.instantiation_work,
+            (!self.record_trace).then_some(&mut self.instantiated_views[index]),
         )?;
         self.apply(Transition::direct(control));
         Ok(())
@@ -2252,6 +2469,16 @@ fn enter_tuple(
     environment: Environment,
     work: &mut TypeWorkBudget,
 ) -> Result<Transition, RuntimeFailure> {
+    enter_tuple_with_values(node, tuple, environment, work, Vec::new())
+}
+
+fn enter_tuple_with_values(
+    node: NodeId,
+    tuple: &crate::core::data::TupleNode,
+    environment: Environment,
+    work: &mut TypeWorkBudget,
+    mut values: Vec<Value>,
+) -> Result<Transition, RuntimeFailure> {
     let Some(first) = tuple.elements().first().copied() else {
         return Err(RuntimeFailure::InvalidControlState);
     };
@@ -2263,7 +2490,6 @@ fn enter_tuple(
         count.saturating_mul(2).saturating_add(1),
         RuntimePhase::Evaluation,
     )?;
-    let mut values = Vec::new();
     reserve_managed(&mut values, count, RuntimeResource::HeapCells, true)?;
     Ok(Transition::suspend(
         Control::Evaluate(first, environment.clone()),
@@ -2709,6 +2935,7 @@ fn return_match_selected(
     value: Value,
     heap: &[HeapCell],
 ) -> Result<(Transition, usize), RuntimeFailure> {
+    let mut outer_constructor = None;
     for (ordinal, arm) in arms.iter().enumerate() {
         match arm.pattern().kind {
             CorePatternKind::Boolean(expected) => {
@@ -2728,12 +2955,46 @@ fn return_match_selected(
             }
             _ => {}
         }
-        let mut bindings = Vec::new();
-        if matches_pattern(arm.pattern(), &value, heap, &mut bindings)? {
+        let mut bindings = MatchScratch::new();
+        let matches = if let CorePatternKind::Constructor {
+            constructor,
+            payload,
+        } = &arm.pattern().kind
+        {
+            let fields = match outer_constructor {
+                Some(fields) => fields,
+                None => {
+                    let fields = match &value {
+                        Value::Location(location) => heap
+                            .get(resolve_location(heap, *location)?)
+                            .and_then(HeapCell::constructor_fields),
+                        _ => None,
+                    };
+                    outer_constructor = Some(fields);
+                    fields
+                }
+            };
+            let Some((found, argument)) = fields else {
+                continue;
+            };
+            if found != *constructor {
+                continue;
+            }
+            match (payload.as_deref(), argument) {
+                (None, None) => true,
+                (Some(pattern), Some(value)) => {
+                    matches_pattern(pattern, value, heap, &mut bindings)?
+                }
+                _ => false,
+            }
+        } else {
+            matches_pattern(arm.pattern(), &value, heap, &mut bindings)?
+        };
+        if matches {
             return Ok((
                 Transition::direct(Control::Evaluate(
                     arm.body(),
-                    environment.extend_many(bindings)?,
+                    environment.extend_many(bindings.into_iter())?,
                 )),
                 ordinal,
             ));
@@ -2816,6 +3077,15 @@ fn return_primitive_right(
     )?)))
 }
 
+struct InstantiatedView {
+    node: NodeId,
+    abstraction: NodeId,
+    caller: Instantiation,
+    definition: Instantiation,
+    result: Instantiation,
+    cost: usize,
+}
+
 fn instantiated_control(
     program: &ExecutableProgram,
     node: NodeId,
@@ -2823,6 +3093,7 @@ fn instantiated_control(
     value: Value,
     heap: &[HeapCell],
     work: &mut TypeWorkBudget,
+    cache: Option<&mut Option<InstantiatedView>>,
 ) -> Result<Control, RuntimeFailure> {
     let PureExprKind::Computation(PureComputation::TypeApplication(application)) =
         pure_expression(program, node)?
@@ -2856,18 +3127,41 @@ fn instantiated_control(
             abstraction,
             mut environment,
         } => {
+            let site = abstraction;
             let PureExprKind::Computation(PureComputation::TypeAbstraction(abstraction)) =
                 pure_expression(program, abstraction)?
             else {
                 return Err(RuntimeFailure::InvalidControlState);
             };
-            environment.instantiation = environment.instantiation.apply(
+            if let Some(Some(entry)) = cache.as_deref()
+                && (entry.node, entry.abstraction) == (node, site)
+                && entry.caller.same_snapshot(caller)
+                && entry.definition.same_snapshot(&environment.instantiation)
+                && work.charge(entry.cost).is_ok()
+            {
+                environment.instantiation = entry.result.clone();
+                return Ok(Control::Evaluate(abstraction.body(), environment));
+            }
+            let definition = &environment.instantiation;
+            let spent = work.used();
+            let result = definition.apply(
                 caller,
                 abstraction.parameters(),
                 application.arguments(),
                 application.row_arguments(),
                 work,
             )?;
+            if let Some(cache) = cache {
+                *cache = Some(InstantiatedView {
+                    node,
+                    abstraction: site,
+                    caller: caller.clone(),
+                    definition: definition.clone(),
+                    result: result.clone(),
+                    cost: work.used() - spent,
+                });
+            }
+            environment.instantiation = result;
             Ok(Control::Evaluate(abstraction.body(), environment))
         }
 
@@ -3351,11 +3645,56 @@ fn resolve_location_with_work(
     Err(RuntimeFailure::AliasLoop)
 }
 
+struct MatchScratch<T> {
+    inline: [Option<T>; 8],
+    count: usize,
+    spill: Vec<T>,
+}
+
+impl<T> MatchScratch<T> {
+    fn new() -> Self {
+        Self {
+            inline: std::array::from_fn(|_| None),
+            count: 0,
+            spill: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, value: T) -> Result<(), RuntimeFailure> {
+        if self.count < self.inline.len() && self.spill.is_empty() {
+            self.inline[self.count] = Some(value);
+            self.count += 1;
+        } else {
+            self.spill
+                .try_reserve(1)
+                .map_err(|_| RuntimeFailure::ResourceCapacity)?;
+            self.spill.push(value);
+        }
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Option<T> {
+        if let Some(value) = self.spill.pop() {
+            return Some(value);
+        }
+        if self.count > 0 {
+            self.count -= 1;
+            self.inline[self.count].take()
+        } else {
+            None
+        }
+    }
+
+    fn into_iter(self) -> impl Iterator<Item = T> {
+        self.inline.into_iter().flatten().chain(self.spill)
+    }
+}
+
 fn matches_pattern<'value>(
     pattern: &CorePattern,
     value: &'value Value,
     heap: &'value [HeapCell],
-    bindings: &mut Vec<(BinderId, &'value Value)>,
+    bindings: &mut MatchScratch<(BinderId, &'value Value)>,
 ) -> Result<bool, RuntimeFailure> {
     matches_pattern_with_work(pattern, value, heap, bindings, None)
 }
@@ -3364,10 +3703,10 @@ fn matches_pattern_with_work<'value>(
     pattern: &CorePattern,
     value: &'value Value,
     heap: &'value [HeapCell],
-    bindings: &mut Vec<(BinderId, &'value Value)>,
+    bindings: &mut MatchScratch<(BinderId, &'value Value)>,
     mut meter: Option<(&mut TypeWorkBudget, RuntimePhase)>,
 ) -> Result<bool, RuntimeFailure> {
-    let mut work = Vec::new();
+    let mut work = MatchScratch::new();
     let mut next = Some((pattern, value));
     while let Some((pattern, value)) = next.take().or_else(|| work.pop()) {
         if let Some((budget, phase)) = &mut meter {
@@ -3375,10 +3714,7 @@ fn matches_pattern_with_work<'value>(
         }
         match &pattern.kind {
             CorePatternKind::Binder(binder) => {
-                bindings
-                    .try_reserve(1)
-                    .map_err(|_| RuntimeFailure::ResourceCapacity)?;
-                bindings.push((binder.id(), value));
+                bindings.push((binder.id(), value))?;
             }
             CorePatternKind::Wildcard => {}
             CorePatternKind::Boolean(expected) => {
@@ -3411,9 +3747,9 @@ fn matches_pattern_with_work<'value>(
                 }
                 let mut fields = patterns.iter().zip(elements.iter());
                 next = fields.next();
-                work.try_reserve(fields.len())
-                    .map_err(|_| RuntimeFailure::ResourceCapacity)?;
-                work.extend(fields.rev());
+                for field in fields.rev() {
+                    work.push(field)?;
+                }
             }
             CorePatternKind::Constructor {
                 constructor,
@@ -3495,6 +3831,20 @@ struct LlvmArithmeticBoundary {
 }
 
 impl LlvmRuntime<'_> {
+    /// Charges the work already calculated by generated inline Int arithmetic.
+    #[doc(hidden)]
+    #[inline]
+    pub fn charge_inline_integer(&mut self, cells: u64) -> u64 {
+        if self.failure.is_none()
+            && disposal::failure().is_none()
+            && let Ok(cells) = usize::try_from(cells)
+            && self.work.charge(cells).is_ok()
+        {
+            return 0;
+        }
+        self.step(27, 0, cells)
+    }
+
     /// Executes one prepared runtime operation. An all-ones result signals
     /// terminal failure, and the host retains its structured cause.
     pub fn step(&mut self, operation: u32, coordinate: u32, value: u64) -> u64 {
@@ -4003,6 +4353,7 @@ impl LlvmRuntime<'_> {
                     value,
                     &self.heap,
                     &mut self.work,
+                    None,
                 )?;
                 self.compiled_control(control)
             }

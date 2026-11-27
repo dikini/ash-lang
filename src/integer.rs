@@ -34,13 +34,15 @@ impl Integer {
             Some(self.magnitude_byte_length())
         );
         debug_assert!(output.capacity().saturating_sub(output.len()) >= count);
-        for byte in self
-            .0
-            .iter_u32_digits()
-            .flat_map(u32::to_le_bytes)
-            .take(count)
-        {
-            output.push(byte);
+        let mut remaining = count;
+        for word in self.0.iter_u32_digits() {
+            if remaining == 0 {
+                break;
+            }
+            let bytes = word.to_le_bytes();
+            let width = remaining.min(bytes.len());
+            output.extend_from_slice(&bytes[..width]);
+            remaining -= width;
         }
         self.0.sign() == num_bigint::Sign::Minus
     }
