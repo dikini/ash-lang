@@ -43,6 +43,15 @@ pub(crate) struct Activation {
     pub(crate) steps: Box<[Step]>,
 }
 
+/// A checked call whose only continuation selects an arm of a Boolean match.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CallBranch {
+    pub(crate) function: NodeId,
+    pub(crate) binder: BinderId,
+    pub(crate) argument: NodeId,
+    pub(crate) arms: [NodeId; 2],
+}
+
 impl Activation {
     pub(super) fn prepare<F: CoreOperationFamily>(
         nodes: &[StoredNode<F>],

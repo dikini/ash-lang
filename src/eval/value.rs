@@ -53,6 +53,13 @@ impl ExecutableProgram {
         }
     }
 
+    pub(super) fn call_branch(&self, node: NodeId) -> Option<crate::core::activation::CallBranch> {
+        match self {
+            Self::Pure(program) => program.call_branch(node),
+            Self::Effect(program) => program.call_branch(node),
+        }
+    }
+
     pub(super) fn tuple_parameters(
         &self,
         body: NodeId,

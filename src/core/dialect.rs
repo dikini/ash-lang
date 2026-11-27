@@ -2135,6 +2135,20 @@ impl<F: CoreOperationFamily> CoreProgram<F> {
             .filter(|plan| plan.parameter == parameter)
     }
 
+    pub(crate) fn call_branch(&self, node: NodeId) -> Option<super::activation::CallBranch> {
+        if node.arena() != self.arena {
+            return None;
+        }
+        let index = *self
+            .execution_metadata
+            .call_branch_indices
+            .get(node.index().ok()?)?;
+        self.execution_metadata
+            .call_branches
+            .get(index.checked_sub(1)? as usize)
+            .copied()
+    }
+
     pub(crate) fn tuple_parameters(
         &self,
         body: NodeId,

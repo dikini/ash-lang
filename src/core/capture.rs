@@ -959,6 +959,8 @@ pub(in crate::core) struct ExecutionMetadata {
     by_node: Box<[Option<Box<[BinderId]>>]>,
     pub(super) activation_indices: Box<[u32]>,
     pub(super) activations: Box<[super::activation::Activation]>,
+    pub(super) call_branch_indices: Box<[u32]>,
+    pub(super) call_branches: Box<[super::activation::CallBranch]>,
     pub(super) tuple_parameters: HashMap<(NodeId, BinderId), super::TupleParameters>,
     pub(super) lexical_slots: Box<[u8]>,
     pub(super) integer_calls: Box<[Option<super::LoweredCall>]>,
@@ -992,12 +994,14 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
         .map_err(|_| Failure::Resource)?;
     activation_indices.resize(nodes.len(), 0);
     let mut activations = Vec::new();
+    let mut call_branch_indices = Vec::new();
+    let mut call_branches = Vec::new();
     let mut table = Vec::new();
     let mut tuple_parameters = HashMap::new();
     table
         .try_reserve_exact(nodes.len())
         .map_err(|_| Failure::Resource)?;
-    for node in nodes {
+    for (position, node) in nodes.iter().enumerate() {
         let captures = match F::pure(&node.kind) {
             Some(PureExprKind::Value(PureValue::Function(function))) => {
                 let body = function.body();
@@ -1033,6 +1037,42 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
                     capture_projections(nodes, index(abstraction.body()), &[], &methods, budget)?;
                 Some(ordered_capture_binders(projected.free_values, budget)?.into_boxed_slice())
             }
+            Some(PureExprKind::Computation(PureComputation::Match(matcher))) => {
+                let input = index(matcher.scrutinee());
+                if matches!(
+                    nodes[input].ty.unqualified_shape(),
+                    crate::types::Type::Bool
+                ) && let Some(PureExprKind::Computation(PureComputation::Apply(call))) =
+                    F::pure(&nodes[input].kind)
+                    && let Some(PureExprKind::Variable(variable)) =
+                        F::pure(&nodes[index(call.function())].kind)
+                    && integer_calls.get(input).copied().flatten().is_none()
+                {
+                    let arms = matcher.arms();
+                    charge(budget, arms.len())?;
+                    if let Some(choices) = super::activation::boolean_arms(arms) {
+                        if call_branch_indices.is_empty() {
+                            charge(budget, nodes.len())?;
+                            call_branch_indices
+                                .try_reserve_exact(nodes.len())
+                                .map_err(|_| Failure::Resource)?;
+                            call_branch_indices.resize(nodes.len(), 0);
+                        }
+                        call_branches
+                            .try_reserve(1)
+                            .map_err(|_| Failure::Resource)?;
+                        call_branches.push(super::activation::CallBranch {
+                            function: call.function(),
+                            binder: variable.binder(),
+                            argument: call.argument(),
+                            arms: choices.map(|choice| arms[choice].body()),
+                        });
+                        call_branch_indices[position] =
+                            u32::try_from(call_branches.len()).map_err(|_| Failure::Resource)?;
+                    }
+                }
+                None
+            }
             _ => None,
         };
         table.push(captures);
@@ -1051,6 +1091,8 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
     Ok(ExecutionMetadata {
         activation_indices: activation_indices.into_boxed_slice(),
         activations: activations.into_boxed_slice(),
+        call_branch_indices: call_branch_indices.into_boxed_slice(),
+        call_branches: call_branches.into_boxed_slice(),
         tuple_parameters,
         lexical_slots: super::lexical_slots::derive(nodes, root, &table, budget)?,
         by_node: table.into_boxed_slice(),
