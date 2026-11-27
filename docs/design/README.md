@@ -153,6 +153,8 @@ and exclusions remain at their linked owners.
 
 ### Compiler transformations and backends
 
+- [DN-0072: Stage-0 native executable requirements][stage-0]
+  defines the Rust-free link boundary, post-Core lowering, and qualification.
 - [DN-0071: Block lowering for calls, failures, and continuations](DN-0071-block-lowering-experiment.md)
   records the opt-in LLVM profile and follow-on slices, and defines a gate
   for tagged returns. It retains the fold, checked arithmetic, and handler
@@ -350,3 +352,5 @@ and exclusions remain at their linked owners.
   after ordinary managed construction retired Source region/allocation-provider selection
   and implicit allocation rows. Alternative ownership and reclamation
   extensions remain exploratory.
+
+[stage-0]: DN-0072-stage-0-native-executable-requirements.md
