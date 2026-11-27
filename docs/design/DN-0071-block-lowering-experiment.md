@@ -803,9 +803,9 @@ can select the same binder in either a linked or grouped environment.
 The evaluator uses the prepared slot before a binder search. Hosted LLVM
 emits the same slot at a variable read. Both verify the binder against the
 active environment and use the ordinary lookup when projection, recursion,
-or shared Core changes the expected layout. Keep existing work charges and
-structured failures. Keep lexical Scope and type instantiation snapshots
-separate from value slots.
+or shared Core changes the expected layout. An indexed read charges the
+same work as ordinary lookup through the active layout. Keep lexical Scope
+and type instantiation snapshots independent of value slots.
 
 Build and compare the candidate and frozen Core and LLVM hosts with the same
 CPython workloads. Check the complete result on each timed run. Use Boolean
@@ -814,6 +814,52 @@ candidate, with Fibonacci and factorial as controls. Use separated paired
 timings so LLVM slowdowns remain visible. Check the existing evaluator,
 architecture, and focused LLVM parity tests on the retained candidate.
 Temporary placement and a separate lowering IR are later design work.
+
+##### Lexical slot results
+
+Core admission prepares the slot as a one-based distance from the youngest
+binding. The pass uses the parameter and pattern binders and the existing
+ordered capture table. Private image restoration derives the table before
+execution. The evaluator and hosted LLVM check the target binder before
+accepting a slot. The seven LLVM modules contained 241 prepared slots
+across 242 emitted variable-read sites.
+
+The first pass reduced LLVM collection times by about 3–5%. Core showed
+no clear improvement and LLVM Fibonacci took 0.7% longer. The second
+pass put two packable match or tuple bindings in one environment entry
+and used each entry's width to locate a slot. Both lookup paths charge
+for that physical entry once. Core numeric and Boolean map/fold improved
+about 3% and 4%, and LLVM Fibonacci took 0.9% longer. The third pass
+inlined the disposal status read in the runtime. Its successful LLVM
+metering callback reads the thread-local status directly and keeps the
+same refusal path.
+
+Compare the retained build with `e203874b`. Each workload used 21
+randomized paired rounds after three warmups on one pinned CPU with
+LLVM 21.1.8 and CPython 3.12.9. These are per-lane median wall milliseconds.
+The final two columns give the paired wall-time estimates with
+family-adjusted 95% confidence intervals.
+
+| Workload | Core before → after | LLVM before → after | CPython | Core wall change | LLVM wall change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Factorial | 19.77 → 19.94 | 20.95 → 21.31 | 24.28 | +2.5% [−0.9%, +3.3%] | +2.6% [−2.0%, +4.2%] |
+| Fibonacci | 248.05 → 237.61 | 84.44 → 70.04 | 122.43 | −3.9% [−5.1%, −3.1%] | −16.7% [−17.1%, −16.0%] |
+| Numeric map/fold | 126.35 → 121.84 | 185.06 → 169.99 | 26.84 | −4.0% [−4.8%, −1.9%] | −7.4% [−8.4%, −6.4%] |
+| Boolean map/fold | 130.22 → 124.51 | 217.35 → 198.53 | 27.36 | −4.1% [−5.6%, −2.5%] | −8.2% [−10.6%, −7.2%] |
+| Polymorphic map/fold | 165.15 → 160.67 | 253.17 → 237.66 | 26.44 | −1.8% [−4.3%, +0.4%] | −6.2% [−7.1%, −4.6%] |
+| Boolean tree | 144.79 → 146.35 | 208.64 → 193.56 | 23.08 | +1.8% [−2.0%, +3.6%] | −7.5% [−8.7%, −5.4%] |
+| Search, 4,104 vertices | 591.38 → 575.76 | 849.01 → 823.73 | 29.64 | −2.1% [−4.2%, −0.8%] | −2.7% [−4.0%, −1.6%] |
+
+The CPU intervals reached the same conclusions. No LLVM slowdown was
+detected. Factorial's wall interval still allowed a 4.2% slowdown.
+Core Boolean map/fold made 12% fewer allocation calls. Core Boolean tree
+allocated 10% fewer times and had an inconclusive elapsed-time result.
+Peak RSS moved by less than 0.4 MiB in each Ash lane. The timing includes
+image startup and measures the changes together.
+
+The existing evaluator and architecture suites, generic LLVM build parity,
+and the combined Core, LLVM, and C search and native completion check passed
+at the end of the loop.
 
 ## Candidate directions
 

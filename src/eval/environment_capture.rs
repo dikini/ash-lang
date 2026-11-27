@@ -2,7 +2,7 @@
 use super::{
     Environment, EnvironmentArc, EnvironmentEntry, EnvironmentEntryKind, RecursiveCode,
     RecursiveMemberKind, RecursiveMemberTemplate, RuntimeFailure, allocate_environment_storage,
-    legacy_failure, reserve_runtime_storage,
+    legacy_failure, reserve_runtime_storage, unpack_local,
 };
 use crate::{
     eval::{
@@ -339,6 +339,17 @@ impl Environment {
                             break;
                         }
                     }
+                    EnvironmentEntryKind::CompactPair(pair) => {
+                        if let Some(index) = pair.iter().position(|(binder, _)| *binder == target) {
+                            if let Some(address) =
+                                address.as_deref_mut().filter(|_| pending.is_empty())
+                            {
+                                *address = Some(entry.visible_len - 2 + index);
+                            }
+                            completed = Some(unpack_local(pair[index].1));
+                            break;
+                        }
+                    }
                     EnvironmentEntryKind::Indexed(group) => {
                         if let Some(index) =
                             group.binders().iter().position(|binder| *binder == target)
@@ -450,28 +461,35 @@ impl Environment {
         }
     }
 
-    pub(super) fn lookup_address(
+    pub(super) fn lookup_slot(
         &self,
-        address: usize,
+        mut slot: usize,
         binder: BinderId,
         work: &mut TypeWorkBudget,
     ) -> Option<Value> {
+        if slot == 0 {
+            return None;
+        }
         let mut entry = self.head.as_deref()?;
         // Limit speculative lookup when a site is reached with a different
         // capture layout. Checked lexical scopes contain each BinderId once
         // even when multiple active calls have the same source parameter.
         // The exact lookup still owns budget refusals.
         for visits in 1..=16 {
-            let lower = entry.parent.as_ref().map_or(0, |parent| parent.visible_len);
-            if address < lower {
+            let width = match &entry.kind {
+                EnvironmentEntryKind::Binding { .. } => 1,
+                EnvironmentEntryKind::SmallIntegerPair(_)
+                | EnvironmentEntryKind::CompactPair(_) => 2,
+                EnvironmentEntryKind::Indexed(group) => group.binders().len(),
                 // A recursive group charges more than an ordinary link.
-                if matches!(entry.kind, EnvironmentEntryKind::Recursive { .. }) {
-                    return None;
-                }
+                EnvironmentEntryKind::Recursive { .. } => return None,
+            };
+            if slot > width {
+                slot -= width;
                 entry = entry.parent.as_deref()?;
                 continue;
             }
-            let index = address - lower;
+            let index = width - slot;
             if work.remaining() < visits {
                 return None;
             }
@@ -492,11 +510,27 @@ impl Environment {
                     }
                     Value::SmallInteger(*value)
                 }
+                EnvironmentEntryKind::CompactPair(pair) => {
+                    let (found, value) = pair.get(index)?;
+                    if *found != binder {
+                        return None;
+                    }
+                    unpack_local(*value)
+                }
                 _ => return None,
             };
             work.charge(visits).ok()?;
             return Some(value);
         }
         None
+    }
+
+    pub(super) fn lookup_address(
+        &self,
+        address: usize,
+        binder: BinderId,
+        work: &mut TypeWorkBudget,
+    ) -> Option<Value> {
+        self.lookup_slot(self.len.checked_sub(address)?, binder, work)
     }
 }

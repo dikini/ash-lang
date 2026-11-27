@@ -161,6 +161,7 @@ enum ExprKind {
     Read {
         site: u32,
         binder: BinderId,
+        slot: u8,
     },
     Literal(u32),
     Abstract {
@@ -296,6 +297,7 @@ impl Lowering<'_> {
                 ExprKind::Read {
                     site: self.coordinate(id)?,
                     binder: variable.binder(),
+                    slot: self.core.lexical_slot(id),
                 }
             }
             EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_))) => {
@@ -1302,7 +1304,7 @@ integer_done_{id}:
     fn expr(&mut self, expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Immediate(value) => value.to_string(),
-            ExprKind::Read { site, binder } => {
+            ExprKind::Read { site, binder, slot } => {
                 if let Some([left, right]) = self.pair {
                     debug_assert!(*binder == left || *binder == right);
                     if *binder == left {
@@ -1311,7 +1313,7 @@ integer_done_{id}:
                         "%pair_right".to_owned()
                     }
                 } else {
-                    self.step(0, *site, "0")
+                    self.step(0, *site, &slot.to_string())
                 }
             }
             ExprKind::Literal(site) => self.step(5, *site, "0"),

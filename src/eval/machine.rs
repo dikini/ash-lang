@@ -90,6 +90,7 @@ struct EnvironmentEntry {
 enum EnvironmentEntryKind {
     Binding { binder: BinderId, value: Value },
     SmallIntegerPair([(BinderId, i128); 2]),
+    CompactPair([(BinderId, u64); 2]),
     Recursive { code: EnvironmentArc<RecursiveCode> },
     Indexed(EnvironmentArc<IndexedBindings>),
 }
@@ -225,6 +226,12 @@ impl fmt::Debug for Environment {
                         .map(|(binder, _)| *binder)
                         .take(BINDER_LIMIT - binders.len()),
                 ),
+                EnvironmentEntryKind::CompactPair(pair) => binders.extend(
+                    pair.iter()
+                        .rev()
+                        .map(|(binder, _)| *binder)
+                        .take(BINDER_LIMIT - binders.len()),
+                ),
                 EnvironmentEntryKind::Indexed(group) => binders.extend(
                     group
                         .binders()
@@ -308,6 +315,11 @@ impl Environment {
                 EnvironmentEntryKind::SmallIntegerPair(pair) => {
                     if let Some((_, value)) = pair.iter().find(|(found, _)| *found == binder) {
                         return Some(Value::SmallInteger(*value));
+                    }
+                }
+                EnvironmentEntryKind::CompactPair(pair) => {
+                    if let Some((_, value)) = pair.iter().find(|(found, _)| *found == binder) {
+                        return Some(unpack_local(*value));
                     }
                 }
                 EnvironmentEntryKind::Indexed(group) => {
@@ -401,11 +413,18 @@ impl Environment {
         })
     }
 
-    fn extend_many<'value>(
+    fn extend_match(
         mut self,
-        bindings: impl IntoIterator<Item = (BinderId, &'value Value)>,
+        bindings: MatchScratch<(BinderId, &Value)>,
     ) -> Result<Self, RuntimeFailure> {
-        for (binder, value) in bindings {
+        if bindings.count == 2
+            && bindings.spill.is_empty()
+            && let [Some((left, a)), Some((right, b))] = bindings.inline[..2]
+            && let (Some(a), Some(b)) = (pack_local(a), pack_local(b))
+        {
+            return self.extend_pair(EnvironmentEntryKind::CompactPair([(left, a), (right, b)]));
+        }
+        for (binder, value) in bindings.into_iter() {
             self = self.extend(binder, value.clone())?;
         }
         Ok(self)
@@ -416,6 +435,13 @@ impl Environment {
         plan: TupleParameters,
         values: &mut Vec<Value>,
     ) -> Result<Self, RuntimeFailure> {
+        if let [a, b] = values.as_slice()
+            && let [left, right] = plan.binders()
+            && let (Some(a), Some(b)) = (pack_local(a), pack_local(b))
+        {
+            values.clear();
+            return self.extend_pair(EnvironmentEntryKind::CompactPair([(*left, a), (*right, b)]));
+        }
         // The existing linked entries detach captured roots one at a time
         // during teardown. Keep that bound for values that own such roots.
         if values.iter().any(|value| match value {
@@ -470,13 +496,17 @@ impl Environment {
         self,
         pair: [(BinderId, i128); 2],
     ) -> Result<Self, RuntimeFailure> {
+        self.extend_pair(EnvironmentEntryKind::SmallIntegerPair(pair))
+    }
+
+    fn extend_pair(self, kind: EnvironmentEntryKind) -> Result<Self, RuntimeFailure> {
         disposal::check()?;
         let phase = RuntimePhase::Evaluation;
         let len = checked_environment_len(self.len, 2, phase)?;
         Ok(Self {
             head: Some(allocate_environment_storage(
                 EnvironmentEntry {
-                    kind: EnvironmentEntryKind::SmallIntegerPair(pair),
+                    kind,
                     parent: self.head,
                     visible_len: len,
                     instantiation: self.instantiation.clone(),
@@ -1147,6 +1177,17 @@ impl<'runtime> Machine<'runtime> {
                                 .and_then(|(_, address)| {
                                     environment.lookup_address(
                                         address,
+                                        binder,
+                                        &mut self.instantiation_work,
+                                    )
+                                })
+                                .or_else(|| {
+                                    let slot = self.program.lexical_slot(node);
+                                    if slot == 0 {
+                                        return None;
+                                    }
+                                    environment.lookup_slot(
+                                        usize::from(slot),
                                         binder,
                                         &mut self.instantiation_work,
                                     )
@@ -2994,7 +3035,7 @@ fn return_match_selected(
             return Ok((
                 Transition::direct(Control::Evaluate(
                     arm.body(),
-                    environment.extend_many(bindings.into_iter())?,
+                    environment.extend_match(bindings)?,
                 )),
                 ordinal,
             ));
@@ -4038,10 +4079,22 @@ impl LlvmRuntime<'_> {
                 else {
                     return Err(RuntimeFailure::InvalidControlState);
                 };
-                let value = self
-                    .environment
-                    .lookup_with_work(variable.binder(), &self.program, &mut self.work)?
-                    .ok_or(RuntimeFailure::MissingBinding)?;
+                let binder = variable.binder();
+                let indexed = if value != 0
+                    && let Ok(slot) = u8::try_from(value)
+                {
+                    self.environment
+                        .lookup_slot(usize::from(slot), binder, &mut self.work)
+                } else {
+                    None
+                };
+                let value = match indexed {
+                    Some(value) => value,
+                    None => self
+                        .environment
+                        .lookup_with_work(binder, &self.program, &mut self.work)?
+                        .ok_or(RuntimeFailure::MissingBinding)?,
+                };
                 if operation == 1 {
                     if !matches!(value, Value::Function(_) | Value::Intrinsic(_)) {
                         return Err(RuntimeFailure::UnexpectedFunctionValue);

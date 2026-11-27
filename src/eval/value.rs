@@ -32,6 +32,13 @@ pub enum ExecutableNode<'a> {
 }
 
 impl ExecutableProgram {
+    pub(super) fn lexical_slot(&self, id: NodeId) -> u8 {
+        match self {
+            Self::Pure(program) => program.lexical_slot(id),
+            Self::Effect(program) => program.lexical_slot(id),
+        }
+    }
+
     /// Returns the root node of the retained arena.
     #[must_use]
     pub fn root(&self) -> NodeId {

@@ -7,6 +7,7 @@ pub mod dialect;
 pub mod effect;
 pub mod function;
 mod integer_calls;
+mod lexical_slots;
 pub mod literal;
 pub mod packed;
 pub mod primitive;

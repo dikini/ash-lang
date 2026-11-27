@@ -53,6 +53,11 @@ impl Worker {
                 {
                     return false;
                 }
+                EnvironmentEntryKind::CompactPair(pair)
+                    if pair.iter().any(|(binder, _)| *binder == self.recursive) =>
+                {
+                    return false;
+                }
                 EnvironmentEntryKind::Indexed(group)
                     if group.binders().contains(&self.recursive) =>
                 {

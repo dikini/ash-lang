@@ -957,6 +957,7 @@ fn ordered_capture_binders(
 #[derive(Debug)]
 pub(in crate::core) struct ExecutionMetadata {
     by_node: Box<[Option<Box<[BinderId]>>]>,
+    pub(super) lexical_slots: Box<[u8]>,
     pub(super) integer_calls: Box<[Option<super::LoweredCall>]>,
     scope_nominals: Box<[crate::types::NominalTypeId]>,
 }
@@ -1011,6 +1012,7 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
         }
     }
     Ok(ExecutionMetadata {
+        lexical_slots: super::lexical_slots::derive(nodes, root, &table, budget)?,
         by_node: table.into_boxed_slice(),
         integer_calls: super::integer_calls::derive(nodes, root, budget)?,
         scope_nominals: scope_nominals.into_boxed_slice(),

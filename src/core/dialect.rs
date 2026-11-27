@@ -2117,6 +2117,19 @@ impl<F: CoreOperationFamily> CoreProgram<F> {
             .flatten()
     }
 
+    /// A one-based slot counted back from the youngest visible binding.
+    /// Zero leaves lookup to the ordinary binder path.
+    pub(crate) fn lexical_slot(&self, id: NodeId) -> u8 {
+        if id.arena() != self.arena {
+            return 0;
+        }
+        self.execution_metadata
+            .lexical_slots
+            .get(id.value() as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Authenticated lexical Scope names, including known unopened names.
     #[must_use]
     pub fn scope_nominals(&self) -> &[crate::types::NominalTypeId] {
@@ -2203,6 +2216,10 @@ impl<F: CoreOperationFamily> ValidatedCoreProgram<F> {
     pub(crate) fn node_id_at(&self, index: u32) -> Option<NodeId> {
         let id = NodeId::new(self.0.arena, index);
         self.node(id).map(|_| id)
+    }
+
+    pub(crate) fn lexical_slot(&self, id: NodeId) -> u8 {
+        self.0.lexical_slot(id)
     }
 
     /// Borrows compiler-validated nodes for paid scans.

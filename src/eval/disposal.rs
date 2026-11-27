@@ -89,6 +89,7 @@ impl Drop for NoGrowth {
     }
 }
 
+#[inline]
 pub(crate) fn failure() -> Option<ResourceFailure> {
     STATE.get().failure
 }
