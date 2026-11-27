@@ -42,6 +42,17 @@ impl ExecutableProgram {
         }
     }
 
+    pub(super) fn activation(
+        &self,
+        body: NodeId,
+        parameter: BinderId,
+    ) -> Option<&crate::core::activation::Activation> {
+        match self {
+            Self::Pure(program) => program.activation(body, parameter),
+            Self::Effect(program) => program.activation(body, parameter),
+        }
+    }
+
     pub(super) fn tuple_parameters(
         &self,
         body: NodeId,

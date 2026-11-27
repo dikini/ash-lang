@@ -2117,6 +2117,24 @@ impl<F: CoreOperationFamily> CoreProgram<F> {
             .flatten()
     }
 
+    pub(crate) fn activation(
+        &self,
+        body: NodeId,
+        parameter: BinderId,
+    ) -> Option<&super::activation::Activation> {
+        if body.arena() != self.arena {
+            return None;
+        }
+        let index = *self
+            .execution_metadata
+            .activation_indices
+            .get(body.index().ok()?)?;
+        self.execution_metadata
+            .activations
+            .get(index.checked_sub(1)? as usize)
+            .filter(|plan| plan.parameter == parameter)
+    }
+
     pub(crate) fn tuple_parameters(
         &self,
         body: NodeId,

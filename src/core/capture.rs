@@ -957,6 +957,8 @@ fn ordered_capture_binders(
 #[derive(Debug)]
 pub(in crate::core) struct ExecutionMetadata {
     by_node: Box<[Option<Box<[BinderId]>>]>,
+    pub(super) activation_indices: Box<[u32]>,
+    pub(super) activations: Box<[super::activation::Activation]>,
     pub(super) tuple_parameters: HashMap<(NodeId, BinderId), super::TupleParameters>,
     pub(super) lexical_slots: Box<[u8]>,
     pub(super) integer_calls: Box<[Option<super::LoweredCall>]>,
@@ -982,6 +984,14 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
     budget: &mut TypeWorkBudget,
 ) -> Result<ExecutionMetadata, Failure> {
     charge(budget, nodes.len())?;
+    let integer_calls = super::integer_calls::derive(nodes, root, budget)?;
+    charge(budget, nodes.len())?;
+    let mut activation_indices = Vec::new();
+    activation_indices
+        .try_reserve_exact(nodes.len())
+        .map_err(|_| Failure::Resource)?;
+    activation_indices.resize(nodes.len(), 0);
+    let mut activations = Vec::new();
     let mut table = Vec::new();
     let mut tuple_parameters = HashMap::new();
     table
@@ -992,8 +1002,24 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
             Some(PureExprKind::Value(PureValue::Function(function))) => {
                 let body = function.body();
                 let parameter = function.parameter().id();
-                if let Some(plan) = super::TupleParameters::prepare(nodes, body, parameter, budget)?
+                let tuple = super::TupleParameters::prepare(nodes, body, parameter, budget)?;
+                let body_index = index(body);
+                if activation_indices[body_index] == 0
+                    && let Some(plan) = super::activation::Activation::prepare(
+                        nodes,
+                        &integer_calls,
+                        body,
+                        parameter,
+                        tuple,
+                        budget,
+                    )?
                 {
+                    activations.try_reserve(1).map_err(|_| Failure::Resource)?;
+                    activations.push(plan);
+                    activation_indices[body_index] =
+                        u32::try_from(activations.len()).map_err(|_| Failure::Resource)?;
+                }
+                if let Some(plan) = tuple {
                     tuple_parameters
                         .try_reserve(1)
                         .map_err(|_| Failure::Resource)?;
@@ -1023,10 +1049,12 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
         }
     }
     Ok(ExecutionMetadata {
+        activation_indices: activation_indices.into_boxed_slice(),
+        activations: activations.into_boxed_slice(),
         tuple_parameters,
         lexical_slots: super::lexical_slots::derive(nodes, root, &table, budget)?,
         by_node: table.into_boxed_slice(),
-        integer_calls: super::integer_calls::derive(nodes, root, budget)?,
+        integer_calls,
         scope_nominals: scope_nominals.into_boxed_slice(),
     })
 }

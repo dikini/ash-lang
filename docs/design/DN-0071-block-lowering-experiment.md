@@ -987,6 +987,44 @@ tests for the retained implementation.
    overflow, and combined native parity fixtures. Use the retained
    second slice as the comparison base.
 
+##### Indexed activation results
+
+Checked Core prepares indexed slots and forward control for bounded,
+non-suspending function bodies. One reusable vector holds unary inputs
+and locals. The tuple path reuses its prepared operand storage. Both
+paths transfer the final slot to the result and can deliver it directly
+to a pending ordinary let. Captured reads, computed calls, and observed
+execution use the explicit evaluator. Each indexed source read pays one
+work unit in Capture. Caller teardown still precedes a tuple arm.
+
+The first timed pass copied the selected slot on return. The retained
+pass moves it so values such as closures keep the original ownership
+cost. All seven emitted LLVM modules matched the baseline byte for
+byte. LLVM Fibonacci and Boolean map/fold nevertheless took 1.5% and
+0.9% longer in the paired wall comparison. The source change prepares
+metadata in the shared host. The timing leaves host layout and startup
+contributions unresolved. The final LLVM guard also compares the
+completed sequence with `78b570fa`.
+
+Wall medians are milliseconds. Each comparison uses 21 paired rounds
+and family-adjusted 95% intervals.
+
+| Workload | Core before → after | LLVM before → after | CPython | Core wall change | LLVM wall change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Factorial | 33.76 → 32.38 | 33.54 → 33.94 | 38.87 | −4.3% [−6.1%, −3.2%] | +0.7% [−0.0%, +2.1%] |
+| Fibonacci | 248.19 → 233.19 | 66.98 → 68.01 | 121.24 | −6.1% [−6.7%, −5.8%] | +1.5% [+0.8%, +1.5%] |
+| Numeric map/fold | 114.97 → 96.91 | 113.40 → 113.41 | 25.92 | −15.8% [−16.5%, −14.8%] | +0.0% [−1.0%, +0.9%] |
+| Boolean map/fold | 113.80 → 106.31 | 135.08 → 136.41 | 26.25 | −6.6% [−7.5%, −6.0%] | +0.9% [+0.5%, +1.5%] |
+| Polymorphic map/fold | 152.51 → 137.08 | 216.85 → 212.14 | 25.87 | −10.4% [−12.0%, −9.2%] | −0.4% [−3.9%, +1.4%] |
+| Boolean tree | 125.77 → 103.79 | 112.00 → 112.09 | 21.83 | −17.2% [−19.2%, −16.7%] | +0.3% [−0.4%, +1.3%] |
+| Search, 4,104 vertices | 558.73 → 564.85 | 780.79 → 783.95 | 28.74 | +0.9% [+0.5%, +1.7%] | +0.4% [−0.3%, +0.9%] |
+
+The 132 evaluator checks and the existing architecture inventory check
+passed. The Boolean tree allocation count fell 11%. An allocation
+backtrace sample on retained search attributed 36% of Core and 50% of
+LLVM allocations to callable source provenance cloning. The search
+allocation slice uses that finding.
+
 ## Candidate directions
 
 Start with typed blocks and explicit edges. Lower ordinary code in direct style.

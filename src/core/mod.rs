@@ -1,5 +1,6 @@
 //! Typed Core families and their independent validation boundary.
 
+pub(crate) mod activation;
 pub mod binding;
 mod call_layout;
 pub(crate) mod capture;

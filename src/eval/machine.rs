@@ -4,6 +4,8 @@ use std::{error::Error, fmt, sync::Arc};
 
 use triomphe::Arc as EnvironmentArc;
 
+#[path = "activation.rs"]
+mod activation;
 #[path = "environment_capture.rs"]
 mod environment_capture;
 #[path = "instantiation.rs"]
@@ -973,6 +975,7 @@ pub struct Machine<'runtime> {
     effect_trace: Option<Vec<EffectTraceEvent>>,
     heap: Vec<HeapCell>,
     tuple_scratch: Vec<Value>,
+    activation_slots: Vec<Value>,
     nullary_values: [Option<(crate::types::ConstructorId, Location)>; 16],
     lexical_addresses: [Option<(NodeId, usize)>; 64],
     instantiated_views: [Option<InstantiatedView>; 16],
@@ -1004,6 +1007,7 @@ impl<'runtime> Machine<'runtime> {
             effect_trace: None,
             heap: Vec::new(),
             tuple_scratch: Vec::new(),
+            activation_slots: Vec::new(),
             nullary_values: [None; 16],
             lexical_addresses: [None; 64],
             instantiated_views: std::array::from_fn(|_| None),
@@ -1045,6 +1049,7 @@ impl<'runtime> Machine<'runtime> {
             effect_trace: Some(Vec::new()),
             heap: Vec::new(),
             tuple_scratch: Vec::new(),
+            activation_slots: Vec::new(),
             nullary_values: [None; 16],
             lexical_addresses: [None; 64],
             instantiated_views: std::array::from_fn(|_| None),
@@ -1601,6 +1606,37 @@ impl<'runtime> Machine<'runtime> {
             }
 
             Frame::ApplyArgument {
+                function: Value::Function(closure),
+            } if !self.record_trace
+                && self.syntax_host.is_none()
+                && self.quote_guards.is_empty() =>
+            {
+                if let Some(plan) = self
+                    .program
+                    .activation(closure.body, closure.parameter)
+                    .filter(|plan| !plan.tuple)
+                {
+                    let slots = &mut self.activation_slots;
+                    activation::prepare(plan, slots)?;
+                    slots.push(value);
+                    let result =
+                        activation::run(plan, slots, &mut self.heap, &mut self.instantiation_work);
+                    slots.clear();
+                    drop(closure);
+                    let result = result?;
+                    disposal::check()?;
+                    self.finish_activation(result)?;
+                } else {
+                    let transition = return_application_argument(
+                        Value::Function(closure),
+                        value,
+                        &mut self.heap,
+                    )?;
+                    disposal::check()?;
+                    self.apply(transition);
+                }
+            }
+            Frame::ApplyArgument {
                 function: Value::Intrinsic(intrinsic),
             } => {
                 if let crate::core::packed::Intrinsic::Machine(kind, operation) =
@@ -1628,6 +1664,35 @@ impl<'runtime> Machine<'runtime> {
             }
             Frame::Tuple(mut tuple) if tuple.next == tuple.arity => {
                 tuple.values.push(value);
+                if !self.record_trace
+                    && self.syntax_host.is_none()
+                    && self.quote_guards.is_empty()
+                    && let Some(Frame::ApplyArgument {
+                        function: Value::Function(closure),
+                    }) = self.frames.last()
+                    && let Some(plan) = self
+                        .program
+                        .activation(closure.body, closure.parameter)
+                        .filter(|plan| plan.tuple && usize::from(plan.inputs) == tuple.arity)
+                {
+                    activation::prepare(plan, &mut tuple.values)?;
+                    drop(tuple.environment);
+                    disposal::check()?;
+                    let result = activation::run(
+                        plan,
+                        &mut tuple.values,
+                        &mut self.heap,
+                        &mut self.instantiation_work,
+                    );
+                    tuple.values.clear();
+                    self.frames.pop();
+                    let result = result?;
+                    disposal::check()?;
+                    if self.tuple_scratch.capacity() <= tuple.values.capacity() {
+                        self.tuple_scratch = tuple.values;
+                    }
+                    return self.finish_activation(result);
+                }
                 let transition = if let Some(direct) = self.enter_tuple_call(&mut tuple.values)? {
                     if !self.record_trace
                         && (1..=16).contains(&tuple.values.capacity())
@@ -1655,6 +1720,25 @@ impl<'runtime> Machine<'runtime> {
                 disposal::check()?;
                 self.apply(transition);
             }
+        }
+        Ok(())
+    }
+
+    fn finish_activation(&mut self, result: Value) -> Result<(), RuntimeFailure> {
+        if matches!(self.frames.last(), Some(Frame::Bind { .. })) {
+            let Some(Frame::Bind {
+                binder,
+                body,
+                environment,
+            }) = self.frames.pop()
+            else {
+                return Err(RuntimeFailure::InvalidControlState);
+            };
+            let next = return_binding(binder, body, environment, result)?;
+            disposal::check()?;
+            self.apply(next);
+        } else {
+            self.control = Some(Control::Return(result));
         }
         Ok(())
     }
