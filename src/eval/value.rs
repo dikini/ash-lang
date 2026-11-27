@@ -6,7 +6,10 @@ use super::machine::Environment;
 pub(crate) type ObservedHeapOwner = triomphe::Arc<ObservedHeap>;
 use crate::{
     core::dialect::CoreProgram,
-    core::{EffectExpr, EffectOperationFamily, NodeId, PureProgram, TypedExpr},
+    core::{
+        EffectExpr, EffectOperationFamily, LoweredCall, NodeId, PureProgram, TupleParameters,
+        TypedExpr,
+    },
     integer::Integer,
     resolved::{BinderId, ResolvedRegistry},
     source::Origin,
@@ -32,6 +35,24 @@ pub enum ExecutableNode<'a> {
 }
 
 impl ExecutableProgram {
+    pub(super) fn lowered_call(&self, node: NodeId) -> Option<LoweredCall> {
+        match self {
+            Self::Pure(program) => program.lowered_integer_call(node),
+            Self::Effect(program) => program.lowered_integer_call(node),
+        }
+    }
+
+    pub(super) fn tuple_parameters(
+        &self,
+        body: NodeId,
+        parameter: BinderId,
+    ) -> Option<TupleParameters> {
+        match self {
+            Self::Pure(program) => program.tuple_parameters(body, parameter),
+            Self::Effect(program) => program.tuple_parameters(body, parameter),
+        }
+    }
+
     pub(super) fn lexical_slot(&self, id: NodeId) -> u8 {
         match self {
             Self::Pure(program) => program.lexical_slot(id),

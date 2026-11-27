@@ -56,8 +56,8 @@ use super::{
 use crate::{
     core::{
         CoreMatchArm, CorePattern, CorePatternKind, EffectExprKind, EffectOperation, LoweredCall,
-        NodeId, Primitive, PureComputation, PureExprKind, PureValue, ValidatedEffectProgram,
-        ValidatedProgram,
+        NodeId, Primitive, PureComputation, PureExprKind, PureValue, TupleParameters,
+        ValidatedEffectProgram, ValidatedProgram,
     },
     machine_scalar::{MachineOperation, Scalar, ScalarKind},
     module::ModuleId,
@@ -1170,47 +1170,47 @@ impl<'runtime> Machine<'runtime> {
                         Some(PureExprKind::Variable(variable))
                             if !self.record_trace && self.syntax_host.is_none() =>
                         {
-                            let slot = node.value() as usize % self.lexical_addresses.len();
-                            let binder = variable.binder();
-                            let value = self.lexical_addresses[slot]
-                                .filter(|(site, _)| *site == node)
-                                .and_then(|(_, address)| {
-                                    environment.lookup_address(
-                                        address,
-                                        binder,
-                                        &mut self.instantiation_work,
-                                    )
-                                })
-                                .or_else(|| {
-                                    let slot = self.program.lexical_slot(node);
-                                    if slot == 0 {
-                                        return None;
-                                    }
-                                    environment.lookup_slot(
-                                        usize::from(slot),
-                                        binder,
-                                        &mut self.instantiation_work,
-                                    )
-                                });
-                            let value = if let Some(value) = value {
-                                value
-                            } else {
-                                let mut address = None;
-                                let value = environment
-                                    .lookup_recording_address(
-                                        binder,
-                                        &self.program,
-                                        &mut self.instantiation_work,
-                                        Some(&mut address),
-                                    )?
-                                    .ok_or(RuntimeFailure::MissingBinding)?;
-                                self.lexical_addresses[slot] =
-                                    address.map(|address| (node, address));
-                                value
-                            };
+                            let value =
+                                self.read_variable(node, variable.binder(), &environment)?;
                             drop(environment);
                             disposal::check()?;
-                            self.apply(Transition::direct(Control::Return(value)));
+                            self.control = if matches!(self.frames.last(), Some(Frame::Bind { .. }))
+                            {
+                                let Some(Frame::Bind {
+                                    binder,
+                                    body,
+                                    environment,
+                                }) = self.frames.pop()
+                                else {
+                                    return Err(RuntimeFailure::InvalidControlState);
+                                };
+                                let environment = environment.extend(binder, value)?;
+                                disposal::check()?;
+                                Some(Control::Evaluate(body, environment))
+                            } else {
+                                Some(Control::Return(value))
+                            };
+                            continue;
+                        }
+                        Some(PureExprKind::Computation(PureComputation::Apply(application)))
+                            if !self.record_trace
+                                && self.syntax_host.is_none()
+                                && self.quote_guards.is_empty()
+                                && self.program.lowered_call(node).is_none()
+                                && let Ok(PureExprKind::Variable(variable)) =
+                                    pure_expression(&self.program, application.function()) =>
+                        {
+                            let (function, argument, binder) = (
+                                application.function(),
+                                application.argument(),
+                                variable.binder(),
+                            );
+                            let function = self.read_variable(function, binder, &environment)?;
+                            disposal::check()?;
+                            let transition =
+                                return_application_function(argument, environment, function)?;
+                            disposal::check()?;
+                            self.apply(transition);
                             continue;
                         }
                         Some(PureExprKind::Computation(PureComputation::Tuple(tuple)))
@@ -1371,6 +1371,43 @@ impl<'runtime> Machine<'runtime> {
                     self.return_from(frame, value)?;
                 }
             }
+        }
+    }
+
+    #[inline]
+    fn read_variable(
+        &mut self,
+        node: NodeId,
+        binder: BinderId,
+        environment: &Environment,
+    ) -> Result<Value, RuntimeFailure> {
+        let slot = node.value() as usize % self.lexical_addresses.len();
+        let value = self.lexical_addresses[slot]
+            .filter(|(site, _)| *site == node)
+            .and_then(|(_, address)| {
+                environment.lookup_address(address, binder, &mut self.instantiation_work)
+            })
+            .or_else(|| {
+                let slot = self.program.lexical_slot(node);
+                if slot == 0 {
+                    return None;
+                }
+                environment.lookup_slot(usize::from(slot), binder, &mut self.instantiation_work)
+            });
+        if let Some(value) = value {
+            Ok(value)
+        } else {
+            let mut address = None;
+            let value = environment
+                .lookup_recording_address(
+                    binder,
+                    &self.program,
+                    &mut self.instantiation_work,
+                    Some(&mut address),
+                )?
+                .ok_or(RuntimeFailure::MissingBinding)?;
+            self.lexical_addresses[slot] = address.map(|address| (node, address));
+            Ok(value)
         }
     }
 
@@ -1641,7 +1678,7 @@ impl<'runtime> Machine<'runtime> {
         let plan = match self.tuple_parameters[index] {
             Some(entry) if (entry.body, entry.parameter) == (body, parameter) => entry.plan,
             _ => {
-                let plan = TupleParameters::derive(&self.program, body, parameter);
+                let plan = self.program.tuple_parameters(body, parameter);
                 self.tuple_parameters[index] = Some(TupleParameterCacheEntry {
                     body,
                     parameter,
@@ -2360,11 +2397,7 @@ fn dispatch_node(
             enter_primitive(*operation, environment)
         }
         PureExprKind::Computation(PureComputation::Apply(application)) => {
-            let lowered = match program {
-                ExecutableProgram::Pure(core) => core.lowered_integer_call(node),
-                ExecutableProgram::Effect(core) => core.lowered_integer_call(node),
-            };
-            match lowered {
+            match program.lowered_call(node) {
                 Some(LoweredCall::Integer(operation)) => enter_primitive(operation, environment),
                 Some(LoweredCall::CheckedI32 { module, kernel }) => {
                     let PureExprKind::Computation(PureComputation::Tuple(tuple)) =
@@ -2524,14 +2557,7 @@ fn enter_tuple_with_values(
         return Err(RuntimeFailure::InvalidControlState);
     };
     let count = tuple.elements().len();
-    // Pay for the ordered operand visits and prepare every value slot before
-    // entering the first operand. The immutable arena retains the operands.
-    charge_runtime_work(
-        work,
-        count.saturating_mul(2).saturating_add(1),
-        RuntimePhase::Evaluation,
-    )?;
-    reserve_managed(&mut values, count, RuntimeResource::HeapCells, true)?;
+    prepare_tuple_values(&mut values, count, work)?;
     Ok(Transition::suspend(
         Control::Evaluate(first, environment.clone()),
         Frame::Tuple(TupleFrame {
@@ -2542,6 +2568,21 @@ fn enter_tuple_with_values(
             environment,
         }),
     ))
+}
+
+fn prepare_tuple_values(
+    values: &mut Vec<Value>,
+    count: usize,
+    work: &mut TypeWorkBudget,
+) -> Result<(), RuntimeFailure> {
+    // Pay for the ordered operand visits and prepare every value slot before
+    // entering the first operand.
+    charge_runtime_work(
+        work,
+        count.saturating_mul(2).saturating_add(1),
+        RuntimePhase::Evaluation,
+    )?;
+    reserve_managed(values, count, RuntimeResource::HeapCells, true)
 }
 
 fn enter_match(
@@ -2793,83 +2834,10 @@ struct TupleParameterCacheEntry {
     plan: Option<TupleParameters>,
 }
 
-#[derive(Clone, Copy)]
-struct TupleParameters {
-    scrutinee: NodeId,
-    arm: NodeId,
-    arity: usize,
-    binders: [BinderId; 8],
-}
-
+#[cfg(test)]
 impl TupleParameters {
     fn derive(program: &ExecutableProgram, body: NodeId, parameter: BinderId) -> Option<Self> {
-        let PureExprKind::Computation(PureComputation::Match(matcher)) =
-            pure_expression(program, body).ok()?
-        else {
-            return None;
-        };
-        let scrutinee = matcher.scrutinee();
-        let PureExprKind::Variable(variable) = pure_expression(program, scrutinee).ok()? else {
-            return None;
-        };
-        let [arm] = matcher.arms() else {
-            return None;
-        };
-        let CorePatternKind::Tuple(fields) = &arm.pattern().kind else {
-            return None;
-        };
-        let mut binders = [BinderId::new(0); 8];
-        for (slot, field) in binders
-            .get_mut(..fields.len())?
-            .iter_mut()
-            .zip(fields.iter())
-        {
-            let CorePatternKind::Binder(binder) = &field.kind else {
-                return None;
-            };
-            *slot = binder.id();
-        }
-        if variable.binder() != parameter
-            || !Self::parameter_unused(program, arm.body(), parameter, &mut 128, 32)
-        {
-            return None;
-        }
-        Some(Self {
-            scrutinee,
-            arm: arm.body(),
-            arity: fields.len(),
-            binders,
-        })
-    }
-
-    fn binders(&self) -> &[BinderId] {
-        &self.binders[..self.arity]
-    }
-
-    fn parameter_unused(
-        program: &ExecutableProgram,
-        node: NodeId,
-        parameter: BinderId,
-        remaining: &mut usize,
-        depth: usize,
-    ) -> bool {
-        // Bounded optional inspection. Unknown or large bodies keep the
-        // ordinary call, and neither path caches a borrowed arena pointer.
-        if *remaining == 0 || depth == 0 {
-            return false;
-        }
-        *remaining -= 1;
-        let Ok(kind) = pure_expression(program, node) else {
-            return false;
-        };
-        if let PureExprKind::Variable(variable) = kind {
-            return variable.binder() != parameter;
-        }
-        (0..kind.child_count()).all(|index| {
-            kind.child_at(index).is_some_and(|child| {
-                Self::parameter_unused(program, child, parameter, remaining, depth - 1)
-            })
-        })
+        program.tuple_parameters(body, parameter)
     }
 }
 
@@ -3835,7 +3803,7 @@ pub struct LlvmRuntime<'a> {
     scopes: Vec<Environment>,
     callees: Vec<Value>,
     values: Vec<Value>,
-    tuples: Vec<Frame>,
+    tuples: Vec<LlvmTuple>,
     recursive: Vec<Frame>,
     native_boundaries: Vec<(NodeId, Instantiation)>,
     next_activation: u32,
@@ -3860,6 +3828,11 @@ pub(crate) fn encode_llvm_small_int(value: i128) -> Option<u64> {
     (-LLVM_SMALL_INT_LIMIT..LLVM_SMALL_INT_LIMIT)
         .contains(&value)
         .then_some(LLVM_SMALL_INT_TAG | (value as u64 & LLVM_SMALL_INT_MASK))
+}
+
+struct LlvmTuple {
+    arity: usize,
+    values: Vec<Value>,
 }
 
 struct LlvmArithmeticBoundary {
@@ -3962,6 +3935,34 @@ impl LlvmRuntime<'_> {
             }
             Control::Return(value) => self.pack(value),
         }
+    }
+
+    #[inline(never)]
+    fn bind_tuple_arguments(&mut self, body: NodeId, last: u64) -> Result<u64, RuntimeFailure> {
+        let mut tuple = self
+            .tuples
+            .pop()
+            .ok_or(RuntimeFailure::InvalidControlState)?;
+        if tuple.values.len() + 1 != tuple.arity {
+            return Err(RuntimeFailure::InvalidControlState);
+        }
+        tuple.values.push(self.unpack(last)?);
+        let Some(Value::Function(closure)) = self.callees.pop() else {
+            return Err(RuntimeFailure::InvalidControlState);
+        };
+        if closure.body != body {
+            return Err(RuntimeFailure::InvalidControlState);
+        }
+        let plan = self
+            .program
+            .tuple_parameters(body, closure.parameter)
+            .filter(|plan| plan.arity == tuple.arity)
+            .ok_or(RuntimeFailure::InvalidControlState)?;
+        self.check_native_call_depth()?;
+        let environment = closure
+            .environment
+            .extend_indexed(plan, &mut tuple.values)?;
+        self.compiled_control(Control::Evaluate(plan.arm, environment))
     }
 
     fn check_native_call_depth(&self) -> Result<(), RuntimeFailure> {
@@ -4160,34 +4161,32 @@ impl LlvmRuntime<'_> {
                 else {
                     return Err(RuntimeFailure::InvalidControlState);
                 };
-                let transition =
-                    enter_tuple(node, tuple, self.environment.clone(), &mut self.work)?;
+                let arity = tuple.elements().len();
+                let mut values = Vec::new();
+                prepare_tuple_values(&mut values, arity, &mut self.work)?;
                 reserve_managed(&mut self.tuples, 1, RuntimeResource::FrameStorage, false)?;
-                self.tuples.push(
-                    transition
-                        .frame
-                        .ok_or(RuntimeFailure::InvalidControlState)?,
-                );
+                self.tuples.push(LlvmTuple { arity, values });
                 Ok(0)
             }
             7 => {
-                let Frame::Tuple(tuple) = self
+                let item = self.unpack(value)?;
+                let tuple = self
+                    .tuples
+                    .last_mut()
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                tuple.values.push(item);
+                if tuple.values.len() < tuple.arity {
+                    return Ok(0);
+                }
+                let tuple = self
                     .tuples
                     .pop()
-                    .ok_or(RuntimeFailure::InvalidControlState)?
-                else {
-                    return Err(RuntimeFailure::InvalidControlState);
-                };
-                let item = self.unpack(value)?;
-                let transition = return_tuple(&self.program, tuple, item, &mut self.heap)?;
-                if let Some(frame) = transition.frame {
-                    self.tuples.push(frame);
-                    Ok(0)
-                } else if let Control::Return(value) = transition.control {
-                    self.pack(value)
-                } else {
-                    Err(RuntimeFailure::InvalidControlState)
-                }
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                let location = allocate_heap(
+                    &mut self.heap,
+                    HeapCell::Tuple(tuple.values.into_boxed_slice()),
+                )?;
+                self.pack(Value::Location(location))
             }
             8 => {
                 let PureExprKind::Computation(PureComputation::Bind(binding)) =
@@ -4473,6 +4472,7 @@ impl LlvmRuntime<'_> {
                 charge_runtime_work(&mut self.work, cells, RuntimePhase::Evaluation)?;
                 Ok(0)
             }
+            28 => self.bind_tuple_arguments(coordinate()?, value),
             _ => Err(RuntimeFailure::InvalidControlState),
         }
     }

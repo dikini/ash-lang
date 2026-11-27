@@ -246,6 +246,7 @@ struct Definition {
     output: Scalar,
     coordinate: u32,
     is_fixed_method: bool,
+    tuple_arity: Option<usize>,
     pair: Option<[BinderId; 2]>,
 }
 
@@ -646,11 +647,20 @@ impl Lowering<'_> {
             .try_reserve(1)
             .map_err(|_| Failure::Resource)?;
         self.code.try_reserve(1).map_err(|_| Failure::Resource)?;
+        let tuple_arity = match &self.core.node(initializer).ok_or(Failure::Invalid)?.kind {
+            EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) => self
+                .core
+                .shared()
+                .tuple_parameters(body, function.parameter().id())
+                .map(|plan| plan.arity),
+            _ => None,
+        };
         self.functions.push(Definition {
             input,
             output,
             coordinate: self.coordinate(body)?,
             is_fixed_method: self.fixed_method == Some(initializer),
+            tuple_arity,
             pair: integer_pair_fields(self.core, initializer),
         });
         self.selected.insert(initializer, index);
@@ -748,7 +758,24 @@ fn register_argument(expr: &Expr) -> bool {
     }
 }
 
-fn pair_arm(expr: &Expr) -> Option<&Expr> {
+fn register_pair<'a>(
+    definition: &Definition,
+    argument: &'a Expr,
+    inside_worker: bool,
+) -> Option<[&'a Expr; 2]> {
+    definition.pair?;
+    let [left, right] = integer_pair(argument)?;
+    (inside_worker || register_argument(left) && register_argument(right)).then_some([left, right])
+}
+
+fn direct_tuple<'a>(definition: &Definition, argument: &'a Expr) -> Option<(u32, &'a [Expr])> {
+    let ExprKind::Tuple { site, elements } = &argument.kind else {
+        return None;
+    };
+    (definition.tuple_arity == Some(elements.len())).then_some((*site, elements))
+}
+
+fn single_match_arm(expr: &Expr) -> Option<&Expr> {
     let ExprKind::Match { arms, .. } = &expr.kind else {
         return None;
     };
@@ -807,7 +834,12 @@ fn verify_pair_worker(
 }
 
 // Independently check the representation passed to the emitter.
-fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> {
+fn verify(
+    expr: &Expr,
+    definitions: &[Definition],
+    handled: bool,
+    tuple_targets: &mut [bool],
+) -> Result<()> {
     match &expr.kind {
         ExprKind::Immediate(value) => {
             if (*value < 2 && expr.ty == Scalar::Bool)
@@ -824,22 +856,24 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
                 return Err(Failure::Invalid);
             }
             if let Some(forwarding) = forwarding {
-                verify(forwarding, definitions, handled)?;
+                verify(forwarding, definitions, handled, tuple_targets)?;
             }
         }
         ExprKind::Instantiate { function, .. } => {
             if function.ty != Scalar::Polymorphic {
                 return Err(Failure::Invalid);
             }
-            verify(function, definitions, handled)?;
+            verify(function, definitions, handled, tuple_targets)?;
         }
-        ExprKind::NativeRequest { operand, .. } => verify(operand, definitions, handled)?,
+        ExprKind::NativeRequest { operand, .. } => {
+            verify(operand, definitions, handled, tuple_targets)?
+        }
         ExprKind::Tuple { elements, .. } => {
             if expr.ty != Scalar::Managed || elements.is_empty() {
                 return Err(Failure::Invalid);
             }
             for element in elements {
-                verify(element, definitions, handled)?;
+                verify(element, definitions, handled, tuple_targets)?;
             }
         }
         ExprKind::Construct {
@@ -849,15 +883,15 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             if expr.ty != Scalar::Managed || constructor.ty != Scalar::Callable {
                 return Err(Failure::Invalid);
             }
-            verify(constructor, definitions, handled)?;
-            verify(argument, definitions, handled)?;
+            verify(constructor, definitions, handled, tuple_targets)?;
+            verify(argument, definitions, handled, tuple_targets)?;
         }
         ExprKind::Bind { value, body, .. } => {
             if body.ty != expr.ty {
                 return Err(Failure::Invalid);
             }
-            verify(value, definitions, handled)?;
-            verify(body, definitions, handled)?;
+            verify(value, definitions, handled, tuple_targets)?;
+            verify(body, definitions, handled, tuple_targets)?;
         }
         ExprKind::Recursive {
             initializers, body, ..
@@ -869,17 +903,19 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
                 if initializer.ty != Scalar::Managed {
                     return Err(Failure::Invalid);
                 }
-                verify(initializer, definitions, handled)?;
+                verify(initializer, definitions, handled, tuple_targets)?;
             }
-            verify(body, definitions, handled)?;
+            verify(body, definitions, handled, tuple_targets)?;
         }
         ExprKind::Scope { body, .. } | ExprKind::NativeBoundary { body, .. } => {
             if body.ty != expr.ty {
                 return Err(Failure::Invalid);
             }
-            verify(body, definitions, handled)?;
+            verify(body, definitions, handled, tuple_targets)?;
         }
-        ExprKind::Intrinsic { argument, .. } => verify(argument, definitions, handled)?,
+        ExprKind::Intrinsic { argument, .. } => {
+            verify(argument, definitions, handled, tuple_targets)?
+        }
         ExprKind::Integer {
             primitive,
             left,
@@ -893,8 +929,8 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             if expr.ty != result || left.ty != Scalar::Int || right.ty != Scalar::Int {
                 return Err(Failure::Invalid);
             }
-            verify(left, definitions, handled)?;
-            verify(right, definitions, handled)?;
+            verify(left, definitions, handled, tuple_targets)?;
+            verify(right, definitions, handled, tuple_targets)?;
         }
         ExprKind::Checked {
             operation,
@@ -909,14 +945,14 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             {
                 return Err(Failure::Invalid);
             }
-            verify(left, definitions, handled)?;
-            verify(right, definitions, handled)?;
+            verify(left, definitions, handled, tuple_targets)?;
+            verify(right, definitions, handled, tuple_targets)?;
         }
         ExprKind::Handle { body, .. } => {
             if expr.ty != Scalar::Managed || body.ty != Scalar::I32 {
                 return Err(Failure::Invalid);
             }
-            verify(body, definitions, true)?;
+            verify(body, definitions, true, tuple_targets)?;
         }
         ExprKind::Indirect {
             function,
@@ -927,8 +963,8 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             if function.ty != Scalar::Callable || argument.ty != *input || expr.ty != *output {
                 return Err(Failure::Invalid);
             }
-            verify(function, definitions, handled)?;
-            verify(argument, definitions, handled)?;
+            verify(function, definitions, handled, tuple_targets)?;
+            verify(argument, definitions, handled, tuple_targets)?;
         }
         ExprKind::Call {
             target, argument, ..
@@ -937,7 +973,12 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             if callee.input != argument.ty || callee.output != expr.ty {
                 return Err(Failure::Invalid);
             }
-            verify(argument, definitions, handled)?;
+            if register_pair(callee, argument, false).is_none()
+                && direct_tuple(callee, argument).is_some()
+            {
+                tuple_targets[*target] = true;
+            }
+            verify(argument, definitions, handled, tuple_targets)?;
         }
         ExprKind::Match {
             input,
@@ -953,9 +994,9 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             {
                 return Err(Failure::Invalid);
             }
-            verify(input, definitions, handled)?;
+            verify(input, definitions, handled, tuple_targets)?;
             for arm in arms {
-                verify(arm, definitions, handled)?;
+                verify(arm, definitions, handled, tuple_targets)?;
             }
         }
     }
@@ -1027,18 +1068,30 @@ pub(super) fn compile(
     ) {
         return Err(Failure::Unsupported);
     }
-    verify(&entry, &lower.functions, false)?;
     for (index, (definition, expr)) in lower.functions.iter_mut().zip(&lower.code).enumerate() {
         let expr = expr.as_ref().ok_or(Failure::Invalid)?;
         if let Some(fields) = definition.pair.take()
             && definition.output == Scalar::Int
         {
-            let arm = pair_arm(expr).ok_or(Failure::Invalid)?;
+            let arm = single_match_arm(expr).ok_or(Failure::Invalid)?;
             let mut recursive = false;
             if verify_pair_worker(arm, fields, index, &mut recursive, lower.work)? && recursive {
                 definition.pair = Some(fields);
             }
         }
+    }
+    let mut tuple_targets = Vec::new();
+    tuple_targets
+        .try_reserve_exact(lower.functions.len())
+        .map_err(|_| Failure::Resource)?;
+    tuple_targets.resize(lower.functions.len(), false);
+    verify(&entry, &lower.functions, false, &mut tuple_targets)?;
+    for (definition, expr) in lower.functions.iter().zip(&lower.code) {
+        let expr = expr.as_ref().ok_or(Failure::Invalid)?;
+        if expr.ty != definition.output {
+            return Err(Failure::Invalid);
+        }
+        verify(expr, &lower.functions, false, &mut tuple_targets)?;
     }
     let mut output = String::from(concat!(
         "target triple = \"x86_64-unknown-linux-gnu\"\n\n",
@@ -1056,10 +1109,6 @@ pub(super) fn compile(
     ));
     for (index, expr) in lower.code.iter().enumerate() {
         let expr = expr.as_ref().ok_or(Failure::Invalid)?;
-        if expr.ty != lower.functions[index].output {
-            return Err(Failure::Invalid);
-        }
-        verify(expr, &lower.functions, false)?;
         emit(
             &mut output,
             &lower.functions[index].symbol(index),
@@ -1067,16 +1116,31 @@ pub(super) fn compile(
             expr,
             &lower.functions,
             None,
-        );
+            tuple_targets[index].then_some(index),
+        )?;
+        if tuple_targets[index] {
+            // The ordinary entry performs the match before calling this
+            // body. The direct entry already has the arm's bindings.
+            emit(
+                &mut output,
+                &format!("ash_llvm_tuple_arm_{index}"),
+                "internal ",
+                single_match_arm(expr).ok_or(Failure::Invalid)?,
+                &lower.functions,
+                None,
+                None,
+            )?;
+        }
         if let Some(fields) = lower.functions[index].pair {
             emit(
                 &mut output,
                 &format!("ash_llvm_pair_{index}"),
                 "internal ",
-                pair_arm(expr).ok_or(Failure::Invalid)?,
+                single_match_arm(expr).ok_or(Failure::Invalid)?,
                 &lower.functions,
                 Some(fields),
-            );
+                None,
+            )?;
         }
     }
     output.push_str("define internal ptr @ash_llvm_lookup(i64 %body) {\nentry:\n  switch i64 %body, label %missing [\n");
@@ -1102,7 +1166,8 @@ pub(super) fn compile(
         &entry,
         &lower.functions,
         None,
-    );
+        None,
+    )?;
     lower
         .work
         .charge(output.len())
@@ -1127,7 +1192,8 @@ fn emit(
     expr: &Expr,
     definitions: &[Definition],
     pair: Option<[BinderId; 2]>,
-) {
+    tuple_entry: Option<usize>,
+) -> Result<()> {
     let pair_args = if pair.is_some() {
         ", i64 %pair_left, i64 %pair_right"
     } else {
@@ -1148,7 +1214,25 @@ fn emit(
     if pair.is_some() {
         emitter.step(25, 0, "0");
     }
-    let result = emitter.expr(expr);
+    let result = if let Some(target) = tuple_entry {
+        let ExprKind::Match { site, input, .. } = &expr.kind else {
+            return Err(Failure::Invalid);
+        };
+        let input = emitter.expr(input);
+        let choice = emitter.step(4, *site, &input);
+        writeln!(
+            emitter.output,
+            "  switch i64 {choice}, label %failed [ i64 0, label %tuple_match ]\ntuple_match:"
+        )
+        .unwrap();
+        let answer = emitter.checked(&format!(
+            "call i64 @ash_llvm_tuple_arm_{target}(ptr %ctx, ptr %step, ptr %charge_work)"
+        ));
+        emitter.step(3, 0, "0");
+        answer
+    } else {
+        emitter.expr(expr)
+    };
     if pair.is_some() {
         emitter.step(26, 0, "0");
     }
@@ -1157,6 +1241,7 @@ fn emit(
         "  ret i64 {result}\nfailed:\n  ret i64 -1\n}}\n"
     )
     .unwrap();
+    Ok(())
 }
 
 struct Emitter<'a> {
@@ -1461,9 +1546,9 @@ integer_done_{id}:
                 target,
                 argument,
             } => {
-                if self.definitions[*target].pair.is_some()
-                    && let Some([left, right]) = integer_pair(argument)
-                    && (self.pair.is_some() || register_argument(left) && register_argument(right))
+                let definition = &self.definitions[*target];
+                if let Some([left, right]) =
+                    register_pair(definition, argument, self.pair.is_some())
                 {
                     let left = self.expr(left);
                     let right = self.expr(right);
@@ -1472,6 +1557,22 @@ integer_done_{id}:
                     ));
                 }
                 self.step(1, *function, "0");
+                if let Some((site, elements)) = direct_tuple(definition, argument)
+                    && let Some((last, prior)) = elements.split_last()
+                {
+                    self.step(6, site, "0");
+                    for element in prior {
+                        let field = self.expr(element);
+                        self.step(7, 0, &field);
+                    }
+                    let field = self.expr(last);
+                    self.step(28, definition.coordinate, &field);
+                    let answer = self.checked(&format!(
+                        "call i64 @ash_llvm_tuple_arm_{target}(ptr %ctx, ptr %step, ptr %charge_work)"
+                    ));
+                    self.step(14, 0, "0");
+                    return answer;
+                }
                 let arg = self.expr(argument);
                 self.step(2, 0, &arg);
                 let answer = self.checked(&format!(

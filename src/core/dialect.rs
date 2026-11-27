@@ -2117,6 +2117,17 @@ impl<F: CoreOperationFamily> CoreProgram<F> {
             .flatten()
     }
 
+    pub(crate) fn tuple_parameters(
+        &self,
+        body: NodeId,
+        parameter: BinderId,
+    ) -> Option<super::TupleParameters> {
+        self.execution_metadata
+            .tuple_parameters
+            .get(&(body, parameter))
+            .copied()
+    }
+
     /// A one-based slot counted back from the youngest visible binding.
     /// Zero leaves lookup to the ordinary binder path.
     pub(crate) fn lexical_slot(&self, id: NodeId) -> u8 {

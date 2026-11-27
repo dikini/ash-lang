@@ -1,6 +1,7 @@
 //! Typed Core families and their independent validation boundary.
 
 pub mod binding;
+mod call_layout;
 pub(crate) mod capture;
 pub mod data;
 pub mod dialect;
@@ -26,6 +27,7 @@ pub(crate) mod usage;
 pub mod validate;
 pub mod variable;
 
+pub(crate) use call_layout::TupleParameters;
 pub use data::{ConstructorNode, CoreMatchArm, CorePattern, CorePatternKind, MatchNode, TupleNode};
 pub use dialect::{
     AshPureDialect, BuildError, CORE_PATTERN_DEPTH_LIMIT, CORE_PAYLOAD_DEPTH_LIMIT, CoreBuilder,

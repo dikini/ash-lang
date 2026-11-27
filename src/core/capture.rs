@@ -957,6 +957,7 @@ fn ordered_capture_binders(
 #[derive(Debug)]
 pub(in crate::core) struct ExecutionMetadata {
     by_node: Box<[Option<Box<[BinderId]>>]>,
+    pub(super) tuple_parameters: HashMap<(NodeId, BinderId), super::TupleParameters>,
     pub(super) lexical_slots: Box<[u8]>,
     pub(super) integer_calls: Box<[Option<super::LoweredCall>]>,
     scope_nominals: Box<[crate::types::NominalTypeId]>,
@@ -982,12 +983,22 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
 ) -> Result<ExecutionMetadata, Failure> {
     charge(budget, nodes.len())?;
     let mut table = Vec::new();
+    let mut tuple_parameters = HashMap::new();
     table
         .try_reserve_exact(nodes.len())
         .map_err(|_| Failure::Resource)?;
     for node in nodes {
         let captures = match F::pure(&node.kind) {
             Some(PureExprKind::Value(PureValue::Function(function))) => {
+                let body = function.body();
+                let parameter = function.parameter().id();
+                if let Some(plan) = super::TupleParameters::prepare(nodes, body, parameter, budget)?
+                {
+                    tuple_parameters
+                        .try_reserve(1)
+                        .map_err(|_| Failure::Resource)?;
+                    tuple_parameters.insert((body, parameter), plan);
+                }
                 Some(function_capture_binders(nodes, function, budget)?.into_boxed_slice())
             }
             Some(PureExprKind::Computation(PureComputation::TypeAbstraction(abstraction))) => {
@@ -1012,6 +1023,7 @@ pub(in crate::core) fn execution_metadata<F: CoreOperationFamily>(
         }
     }
     Ok(ExecutionMetadata {
+        tuple_parameters,
         lexical_slots: super::lexical_slots::derive(nodes, root, &table, budget)?,
         by_node: table.into_boxed_slice(),
         integer_calls: super::integer_calls::derive(nodes, root, budget)?,

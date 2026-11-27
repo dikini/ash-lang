@@ -885,6 +885,70 @@ timings and allocation counts to decide which pass to retain. Check the
 existing evaluator, architecture, generic LLVM, and combined Core/LLVM/C
 parity cases on the retained pass.
 
+##### Argument and result delivery results
+
+Core admission prepares the bounded tuple-entry proof and private image
+restoration rebuilds it. Core retrieves it from the checked arena when
+its call cache misses. Hosted LLVM uses it for known callees given an
+inline tuple. It evaluates the callable before the fields, reserves field
+storage before evaluating the first field, and enters the selected arm
+with the actual closure's captured environment. Indirect LLVM calls and
+calls given an existing tuple still use ordinary entry.
+
+The first pass tried direct let delivery from the evaluator's common
+dispatch path. Core became 6–9% slower across the longer workloads and
+allocation counts stayed effectively flat. The second pass restricted
+let delivery to the existing variable-read path. LLVM uses a field
+buffer without an evaluator cursor or caller environment, and emits
+tuple entries only where a call uses them. Of the measured modules,
+numeric, Boolean, and polymorphic map/fold and Boolean tree use those
+entries. Factorial, Fibonacci, and the large search use ordinary or
+previously specialized call paths.
+
+The third pass reads a variable callee with the same indexed
+lookup used for other variables, then enters argument evaluation directly.
+A computed callee still uses the ordinary continuation. Syntax, trace,
+and checked arithmetic keep their existing entry paths. The earlier
+Core profile put 43% of Boolean map/fold samples in the machine loop,
+return dispatch, and transition installation. Allocation counts stayed
+flat after the third pass, while its elapsed time fell 5.6% against the
+baseline. This points to control-flow overhead in that workload.
+
+The existing checked arithmetic check found that the ordinary and direct
+LLVM entry paths emitted the same arm twice. In the fourth pass they call
+one emitted arm. The ordinary entry still matches and opens its binding
+scope before calling the arm. The direct entry receives those bindings
+from the tuple field buffer. This reduced the emitted Boolean map/fold
+module from 55,324 to 44,202 bytes compared with the third pass.
+
+Compare the retained pass with `d083b4aa`. Each workload used 21 paired
+rounds after three warmups on one pinned CPU with LLVM 21.1.8 and CPython
+3.12.9. Each invocation checked the full expected output. Times are
+per-lane median wall milliseconds, including startup. Changes are
+paired estimates with family-adjusted 95% wall-time intervals.
+
+| Workload | Core before → after | LLVM before → after | CPython | Core wall change | LLVM wall change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Factorial | 32.79 → 33.48 | 34.31 → 33.51 | 39.12 | +2.8% [+0.3%, +3.5%] | −2.3% [−3.4%, −1.3%] |
+| Fibonacci | 237.88 → 252.51 | 70.06 → 68.10 | 122.90 | +6.1% [+4.9%, +6.6%] | −2.8% [−3.3%, −2.4%] |
+| Numeric map/fold | 123.96 → 118.15 | 173.01 → 116.43 | 26.62 | −3.2% [−6.1%, −2.6%] | −32.6% [−34.8%, −31.7%] |
+| Boolean map/fold | 126.85 → 116.29 | 204.16 → 143.56 | 27.19 | −7.6% [−9.6%, −4.1%] | −30.4% [−31.6%, −19.8%] |
+| Polymorphic map/fold | 160.08 → 158.13 | 239.94 → 222.50 | 26.41 | −1.1% [−3.0%, +2.9%] | −7.4% [−8.8%, −1.0%] |
+| Boolean tree | 147.08 → 127.58 | 192.03 → 113.21 | 22.29 | −13.4% [−14.6%, −12.5%] | −41.1% [−41.5%, −40.6%] |
+| Search, 4,104 vertices | 573.33 → 572.53 | 816.49 → 803.94 | 29.07 | −0.7% [−1.7%, +0.7%] | −1.7% [−2.9%, −1.2%] |
+
+LLVM improved in all seven wall-time comparisons. It made 15% fewer
+allocation calls in numeric map/fold and 16% fewer in Boolean map/fold.
+Core factorial and Fibonacci regressed 2.8% and 6.1% in the final paired
+comparison. Absolute factorial times varied across passes. The earlier
+Fibonacci profile put nearly all of its Core samples in the integer
+worker, whose source is unchanged in these passes. The available evidence
+leaves the cause open.
+
+The retained pass passed the existing evaluator and architecture suites,
+the generic LLVM and checked overflow parity tests, and the combined
+Core, LLVM, and C search and native completion check.
+
 ## Candidate directions
 
 Start with typed blocks and explicit edges. Lower ordinary code in direct style.
