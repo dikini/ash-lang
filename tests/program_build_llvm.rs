@@ -230,6 +230,86 @@ exec cc "$@"
 
 #[test]
 #[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn llvm_boolean_branches_and_recursive_integer_pairs_match_core() {
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("entry.ash");
+    let core = fixture.0.join("core");
+    let native = fixture.0.join("llvm");
+    let (fibonacci, _) = include_str!("../benchmarks/pure/fibonacci.ash")
+        .split_once("\nmain :")
+        .unwrap();
+    let cases = r#"
+advance : (Int, Int) -> Int
+advance (n, end) = match n == end {
+    true => n
+    false => advance(n + 1, end)
+}
+
+indirect : (((Int, Int) -> Int), (Int, Int)) -> Int
+indirect (function, pair) = function pair
+
+invert : Bool -> Bool
+invert bit = match bit {
+    false => true
+    _ => false
+}
+
+main : Unit -> (Int, Int, Int, Int, Bool, Bool)
+main () = (
+    fibonacci(0, 22),
+    advance(2305843009213693951, 2305843009213693952),
+    advance({
+        let start = 41
+        start
+    }, 42),
+    indirect(advance, (40, 42)),
+    invert false,
+    invert true
+)
+"#;
+    fs::write(&entry, format!("{fibonacci}\n{cases}")).unwrap();
+    check_success(&fixture.build(&entry, &core, false, false));
+    check_success(&fixture.build(&entry, &native, true, false));
+    let scratch = fixture.0.join(".ash-build");
+    let ir = fs::read_dir(&scratch)
+        .unwrap()
+        .filter_map(|item| fs::read_to_string(item.unwrap().path().join("ash-module.ll")).ok())
+        .next()
+        .unwrap();
+    let paired = ir
+        .split("define internal i64 @ash_llvm_pair_")
+        .skip(1)
+        .map(|function| function.split("\n}\n").next().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(paired.len(), 2);
+    assert!(paired.iter().any(|function| {
+        let (index, _) = function.split_once('(').unwrap();
+        ir.contains(&format!("call i64 @ash_llvm_fn_{index}("))
+    }));
+    for function in paired {
+        assert!(function.contains("i64 %pair_left, i64 %pair_right"));
+        assert!(function.contains("br i1 %condition"));
+        assert!(function.contains("call i64 @ash_llvm_pair_"));
+        for opcode in [0, 1, 2, 4, 6, 7] {
+            assert!(!function.contains(&format!("%step(ptr %ctx, i32 {opcode},")));
+        }
+    }
+    fs::remove_file(&entry).unwrap();
+    fs::remove_dir_all(scratch).unwrap();
+    let core = Command::new(core).output().unwrap();
+    let native = Command::new(native).output().unwrap();
+    check_success(&core);
+    check_success(&native);
+    assert_eq!(
+        core.stdout,
+        b"(17711, 2305843009213693952, 42, 42, true, false)\n"
+    );
+    assert_eq!(native.stdout, core.stdout);
+    assert_eq!(native.stderr, core.stderr);
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
 fn llvm_integer_results_match_core_after_source_removal() {
     let fixture = Fixture::new();
     let app = fixture.0.join("app");

@@ -3377,6 +3377,12 @@ pub struct LlvmRuntime<'a> {
 /// Distinguishes a newly entered body coordinate from an ordinary return value.
 pub(crate) const LLVM_CALL_BODY_TAG: u64 = 3 << 32;
 
+// The high bits 10 identify a signed 62-bit mathematical Int. This is
+// disjoint from the ordinary tags and from the all-ones failure sentinel.
+const LLVM_SMALL_INT_TAG: u64 = 2 << 62;
+const LLVM_SMALL_INT_MASK: u64 = (1 << 62) - 1;
+const LLVM_SMALL_INT_LIMIT: i128 = 1 << 61;
+
 struct LlvmArithmeticBoundary {
     module: ModuleId,
     scopes: usize,
@@ -3423,6 +3429,11 @@ impl LlvmRuntime<'_> {
             Value::Boolean(bit) => Some(u64::from(*bit)),
             Value::Unit => Some(2),
             Value::MachineScalar(Scalar::I32(value)) => Some((1 << 32) | u64::from(*value as u32)),
+            Value::SmallInteger(value)
+                if (-LLVM_SMALL_INT_LIMIT..LLVM_SMALL_INT_LIMIT).contains(value) =>
+            {
+                Some(LLVM_SMALL_INT_TAG | (*value as u64 & LLVM_SMALL_INT_MASK))
+            }
             _ => None,
         }
     }
@@ -3445,6 +3456,9 @@ impl LlvmRuntime<'_> {
                 .get(raw as u32 as usize)
                 .cloned()
                 .ok_or(RuntimeFailure::InvalidControlState),
+            raw if raw & !LLVM_SMALL_INT_MASK == LLVM_SMALL_INT_TAG => {
+                Ok(Value::SmallInteger(i128::from((raw << 2) as i64 >> 2)))
+            }
             _ => Err(RuntimeFailure::InvalidControlState),
         }
     }
@@ -3452,23 +3466,28 @@ impl LlvmRuntime<'_> {
     fn compiled_control(&mut self, control: Control) -> Result<u64, RuntimeFailure> {
         match control {
             Control::Evaluate(body, environment) => {
-                // Compiled calls and instantiation bodies use the host stack.
-                const MAX_NATIVE_CALLS: usize = 512;
-                if self.native_calls == MAX_NATIVE_CALLS {
-                    return Err(resource_failure(
-                        ResourceFailureCause::ConfiguredCapacity,
-                        RuntimePhase::Evaluation,
-                        RuntimeResource::FrameStorage,
-                        Some(1),
-                        Some(0),
-                    ));
-                }
+                self.check_native_call_depth()?;
                 self.scope(environment)?;
                 self.native_calls += 1;
                 Ok(LLVM_CALL_BODY_TAG | u64::from(body.value()))
             }
             Control::Return(value) => self.pack(value),
         }
+    }
+
+    fn check_native_call_depth(&self) -> Result<(), RuntimeFailure> {
+        // Compiled calls and instantiation bodies use the host stack.
+        const MAX_NATIVE_CALLS: usize = 512;
+        if self.native_calls >= MAX_NATIVE_CALLS {
+            return Err(resource_failure(
+                ResourceFailureCause::ConfiguredCapacity,
+                RuntimePhase::Evaluation,
+                RuntimeResource::FrameStorage,
+                Some(1),
+                Some(0),
+            ));
+        }
+        Ok(())
     }
 
     fn native_request(&mut self, site: NodeId, value: Value) -> Result<u64, RuntimeFailure> {
@@ -3935,6 +3954,20 @@ impl LlvmRuntime<'_> {
                     .ok_or(RuntimeFailure::InvalidControlState)?;
                 Ok(0)
             }
+            // Specialized pair calls carry arguments in registers and
+            // need only the same native call-depth accounting.
+            25 => {
+                self.check_native_call_depth()?;
+                self.native_calls += 1;
+                Ok(0)
+            }
+            26 => {
+                self.native_calls = self
+                    .native_calls
+                    .checked_sub(1)
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                Ok(0)
+            }
             _ => Err(RuntimeFailure::InvalidControlState),
         }
     }
@@ -4016,6 +4049,7 @@ pub(crate) fn run_llvm_effect(
             || !state.recursive.is_empty()
             || !state.handlers.is_empty()
             || state.integer_left.is_some()
+            || state.native_calls != 0
             || state.native_boundaries.len() != startup_boundaries
         {
             return Err(RuntimeFailure::InvalidControlState);

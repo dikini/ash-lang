@@ -12,6 +12,7 @@ use crate::{
     },
     core::{
         LoweredCall,
+        data::{CoreMatchArm, CorePatternKind},
         packed::Intrinsic,
         primitive::{Primitive, PrimitiveNode},
     },
@@ -154,7 +155,10 @@ struct Expr {
 
 enum ExprKind {
     Immediate(u32),
-    Read(u32),
+    Read {
+        site: u32,
+        binder: BinderId,
+    },
     Literal(u32),
     Abstract {
         site: u32,
@@ -229,6 +233,7 @@ enum ExprKind {
         site: u32,
         input: Box<Expr>,
         arms: Vec<Expr>,
+        boolean_arms: Option<[usize; 2]>,
     },
 }
 
@@ -237,6 +242,7 @@ struct Definition {
     output: Scalar,
     coordinate: u32,
     is_fixed_method: bool,
+    pair: Option<[BinderId; 2]>,
 }
 
 struct Lowering<'a> {
@@ -284,7 +290,10 @@ impl Lowering<'_> {
                         _ => {}
                     }
                 }
-                ExprKind::Read(self.coordinate(id)?)
+                ExprKind::Read {
+                    site: self.coordinate(id)?,
+                    binder: variable.binder(),
+                }
             }
             EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_))) => {
                 self.function(id, depth + 1)?;
@@ -525,13 +534,21 @@ impl Lowering<'_> {
             EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Match(matcher))) => {
                 let site = self.coordinate(id)?;
                 let input = Box::new(self.expr(matcher.scrutinee(), depth + 1)?);
+                let boolean_arms = (input.ty == Scalar::Bool)
+                    .then(|| boolean_arms(matcher.arms()))
+                    .flatten();
                 let mut arms = Vec::new();
                 arms.try_reserve_exact(matcher.arms().len())
                     .map_err(|_| Failure::Resource)?;
                 for arm in matcher.arms() {
                     arms.push(self.expr(arm.body(), depth + 1)?);
                 }
-                ExprKind::Match { site, input, arms }
+                ExprKind::Match {
+                    site,
+                    input,
+                    arms,
+                    boolean_arms,
+                }
             }
             EffectExprKind::Operation(EffectOperation::Request(request)) => {
                 self.core
@@ -624,6 +641,7 @@ impl Lowering<'_> {
             output,
             coordinate: self.coordinate(body)?,
             is_fixed_method: self.fixed_method == Some(initializer),
+            pair: integer_pair_fields(self.core, initializer),
         });
         self.selected.insert(initializer, index);
         self.code.push(None);
@@ -635,6 +653,149 @@ impl Lowering<'_> {
     }
 }
 
+fn boolean_arms(arms: &[CoreMatchArm]) -> Option<[usize; 2]> {
+    let mut selected = [None; 2];
+    for (index, arm) in arms.iter().enumerate() {
+        match arm.pattern().kind {
+            CorePatternKind::Boolean(value) => {
+                selected[usize::from(value)].get_or_insert(index);
+            }
+            CorePatternKind::Wildcard => {
+                for choice in &mut selected {
+                    choice.get_or_insert(index);
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some([selected[0]?, selected[1]?])
+}
+
+fn integer_pair_fields(
+    core: &ValidatedEffectProgram,
+    initializer: NodeId,
+) -> Option<[BinderId; 2]> {
+    let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) =
+        &core.node(initializer)?.kind
+    else {
+        return None;
+    };
+    let Type::Tuple(fields) = function.parameter().ty().unqualified_shape() else {
+        return None;
+    };
+    if !matches!(fields.as_ref(), [Type::Int, Type::Int]) {
+        return None;
+    }
+    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Match(matcher))) =
+        &core.node(function.body())?.kind
+    else {
+        return None;
+    };
+    let EffectExprKind::Pure(PureExprKind::Variable(variable)) =
+        &core.node(matcher.scrutinee())?.kind
+    else {
+        return None;
+    };
+    if variable.binder() != function.parameter().id() {
+        return None;
+    }
+    let [arm] = matcher.arms() else {
+        return None;
+    };
+    let CorePatternKind::Tuple(fields) = &arm.pattern().kind else {
+        return None;
+    };
+    let [left, right] = fields.as_ref() else {
+        return None;
+    };
+    let (CorePatternKind::Binder(left), CorePatternKind::Binder(right)) = (&left.kind, &right.kind)
+    else {
+        return None;
+    };
+    Some([left.id(), right.id()])
+}
+
+fn integer_pair(argument: &Expr) -> Option<[&Expr; 2]> {
+    let ExprKind::Tuple { elements, .. } = &argument.kind else {
+        return None;
+    };
+    let [left, right] = elements.as_slice() else {
+        return None;
+    };
+    (left.ty == Scalar::Int && right.ty == Scalar::Int).then_some([left, right])
+}
+
+// Skip generic call preparation only when the operands themselves are scalar
+// reads, literals, or authenticated integer operations. Keep the callee
+// lookup and tuple preparation before any other operand work.
+fn register_argument(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Read { .. } | ExprKind::Literal(_) => true,
+        ExprKind::Integer { left, right, .. } => {
+            register_argument(left) && register_argument(right)
+        }
+        _ => false,
+    }
+}
+
+fn pair_arm(expr: &Expr) -> Option<&Expr> {
+    let ExprKind::Match { arms, .. } = &expr.kind else {
+        return None;
+    };
+    let [arm] = arms.as_slice() else {
+        return None;
+    };
+    Some(arm)
+}
+
+// A pair worker has no lexical environment. Every read must be one of its
+// parameters, and the only function it may call is its own known entry.
+fn verify_pair_worker(
+    expr: &Expr,
+    fields: [BinderId; 2],
+    function: usize,
+    recursive: &mut bool,
+    work: &mut TypeWorkBudget,
+) -> Result<bool> {
+    work.charge(1).map_err(|_| Failure::Resource)?;
+    Ok(match &expr.kind {
+        ExprKind::Immediate(_) => expr.ty == Scalar::Bool,
+        ExprKind::Literal(_) => expr.ty == Scalar::Int,
+        ExprKind::Read { binder, .. } => expr.ty == Scalar::Int && fields.contains(binder),
+        ExprKind::Integer { left, right, .. } => {
+            verify_pair_worker(left, fields, function, recursive, work)?
+                && verify_pair_worker(right, fields, function, recursive, work)?
+        }
+        ExprKind::Call {
+            target, argument, ..
+        } if *target == function => {
+            let Some([left, right]) = integer_pair(argument) else {
+                return Ok(false);
+            };
+            *recursive = true;
+            verify_pair_worker(left, fields, function, recursive, work)?
+                && verify_pair_worker(right, fields, function, recursive, work)?
+        }
+        ExprKind::Match {
+            input,
+            arms,
+            boolean_arms: Some(_),
+            ..
+        } => {
+            if !verify_pair_worker(input, fields, function, recursive, work)? {
+                return Ok(false);
+            }
+            for arm in arms {
+                if !verify_pair_worker(arm, fields, function, recursive, work)? {
+                    return Ok(false);
+                }
+            }
+            true
+        }
+        _ => false,
+    })
+}
+
 // Independently check the representation passed to the emitter.
 fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> {
     match &expr.kind {
@@ -644,7 +805,7 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             }
             return Err(Failure::Invalid);
         }
-        ExprKind::Read(_) | ExprKind::Literal(_) => {}
+        ExprKind::Read { .. } | ExprKind::Literal(_) => {}
         ExprKind::Abstract { forwarding, .. } => {
             if expr.ty != Scalar::Polymorphic {
                 return Err(Failure::Invalid);
@@ -765,8 +926,18 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             }
             verify(argument, definitions, handled)?;
         }
-        ExprKind::Match { input, arms, .. } => {
+        ExprKind::Match {
+            input,
+            arms,
+            boolean_arms,
+            ..
+        } => {
             if arms.is_empty() || arms.iter().any(|arm| arm.ty != expr.ty) {
+                return Err(Failure::Invalid);
+            }
+            if let Some(indices) = boolean_arms
+                && (input.ty != Scalar::Bool || indices.iter().any(|index| *index >= arms.len()))
+            {
                 return Err(Failure::Invalid);
             }
             verify(input, definitions, handled)?;
@@ -844,6 +1015,18 @@ pub(super) fn compile(
         return Err(Failure::Unsupported);
     }
     verify(&entry, &lower.functions, false)?;
+    for (index, (definition, expr)) in lower.functions.iter_mut().zip(&lower.code).enumerate() {
+        let expr = expr.as_ref().ok_or(Failure::Invalid)?;
+        if let Some(fields) = definition.pair.take()
+            && definition.output == Scalar::Int
+        {
+            let arm = pair_arm(expr).ok_or(Failure::Invalid)?;
+            let mut recursive = false;
+            if verify_pair_worker(arm, fields, index, &mut recursive, lower.work)? && recursive {
+                definition.pair = Some(fields);
+            }
+        }
+    }
     let mut output = String::from(concat!(
         "target triple = \"x86_64-unknown-linux-gnu\"\n\n",
         "declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)\n",
@@ -861,7 +1044,18 @@ pub(super) fn compile(
             "internal ",
             expr,
             &lower.functions,
+            None,
         );
+        if let Some(fields) = lower.functions[index].pair {
+            emit(
+                &mut output,
+                &format!("ash_llvm_pair_{index}"),
+                "internal ",
+                pair_arm(expr).ok_or(Failure::Invalid)?,
+                &lower.functions,
+                Some(fields),
+            );
+        }
     }
     output.push_str("define internal ptr @ash_llvm_lookup(i64 %body) {\nentry:\n  switch i64 %body, label %missing [\n");
     let mut bodies = HashSet::new();
@@ -879,7 +1073,14 @@ pub(super) fn compile(
         writeln!(output, "target_{i}:\n  ret ptr @{}", definition.symbol(i)).unwrap();
     }
     output.push_str("}\n");
-    emit(&mut output, "ash_llvm_entry", "", &entry, &lower.functions);
+    emit(
+        &mut output,
+        "ash_llvm_entry",
+        "",
+        &entry,
+        &lower.functions,
+        None,
+    );
     lower
         .work
         .charge(output.len())
@@ -897,10 +1098,22 @@ impl Definition {
     }
 }
 
-fn emit(output: &mut String, name: &str, linkage: &str, expr: &Expr, definitions: &[Definition]) {
+fn emit(
+    output: &mut String,
+    name: &str,
+    linkage: &str,
+    expr: &Expr,
+    definitions: &[Definition],
+    pair: Option<[BinderId; 2]>,
+) {
+    let pair_args = if pair.is_some() {
+        ", i64 %pair_left, i64 %pair_right"
+    } else {
+        ""
+    };
     writeln!(
         output,
-        "define {linkage}i64 @{name}(ptr %ctx, ptr %step) {{\nentry:"
+        "define {linkage}i64 @{name}(ptr %ctx, ptr %step{pair_args}) {{\nentry:"
     )
     .unwrap();
     let mut emitter = Emitter {
@@ -908,8 +1121,15 @@ fn emit(output: &mut String, name: &str, linkage: &str, expr: &Expr, definitions
         next: 0,
         overflow: None,
         definitions,
+        pair,
     };
+    if pair.is_some() {
+        emitter.step(25, 0, "0");
+    }
     let result = emitter.expr(expr);
+    if pair.is_some() {
+        emitter.step(26, 0, "0");
+    }
     writeln!(
         emitter.output,
         "  ret i64 {result}\nfailed:\n  ret i64 -1\n}}\n"
@@ -922,6 +1142,7 @@ struct Emitter<'a> {
     next: usize,
     overflow: Option<usize>,
     definitions: &'a [Definition],
+    pair: Option<[BinderId; 2]>,
 }
 
 impl Emitter<'_> {
@@ -945,8 +1166,9 @@ impl Emitter<'_> {
 
     fn dispatch(&mut self, dispatch: &str) -> String {
         let id = self.fresh();
+        let call_tag = LLVM_CALL_BODY_TAG >> 32;
         writeln!(self.output,
-            "  %entered{id} = icmp uge i64 {dispatch}, {LLVM_CALL_BODY_TAG}\n  br i1 %entered{id}, label %dispatch_{id}, label %value_{id}\nvalue_{id}:\n  br label %returned_{id}\ndispatch_{id}:\n  %target{id} = call ptr @ash_llvm_lookup(i64 {dispatch})\n  %valid{id} = icmp ne ptr %target{id}, null\n  br i1 %valid{id}, label %callee_{id}, label %failed\ncallee_{id}:"
+            "  %tag{id} = lshr i64 {dispatch}, 32\n  %entered{id} = icmp eq i64 %tag{id}, {call_tag}\n  br i1 %entered{id}, label %dispatch_{id}, label %value_{id}\nvalue_{id}:\n  br label %returned_{id}\ndispatch_{id}:\n  %target{id} = call ptr @ash_llvm_lookup(i64 {dispatch})\n  %valid{id} = icmp ne ptr %target{id}, null\n  br i1 %valid{id}, label %callee_{id}, label %failed\ncallee_{id}:"
         ).unwrap();
         let answer = self.checked(&format!("call i64 %target{id}(ptr %ctx, ptr %step)"));
         self.step(14, 0, "0");
@@ -959,7 +1181,18 @@ impl Emitter<'_> {
     fn expr(&mut self, expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Immediate(value) => value.to_string(),
-            ExprKind::Read(site) => self.step(0, *site, "0"),
+            ExprKind::Read { site, binder } => {
+                if let Some([left, right]) = self.pair {
+                    debug_assert!(*binder == left || *binder == right);
+                    if *binder == left {
+                        "%pair_left".to_owned()
+                    } else {
+                        "%pair_right".to_owned()
+                    }
+                } else {
+                    self.step(0, *site, "0")
+                }
+            }
             ExprKind::Literal(site) => self.step(5, *site, "0"),
             ExprKind::Abstract { site, forwarding } => {
                 if let Some(forwarding) = forwarding {
@@ -1098,6 +1331,16 @@ impl Emitter<'_> {
                 target,
                 argument,
             } => {
+                if self.definitions[*target].pair.is_some()
+                    && let Some([left, right]) = integer_pair(argument)
+                    && (self.pair.is_some() || register_argument(left) && register_argument(right))
+                {
+                    let left = self.expr(left);
+                    let right = self.expr(right);
+                    return self.checked(&format!(
+                        "call i64 @ash_llvm_pair_{target}(ptr %ctx, ptr %step, i64 {left}, i64 {right})"
+                    ));
+                }
                 self.step(1, *function, "0");
                 let arg = self.expr(argument);
                 self.step(2, 0, &arg);
@@ -1108,20 +1351,35 @@ impl Emitter<'_> {
                 self.step(14, 0, "0");
                 answer
             }
-            ExprKind::Match { site, input, arms } => {
+            ExprKind::Match {
+                site,
+                input,
+                arms,
+                boolean_arms,
+            } => {
                 let input = self.expr(input);
-                let choice = self.step(4, *site, &input);
                 let id = self.fresh();
-                writeln!(self.output, "  switch i64 {choice}, label %failed [").unwrap();
-                for index in 0..arms.len() {
-                    writeln!(self.output, "    i64 {index}, label %arm_{id}_{index}").unwrap();
+                if let Some([when_false, when_true]) = boolean_arms {
+                    writeln!(
+                        self.output,
+                        "  %condition{id} = trunc i64 {input} to i1\n  br i1 %condition{id}, label %arm_{id}_{when_true}, label %arm_{id}_{when_false}"
+                    )
+                    .unwrap();
+                } else {
+                    let choice = self.step(4, *site, &input);
+                    writeln!(self.output, "  switch i64 {choice}, label %failed [").unwrap();
+                    for index in 0..arms.len() {
+                        writeln!(self.output, "    i64 {index}, label %arm_{id}_{index}").unwrap();
+                    }
+                    self.output.push_str("  ]\n");
                 }
-                self.output.push_str("  ]\n");
                 let mut incoming = Vec::new();
                 for (index, arm) in arms.iter().enumerate() {
                     writeln!(self.output, "arm_{id}_{index}:").unwrap();
                     let answer = self.expr(arm);
-                    self.step(3, 0, "0");
+                    if boolean_arms.is_none() {
+                        self.step(3, 0, "0");
+                    }
                     writeln!(
                         self.output,
                         "  br label %end_{id}_{index}\nend_{id}_{index}:\n  br label %join_{id}"
