@@ -637,11 +637,79 @@ The after profiles still put the evaluator loop, return handling, dispatch,
 and memory copies among the largest visible costs. The graph also continues
 to pay for lexical lookup and type substitution. The current tuple proof
 covers flat binder patterns. Nested constructor matches and multiple arms
-still use general matching. The next shared comparison should test indexed
-locals and direct lowering of matches and calls, with separate counts for tuple
-publication, match scratch, and environment entries before testing a
-size-based bulk reservation. Full workspace verification and the combined
+still use general matching. Full workspace verification and the combined
 Core, LLVM, and C continuation and native completion check passed.
+
+### Further shared evaluator improvements
+
+1. **Indexed local storage.** Give parameters and local bindings slots in
+   the active function so calls and matches can avoid allocating a linked
+   entry per binder. Preserve actual captures when constructing closures.
+2. **Match scratch and decision trees.** Keep small binding and traversal
+   buffers inline, with fallible spill for larger patterns. Share constructor
+   tests and field reads across arms while preserving first-match order.
+3. **Compact values and temporary storage.** Reduce copying across calls,
+   tuples, and returns. Measure live cells against retained cells before
+   testing reuse of temporary storage across failed search branches. Preserve
+   the backing retained by escaping closures and returned values.
+4. **Reuse exact generic instantiations.** Test a bounded cache keyed by
+   application site and the immutable caller and definition snapshots.
+   Preserve the exact type and row bindings and the identity of each fresh
+   lexical Scope.
+5. **Index lexical lookup independently of storage.** Checked Core already
+   identifies the binder at each variable occurrence. Lower that binder
+   to a logical address using the ordered scope tree, such as a lexical
+   level and slot or a capture or recursive-group member slot. Resolve
+   the address against the appropriate activation or captured definition
+   environment. The backend maps that logical address to its chosen
+   representation. Linked environments can first use the address to skip
+   binder comparisons, and an index of enclosing environments can avoid
+   repeated parent walks. Recursion, dense local storage, and heap-backed
+   captures can use the same lexical addressing. [Core variable representation](../../src/core/variable.rs#L90) ·
+   [Current lookup](../../src/eval/environment_capture.rs#L296)
+
+Measure lexical lookup separately from changes to local storage. Record
+parent links traversed and binder comparisons alongside tuple publications,
+match scratch allocations, and environment entries. Compare values with Core
+for shadowing, recursive groups, captured pattern binders, and escaping
+closures called under a different scope. Use the frozen Boolean map/fold,
+polymorphic map/fold, and large search cases to compare elapsed time and
+allocations before testing a size-based bulk reservation.
+
+#### Implementation and comparison
+
+Use a shared scope layout for the first implementation. Group the fields
+of an admitted tuple call in one indexed binding entry. Preserve the existing
+path for escaping tuples and retain the closure's actual captures. Record a
+logical lexical address at each repeatedly executed variable site and check
+it against the active environment. Keep the address independent of physical
+entry boundaries so the same scheme works with grouped entries. Retain the
+authoritative binder lookup when an environment does not match the recorded
+layout.
+
+Use inline matching scratch for small patterns and retain fallible spill.
+Share an outer constructor test or payload read across consecutive arms.
+Reduce retained storage first for payload-free constructors and recycle
+detached argument buffers whose fields have already been consumed. Keep a
+bounded cache of exact instantiated views, keyed by code and immutable
+snapshot identity. Charge the same instantiation work on a hit and use the
+ordinary path when the remaining budget cannot pay for it.
+
+Build the frozen baseline and candidate through both evaluators with the
+same release profile, LLVM toolchain, input modules, and linker settings.
+Compare both with CPython using the same computations and labelled search
+result. Include Boolean and polymorphic map/fold, Boolean tree, and large
+search, with Fibonacci and factorial as controls. Shuffle lane order within
+paired rounds and report elapsed and CPU time, peak RSS, and uncertainty
+for the LLVM ratios. Check each LLVM case for a slowdown using paired
+confidence intervals adjusted for the number of cases. A wide interval
+leaves the LLVM result inconclusive.
+
+Compare generic results with traced Core, including shadowing, captured
+pattern bindings, recursive groups, distinct lexical snapshots, and
+fallible storage preparation. Exercise the combined Core, LLVM, and C
+search and native completion gate. The implementation preserves strict
+operand order, first-match selection, and exact effect identities.
 
 ## Candidate directions
 
