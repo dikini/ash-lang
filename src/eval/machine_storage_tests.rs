@@ -968,6 +968,78 @@ fn managed_recursive_projection_has_exact_cumulative_work_and_activation_snapsho
 }
 
 #[test]
+fn managed_recursive_boolean_closures_reuse_their_own_capture_snapshot() {
+    let program = tests::effect_program(
+        r#"make : Bool -> (Bool -> Bool)
+make captured = {
+    let unrelated = false
+    let rec recur : Bool -> Bool = fn(again) {
+        match again {
+            true => recur false
+            false => captured
+        }
+    }
+    and dormant : Unit -> Bool = fn(ignored) {
+        unrelated
+    }
+    recur
+}
+
+main : Unit -> ((Bool -> Bool), (Bool -> Bool), Bool, Bool)
+main () = {
+    let left = make false
+    let right = make true
+    (left, right, left true, right true)
+}
+"#,
+    );
+    let evaluation = evaluate_effect(&program).unwrap();
+    let Value::Data(tuple) = evaluation.value else {
+        panic!("closure results");
+    };
+    let Some(HeapCell::Tuple(values)) = evaluation.heap.cells_for_test().get(tuple.root()) else {
+        panic!("result tuple");
+    };
+    let [
+        Value::Function(left),
+        Value::Function(right),
+        Value::Boolean(false),
+        Value::Boolean(true),
+    ] = values.as_ref()
+    else {
+        panic!("results from independent capture snapshots");
+    };
+    for (closure, expected) in [(left, false), (right, true)] {
+        let head = closure.environment.head.as_ref().unwrap();
+        let EnvironmentEntryKind::Recursive { code } = &head.kind else {
+            panic!("recursive capture");
+        };
+        let [member] = code.members.as_slice() else {
+            panic!("only the reachable member should be captured");
+        };
+        assert_eq!(closure.environment.len(), 2);
+        let mut work = TypeWorkBudget::with_limit(3);
+        let Some(Value::Function(reopened)) = closure
+            .environment
+            .lookup_with_work(member.binder, &closure.program, &mut work)
+            .unwrap()
+        else {
+            panic!("reopened recursive closure");
+        };
+        assert!(EnvironmentArc::ptr_eq(
+            head,
+            reopened.environment.head.as_ref().unwrap()
+        ));
+        assert_eq!(work.used(), 3);
+        assert!(matches!(
+            &head.parent.as_ref().unwrap().kind,
+            EnvironmentEntryKind::Binding { value: Value::Boolean(actual), .. }
+                if *actual == expected
+        ));
+    }
+}
+
+#[test]
 fn managed_nested_recursive_captures_keep_each_definition_snapshot() {
     let program = tests::effect_program(concat!(
         "make : Int -> (Unit -> Int)\nmake x = {\nlet y = 40\n",

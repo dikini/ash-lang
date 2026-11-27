@@ -106,6 +106,7 @@ pub(super) fn prepare_recursive_code(
         RecursiveCode {
             members,
             closed_code,
+            projected_for: None,
         },
         RuntimePhase::Capture,
     )
@@ -266,6 +267,10 @@ impl Projection {
     }
 
     fn finish(self, program: &ExecutableProgram) -> Result<Value, RuntimeFailure> {
+        let EnvironmentEntryKind::Recursive { code } = &self.definition.kind else {
+            return Err(RuntimeFailure::InvalidControlState);
+        };
+        let selected = &code.members[self.selected];
         let mut environment = self.environment;
         if !self.members.is_empty() {
             let closed_code = self.external.is_empty()
@@ -277,15 +282,13 @@ impl Projection {
                 RecursiveCode {
                     members: self.members,
                     closed_code,
+                    projected_for: Some(selected.binder),
                 },
                 RuntimePhase::Capture,
             )?;
             environment = environment.extend_recursive(code, RuntimePhase::Capture)?;
         }
-        let EnvironmentEntryKind::Recursive { code } = &self.definition.kind else {
-            return Err(RuntimeFailure::InvalidControlState);
-        };
-        Ok(value(&code.members[self.selected], program, environment))
+        Ok(value(selected, program, environment))
     }
 }
 
@@ -296,7 +299,8 @@ impl Environment {
         program: &ExecutableProgram,
         work: &mut TypeWorkBudget,
     ) -> Result<Option<Value>, RuntimeFailure> {
-        let mut source = self.clone();
+        let mut projected_source;
+        let mut source = self;
         let mut target = binder;
         let mut pending: Vec<Projection> = Vec::new();
         let mut completed;
@@ -339,6 +343,17 @@ impl Environment {
                                 completed = Some(value(member, program, Environment::new()));
                                 break;
                             }
+                            // The selected member already has its exact captures
+                            // in this entry and its parents.
+                            if code.projected_for == Some(target) {
+                                let environment = Environment {
+                                    head: Some(entry.clone()),
+                                    len: entry.visible_len,
+                                    instantiation: entry.instantiation.clone(),
+                                };
+                                completed = Some(value(member, program, environment));
+                                break;
+                            }
                             if code.closed_code {
                                 let environment = if captures(member, program)?.is_empty() {
                                     Environment {
@@ -364,7 +379,8 @@ impl Environment {
                             let projection =
                                 Projection::prepare(entry.clone(), selected, program, work)?;
                             if let Some(first) = projection.external.first().copied() {
-                                source = projection.source();
+                                projected_source = projection.source();
+                                source = &projected_source;
                                 target = first;
                                 charge_runtime_work(work, 1, RuntimePhase::Capture)?;
                                 reserve(&mut pending, 1)?;
@@ -392,7 +408,8 @@ impl Environment {
                 )?;
                 projection.next += 1;
                 if let Some(next) = projection.external.get(projection.next).copied() {
-                    source = projection.source();
+                    projected_source = projection.source();
+                    source = &projected_source;
                     target = next;
                     pending.push(projection);
                     continue 'resolve;

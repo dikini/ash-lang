@@ -8,6 +8,8 @@ use triomphe::Arc as EnvironmentArc;
 mod environment_capture;
 #[path = "instantiation.rs"]
 mod instantiation;
+#[path = "integer_worker.rs"]
+mod integer_worker;
 #[path = "managed_values.rs"]
 mod managed_values;
 use environment_capture::prepare_recursive_code;
@@ -94,6 +96,7 @@ enum EnvironmentEntryKind {
 struct RecursiveCode {
     members: Vec<RecursiveMemberTemplate>,
     closed_code: bool,
+    projected_for: Option<BinderId>,
 }
 
 #[derive(Clone)]
@@ -333,9 +336,9 @@ impl Environment {
         })
     }
 
-    fn extend_many(mut self, bindings: Vec<(BinderId, Value)>) -> Result<Self, RuntimeFailure> {
+    fn extend_many(mut self, bindings: Vec<(BinderId, &Value)>) -> Result<Self, RuntimeFailure> {
         for (binder, value) in bindings {
-            self = self.extend(binder, value)?;
+            self = self.extend(binder, value.clone())?;
         }
         Ok(self)
     }
@@ -809,10 +812,14 @@ pub struct Machine<'runtime> {
     frames: Vec<Frame>,
     max_frame_depth: usize,
     trace: Vec<TraceEvent>,
+    record_trace: bool,
     effect_trace: Option<Vec<EffectTraceEvent>>,
     heap: Vec<HeapCell>,
     instantiation_work: TypeWorkBudget,
     pair_parameters: Option<(NodeId, BinderId, Option<PairParameters>)>,
+    integer_worker: Option<(NodeId, BinderId, Option<integer_worker::Worker>)>,
+    #[cfg(test)]
+    integer_worker_depth: Option<usize>,
     next_activation: u32,
     #[cfg(test)]
     allocation_frames: AllocationFrameObservations,
@@ -832,11 +839,15 @@ impl<'runtime> Machine<'runtime> {
             frames: Vec::new(),
             max_frame_depth: 0,
             trace: Vec::new(),
+            record_trace: true,
             effect_trace: None,
             heap: Vec::new(),
 
             instantiation_work: TypeWorkBudget::unbounded(),
             pair_parameters: None,
+            integer_worker: None,
+            #[cfg(test)]
+            integer_worker_depth: None,
 
             next_activation: 0,
 
@@ -865,11 +876,15 @@ impl<'runtime> Machine<'runtime> {
             frames: Vec::new(),
             max_frame_depth: 0,
             trace: Vec::new(),
+            record_trace: true,
             effect_trace: Some(Vec::new()),
             heap: Vec::new(),
 
             instantiation_work: TypeWorkBudget::unbounded(),
             pair_parameters: None,
+            integer_worker: None,
+            #[cfg(test)]
+            integer_worker_depth: None,
 
             next_activation: 0,
 
@@ -977,35 +992,38 @@ impl<'runtime> Machine<'runtime> {
                         continue;
                     }
 
-                    self.trace.push(TraceEvent::Enter(node));
-
-                    if let Ok(PureExprKind::Value(PureValue::String(string))) =
-                        pure_expression(&self.program, node)
-                    {
-                        charge_runtime_work(
-                            &mut self.instantiation_work,
-                            string.bytes().len(),
-                            RuntimePhase::Evaluation,
-                        )?;
+                    if self.record_trace {
+                        self.trace.push(TraceEvent::Enter(node));
                     }
-                    if let Ok(PureExprKind::Computation(PureComputation::LocalNominalScope(scope))) =
-                        pure_expression(&self.program, node)
-                        && self
-                            .program
-                            .registry()
-                            .nominal(scope.owner())
-                            .is_some_and(|nominal| {
+
+                    let expression = self.program.node(node).ok_or(RuntimeFailure::MissingNode)?;
+                    match pure_kind(&expression) {
+                        Some(PureExprKind::Value(PureValue::String(string))) => {
+                            charge_runtime_work(
+                                &mut self.instantiation_work,
+                                string.bytes().len(),
+                                RuntimePhase::Evaluation,
+                            )?;
+                        }
+                        Some(PureExprKind::Computation(PureComputation::LocalNominalScope(
+                            scope,
+                        ))) if self.program.registry().nominal(scope.owner()).is_some_and(
+                            |nominal| {
                                 nominal.declaration_kind
                                     == crate::resolved::ResolvedNominalDeclarationKind::Scope
-                            })
-                    {
-                        let (owner, body) = (scope.owner(), scope.body());
-                        self.open_lexical_scope(owner, body, environment)?;
-                        continue;
+                            },
+                        ) =>
+                        {
+                            let (owner, body) = (scope.owner(), scope.body());
+                            self.open_lexical_scope(owner, body, environment)?;
+                            continue;
+                        }
+                        _ => {}
                     }
-                    let mut transition = dispatch_entry(
+                    let mut transition = dispatch_node(
                         &self.program,
                         node,
+                        expression,
                         environment,
                         &mut self.heap,
                         &mut self.instantiation_work,
@@ -1381,6 +1399,34 @@ impl<'runtime> Machine<'runtime> {
         let Some(plan) = plan else {
             return Ok(None);
         };
+        if !self.record_trace {
+            let key_matches = matches!(
+                &self.integer_worker,
+                Some((cached_body, cached_parameter, _))
+                    if (*cached_body, *cached_parameter) == (body, parameter)
+            );
+            if !key_matches {
+                self.integer_worker = Some((
+                    body,
+                    parameter,
+                    integer_worker::Worker::lower(&self.program, plan),
+                ));
+            }
+            if let Some((_, _, Some(worker))) = &self.integer_worker
+                && worker.matches_closure(closure)
+            {
+                let result = worker.run(
+                    left,
+                    right,
+                    &mut self.heap,
+                    &mut self.instantiation_work,
+                    #[cfg(test)]
+                    &mut self.integer_worker_depth,
+                )?;
+                self.frames.pop();
+                return Ok(Some(Transition::direct(Control::Return(result))));
+            }
+        }
         let Some(Frame::ApplyArgument {
             function: Value::Function(closure),
         }) = self.frames.pop()
@@ -1390,8 +1436,10 @@ impl<'runtime> Machine<'runtime> {
         let environment = closure
             .environment
             .extend_small_integer_pair([(plan.left, left), (plan.right, right)])?;
-        self.trace.push(TraceEvent::Enter(body));
-        self.trace.push(TraceEvent::Enter(plan.scrutinee));
+        if self.record_trace {
+            self.trace.push(TraceEvent::Enter(body));
+            self.trace.push(TraceEvent::Enter(plan.scrutinee));
+        }
         Ok(Some(Transition::direct(Control::Evaluate(
             plan.arm,
             environment,
@@ -1974,6 +2022,17 @@ fn dispatch_entry(
     work: &mut TypeWorkBudget,
 ) -> Result<Transition, RuntimeFailure> {
     let expression = program.node(node).ok_or(RuntimeFailure::MissingNode)?;
+    dispatch_node(program, node, expression, environment, heap, work)
+}
+
+fn dispatch_node(
+    program: &ExecutableProgram,
+    node: NodeId,
+    expression: ExecutableNode<'_>,
+    environment: Environment,
+    heap: &mut Vec<HeapCell>,
+    work: &mut TypeWorkBudget,
+) -> Result<Transition, RuntimeFailure> {
     let (kind, origin) = match expression {
         ExecutableNode::Pure(expression) => (&expression.kind, &expression.origin),
         ExecutableNode::Effect(expression) => match &expression.kind {
@@ -2387,11 +2446,16 @@ fn pure_expression(
     program: &ExecutableProgram,
     node: NodeId,
 ) -> Result<&PureExprKind, RuntimeFailure> {
-    match program.node(node).ok_or(RuntimeFailure::MissingNode)? {
-        ExecutableNode::Pure(expression) => Ok(&expression.kind),
+    let expression = program.node(node).ok_or(RuntimeFailure::MissingNode)?;
+    pure_kind(&expression).ok_or(RuntimeFailure::UnexpectedRecursiveBinding)
+}
+
+fn pure_kind<'a>(expression: &ExecutableNode<'a>) -> Option<&'a PureExprKind> {
+    match expression {
+        ExecutableNode::Pure(expression) => Some(&expression.kind),
         ExecutableNode::Effect(expression) => match &expression.kind {
-            EffectExprKind::Pure(kind) => Ok(kind),
-            EffectExprKind::Operation(_) => Err(RuntimeFailure::UnexpectedRecursiveBinding),
+            EffectExprKind::Pure(kind) => Some(kind),
+            EffectExprKind::Operation(_) => None,
         },
     }
 }
@@ -2999,7 +3063,7 @@ fn apply_intrinsic(
             if let (Value::SmallInteger(left), Value::SmallInteger(right)) = (left, right)
                 && let Some(value) = small_integer_arithmetic(operation, *left, *right, work)?
             {
-                return Ok(value);
+                return Ok(value.into());
             }
             let left = read_integer(left, heap, work)?;
             let right = read_integer(right, heap, work)?;
@@ -3245,27 +3309,25 @@ fn resolve_location_with_work(
     Err(RuntimeFailure::AliasLoop)
 }
 
-fn matches_pattern(
+fn matches_pattern<'value>(
     pattern: &CorePattern,
-    value: &Value,
-    heap: &[HeapCell],
-    bindings: &mut Vec<(BinderId, Value)>,
+    value: &'value Value,
+    heap: &'value [HeapCell],
+    bindings: &mut Vec<(BinderId, &'value Value)>,
 ) -> Result<bool, RuntimeFailure> {
     matches_pattern_with_work(pattern, value, heap, bindings, None)
 }
 
-fn matches_pattern_with_work(
+fn matches_pattern_with_work<'value>(
     pattern: &CorePattern,
-    value: &Value,
-    heap: &[HeapCell],
-    bindings: &mut Vec<(BinderId, Value)>,
+    value: &'value Value,
+    heap: &'value [HeapCell],
+    bindings: &mut Vec<(BinderId, &'value Value)>,
     mut meter: Option<(&mut TypeWorkBudget, RuntimePhase)>,
 ) -> Result<bool, RuntimeFailure> {
     let mut work = Vec::new();
-    work.try_reserve(1)
-        .map_err(|_| RuntimeFailure::ResourceCapacity)?;
-    work.push((pattern, value.clone()));
-    while let Some((pattern, value)) = work.pop() {
+    let mut next = Some((pattern, value));
+    while let Some((pattern, value)) = next.take().or_else(|| work.pop()) {
         if let Some((budget, phase)) = &mut meter {
             charge_effect_work(budget, 1, *phase)?;
         }
@@ -3278,7 +3340,7 @@ fn matches_pattern_with_work(
             }
             CorePatternKind::Wildcard => {}
             CorePatternKind::Boolean(expected) => {
-                if !matches!(value, Value::Boolean(found) if found == *expected) {
+                if !matches!(value, Value::Boolean(found) if found == expected) {
                     return Ok(false);
                 }
             }
@@ -3292,9 +3354,9 @@ fn matches_pattern_with_work(
                     return Ok(false);
                 };
                 let location = if let Some((budget, _)) = &mut meter {
-                    resolve_location_with_work(heap, location, budget)?
+                    resolve_location_with_work(heap, *location, budget)?
                 } else {
-                    resolve_location(heap, location)?
+                    resolve_location(heap, *location)?
                 };
                 let Some(elements) = heap.get(location).and_then(HeapCell::tuple_fields) else {
                     return Ok(false);
@@ -3305,15 +3367,11 @@ fn matches_pattern_with_work(
                 if let Some((budget, phase)) = &mut meter {
                     charge_effect_work(budget, patterns.len(), *phase)?;
                 }
-                work.try_reserve(patterns.len())
+                let mut fields = patterns.iter().zip(elements.iter());
+                next = fields.next();
+                work.try_reserve(fields.len())
                     .map_err(|_| RuntimeFailure::ResourceCapacity)?;
-                work.extend(
-                    patterns
-                        .iter()
-                        .zip(elements.iter())
-                        .rev()
-                        .map(|(pattern, value)| (pattern, value.clone())),
-                );
+                work.extend(fields.rev());
             }
             CorePatternKind::Constructor {
                 constructor,
@@ -3323,9 +3381,9 @@ fn matches_pattern_with_work(
                     return Ok(false);
                 };
                 let location = if let Some((budget, _)) = &mut meter {
-                    resolve_location_with_work(heap, location, budget)?
+                    resolve_location_with_work(heap, *location, budget)?
                 } else {
-                    resolve_location(heap, location)?
+                    resolve_location(heap, *location)?
                 };
                 let Some((found, found_payload)) =
                     heap.get(location).and_then(HeapCell::constructor_fields)
@@ -3337,11 +3395,7 @@ fn matches_pattern_with_work(
                 }
                 match (payload.as_deref(), found_payload) {
                     (None, None) => {}
-                    (Some(pattern), Some(value)) => {
-                        work.try_reserve(1)
-                            .map_err(|_| RuntimeFailure::ResourceCapacity)?;
-                        work.push((pattern, value.clone()));
-                    }
+                    (Some(pattern), Some(value)) => next = Some((pattern, value)),
                     _ => return Ok(false),
                 }
             }
@@ -4131,6 +4185,7 @@ pub(crate) fn evaluate_effect_with_quote_guards(
     quote_guards: &Arc<[NodeId]>,
 ) -> Result<Evaluation, RuntimeFailure> {
     let mut machine = Machine::new_effect(program);
+    machine.record_trace = false;
     machine.quote_guards = Arc::clone(quote_guards);
     machine.run()
 }
@@ -4367,6 +4422,7 @@ pub(crate) fn evaluate_effect_with_source_native_quote_guards(
 ) -> Result<Evaluation, RuntimeFailure> {
     let (program, bindings) = admitted.into_parts();
     let mut machine = Machine::new_effect(program);
+    machine.record_trace = false;
     machine.source_bindings = Some(bindings);
     machine.quote_guards = Arc::clone(quote_guards);
     machine.run()
@@ -4382,23 +4438,38 @@ fn apply_primitive(
     if let (Value::SmallInteger(left), Value::SmallInteger(right)) = (&left, &right)
         && let Some(value) = small_integer_arithmetic(primitive, *left, *right, work)?
     {
-        return Ok(value);
+        return Ok(value.into());
     }
     let left = read_integer(&left, heap, work)?;
     let right = read_integer(&right, heap, work)?;
     apply_integer_arithmetic(primitive, left, right, heap, work)
 }
 
+enum SmallIntegerResult {
+    Integer(i128),
+    Boolean(bool),
+}
+
+impl From<SmallIntegerResult> for Value {
+    fn from(value: SmallIntegerResult) -> Self {
+        match value {
+            SmallIntegerResult::Integer(value) => Self::SmallInteger(value),
+            SmallIntegerResult::Boolean(value) => Self::Boolean(value),
+        }
+    }
+}
+
+#[inline]
 fn small_integer_arithmetic(
     primitive: Primitive,
     left: i128,
     right: i128,
     work: &mut TypeWorkBudget,
-) -> Result<Option<Value>, RuntimeFailure> {
+) -> Result<Option<SmallIntegerResult>, RuntimeFailure> {
     let value = match primitive {
-        Primitive::Add => left.checked_add(right).map(Value::SmallInteger),
-        Primitive::Multiply => left.checked_mul(right).map(Value::SmallInteger),
-        Primitive::Equal => Some(Value::Boolean(left == right)),
+        Primitive::Add => left.checked_add(right).map(SmallIntegerResult::Integer),
+        Primitive::Multiply => left.checked_mul(right).map(SmallIntegerResult::Integer),
+        Primitive::Equal => Some(SmallIntegerResult::Boolean(left == right)),
     };
     if value.is_some() {
         let magnitude_bytes =

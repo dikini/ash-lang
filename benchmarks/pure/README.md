@@ -14,6 +14,7 @@ nonnumeric map/fold on one frozen compiler build.
 | `fibonacci` | Naive branching recursion for Fibonacci 22, using an increasing position and an exclusive end. | `17711` |
 | `map_fold` | Construct a 400-element linked list, map `x*x + 3*x + 7`, then fold with addition. | `21656800` |
 | `boolean_map_fold` | Construct 400 alternating Booleans, map negation, then fold with XOR. | `false` |
+| `boolean_tree` | Traverse both branches of a depth-15 tree with a captured Boolean callback. | `true` |
 
 The source pairs use matching recursion, strict evaluation order and operations.
 Python represents the linked list with nested pairs and `None`; Ash uses nominal
@@ -30,6 +31,11 @@ elements are true, so XOR from false returns false. The numeric and Boolean
 cases have different builders; their timing difference does not isolate the
 cost of integer operations. Default allocation services and evaluator bookkeeping
 remain in the Boolean case.
+
+`boolean_tree` uses nominal depth markers and recursively visits both branches,
+running the captured callback along the way. Both implementations evaluate both
+recursive arguments before combining them. The [graph search benchmark](../search/README.md)
+adds generic functions, backtracking, and larger inputs.
 
 ## Run
 

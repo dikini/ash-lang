@@ -7,6 +7,52 @@ fn recursive_fibonacci_binds_integer_pair_without_publishing_argument_tuples() {
 }
 
 #[test]
+fn integer_worker_agrees_with_traced_core_for_branching_deep_and_exact_recursion() {
+    let depth = r#"count : (Int, Int) -> Int
+count (n, end) = match n == end {
+    true => n
+    false => count(n + 1, end)
+}
+
+main : Unit -> Int
+main () = count(0, 2048)
+"#;
+    for (source, tail_only) in [
+        (include_str!("../../benchmarks/pure/fibonacci.ash"), false),
+        (include_str!("../../benchmarks/pure/factorial.ash"), false),
+        (depth, true),
+    ] {
+        let program = super::tests::effect_program(source);
+        let reference = evaluate_effect(&program).unwrap();
+        assert!(!reference.trace.is_empty());
+        let mut machine = Machine::new_effect(&program);
+        machine.record_trace = false;
+        let fast = machine.run_loop().unwrap();
+        assert_eq!(fast.value.to_string(), reference.value.to_string());
+        assert!(fast.trace.is_empty());
+        let worker_depth = machine.integer_worker_depth.expect("the worker ran");
+        assert_eq!(worker_depth == 0, tail_only);
+    }
+}
+
+#[test]
+fn a_pair_worker_cannot_treat_another_function_as_recursion() {
+    let program = super::tests::effect_program(
+        r#"add_pair : (Int, Int) -> Int
+add_pair (left, right) = left + right
+
+relay : (Int, Int) -> Int
+relay (left, right) = add_pair(left, right)
+
+main : Unit -> Int
+main () = relay(7, 11)
+"#,
+    );
+    let answer = evaluate_effect_with_quote_guards(&program, &Arc::from([])).unwrap();
+    assert!(matches!(answer.value, Value::SmallInteger(18)));
+}
+
+#[test]
 fn a_call_that_captures_the_whole_pair_keeps_its_tuple() {
     let program = super::tests::effect_program(
         r#"remember : (Int, Int) -> (Unit -> (Int, Int))

@@ -28,8 +28,9 @@ CASES = {
     "fibonacci": "17711",
     "map_fold": str(400 * 401 * 801 // 6 + 3 * 400 * 401 // 2 + 7 * 400),
     "boolean_map_fold": "false",
+    "boolean_tree": "true",
 }
-CASE_TYPES = {"boolean_map_fold": "Bool"}
+CASE_TYPES = {"boolean_map_fold": "Bool", "boolean_tree": "Bool"}
 METRICS = ("wall_seconds", "user_seconds", "system_seconds", "cpu_seconds", "peak_rss_kib")
 TIME = Path("/usr/bin/time")
 
