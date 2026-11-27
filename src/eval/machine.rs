@@ -890,10 +890,6 @@ enum Frame {
         node: NodeId,
         environment: Environment,
     },
-    CallBranch {
-        arms: [NodeId; 2],
-        environment: Environment,
-    },
     InitializeRecursive {
         pending: Vec<(Location, NodeId)>,
         next: usize,
@@ -915,6 +911,10 @@ enum Frame {
     TypeApplication {
         node: NodeId,
         caller: Instantiation,
+    },
+    CallBranch {
+        arms: [NodeId; 2],
+        environment: Environment,
     },
 }
 
@@ -1228,20 +1228,7 @@ impl<'runtime> Machine<'runtime> {
                                 && self.quote_guards.is_empty()
                                 && let Some(branch) = self.program.call_branch(node) =>
                         {
-                            let function =
-                                self.read_variable(branch.function, branch.binder, &environment)?;
-                            disposal::check()?;
-                            let transition = return_application_function(
-                                branch.argument,
-                                environment.clone(),
-                                function,
-                            )?;
-                            disposal::check()?;
-                            self.frames.push(Frame::CallBranch {
-                                arms: branch.arms,
-                                environment,
-                            });
-                            self.apply(transition);
+                            self.enter_call_branch(branch, environment)?;
                             continue;
                         }
                         Some(PureExprKind::Computation(PureComputation::Tuple(tuple)))
@@ -1442,6 +1429,26 @@ impl<'runtime> Machine<'runtime> {
         }
     }
 
+    // Keep the prepared call setup out of the shared dispatch loop.
+    #[inline(never)]
+    fn enter_call_branch(
+        &mut self,
+        branch: crate::core::activation::CallBranch,
+        environment: Environment,
+    ) -> Result<(), RuntimeFailure> {
+        let function = self.read_variable(branch.function, branch.binder, &environment)?;
+        disposal::check()?;
+        let transition =
+            return_application_function(branch.argument, environment.clone(), function)?;
+        disposal::check()?;
+        self.frames.push(Frame::CallBranch {
+            arms: branch.arms,
+            environment,
+        });
+        self.apply(transition);
+        Ok(())
+    }
+
     fn apply(&mut self, transition: Transition) {
         assert!(self.control.is_none());
         if let Some(frame) = transition.frame {
@@ -1554,6 +1561,9 @@ impl<'runtime> Machine<'runtime> {
             return Err(failure);
         }
         match frame {
+            Frame::CallBranch { arms, environment } => {
+                self.control = Some(return_call_branch(arms, environment, value)?);
+            }
             Frame::GeneratorAdvance(frames) => {
                 self.return_from_generator_advance(frames, value)?;
             }
@@ -1769,7 +1779,7 @@ impl<'runtime> Machine<'runtime> {
                 let Some(Frame::CallBranch { arms, environment }) = self.frames.pop() else {
                     return Err(RuntimeFailure::InvalidControlState);
                 };
-                self.apply(return_call_branch(arms, environment, result)?);
+                self.control = Some(return_call_branch(arms, environment, result)?);
             }
             _ => self.control = Some(Control::Return(result)),
         }
@@ -2988,7 +2998,6 @@ fn dispatch_return(
         Frame::Match { node, environment } => {
             return_match(match_arms(program, node)?, environment, value, heap)
         }
-        Frame::CallBranch { arms, environment } => return_call_branch(arms, environment, value),
         Frame::InitializeRecursive {
             pending,
             next,
@@ -3003,14 +3012,11 @@ fn return_call_branch(
     arms: [NodeId; 2],
     environment: Environment,
     value: Value,
-) -> Result<Transition, RuntimeFailure> {
+) -> Result<Control, RuntimeFailure> {
     let Value::Boolean(value) = value else {
         return Err(RuntimeFailure::ImpossibleMatch);
     };
-    Ok(Transition::direct(Control::Evaluate(
-        arms[usize::from(value)],
-        environment,
-    )))
+    Ok(Control::Evaluate(arms[usize::from(value)], environment))
 }
 
 fn return_tuple(
