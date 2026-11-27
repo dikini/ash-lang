@@ -61,7 +61,7 @@ executable
   certified environment. The compiler emits the supported Ash code in one
   LLVM module.
 - Preparation produces a matching object and generated host. The synchronous
-  C entry takes an opaque host state and its runtime operation callback. Its
+  C entry takes an opaque host state and its runtime callbacks. Its
   private 64-bit result carries a Boolean or signals terminal failure. The
   host checks the result and reports the original structured runtime cause
   where available. The generated host owns the native call and the state
@@ -710,6 +710,85 @@ pattern bindings, recursive groups, distinct lexical snapshots, and
 fallible storage preparation. Exercise the combined Core, LLVM, and C
 search and native completion gate. The implementation preserves strict
 operand order, first-match selection, and exact effect identities.
+
+#### Measured comparison of the five changes
+
+Commit `cc7db949` groups admitted destructured arguments in a single
+indexed entry. Groups with up to six eligible fields pack locations, small
+Ints, Booleans, and Unit in machine words. Larger groups or other field
+representations use full values. Arguments that own captured environment
+roots use linked entries to preserve the teardown worklist bound.
+
+The shared matcher uses eight inline binding and traversal slots before
+fallible spill and reads the outer constructor once per match. The Core
+result path reuses detached tuple buffers and immutable payload-free
+constructors. Its bounded generic cache keys instantiated views by the
+application and abstraction and both immutable instantiation snapshots.
+The cache charges the original work on each hit. A short budget follows
+the ordinary path and reports the precise refusal.
+
+The Core result path learns a logical binder ordinal on the first eligible
+lookup at a variable site. A hit still walks parent entries and compares the
+target binder. It can skip binder comparisons in entries above the target.
+A three-field group with the target in its third slot and one inner binding
+takes two entry visits either way. Ordinary lookup tests four binders and
+indexed lookup tests one. Recursive groups, projected lookups, and changes
+in the environment layout can use the ordinary lookup.
+
+Compare release hosts from `d5427f6b` and `cc7db949` with LLVM 21.1.8 and
+CPython 3.12.9 on one pinned logical CPU of an AMD Ryzen 7 7435HS. Each
+workload uses 31 paired rounds after three warmups. Each pair runs in
+randomized order and checks the full result. The first five workloads run
+32 kernels per process.
+The table gives median wall milliseconds. The final column gives the
+candidate's paired LLVM wall-time change and family-adjusted 95% confidence
+interval. Negative changes mean less time.
+
+| Workload | Core before → after | LLVM before → after | CPython | LLVM wall change |
+| --- | ---: | ---: | ---: | ---: |
+| Factorial | 22.61 → 19.61 | 23.69 → 20.96 | 24.84 | −11.1% [−12.8%, −10.0%] |
+| Fibonacci | 246.64 → 248.48 | 105.59 → 84.21 | 121.56 | −20.4% [−21.5%, −19.4%] |
+| Numeric map/fold | 141.47 → 128.88 | 183.50 → 184.54 | 26.83 | +0.2% [−0.9%, +1.5%] |
+| Boolean map/fold | 147.67 → 129.67 | 214.82 → 214.55 | 27.12 | −0.2% [−0.6%, +0.4%] |
+| Polymorphic numeric map/fold | 176.96 → 164.09 | 245.10 → 243.81 | 26.38 | +0.1% [−1.5%, +1.3%] |
+| Boolean tree | 164.62 → 142.09 | 206.78 → 208.05 | 22.42 | +0.2% [−0.3%, +1.1%] |
+| Search, 4,104 vertices | 630.84 → 586.72 | 857.39 → 846.19 | 29.46 | −1.6% [−1.9%, −0.7%] |
+
+The paired CPU intervals reach the same LLVM conclusions as wall time.
+Factorial, Fibonacci, and search improved. The other four intervals include
+parity, with a largest upper bound of 1.54% slower. Core wall time fell
+7–14% on six workloads. Core Fibonacci's paired CPU time rose 0.8%, with
+an interval of approximately 0.002–2.08% higher. Its wall-time interval
+includes parity.
+
+| Workload | Core CPU ms before → after | LLVM CPU ms before → after | CPython CPU ms | Core peak MiB before → after | LLVM peak MiB before → after | CPython peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Factorial | 22.14 → 19.13 | 23.26 → 20.53 | 24.43 | 9.1 → 8.9 | 9.7 → 9.6 | 9.4 |
+| Fibonacci | 246.26 → 248.07 | 105.23 → 83.70 | 121.17 | 5.0 → 4.8 | 4.4 → 4.3 | 9.4 |
+| Numeric map/fold | 141.05 → 128.51 | 183.12 → 184.15 | 26.48 | 16.9 → 16.8 | 69.3 → 69.2 | 9.5 |
+| Boolean map/fold | 147.11 → 129.31 | 214.45 → 214.14 | 26.76 | 20.4 → 20.5 | 84.4 → 84.3 | 9.5 |
+| Polymorphic numeric map/fold | 176.59 → 163.66 | 244.73 → 243.45 | 26.03 | 16.9 → 16.8 | 94.2 → 94.1 | 9.5 |
+| Boolean tree | 164.21 → 141.44 | 206.43 → 207.68 | 22.08 | 4.6 → 4.7 | 81.8 → 81.6 | 9.4 |
+| Search, 4,104 vertices | 630.39 → 586.32 | 856.94 → 845.44 | 29.12 | 97.7 → 96.1 | 326.6 → 326.8 | 9.8 |
+
+The allocation probe counted 9–17% fewer calls to `malloc` and `calloc`
+across the Core collection and search workloads, and 11–16% fewer in LLVM.
+Core search still makes 3.24 million such calls. Its profile includes
+evaluator dispatch, structural type substitution, and heap allocation.
+The collection and search measurements combine the five changes. Temporary
+reuse covers call scratch and payload-free cells. Failed search branches
+still contribute to retained heap occupancy.
+
+An intermediate build made LLVM Fibonacci 4.9% slower. About half its
+profile samples landed in the general runtime dispatcher. The retained
+build calls a private work-meter callback for inline Int arithmetic.
+The callback preserves the exact charge and uses the existing failure
+path on refusal. The general dispatcher fell to 16% of samples in the
+retained profile. Large Int results on both backends also pack magnitude
+bytes a word at a time.
+
+Full workspace verification, all 14 opt-in LLVM build tests, and the
+combined Core, LLVM, and C search and native completion check passed.
 
 ## Candidate directions
 
