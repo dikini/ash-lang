@@ -533,6 +533,72 @@ more a typed execution representation can expose. [Direct-call derivation](../..
   before emitting code. Causal Core origins accompany the lowered instructions
   and distinguish the two arithmetic failure edges even when they share a block.
 
+## Shared evaluator follow-up
+
+Prefer shared improvements to representation, calls, and checks before
+specializing arithmetic or individual call sites. The result-only integer
+worker is evidence for indexed arguments, direct branches, and small return
+records. In the older Fibonacci profile, evaluator dispatch and return
+handling accounted for 46% of leaf CPU samples and memory-copy routines for
+another 13%. The worker still checks arithmetic and pays runtime work.
+
+On the follow-up release build, repeating each kernel 32 times per process
+reduced the contribution of process startup. These are median elapsed times
+over 13 measured batches on Linux x86-64 with CPython 3.12.9.
+
+| Workload | Built evaluator | CPython |
+| --- | ---: | ---: |
+| Fibonacci | 487 ms | 252 ms |
+| Factorial | 35 ms | 38 ms |
+| Numeric map/fold | 169 ms | 27 ms |
+| Boolean map/fold | 203 ms | 27 ms |
+| Polymorphic numeric map/fold | 208 ms | 27 ms |
+
+The map/fold profiles spend 33–39% of leaf samples in dispatch and return
+handling and 11–12% in memory-copy routines. Separate allocator probes counted
+1.01 million allocation calls for numeric map/fold, 1.39 million for Boolean
+map/fold, and 5.12 million for one 4,104-vertex search. These counts include
+temporary storage. The numeric and Boolean list builders differ. The
+polymorphic numeric comparison uses the same builder and callbacks as its
+monomorphic control. Fibonacci's improvement transfers to generic calls.
+Factorial's remaining cost is different: byte packing alone accounted for 35%
+of samples. Keeping arithmetic-ready digits is a separate representation
+experiment.
+
+Start by inspecting the first heap cell before preparing alias-cycle storage.
+Then avoid copying checked tuple descriptors into continuation frames. For
+immediately destructured argument tuples, pass the fields directly when the
+validated callee shape proves that the whole tuple is unused. The proof must
+cover all reachable uses, including nested captures. Preserve operand order,
+selected arms, actual captures, and publication or refusal behavior. Measure
+the shared path with [Boolean map/fold](../../benchmarks/pure/boolean_map_fold.ash)
+and [ordered graph search](../../benchmarks/search/README.md). Use Fibonacci
+and factorial as controls. Compare results with Core and count allocator calls
+as well as time.
+
+Future refinements could establish index bounds for immutable bytes, exclude
+arithmetic failure cases, or bound output storage. A list length determines the
+number of output nodes for a successful length-preserving map. Callback work
+and allocation need their own bounds. In search, a depth bound sizes path
+scratch while total work depends on the explored paths. A bound determines a
+reservation size; actual persistent storage still needs fallible preparation.
+Any speculative bulk reservation must preserve the existing incremental path
+from before callbacks or native work. The
+[native pointer-pair rule](../../spec/dynamic-semantics.md#native-symbol-execution)
+is an existing fixed-size case. Start with compiler-owned shape proofs and
+introduce source-level constraints when an invariant needs to cross an
+abstraction boundary.
+
+CPython reduced recursion overhead with smaller frames and interpreter-local
+call transfers. Lua uses indexed locals in contiguous activation records.
+Dependent bounds checking and amortized resource analysis provide separate
+templates for value and storage proofs. These are design references rather
+than projected Ash speedups.
+[CPython](https://docs.python.org/3.11/whatsnew/3.11.html#inlined-python-function-calls) ·
+[Lua](https://www.lua.org/doc/jucs05.pdf) ·
+[Xi and Pfenning](https://www.cs.cmu.edu/~fp/papers/pldi98dml.pdf) ·
+[Hoffmann, Aehlig and Hofmann](https://www.cs.cmu.edu/~janh/assets/pdf/HoffmannAH12.pdf)
+
 ## Candidate directions
 
 Start with typed blocks and explicit edges. Lower ordinary code in direct style.
