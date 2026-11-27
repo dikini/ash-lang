@@ -17,7 +17,6 @@ use crate::{
     },
     eval::LLVM_CALL_BODY_TAG,
     evidence_validation::ValidatedInterfaceProgram,
-    foreign::checked_source::NativeResult,
     machine_scalar::{MachineOperation, ScalarKind},
     resolved::{BinderId, EffectMethodMode},
     types::{KindedArgument, Type, TypeWorkBudget},
@@ -171,6 +170,10 @@ enum ExprKind {
         site: u32,
         operand: Box<Expr>,
     },
+    NativeBoundary {
+        site: u32,
+        body: Box<Expr>,
+    },
     Indirect {
         function: Box<Expr>,
         argument: Box<Expr>,
@@ -193,6 +196,10 @@ enum ExprKind {
     Recursive {
         site: u32,
         initializers: Vec<Expr>,
+        body: Box<Expr>,
+    },
+    Scope {
+        site: u32,
         body: Box<Expr>,
     },
     Intrinsic {
@@ -333,6 +340,17 @@ impl Lowering<'_> {
                     site: self.coordinate(id)?,
                     value: Box::new(self.expr(binding.initializer(), depth + 1)?),
                     body: Box::new(self.expr(binding.body(), depth + 1)?),
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(
+                PureComputation::LocalNominalScope(scope),
+            )) => {
+                if !self.core.scope_nominals().contains(&scope.owner()) {
+                    return Err(Failure::Unsupported);
+                }
+                ExprKind::Scope {
+                    site: self.coordinate(id)?,
+                    body: Box::new(self.expr(scope.body(), depth + 1)?),
                 }
             }
             EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
@@ -527,17 +545,19 @@ impl Lowering<'_> {
                 ExprKind::Match { site, input, arms }
             }
             EffectExprKind::Operation(EffectOperation::Request(request)) => {
-                let symbol = self
-                    .core
+                self.core
                     .registry()
                     .native_symbol(request.operation())
                     .ok_or(Failure::Unsupported)?;
-                if symbol.result() == NativeResult::PointerPair {
-                    return Err(Failure::Unsupported);
-                }
                 ExprKind::NativeRequest {
                     site: self.coordinate(id)?,
                     operand: Box::new(self.expr(request.operand(), depth + 1)?),
+                }
+            }
+            EffectExprKind::Operation(EffectOperation::NativeInterpret(boundary)) => {
+                ExprKind::NativeBoundary {
+                    site: self.coordinate(id)?,
+                    body: Box::new(self.expr(boundary.body(), depth + 1)?),
                 }
             }
             _ => return Err(Failure::Unsupported),
@@ -693,6 +713,12 @@ fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> 
             }
             verify(body, definitions, handled)?;
         }
+        ExprKind::Scope { body, .. } | ExprKind::NativeBoundary { body, .. } => {
+            if body.ty != expr.ty {
+                return Err(Failure::Invalid);
+            }
+            verify(body, definitions, handled)?;
+        }
         ExprKind::Intrinsic { argument, .. } => verify(argument, definitions, handled)?,
         ExprKind::Integer {
             primitive,
@@ -772,9 +798,6 @@ pub(super) fn compile(
     fixed: Option<FixedHandler>,
     work: &mut TypeWorkBudget,
 ) -> Result<String> {
-    if !core.scope_nominals().is_empty() {
-        return Err(Failure::Unsupported);
-    }
     let mut root = core.root();
     let mut members = HashMap::new();
     loop {
@@ -984,6 +1007,12 @@ impl Emitter<'_> {
                 let argument = self.expr(operand);
                 self.step(21, *site, &argument)
             }
+            ExprKind::NativeBoundary { site, body } => {
+                self.step(23, *site, "0");
+                let answer = self.expr(body);
+                self.step(24, 0, "0");
+                answer
+            }
             ExprKind::Tuple { site, elements } => {
                 self.step(6, *site, "0");
                 let mut result = String::new();
@@ -1019,6 +1048,12 @@ impl Emitter<'_> {
                     let value = self.expr(initializer);
                     self.step(18, 0, &value);
                 }
+                let answer = self.expr(body);
+                self.step(3, 0, "0");
+                answer
+            }
+            ExprKind::Scope { site, body } => {
+                self.step(22, *site, "0");
                 let answer = self.expr(body);
                 self.step(3, 0, "0");
                 answer

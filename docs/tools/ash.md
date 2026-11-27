@@ -88,9 +88,11 @@ The LLVM path uses `clang-21` 21.1.8 and `opt-21` on the supported GNU target.
 It retains the input IR and object beside the generated host in
 `.ash-build`. Static archives and shared libraries support authenticated
 native calls with by-value machine scalars, opaque addresses, and readonly
-`Bytes` arguments. Whole `Unit` passes no C arguments. In this profile C
-can return a scalar, an address, or void. Unsupported programs fail during
-preparation.
+`Bytes` arguments. Whole `Unit` passes no C arguments. C replies can be
+scalar, address, flat address-pair or void. The host reserves pair backing
+before calling C. Scoped calls use the exact lexical native boundary and
+preserve checked authority through explicit release. Unsupported programs
+fail during preparation.
 Build diagnostics and publication follow the same rules as evaluator builds.
 Rust callers can use `build::build_path` to compile a fixed handler with its
 checked linkage and lower it to LLVM in one build.

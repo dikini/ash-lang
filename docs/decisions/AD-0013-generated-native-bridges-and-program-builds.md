@@ -38,6 +38,8 @@ The admitted profile uses a private synchronous entry ABI and one LLVM
 module at `-O2`. Foreign calls with scalar, address, and readonly Bytes
 arguments use the same typed bridges and checked symbol identity as the
 evaluator host. The build supports static archives and shared libraries.
+Flat pointer-pair replies use the shared pre-call preparation. Scoped
+requests retain their exact checked symbols and lexical activation.
 The build uses the same diagnostics and publication phase as evaluator
 builds. Broader source admission and the tagged-return optimization remain
 design work.

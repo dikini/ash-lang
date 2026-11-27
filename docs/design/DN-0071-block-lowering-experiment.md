@@ -8,10 +8,9 @@
   [AD-0007](../decisions/AD-0007-typed-core-dialects.md),
   [AD-0013](../decisions/AD-0013-generated-native-bridges-and-program-builds.md)
 
-> This note records the initial opt-in production LLVM profile and its
+> This note records the opt-in production LLVM profile and its
 > experiments. The specification governs current Ash. [AD-0013][production-native-builds]
-> records the production architecture. The follow-on slices and tagged returns
-> are proposals.
+> records the production architecture. Tagged returns remain a proposal.
 
 ## Production LLVM backend proposal
 
@@ -250,8 +249,9 @@ The release measurements use ordinary calls throughout.
 
 ### Follow-on production slices
 
-These proposed slices start after the four first production slices pass on
-the same Linux x86-64 GNU profile. Each slice exercises the file compiler,
+These slices extend the qualified Linux x86-64 GNU profile. The
+[tool guide][production-tool] describes the supported build path.
+Each slice exercises the file compiler,
 validated Core, LLVM admission and lowering, the linked host, and execution.
 Use the existing whole-program source linker for imports. Reuse checked
 bindings, capture and evidence facts, and managed runtime operations at their
@@ -382,6 +382,14 @@ Keep source rejection for dropping the mandatory remainder as a separate
 control. The [existing owned-search tests][llvm-owned-oracle] supply the
 Core reference and failure mutations. Run the combined gate with the pure,
 effect, and native regressions on one pinned integration candidate.
+
+The opt-in combined test runs the positive case and both C oracle mutations
+through both backends after deleting the source and build scratch.
+
+```sh
+cargo test --locked --lib \
+    llvm_owned_search_and_native_completion_match_core_and_c -- --ignored
+```
 
 ### Tagged-return enablement
 

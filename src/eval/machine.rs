@@ -856,21 +856,14 @@ impl<'runtime> Machine<'runtime> {
         &mut self,
         owner: crate::types::NominalTypeId,
         body: NodeId,
-        mut environment: Environment,
+        environment: Environment,
     ) -> Result<(), RuntimeFailure> {
-        let next = self
-            .next_activation
-            .checked_add(1)
-            .ok_or(RuntimeFailure::ResourceCapacity)?;
-        let key = ActivationKey(self.next_activation);
-        let instantiation =
-            environment
-                .instantiation
-                .open_scope(owner, key, &mut self.instantiation_work)?;
-        // Every fallible operation precedes publication. All lexical/native
-        // activations share this monotonic namespace.
-        environment.instantiation = instantiation;
-        self.next_activation = next;
+        let environment = activate_lexical_scope(
+            owner,
+            environment,
+            &mut self.next_activation,
+            &mut self.instantiation_work,
+        )?;
         self.apply(Transition::direct(Control::Evaluate(body, environment)));
         Ok(())
     }
@@ -1468,6 +1461,23 @@ impl<'runtime> Machine<'runtime> {
         self.apply(Transition::direct(Control::Return(result)));
         Ok(())
     }
+}
+
+fn activate_lexical_scope(
+    owner: crate::types::NominalTypeId,
+    mut environment: Environment,
+    next_activation: &mut u32,
+    work: &mut TypeWorkBudget,
+) -> Result<Environment, RuntimeFailure> {
+    let next = next_activation
+        .checked_add(1)
+        .ok_or(RuntimeFailure::ResourceCapacity)?;
+    let key = ActivationKey(*next_activation);
+    let instantiation = environment.instantiation.open_scope(owner, key, work)?;
+    // All lexical/native activations in this execution share one namespace.
+    environment.instantiation = instantiation;
+    *next_activation = next;
+    Ok(environment)
 }
 
 fn native_boundary_handles(
@@ -3134,6 +3144,7 @@ pub struct LlvmRuntime<'a> {
     tuples: Vec<Frame>,
     recursive: Vec<Frame>,
     native_boundaries: Vec<(NodeId, Instantiation)>,
+    next_activation: u32,
     handlers: Vec<LlvmArithmeticBoundary>,
     integer_left: Option<Value>,
     native_calls: usize,
@@ -3151,6 +3162,7 @@ struct LlvmArithmeticBoundary {
     callees: usize,
     tuples: usize,
     recursive: usize,
+    native_boundaries: usize,
 }
 
 impl LlvmRuntime<'_> {
@@ -3292,6 +3304,30 @@ impl LlvmRuntime<'_> {
             }
         }
         Err(RuntimeFailure::ForeignBinding)
+    }
+
+    fn enter_native_boundary(&mut self, node: NodeId) -> Result<(), RuntimeFailure> {
+        let Some(ExecutableNode::Effect(expression)) = self.program.node(node) else {
+            return Err(RuntimeFailure::InvalidControlState);
+        };
+        if !matches!(
+            expression.kind,
+            EffectExprKind::Operation(EffectOperation::NativeInterpret(_))
+        ) {
+            return Err(RuntimeFailure::InvalidControlState);
+        }
+        charge_effect_work(&mut self.work, 1, RuntimePhase::Access)?;
+        reserve_runtime_storage(
+            &mut self.native_boundaries,
+            1,
+            RuntimeResource::FrameStorage,
+            RuntimePhase::Access,
+            RuntimeFailure::HeapCapacity,
+            false,
+        )?;
+        self.native_boundaries
+            .push((node, self.environment.instantiation.clone()));
+        Ok(())
     }
 
     fn perform(
@@ -3485,6 +3521,7 @@ impl LlvmRuntime<'_> {
                     callees: self.callees.len(),
                     tuples: self.tuples.len(),
                     recursive: self.recursive.len(),
+                    native_boundaries: self.native_boundaries.len(),
                 });
                 self.scope(environment)?;
                 Ok(0)
@@ -3512,6 +3549,7 @@ impl LlvmRuntime<'_> {
                 self.callees.truncate(boundary.callees);
                 self.tuples.truncate(boundary.tuples);
                 self.recursive.truncate(boundary.recursive);
+                self.native_boundaries.truncate(boundary.native_boundaries);
                 let value = machine_outcome(
                     boundary.module,
                     ScalarKind::I32,
@@ -3653,6 +3691,34 @@ impl LlvmRuntime<'_> {
                 })
             }
             21 => self.native_request(coordinate()?, self.unpack(value)?),
+            22 => {
+                let PureExprKind::Computation(PureComputation::LocalNominalScope(scope)) =
+                    pure_expression(&self.program, coordinate()?)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                if !self.checked.scope_nominals().contains(&scope.owner()) {
+                    return Err(RuntimeFailure::InvalidControlState);
+                }
+                let environment = activate_lexical_scope(
+                    scope.owner(),
+                    self.environment.clone(),
+                    &mut self.next_activation,
+                    &mut self.work,
+                )?;
+                self.scope(environment)?;
+                Ok(0)
+            }
+            23 => {
+                self.enter_native_boundary(coordinate()?)?;
+                Ok(0)
+            }
+            24 => {
+                self.native_boundaries
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                Ok(0)
+            }
             _ => Err(RuntimeFailure::InvalidControlState),
         }
     }
@@ -3676,6 +3742,7 @@ pub(crate) fn run_llvm_effect(
             tuples: Vec::new(),
             recursive: Vec::new(),
             native_boundaries: Vec::new(),
+            next_activation: 0,
             handlers: Vec::new(),
             integer_left: None,
             native_calls: 0,
@@ -3683,24 +3750,19 @@ pub(crate) fn run_llvm_effect(
             work: TypeWorkBudget::unbounded(),
             failure: None,
         };
+        if !checked.scope_nominals().is_empty() {
+            state.environment.instantiation = state
+                .environment
+                .instantiation
+                .with_scope_inventory(checked.scope_nominals(), &mut state.work)?;
+        }
         let mut node = checked.root();
         loop {
             let expression = checked.node(node).ok_or(RuntimeFailure::MissingNode)?;
             if let EffectExprKind::Operation(EffectOperation::NativeInterpret(boundary)) =
                 &expression.kind
             {
-                charge_effect_work(&mut state.work, 1, RuntimePhase::Access)?;
-                reserve_runtime_storage(
-                    &mut state.native_boundaries,
-                    1,
-                    RuntimeResource::FrameStorage,
-                    RuntimePhase::Access,
-                    RuntimeFailure::HeapCapacity,
-                    false,
-                )?;
-                state
-                    .native_boundaries
-                    .push((node, state.environment.instantiation.clone()));
+                state.enter_native_boundary(node)?;
                 node = boundary.body();
                 continue;
             }
@@ -3727,6 +3789,7 @@ pub(crate) fn run_llvm_effect(
             node = next;
         }
         disposal::check()?;
+        let startup_boundaries = state.native_boundaries.len();
         let result = native(&mut state);
         if let Some(failure) = state.failure.take() {
             return Err(failure);
@@ -3737,6 +3800,7 @@ pub(crate) fn run_llvm_effect(
             || !state.recursive.is_empty()
             || !state.handlers.is_empty()
             || state.integer_left.is_some()
+            || state.native_boundaries.len() != startup_boundaries
         {
             return Err(RuntimeFailure::InvalidControlState);
         }
