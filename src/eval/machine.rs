@@ -4135,15 +4135,21 @@ impl LlvmRuntime<'_> {
             .checked
             .node_id_at(coordinate)
             .ok_or(RuntimeFailure::MissingNode)?;
-        let index = node.value() as usize % self.instantiated_views.len();
+        let caller = &self.environment.instantiation;
+        // Recursive generic callers produce many short-lived snapshots. Cache
+        // applications from the shared empty caller snapshot.
+        let cache = caller.same_snapshot(&Instantiation::default()).then(|| {
+            let index = node.value() as usize % self.instantiated_views.len();
+            &mut self.instantiated_views[index]
+        });
         let control = instantiated_control(
             &self.program,
             node,
-            &self.environment.instantiation,
+            caller,
             value,
             &self.heap,
             &mut self.work,
-            Some(&mut self.instantiated_views[index]),
+            cache,
         )?;
         // A replaced snapshot can report a teardown failure.
         disposal::check()?;
