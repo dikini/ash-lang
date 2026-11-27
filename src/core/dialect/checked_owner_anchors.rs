@@ -6,7 +6,7 @@ use crate::{
     module::ModuleId,
     resolved::{BinderId, ResolvedNominalType, ResolvedRegistry},
     source::{Origin, SourceFile, SourceId, Span},
-    types::{NominalTypeId, TypeVariableId, TypeWorkBudget},
+    types::{Kind, NominalTypeId, TypeVariableId, TypeWorkBudget},
 };
 
 /// The exact checked predecessor and generated nominal for one nested derive.
@@ -53,6 +53,9 @@ pub(crate) struct OriginalModuleOwners {
     pub(crate) source: SourceId,
     pub(crate) rows: Box<[OriginalOwnerRow]>,
     pub(crate) slots: Box<[OriginalDeclaringSlot]>,
+    // Checked ordinary implementation formals can remain in the registry
+    // even when the selected method has no executable evidence record.
+    pub(crate) ordinary_implementation_parameters: Box<[TypeVariableId]>,
 }
 
 #[derive(Debug, Default)]
@@ -431,11 +434,31 @@ impl CheckedOwnerOrders {
                 }
             }
             let slots = sorted_unique(slots, |entry| entry.parameter, work)?;
+            let mut ordinary_implementation_parameters = Vec::new();
+            for implementation in group.implementation_facts() {
+                charge(work, add(1, implementation.head_parameters.len())?)?;
+                for original in &implementation.head_parameters {
+                    let parameter = registry
+                        .type_variable(original.id)
+                        .ok_or(PreparationError::Invalid)?;
+                    if parameter.kind == Kind::Type
+                        && original.id.module() == Some(module)
+                        && matches!(parameter.origin, Origin::Source(span) if span.source() == source)
+                    {
+                        ordinary_implementation_parameters
+                            .try_reserve(1)
+                            .map_err(|_| PreparationError::Resource)?;
+                        ordinary_implementation_parameters.push(original.id);
+                    }
+                }
+            }
             modules.push(OriginalModuleOwners {
                 module,
                 source,
                 rows: rows.into_boxed_slice(),
                 slots: slots.into_boxed_slice(),
+                ordinary_implementation_parameters: ordinary_implementation_parameters
+                    .into_boxed_slice(),
             });
         }
         let modules = sorted_unique(modules, |entry| entry.module, work)?;

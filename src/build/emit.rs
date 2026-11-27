@@ -298,6 +298,40 @@ const NATIVE_HOST_MAIN: &str = concat!(
     "}\n",
 );
 
+const LLVM_HOST_MAIN: &str = r#"];
+#[allow(unsafe_code)]
+mod llvm_entry {
+    use ash::eval::LlvmRuntime;
+    use std::ffi::c_void;
+
+    const _: () = assert!(super::QUOTE_GUARDS.is_empty());
+
+    unsafe extern "C" {
+        fn ash_llvm_entry(state: *mut c_void,
+            step: extern "C" fn(*mut c_void, u32, u32, u64) -> u64) -> u64;
+    }
+
+    extern "C" fn step(state: *mut c_void, op: u32, node: u32, argument: u64) -> u64 {
+        // SAFETY: the matching object passes the live exclusive state back
+        // synchronously and does not retain its address or reenter this hook.
+        unsafe { &mut *state.cast::<LlvmRuntime<'_>>() }.step(op, node, argument)
+    }
+
+    pub fn run(state: &mut LlvmRuntime<'_>) -> u64 {
+        // SAFETY: this declaration matches the emitted LLVM entry, and both
+        // state and callback are valid throughout its synchronous invocation.
+        unsafe { ash_llvm_entry(std::ptr::from_mut(state).cast(), step) }
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    match ash::build::__run_private_llvm_image(&RUNTIME_FINGERPRINT, IMAGE, EXPECTED_FACTS, LIBRARIES, llvm_entry::run) {
+        Ok(value) => { println!("{value}"); std::process::ExitCode::SUCCESS }
+        Err(error) => { eprintln!("{error}"); std::process::ExitCode::FAILURE }
+    }
+}
+"#;
+
 #[derive(Clone, Copy)]
 struct NativeBridgeName {
     module: u32,
@@ -359,6 +393,7 @@ fn render_native_suffix(
     output: &mut impl fmt::Write,
     build: &super::image::NativeBuildImage,
     wrappers: Option<&[String]>,
+    main: &str,
 ) -> fmt::Result {
     output.write_str("#[allow(unsafe_code)]\nmod native_bridges {\n")?;
     for (library_index, library) in build.libraries.iter().enumerate() {
@@ -409,13 +444,14 @@ fn render_native_suffix(
     for coordinate in &build.quote_guards {
         writeln!(output, "    {coordinate},")?;
     }
-    output.write_str(NATIVE_HOST_MAIN)
+    output.write_str(main)
 }
 
-pub(super) fn native_host(
+pub(super) fn native_host_for_backend(
     build: &super::image::NativeBuildImage,
     runtime_fingerprint: &[u8; 32],
     work: &mut TypeWorkBudget,
+    llvm: bool,
 ) -> Result<NativeHostEmission, EmissionFailure> {
     let bytes = build
         .image
@@ -432,7 +468,12 @@ pub(super) fn native_host(
         super::bridge::admit_render_inspection_named(&bridge.plan, name_bytes, work)
             .map_err(EmissionFailure::Bridge)?;
     }
-    let output = render_native_host_text(build, runtime_fingerprint, work, None)?;
+    let main = if llvm {
+        LLVM_HOST_MAIN
+    } else {
+        NATIVE_HOST_MAIN
+    };
+    let output = render_native_host_text(build, runtime_fingerprint, work, None, main)?;
     Ok(NativeHostEmission {
         rust_source: output,
         payloads: NativePayloads {
@@ -447,6 +488,7 @@ fn render_native_host_text(
     runtime_fingerprint: &[u8; 32],
     work: &mut TypeWorkBudget,
     wrappers: Option<&[String]>,
+    main: &str,
 ) -> Result<String, EmissionFailure> {
     // Counting pays each exact Rust text fragment before visiting/copying it.
     // Coordinate formatting is fixed-width; this writer owns no text storage.
@@ -473,7 +515,7 @@ fn render_native_host_text(
             work,
         };
         render_native_payloads(&mut counter).map_err(|_| EmissionFailure::Resource)?;
-        render_native_suffix(&mut counter, build, wrappers)
+        render_native_suffix(&mut counter, build, wrappers, main)
             .map_err(|_| EmissionFailure::Resource)?;
         counter.bytes
     };
@@ -486,7 +528,8 @@ fn render_native_host_text(
     output.push_str(NATIVE_HOST_START);
     emit_array(&mut output, runtime_fingerprint);
     render_native_payloads(&mut output).map_err(|_| EmissionFailure::Resource)?;
-    render_native_suffix(&mut output, build, wrappers).map_err(|_| EmissionFailure::Resource)?;
+    render_native_suffix(&mut output, build, wrappers, main)
+        .map_err(|_| EmissionFailure::Resource)?;
     debug_assert_eq!(output.len(), length);
     Ok(output)
 }

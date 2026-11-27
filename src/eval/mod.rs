@@ -26,3 +26,7 @@ pub use value::CompilerSyntaxHandle;
 pub(crate) use value::ObservedHeap;
 pub(crate) use value::ObservedHeapOwner;
 pub use value::{Address, Closure, ExecutableNode, ExecutableProgram, ObservedValue, Value};
+
+#[doc(hidden)]
+pub use machine::LlvmRuntime;
+pub(crate) use machine::{LLVM_CALL_BODY_TAG, run_llvm_effect};

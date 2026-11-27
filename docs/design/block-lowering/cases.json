@@ -1,0 +1,57 @@
+{
+  "reference_core": "d0500ee74137ba321226dc09dca7764f70937427",
+  "target": "x86_64-pc-linux-gnu",
+  "reference_tools": {
+    "rust": "1.97.1",
+    "llvm": "21.1.8"
+  },
+  "fold": [
+    {"name": "empty", "prefix": [], "expected": [false, true]},
+    {"name": "zero", "prefix": [false], "expected": [false, true]},
+    {"name": "one", "prefix": [true], "expected": [true, false]},
+    {"name": "mixed", "prefix": [true, false, true, true], "expected": [true, false]},
+    {"name": "tail", "prefix": [true, false, true], "expected": [false, true]},
+    {"name": "shared", "prefix": [true, false], "tail": "tail", "expected": [true, false]},
+    {"name": "long", "prefix": [true, false, false], "repeat": 1001, "expected": [true, false]}
+  ],
+  "chain": [
+    {"inputs": [2, 3, 4], "expected": 20, "multiply": true},
+    {"inputs": [2147483647, 1, 0], "expected": null, "multiply": false},
+    {"inputs": [1073741823, 1, 2], "expected": null, "multiply": true},
+    {"inputs": [-2147483648, 0, 1], "expected": -2147483648, "multiply": true},
+    {"inputs": [-2147483648, -1, 0], "expected": null, "multiply": false},
+    {"inputs": [-2147483648, 0, -1], "expected": null, "multiply": true}
+  ],
+  "chain_bytes": [
+    {"inputs": [0, 0, 0], "expected": 0},
+    {"inputs": [2, 3, 4], "expected": 20},
+    {"inputs": [128, 1, 255], "expected": 32895},
+    {"inputs": [255, 255, 255], "expected": 130050}
+  ],
+  "handler": [
+    [false, false, false, false],
+    [false, false, true, false],
+    [false, true, false, false],
+    [false, true, true, false],
+    [true, false, false, false],
+    [true, false, true, true],
+    [true, true, false, true],
+    [true, true, true, false]
+  ],
+  "core_controls": [
+    {
+      "path": "tests/fixtures/machine-numerics/direct_checked_operands.ash",
+      "sha256": "d5978aca6d2f9aa771470bca94be1359e1627676baf56686b6d68e9b5f3f06c7",
+      "expected": "(5, 2, 1, 2, 4, 4)"
+    },
+    {
+      "path": "tests/fixtures/interface-effects/coalesced.ash",
+      "sha256": "42d19ea50220e923418cbea90b9270714609c4279382e94ba9d88b4b30a4eb01",
+      "expected": "(42, 42)"
+    },
+    {
+      "path": "tests/fixtures/interface-effects/fixed_choice.ash",
+      "sha256": "1c61f8c1b756969b6532dbddd65e6369b00d167fe498e633d5750e7e76c3dd02"
+    }
+  ]
+}

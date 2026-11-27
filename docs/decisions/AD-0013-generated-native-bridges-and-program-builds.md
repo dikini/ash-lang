@@ -19,8 +19,31 @@ build inputs and invocation.
 The target is `x86_64-unknown-linux-gnu`. Link static archives and ordinary shared
 dependencies through the native linker. Generate `extern "C"` pointer calls and
 actual void or flat pointer-pair returns from the supported signatures. Do not
-introduce a generic ABI engine, native Ash backend, stable Core wire format, compiled Ash library
+introduce a generic ABI engine, stable Core wire format, compiled Ash library
 format or runtime library resolver.
+
+### Opt-in LLVM builds
+
+`ash build --backend llvm` lowers a closed subset of independently validated
+Effect Core on the same target. The evaluator host is the default. LLVM
+admission covers scalar and structured entry results, managed local recursive
+data, and ordinary calls with managed captures. Checked I32 add and multiply
+use their authenticated boundary. Fixed handler routes use the already
+checked ordinary calls. The compiler retains checked linkage and capture
+facts through admission, verifies its LLVM module, and links its object with
+a matching generated host. The host owns managed startup, capture and call
+preparation, and failure reporting.
+
+The admitted profile uses a private synchronous entry ABI and one LLVM
+module at `-O2`. Foreign calls with scalar, address, and readonly Bytes
+arguments use the same typed bridges and checked symbol identity as the
+evaluator host. The build supports static archives and shared libraries.
+Flat pointer-pair replies use the shared pre-call preparation. Scoped
+requests retain their exact checked symbols and lexical activation.
+The build uses the same diagnostics and publication phase as evaluator
+builds. Broader source admission and the tagged-return optimization remain
+design work.
+[DN-0071 and qualification](../design/DN-0071-block-lowering-experiment.md#initial-profile-qualification)
 
 ### Compiler, library and program responsibilities
 
@@ -31,8 +54,9 @@ Bindings supply profile, signature and native link name. Ordinary Ash functions,
 handlers and cleanup supply protocol, null/length checks and lifetime policy.
 The compiler does not verify native behavior or manage foreign ownership.
 
-Program build takes the checked graph and explicit native inputs, emits typed
-Rust bridges and an evaluator host, then compiles and links an executable.
+The evaluator backend takes the checked graph and explicit native inputs,
+emits typed Rust bridges and an evaluator host, then compiles and links an
+executable.
 Private images require the matching compiler/runtime version; no cross-version
 compatibility is promised. The compiler validates the final Core representation
 before serialization and linking. Its generated executable trusts that

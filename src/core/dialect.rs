@@ -2200,6 +2200,11 @@ impl<F: CoreOperationFamily> ValidatedCoreProgram<F> {
         self.0.node_count()
     }
 
+    pub(crate) fn node_id_at(&self, index: u32) -> Option<NodeId> {
+        let id = NodeId::new(self.0.arena, index);
+        self.node(id).map(|_| id)
+    }
+
     /// Borrows compiler-validated nodes for paid scans.
     pub(crate) fn nodes(&self) -> &[CoreTypedExpr<F>] {
         &self.0.nodes

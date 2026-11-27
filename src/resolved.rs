@@ -17891,7 +17891,7 @@ impl ImportedGlobalScheme {
     }
 }
 
-fn is_builtin_address(id: NominalTypeId) -> bool {
+pub(crate) fn is_builtin_address(id: NominalTypeId) -> bool {
     id.module().is_builtin_foreign() && id.declaration() == 0
 }
 

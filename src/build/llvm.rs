@@ -1,0 +1,1295 @@
+//! Closed scalar lowering for the opt-in LLVM program builder.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
+
+use crate::{
+    core::{
+        EffectExprKind, EffectOperation, NodeId, PureComputation, PureExprKind, PureValue,
+        ValidatedEffectProgram,
+    },
+    core::{
+        LoweredCall,
+        packed::Intrinsic,
+        primitive::{Primitive, PrimitiveNode},
+    },
+    eval::LLVM_CALL_BODY_TAG,
+    evidence_validation::ValidatedInterfaceProgram,
+    machine_scalar::{MachineOperation, ScalarKind},
+    resolved::{BinderId, EffectMethodMode},
+    types::{KindedArgument, Type, TypeWorkBudget},
+};
+
+#[derive(Debug)]
+pub(super) enum Failure {
+    Unsupported,
+    Resource,
+    Invalid,
+}
+
+type Result<T> = std::result::Result<T, Failure>;
+
+/// Qualification marker for the original local monomorphic Bool handler.
+/// General handler routes already appear as ordinary calls in validated Core.
+pub(super) struct FixedHandler {
+    method: BinderId,
+}
+
+impl FixedHandler {
+    pub(super) fn from_linked(linked: &ValidatedInterfaceProgram) -> Result<Option<Self>> {
+        let group = linked
+            .groups()
+            .iter()
+            .find(|group| group.module() == linked.entry())
+            .ok_or(Failure::Invalid)?;
+        let mut entries = group
+            .schemes()
+            .iter()
+            .filter_map(|scheme| scheme.fixed_effects.as_deref());
+        let Some(fixed) = entries.next() else {
+            return Ok(None);
+        };
+        let [slot] = fixed.slots.as_ref() else {
+            return Ok(None);
+        };
+        if entries.next().is_some()
+            || !fixed.parameters.is_empty()
+            || !slot.key.arguments().is_empty()
+        {
+            return Ok(None);
+        }
+        let effect = linked
+            .registry()
+            .effect(slot.key.effect())
+            .ok_or(Failure::Invalid)?;
+        let Some(contract) = effect.interface_contract.as_ref() else {
+            return Ok(None);
+        };
+        let [(method, EffectMethodMode::Resumable)] = contract.methods.as_ref() else {
+            return Ok(None);
+        };
+        let [handler, answer] = &contract.installation_parameters;
+        if effect.id.module() != group.module()
+            || !effect.parameters.is_empty()
+            || !matches!(contract.backing.arguments.as_ref(), [h, a]
+                if h.ty == KindedArgument::TypeArg(Type::Variable(handler.id))
+                    && a.ty == KindedArgument::TypeArg(Type::Variable(answer.id)))
+        {
+            return Ok(None);
+        }
+        let mut methods = group
+            .implementation_facts()
+            .iter()
+            .filter(|implementation| {
+                implementation.interface() == contract.backing.interface.id
+                    && implementation.head_parameters.is_empty()
+                    && implementation.prerequisites.is_empty()
+                    && matches!(
+                        implementation.arguments(),
+                        [
+                            KindedArgument::TypeArg(Type::Bool),
+                            KindedArgument::TypeArg(Type::Bool),
+                        ]
+                    )
+            })
+            .flat_map(|implementation| implementation.methods.iter())
+            .filter(|candidate| candidate.method == *method);
+        let Some(selected) = methods.next() else {
+            return Ok(None);
+        };
+        if methods.next().is_some() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            method: selected.binder,
+        }))
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Scalar {
+    Bool,
+    Unit,
+    Int,
+    I32,
+    Managed,
+    Callable,
+    Polymorphic,
+    Variable,
+}
+
+impl Scalar {
+    fn from_type(ty: &Type) -> Result<Self> {
+        // The checked type and capture layout retain usage and support.
+        // Qualification does not change the private runtime representation.
+        match ty.unqualified_shape() {
+            Type::Bool => Ok(Self::Bool),
+            Type::Unit => Ok(Self::Unit),
+            Type::Int => Ok(Self::Int),
+            Type::Tuple(_) | Type::Bytes | Type::String | Type::Application(_, _) => {
+                Ok(Self::Managed)
+            }
+            Type::Function(_, _) | Type::EffectfulFunction(_, _) => Ok(Self::Callable),
+            Type::Forall(_, _) => Ok(Self::Polymorphic),
+            Type::Variable(_) => Ok(Self::Variable),
+            Type::Nominal(id) if id.module().is_builtin_machine() => Ok(
+                if *ty.unqualified_shape() == ScalarKind::I32.nominal(id.module()) {
+                    Self::I32
+                } else {
+                    Self::Managed
+                },
+            ),
+            Type::Nominal(_) => Ok(Self::Managed),
+            _ => Err(Failure::Unsupported),
+        }
+    }
+}
+
+struct Expr {
+    ty: Scalar,
+    kind: ExprKind,
+}
+
+enum ExprKind {
+    Immediate(u32),
+    Read(u32),
+    Literal(u32),
+    Abstract {
+        site: u32,
+        forwarding: Option<Box<Expr>>,
+    },
+    Instantiate {
+        site: u32,
+        function: Box<Expr>,
+    },
+    NativeRequest {
+        site: u32,
+        operand: Box<Expr>,
+    },
+    NativeBoundary {
+        site: u32,
+        body: Box<Expr>,
+    },
+    Indirect {
+        function: Box<Expr>,
+        argument: Box<Expr>,
+        input: Scalar,
+        output: Scalar,
+    },
+    Tuple {
+        site: u32,
+        elements: Vec<Expr>,
+    },
+    Construct {
+        constructor: Box<Expr>,
+        argument: Box<Expr>,
+    },
+    Bind {
+        site: u32,
+        value: Box<Expr>,
+        body: Box<Expr>,
+    },
+    Recursive {
+        site: u32,
+        initializers: Vec<Expr>,
+        body: Box<Expr>,
+    },
+    Scope {
+        site: u32,
+        body: Box<Expr>,
+    },
+    Intrinsic {
+        function: u32,
+        argument: Box<Expr>,
+    },
+    Integer {
+        site: u32,
+        primitive: Primitive,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Checked {
+        operation: MachineOperation,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Handle {
+        function: u32,
+        thunk: u32,
+        body: Box<Expr>,
+    },
+    Call {
+        function: u32,
+        target: usize,
+        argument: Box<Expr>,
+    },
+    Match {
+        site: u32,
+        input: Box<Expr>,
+        arms: Vec<Expr>,
+    },
+}
+
+struct Definition {
+    input: Scalar,
+    output: Scalar,
+    coordinate: u32,
+    is_fixed_method: bool,
+}
+
+struct Lowering<'a> {
+    core: &'a ValidatedEffectProgram,
+    coordinates: &'a [Option<u32>],
+    members: HashMap<BinderId, NodeId>,
+    functions: Vec<Definition>,
+    selected: HashMap<NodeId, usize>,
+    code: Vec<Option<Expr>>,
+    work: &'a mut TypeWorkBudget,
+    handle: Option<crate::module::ModuleId>,
+    fixed_method: Option<NodeId>,
+}
+
+impl Lowering<'_> {
+    fn coordinate(&self, id: NodeId) -> Result<u32> {
+        self.coordinates
+            .get(id.value() as usize)
+            .copied()
+            .flatten()
+            .ok_or(Failure::Invalid)
+    }
+
+    fn expr(&mut self, id: NodeId, depth: usize) -> Result<Expr> {
+        if depth >= 128 {
+            return Err(Failure::Unsupported);
+        }
+        self.work.charge(48).map_err(|_| Failure::Resource)?;
+        let node = self.core.node(id).ok_or(Failure::Invalid)?;
+        let ty = Scalar::from_type(&node.ty)?;
+        let kind = match &node.kind {
+            EffectExprKind::Pure(PureExprKind::Value(PureValue::Boolean(value))) => {
+                ExprKind::Immediate(u32::from(value.value()))
+            }
+            EffectExprKind::Pure(PureExprKind::Value(PureValue::Unit(_))) => ExprKind::Immediate(2),
+            EffectExprKind::Pure(PureExprKind::Variable(variable)) => {
+                if let Some(&member) = self.members.get(&variable.binder()) {
+                    match ty {
+                        Scalar::Callable => {
+                            self.function(member, depth + 1)?;
+                        }
+                        Scalar::Polymorphic => {
+                            self.abstraction(member, depth + 1)?;
+                        }
+                        _ => {}
+                    }
+                }
+                ExprKind::Read(self.coordinate(id)?)
+            }
+            EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(_))) => {
+                self.function(id, depth + 1)?;
+                ExprKind::Literal(self.coordinate(id)?)
+            }
+            EffectExprKind::Pure(PureExprKind::Value(
+                PureValue::Integer(_)
+                | PureValue::String(_)
+                | PureValue::Float(_)
+                | PureValue::Constructor(_),
+            )) => ExprKind::Literal(self.coordinate(id)?),
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+                abstraction,
+            ))) => {
+                self.abstraction(id, depth + 1)?;
+                let body = abstraction.body();
+                let forwarding = match &self.core.node(body).ok_or(Failure::Invalid)?.kind {
+                    EffectExprKind::Pure(PureExprKind::Variable(_)) => Some(body),
+                    EffectExprKind::Pure(PureExprKind::Computation(
+                        PureComputation::TypeApplication(application),
+                    )) if matches!(
+                        self.core
+                            .node(application.function())
+                            .ok_or(Failure::Invalid)?
+                            .kind,
+                        EffectExprKind::Pure(PureExprKind::Variable(_))
+                    ) =>
+                    {
+                        Some(application.function())
+                    }
+                    _ => None,
+                };
+                ExprKind::Abstract {
+                    site: self.coordinate(id)?,
+                    forwarding: forwarding
+                        .map(|base| self.expr(base, depth + 1).map(Box::new))
+                        .transpose()?,
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+                application,
+            ))) => ExprKind::Instantiate {
+                site: self.coordinate(id)?,
+                function: Box::new(self.expr(application.function(), depth + 1)?),
+            },
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Bind(binding))) => {
+                ExprKind::Bind {
+                    site: self.coordinate(id)?,
+                    value: Box::new(self.expr(binding.initializer(), depth + 1)?),
+                    body: Box::new(self.expr(binding.body(), depth + 1)?),
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(
+                PureComputation::LocalNominalScope(scope),
+            )) => {
+                if !self.core.scope_nominals().contains(&scope.owner()) {
+                    return Err(Failure::Unsupported);
+                }
+                ExprKind::Scope {
+                    site: self.coordinate(id)?,
+                    body: Box::new(self.expr(scope.body(), depth + 1)?),
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
+                group,
+            ))) => {
+                self.work
+                    .charge(group.members().len())
+                    .map_err(|_| Failure::Resource)?;
+                self.members
+                    .try_reserve(group.members().len())
+                    .map_err(|_| Failure::Resource)?;
+                for member in group.members() {
+                    self.members
+                        .insert(member.binder().id(), member.initializer());
+                }
+                let mut initializers = Vec::new();
+                for member in group.members() {
+                    let initializer = member.initializer();
+                    let node = self.core.node(initializer).ok_or(Failure::Invalid)?;
+                    if matches!(
+                        node.kind,
+                        EffectExprKind::Pure(PureExprKind::Value(
+                            PureValue::Function(_) | PureValue::Intrinsic(_)
+                        ))
+                    ) {
+                        continue;
+                    }
+                    if member.binder().ty().outer_nominal().is_none() {
+                        return Err(Failure::Unsupported);
+                    }
+                    initializers.try_reserve(1).map_err(|_| Failure::Resource)?;
+                    initializers.push(self.expr(initializer, depth + 1)?);
+                }
+                ExprKind::Recursive {
+                    site: self.coordinate(id)?,
+                    initializers,
+                    body: Box::new(self.expr(group.body(), depth + 1)?),
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) => {
+                let mut elements = Vec::new();
+                elements
+                    .try_reserve_exact(tuple.elements().len())
+                    .map_err(|_| Failure::Resource)?;
+                for &element in tuple.elements() {
+                    elements.push(self.expr(element, depth + 1)?);
+                }
+                ExprKind::Tuple {
+                    site: self.coordinate(id)?,
+                    elements,
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Primitive(
+                operation,
+            ))) => self.integer(id, *operation, depth)?,
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(call))) => {
+                let coordinate = self.coordinate(call.function())?;
+                let callee = self.core.node(call.function()).ok_or(Failure::Invalid)?;
+                let argument = call.argument();
+                let definition =
+                    if let EffectExprKind::Pure(PureExprKind::Variable(variable)) = &callee.kind {
+                        self.members.get(&variable.binder()).copied()
+                    } else {
+                        None
+                    };
+                if let Some(LoweredCall::Integer(operation)) =
+                    self.core.shared().lowered_integer_call(id)
+                {
+                    self.integer(id, operation, depth)?
+                } else if let Some(LoweredCall::CheckedI32 { module, kernel }) =
+                    self.core.shared().lowered_integer_call(id)
+                {
+                    if self.handle != Some(module)
+                        || !matches!(kernel, MachineOperation::Add | MachineOperation::Mul)
+                    {
+                        return Err(Failure::Unsupported);
+                    }
+                    let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(
+                        tuple,
+                    ))) = &self.core.node(argument).ok_or(Failure::Invalid)?.kind
+                    else {
+                        return Err(Failure::Invalid);
+                    };
+                    let [left, right] = *tuple.elements() else {
+                        return Err(Failure::Invalid);
+                    };
+                    ExprKind::Checked {
+                        operation: kernel,
+                        left: Box::new(self.expr(left, depth + 1)?),
+                        right: Box::new(self.expr(right, depth + 1)?),
+                    }
+                } else if matches!(
+                    callee.kind,
+                    EffectExprKind::Pure(PureExprKind::Value(PureValue::Constructor(_)))
+                ) {
+                    ExprKind::Construct {
+                        constructor: Box::new(self.expr(call.function(), depth + 1)?),
+                        argument: Box::new(self.expr(argument, depth + 1)?),
+                    }
+                } else if let Some(member) = definition
+                    && let EffectExprKind::Pure(PureExprKind::Value(PureValue::Intrinsic(
+                        intrinsic,
+                    ))) = &self.core.node(member).ok_or(Failure::Invalid)?.kind
+                {
+                    if !intrinsic.authentic_module() {
+                        return Err(Failure::Unsupported);
+                    }
+                    let operation = intrinsic.operation();
+                    if operation == Intrinsic::Machine(ScalarKind::I32, MachineOperation::Handle) {
+                        let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(thunk))) =
+                            &self.core.node(argument).ok_or(Failure::Invalid)?.kind
+                        else {
+                            return Err(Failure::Unsupported);
+                        };
+                        if thunk.parameter().ty() != &Type::Unit {
+                            return Err(Failure::Unsupported);
+                        }
+                        let old = self.handle.replace(intrinsic.module());
+                        let body = self.expr(thunk.body(), depth + 1)?;
+                        self.handle = old;
+                        ExprKind::Handle {
+                            function: coordinate,
+                            thunk: self.coordinate(argument)?,
+                            body: Box::new(body),
+                        }
+                    } else if matches!(
+                        operation,
+                        Intrinsic::Machine(
+                            _,
+                            MachineOperation::Construct
+                                | MachineOperation::Inspect
+                                | MachineOperation::Add
+                                | MachineOperation::Sub
+                        ) | Intrinsic::IntegerArithmetic(_)
+                            | Intrinsic::AddressNull
+                            | Intrinsic::AddressIsNull
+                            | Intrinsic::AddressEqual
+                            | Intrinsic::BytesEmpty
+                            | Intrinsic::BytesAppendByte { .. }
+                            | Intrinsic::BytesAt { .. }
+                            | Intrinsic::BytesLength
+                            | Intrinsic::BytesEqual
+                            | Intrinsic::StringToUtf8
+                            | Intrinsic::StringFromUtf8 { .. }
+                            | Intrinsic::StringByteLength
+                            | Intrinsic::StringEqual
+                    ) {
+                        ExprKind::Intrinsic {
+                            function: coordinate,
+                            argument: Box::new(self.expr(argument, depth + 1)?),
+                        }
+                    } else {
+                        return Err(Failure::Unsupported);
+                    }
+                } else if let Some(member) = definition {
+                    let target = self.function(member, depth + 1)?;
+                    let argument = Box::new(self.expr(argument, depth + 1)?);
+                    ExprKind::Call {
+                        function: coordinate,
+                        target,
+                        argument,
+                    }
+                } else {
+                    let callee = callee.ty.function_view().ok_or(Failure::Unsupported)?;
+                    let input = Scalar::from_type(callee.domain())?;
+                    let output = Scalar::from_type(callee.value())?;
+                    let function = Box::new(self.expr(call.function(), depth + 1)?);
+                    let argument = Box::new(self.expr(argument, depth + 1)?);
+                    ExprKind::Indirect {
+                        function,
+                        argument,
+                        input,
+                        output,
+                    }
+                }
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Match(matcher))) => {
+                let site = self.coordinate(id)?;
+                let input = Box::new(self.expr(matcher.scrutinee(), depth + 1)?);
+                let mut arms = Vec::new();
+                arms.try_reserve_exact(matcher.arms().len())
+                    .map_err(|_| Failure::Resource)?;
+                for arm in matcher.arms() {
+                    arms.push(self.expr(arm.body(), depth + 1)?);
+                }
+                ExprKind::Match { site, input, arms }
+            }
+            EffectExprKind::Operation(EffectOperation::Request(request)) => {
+                self.core
+                    .registry()
+                    .native_symbol(request.operation())
+                    .ok_or(Failure::Unsupported)?;
+                ExprKind::NativeRequest {
+                    site: self.coordinate(id)?,
+                    operand: Box::new(self.expr(request.operand(), depth + 1)?),
+                }
+            }
+            EffectExprKind::Operation(EffectOperation::NativeInterpret(boundary)) => {
+                ExprKind::NativeBoundary {
+                    site: self.coordinate(id)?,
+                    body: Box::new(self.expr(boundary.body(), depth + 1)?),
+                }
+            }
+            _ => return Err(Failure::Unsupported),
+        };
+        Ok(Expr { ty, kind })
+    }
+
+    fn integer(
+        &mut self,
+        site: NodeId,
+        operation: PrimitiveNode,
+        depth: usize,
+    ) -> Result<ExprKind> {
+        Ok(ExprKind::Integer {
+            site: self.coordinate(site)?,
+            primitive: operation.primitive(),
+            left: Box::new(self.expr(operation.left(), depth + 1)?),
+            right: Box::new(self.expr(operation.right(), depth + 1)?),
+        })
+    }
+
+    fn function(&mut self, initializer: NodeId, depth: usize) -> Result<usize> {
+        if let Some(&index) = self.selected.get(&initializer) {
+            return Ok(index);
+        }
+        if depth >= 128 {
+            return Err(Failure::Unsupported);
+        }
+        let expression = self.core.node(initializer).ok_or(Failure::Invalid)?;
+        let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) =
+            &expression.kind
+        else {
+            return Err(Failure::Unsupported);
+        };
+        let layout = self.core.shared();
+        layout
+            .function_capture_binders(initializer)
+            .ok_or(Failure::Invalid)?;
+        let input = Scalar::from_type(function.parameter().ty())?;
+        self.definition(initializer, function.body(), input, depth)
+    }
+
+    fn abstraction(&mut self, initializer: NodeId, depth: usize) -> Result<usize> {
+        if let Some(&index) = self.selected.get(&initializer) {
+            return Ok(index);
+        }
+        let node = self.core.node(initializer).ok_or(Failure::Invalid)?;
+        let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+            abstraction,
+        ))) = &node.kind
+        else {
+            return Err(Failure::Unsupported);
+        };
+        self.definition(initializer, abstraction.body(), Scalar::Unit, depth)
+    }
+
+    fn definition(
+        &mut self,
+        initializer: NodeId,
+        body: NodeId,
+        input: Scalar,
+        depth: usize,
+    ) -> Result<usize> {
+        let output = Scalar::from_type(&self.core.node(body).ok_or(Failure::Invalid)?.ty)?;
+        let index = self.functions.len();
+        self.functions
+            .try_reserve(1)
+            .map_err(|_| Failure::Resource)?;
+        self.selected
+            .try_reserve(1)
+            .map_err(|_| Failure::Resource)?;
+        self.code.try_reserve(1).map_err(|_| Failure::Resource)?;
+        self.functions.push(Definition {
+            input,
+            output,
+            coordinate: self.coordinate(body)?,
+            is_fixed_method: self.fixed_method == Some(initializer),
+        });
+        self.selected.insert(initializer, index);
+        self.code.push(None);
+        let old = self.handle.take();
+        let code = self.expr(body, depth + 1)?;
+        self.handle = old;
+        self.code[index] = Some(code);
+        Ok(index)
+    }
+}
+
+// Independently check the representation passed to the emitter.
+fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> {
+    match &expr.kind {
+        ExprKind::Immediate(value) => {
+            if (*value < 2 && expr.ty == Scalar::Bool) || (*value == 2 && expr.ty == Scalar::Unit) {
+                return Ok(());
+            }
+            return Err(Failure::Invalid);
+        }
+        ExprKind::Read(_) | ExprKind::Literal(_) => {}
+        ExprKind::Abstract { forwarding, .. } => {
+            if expr.ty != Scalar::Polymorphic {
+                return Err(Failure::Invalid);
+            }
+            if let Some(forwarding) = forwarding {
+                verify(forwarding, definitions, handled)?;
+            }
+        }
+        ExprKind::Instantiate { function, .. } => {
+            if function.ty != Scalar::Polymorphic {
+                return Err(Failure::Invalid);
+            }
+            verify(function, definitions, handled)?;
+        }
+        ExprKind::NativeRequest { operand, .. } => verify(operand, definitions, handled)?,
+        ExprKind::Tuple { elements, .. } => {
+            if expr.ty != Scalar::Managed || elements.is_empty() {
+                return Err(Failure::Invalid);
+            }
+            for element in elements {
+                verify(element, definitions, handled)?;
+            }
+        }
+        ExprKind::Construct {
+            constructor,
+            argument,
+        } => {
+            if expr.ty != Scalar::Managed || constructor.ty != Scalar::Callable {
+                return Err(Failure::Invalid);
+            }
+            verify(constructor, definitions, handled)?;
+            verify(argument, definitions, handled)?;
+        }
+        ExprKind::Bind { value, body, .. } => {
+            if body.ty != expr.ty {
+                return Err(Failure::Invalid);
+            }
+            verify(value, definitions, handled)?;
+            verify(body, definitions, handled)?;
+        }
+        ExprKind::Recursive {
+            initializers, body, ..
+        } => {
+            if body.ty != expr.ty {
+                return Err(Failure::Invalid);
+            }
+            for initializer in initializers {
+                if initializer.ty != Scalar::Managed {
+                    return Err(Failure::Invalid);
+                }
+                verify(initializer, definitions, handled)?;
+            }
+            verify(body, definitions, handled)?;
+        }
+        ExprKind::Scope { body, .. } | ExprKind::NativeBoundary { body, .. } => {
+            if body.ty != expr.ty {
+                return Err(Failure::Invalid);
+            }
+            verify(body, definitions, handled)?;
+        }
+        ExprKind::Intrinsic { argument, .. } => verify(argument, definitions, handled)?,
+        ExprKind::Integer {
+            primitive,
+            left,
+            right,
+            ..
+        } => {
+            let result = match primitive {
+                Primitive::Equal => Scalar::Bool,
+                Primitive::Add | Primitive::Multiply => Scalar::Int,
+            };
+            if expr.ty != result || left.ty != Scalar::Int || right.ty != Scalar::Int {
+                return Err(Failure::Invalid);
+            }
+            verify(left, definitions, handled)?;
+            verify(right, definitions, handled)?;
+        }
+        ExprKind::Checked {
+            operation,
+            left,
+            right,
+        } => {
+            if !handled
+                || !matches!(operation, MachineOperation::Add | MachineOperation::Mul)
+                || expr.ty != Scalar::I32
+                || left.ty != Scalar::I32
+                || right.ty != Scalar::I32
+            {
+                return Err(Failure::Invalid);
+            }
+            verify(left, definitions, handled)?;
+            verify(right, definitions, handled)?;
+        }
+        ExprKind::Handle { body, .. } => {
+            if expr.ty != Scalar::Managed || body.ty != Scalar::I32 {
+                return Err(Failure::Invalid);
+            }
+            verify(body, definitions, true)?;
+        }
+        ExprKind::Indirect {
+            function,
+            argument,
+            input,
+            output,
+        } => {
+            if function.ty != Scalar::Callable || argument.ty != *input || expr.ty != *output {
+                return Err(Failure::Invalid);
+            }
+            verify(function, definitions, handled)?;
+            verify(argument, definitions, handled)?;
+        }
+        ExprKind::Call {
+            target, argument, ..
+        } => {
+            let callee = definitions.get(*target).ok_or(Failure::Invalid)?;
+            if callee.input != argument.ty || callee.output != expr.ty {
+                return Err(Failure::Invalid);
+            }
+            verify(argument, definitions, handled)?;
+        }
+        ExprKind::Match { input, arms, .. } => {
+            if arms.is_empty() || arms.iter().any(|arm| arm.ty != expr.ty) {
+                return Err(Failure::Invalid);
+            }
+            verify(input, definitions, handled)?;
+            for arm in arms {
+                verify(arm, definitions, handled)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn compile(
+    core: &ValidatedEffectProgram,
+    coordinates: &[Option<u32>],
+    fixed: Option<FixedHandler>,
+    work: &mut TypeWorkBudget,
+) -> Result<String> {
+    let mut root = core.root();
+    let mut members = HashMap::new();
+    loop {
+        let kind = &core.node(root).ok_or(Failure::Invalid)?.kind;
+        if let EffectExprKind::Operation(EffectOperation::NativeInterpret(boundary)) = kind {
+            work.charge(1).map_err(|_| Failure::Resource)?;
+            root = boundary.body();
+            continue;
+        }
+        let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(group))) =
+            kind
+        else {
+            break;
+        };
+        work.charge(group.members().len().saturating_add(1))
+            .map_err(|_| Failure::Resource)?;
+        members
+            .try_reserve(group.members().len())
+            .map_err(|_| Failure::Resource)?;
+        for member in group.members() {
+            let mut expr = core.node(member.initializer()).ok_or(Failure::Invalid)?;
+            while let EffectExprKind::Pure(PureExprKind::Computation(
+                PureComputation::TypeAbstraction(abstraction),
+            )) = &expr.kind
+            {
+                work.charge(1).map_err(|_| Failure::Resource)?;
+                expr = core.node(abstraction.body()).ok_or(Failure::Invalid)?;
+            }
+            if !matches!(
+                expr.kind,
+                EffectExprKind::Pure(PureExprKind::Value(
+                    PureValue::Function(_) | PureValue::Intrinsic(_)
+                ))
+            ) {
+                return Err(Failure::Unsupported);
+            }
+            members.insert(member.binder().id(), member.initializer());
+        }
+        root = group.body();
+    }
+    let fixed_method = fixed.and_then(|fixed| members.get(&fixed.method).copied());
+    let mut lower = Lowering {
+        core,
+        coordinates,
+        members,
+        functions: Vec::new(),
+        selected: HashMap::new(),
+        code: Vec::new(),
+        work,
+        handle: None,
+        fixed_method,
+    };
+    let entry = lower.expr(root, 0)?;
+    if !matches!(
+        entry.ty,
+        Scalar::Bool | Scalar::Unit | Scalar::Int | Scalar::I32 | Scalar::Managed
+    ) {
+        return Err(Failure::Unsupported);
+    }
+    verify(&entry, &lower.functions, false)?;
+    let mut output = String::from(concat!(
+        "target triple = \"x86_64-unknown-linux-gnu\"\n\n",
+        "declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)\n",
+        "declare { i32, i1 } @llvm.smul.with.overflow.i32(i32, i32)\n\n",
+    ));
+    for (index, expr) in lower.code.iter().enumerate() {
+        let expr = expr.as_ref().ok_or(Failure::Invalid)?;
+        if expr.ty != lower.functions[index].output {
+            return Err(Failure::Invalid);
+        }
+        verify(expr, &lower.functions, false)?;
+        emit(
+            &mut output,
+            &lower.functions[index].symbol(index),
+            "internal ",
+            expr,
+            &lower.functions,
+        );
+    }
+    output.push_str("define internal ptr @ash_llvm_lookup(i64 %body) {\nentry:\n  switch i64 %body, label %missing [\n");
+    let mut bodies = HashSet::new();
+    bodies
+        .try_reserve(lower.functions.len())
+        .map_err(|_| Failure::Resource)?;
+    for (i, definition) in lower.functions.iter().enumerate() {
+        if bodies.insert(definition.coordinate) {
+            let entry = LLVM_CALL_BODY_TAG | u64::from(definition.coordinate);
+            writeln!(output, "    i64 {entry}, label %target_{i}").unwrap();
+        }
+    }
+    output.push_str("  ]\nmissing:\n  ret ptr null\n");
+    for (i, definition) in lower.functions.iter().enumerate() {
+        writeln!(output, "target_{i}:\n  ret ptr @{}", definition.symbol(i)).unwrap();
+    }
+    output.push_str("}\n");
+    emit(&mut output, "ash_llvm_entry", "", &entry, &lower.functions);
+    lower
+        .work
+        .charge(output.len())
+        .map_err(|_| Failure::Resource)?;
+    Ok(output)
+}
+
+impl Definition {
+    fn symbol(&self, index: usize) -> String {
+        if self.is_fixed_method {
+            "ash_llvm_handler_method".to_owned()
+        } else {
+            format!("ash_llvm_fn_{index}")
+        }
+    }
+}
+
+fn emit(output: &mut String, name: &str, linkage: &str, expr: &Expr, definitions: &[Definition]) {
+    writeln!(
+        output,
+        "define {linkage}i64 @{name}(ptr %ctx, ptr %step) {{\nentry:"
+    )
+    .unwrap();
+    let mut emitter = Emitter {
+        output,
+        next: 0,
+        overflow: None,
+        definitions,
+    };
+    let result = emitter.expr(expr);
+    writeln!(
+        emitter.output,
+        "  ret i64 {result}\nfailed:\n  ret i64 -1\n}}\n"
+    )
+    .unwrap();
+}
+
+struct Emitter<'a> {
+    output: &'a mut String,
+    next: usize,
+    overflow: Option<usize>,
+    definitions: &'a [Definition],
+}
+
+impl Emitter<'_> {
+    fn fresh(&mut self) -> usize {
+        let result = self.next;
+        self.next += 1;
+        result
+    }
+
+    fn checked(&mut self, call: &str) -> String {
+        let id = self.fresh();
+        writeln!(self.output, "  %v{id} = {call}\n  %ok{id} = icmp ne i64 %v{id}, -1\n  br i1 %ok{id}, label %ok_{id}, label %failed\nok_{id}:").unwrap();
+        format!("%v{id}")
+    }
+
+    fn step(&mut self, op: u32, site: u32, arg: &str) -> String {
+        self.checked(&format!(
+            "call i64 %step(ptr %ctx, i32 {op}, i32 {site}, i64 {arg})"
+        ))
+    }
+
+    fn dispatch(&mut self, dispatch: &str) -> String {
+        let id = self.fresh();
+        writeln!(self.output,
+            "  %entered{id} = icmp uge i64 {dispatch}, {LLVM_CALL_BODY_TAG}\n  br i1 %entered{id}, label %dispatch_{id}, label %value_{id}\nvalue_{id}:\n  br label %returned_{id}\ndispatch_{id}:\n  %target{id} = call ptr @ash_llvm_lookup(i64 {dispatch})\n  %valid{id} = icmp ne ptr %target{id}, null\n  br i1 %valid{id}, label %callee_{id}, label %failed\ncallee_{id}:"
+        ).unwrap();
+        let answer = self.checked(&format!("call i64 %target{id}(ptr %ctx, ptr %step)"));
+        self.step(14, 0, "0");
+        writeln!(self.output,
+            "  br label %completed_call_{id}\ncompleted_call_{id}:\n  br label %returned_{id}\nreturned_{id}:\n  %return{id} = phi i64 [ {dispatch}, %value_{id} ], [ {answer}, %completed_call_{id} ]"
+        ).unwrap();
+        format!("%return{id}")
+    }
+
+    fn expr(&mut self, expr: &Expr) -> String {
+        match &expr.kind {
+            ExprKind::Immediate(value) => value.to_string(),
+            ExprKind::Read(site) => self.step(0, *site, "0"),
+            ExprKind::Literal(site) => self.step(5, *site, "0"),
+            ExprKind::Abstract { site, forwarding } => {
+                if let Some(forwarding) = forwarding {
+                    self.expr(forwarding);
+                }
+                self.step(20, *site, "0")
+            }
+            ExprKind::Instantiate { site, function } => {
+                let function = self.expr(function);
+                let dispatch = self.step(19, *site, &function);
+                self.dispatch(&dispatch)
+            }
+            ExprKind::NativeRequest { site, operand } => {
+                let argument = self.expr(operand);
+                self.step(21, *site, &argument)
+            }
+            ExprKind::NativeBoundary { site, body } => {
+                self.step(23, *site, "0");
+                let answer = self.expr(body);
+                self.step(24, 0, "0");
+                answer
+            }
+            ExprKind::Tuple { site, elements } => {
+                self.step(6, *site, "0");
+                let mut result = String::new();
+                for element in elements {
+                    let element = self.expr(element);
+                    result = self.step(7, 0, &element);
+                }
+                result
+            }
+            ExprKind::Construct {
+                constructor,
+                argument,
+            } => {
+                let constructor = self.expr(constructor);
+                self.step(12, 0, &constructor);
+                let argument = self.expr(argument);
+                self.step(16, 0, &argument)
+            }
+            ExprKind::Bind { site, value, body } => {
+                let value = self.expr(value);
+                self.step(8, *site, &value);
+                let answer = self.expr(body);
+                self.step(3, 0, "0");
+                answer
+            }
+            ExprKind::Recursive {
+                site,
+                initializers,
+                body,
+            } => {
+                self.step(17, *site, "0");
+                for initializer in initializers {
+                    let value = self.expr(initializer);
+                    self.step(18, 0, &value);
+                }
+                let answer = self.expr(body);
+                self.step(3, 0, "0");
+                answer
+            }
+            ExprKind::Scope { site, body } => {
+                self.step(22, *site, "0");
+                let answer = self.expr(body);
+                self.step(3, 0, "0");
+                answer
+            }
+            ExprKind::Intrinsic { function, argument } => {
+                self.step(1, *function, "0");
+                let value = self.expr(argument);
+                self.step(9, 0, &value)
+            }
+            ExprKind::Integer {
+                site, left, right, ..
+            } => {
+                let left = self.expr(left);
+                let right = self.expr(right);
+                self.step(13, 0, &left);
+                self.step(15, *site, &right)
+            }
+            ExprKind::Checked {
+                operation,
+                left,
+                right,
+            } => {
+                let left = self.expr(left);
+                let right = self.expr(right);
+                let id = self.fresh();
+                let overflow = self.overflow.expect("validated checked region");
+                let op = if *operation == MachineOperation::Add {
+                    "sadd"
+                } else {
+                    "smul"
+                };
+                writeln!(self.output, concat!(
+                    "  %left{0} = trunc i64 {1} to i32\n",
+                    "  %right{0} = trunc i64 {2} to i32\n",
+                    "  %pair{0} = call {{ i32, i1 }} @llvm.{3}.with.overflow.i32(i32 %left{0}, i32 %right{0})\n",
+                    "  %overflow{0} = extractvalue {{ i32, i1 }} %pair{0}, 1\n",
+                    "  br i1 %overflow{0}, label %overflow_{4}, label %arithmetic_{0}\n",
+                    "arithmetic_{0}:\n",
+                    "  %value{0} = extractvalue {{ i32, i1 }} %pair{0}, 0\n",
+                    "  %bits{0} = zext i32 %value{0} to i64\n",
+                    "  %scalar{0} = or i64 %bits{0}, 4294967296",
+                ),id,left,right,op,overflow).unwrap();
+                format!("%scalar{id}")
+            }
+            ExprKind::Handle {
+                function,
+                thunk,
+                body,
+            } => {
+                self.step(1, *function, "0");
+                self.step(10, *thunk, "0");
+                let id = self.fresh();
+                let old = self.overflow.replace(id);
+                let value = self.expr(body);
+                self.overflow = old;
+                let ok = self.step(11, 0, &value);
+                writeln!(self.output, "  br label %completed_{id}\ncompleted_{id}:\n  br label %result_{id}\noverflow_{id}:").unwrap();
+                let failed = self.step(11, 1, "0");
+                writeln!(self.output, "  br label %rejected_{id}\nrejected_{id}:\n  br label %result_{id}\nresult_{id}:\n  %outcome{id} = phi i64 [ {ok}, %completed_{id} ], [ {failed}, %rejected_{id} ]").unwrap();
+                format!("%outcome{id}")
+            }
+            ExprKind::Indirect {
+                function, argument, ..
+            } => {
+                let function = self.expr(function);
+                self.step(12, 0, &function);
+                let arg = self.expr(argument);
+                let dispatch = self.step(2, 0, &arg);
+                self.dispatch(&dispatch)
+            }
+            ExprKind::Call {
+                function,
+                target,
+                argument,
+            } => {
+                self.step(1, *function, "0");
+                let arg = self.expr(argument);
+                self.step(2, 0, &arg);
+                let answer = self.checked(&format!(
+                    "call i64 @{}(ptr %ctx, ptr %step)",
+                    self.definitions[*target].symbol(*target)
+                ));
+                self.step(14, 0, "0");
+                answer
+            }
+            ExprKind::Match { site, input, arms } => {
+                let input = self.expr(input);
+                let choice = self.step(4, *site, &input);
+                let id = self.fresh();
+                writeln!(self.output, "  switch i64 {choice}, label %failed [").unwrap();
+                for index in 0..arms.len() {
+                    writeln!(self.output, "    i64 {index}, label %arm_{id}_{index}").unwrap();
+                }
+                self.output.push_str("  ]\n");
+                let mut incoming = Vec::new();
+                for (index, arm) in arms.iter().enumerate() {
+                    writeln!(self.output, "arm_{id}_{index}:").unwrap();
+                    let answer = self.expr(arm);
+                    self.step(3, 0, "0");
+                    writeln!(
+                        self.output,
+                        "  br label %end_{id}_{index}\nend_{id}_{index}:\n  br label %join_{id}"
+                    )
+                    .unwrap();
+                    incoming.push(format!("[ {answer}, %end_{id}_{index} ]"));
+                }
+                writeln!(
+                    self.output,
+                    "join_{id}:\n  %match{id} = phi i64 {}",
+                    incoming.join(", ")
+                )
+                .unwrap();
+                format!("%match{id}")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EffectExprKind, LoweredCall, Primitive, PureComputation, PureExprKind, PureValue};
+    use crate::{
+        build::{__run_private_llvm_image, runtime_fingerprint},
+        core::ValidatedEffectProgram,
+        driver::{RunConfiguration, compile_path},
+        eval::{
+            ResourceFailureCause, RuntimeFailure, RuntimeResource, evaluate_effect,
+            machine_test_hooks, run_llvm_effect,
+        },
+        module::ModuleRoots,
+    };
+
+    fn core_reservation_refusal(
+        core: &ValidatedEffectProgram,
+        resource: RuntimeResource,
+    ) -> RuntimeFailure {
+        (0..64)
+            .find_map(|after| {
+                machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(after));
+                let result = evaluate_effect(core);
+                machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+                result.err().filter(|&failure| {
+                    matches!(failure, RuntimeFailure::Report(report) if report.primary.resource().is_some_and(
+                        |failure| failure.resource == resource
+                            && failure.cause == ResourceFailureCause::AllocatorRefused
+                    ))
+                })
+            })
+            .expect("Core reservation refusal")
+    }
+
+    #[test]
+    fn llvm_startup_refusals_precede_the_compiled_entry() {
+        let fingerprint = runtime_fingerprint();
+        assert!(
+            __run_private_llvm_image(&fingerprint, b"malformed image", b"", &[], |_| {
+                panic!("a malformed startup image ran native code")
+            })
+            .is_err()
+        );
+
+        let path =
+            std::env::temp_dir().join(format!("ash-llvm-startup-{}.ash", std::process::id()));
+        std::fs::write(&path, "main : Unit -> Bool\nmain () = true\n").unwrap();
+        let compiled = compile_path(RunConfiguration {
+            entry: path.clone(),
+            roots: ModuleRoots::empty(),
+        });
+        std::fs::remove_file(path).unwrap();
+        let compiled = compiled.unwrap();
+        let (core, _) = compiled.effect_build_input().unwrap();
+        machine_test_hooks::FAIL_CONTROL_RESERVATION
+            .set(Some(ResourceFailureCause::AllocatorRefused));
+        let failure =
+            run_llvm_effect(core, None, |_| panic!("refused startup ran native code")).unwrap_err();
+        let RuntimeFailure::Report(report) = failure else {
+            panic!("{failure:?}")
+        };
+        assert_eq!(
+            report.primary.resource().unwrap().cause,
+            ResourceFailureCause::AllocatorRefused
+        );
+    }
+
+    #[test]
+    fn llvm_integer_result_reservation_refusal_matches_core() {
+        let path =
+            std::env::temp_dir().join(format!("ash-llvm-int-result-{}.ash", std::process::id()));
+        std::fs::write(
+            &path,
+            "main : Unit -> Int\nmain () = 18446744073709551616 * 18446744073709551616\n",
+        )
+        .unwrap();
+        let compiled = compile_path(RunConfiguration {
+            entry: path.clone(),
+            roots: ModuleRoots::empty(),
+        });
+        std::fs::remove_file(path).unwrap();
+        let compiled = compiled.unwrap();
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let shared = core.shared();
+        let (site, multiply) = (0..u32::try_from(core.node_count()).unwrap())
+            .find_map(|index| {
+                let node = core.node_id_at(index)?;
+                let LoweredCall::Integer(operation) = shared.lowered_integer_call(node)? else {
+                    return None;
+                };
+                (operation.primitive() == Primitive::Multiply).then_some((index, operation))
+            })
+            .unwrap();
+        let core_failure = core_reservation_refusal(core, RuntimeResource::PackedBytes);
+        let native_failure = run_llvm_effect(core, None, |runtime| {
+            let left = runtime.step(5, multiply.left().value(), 0);
+            let right = runtime.step(5, multiply.right().value(), 0);
+            assert_ne!(left, u64::MAX);
+            assert_ne!(right, u64::MAX);
+            assert_eq!(runtime.step(13, 0, left), 0);
+            machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(0));
+            runtime.step(15, site, right)
+        })
+        .unwrap_err();
+        machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+        assert_eq!(native_failure, core_failure);
+    }
+
+    #[test]
+    fn llvm_constructor_reservation_refusal_matches_core() {
+        let path =
+            std::env::temp_dir().join(format!("ash-llvm-data-result-{}.ash", std::process::id()));
+        std::fs::write(
+            &path,
+            "type Box = Box(Int)\nmain : Unit -> Box\nmain () = Box(7)\n",
+        )
+        .unwrap();
+        let compiled = compile_path(RunConfiguration {
+            entry: path.clone(),
+            roots: ModuleRoots::empty(),
+        });
+        std::fs::remove_file(path).unwrap();
+        let compiled = compiled.unwrap();
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let constructor = (0..u32::try_from(core.node_count()).unwrap())
+            .find_map(|index| {
+                let expression = core.node(core.node_id_at(index)?)?;
+                let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Apply(call))) =
+                    &expression.kind
+                else {
+                    return None;
+                };
+                matches!(
+                    core.node(call.function())?.kind,
+                    EffectExprKind::Pure(PureExprKind::Value(PureValue::Constructor(_)))
+                )
+                .then_some(*call)
+            })
+            .unwrap();
+        let core_failure = core_reservation_refusal(core, RuntimeResource::HeapCells);
+        let native_failure = run_llvm_effect(core, None, |runtime| {
+            let function = runtime.step(5, constructor.function().value(), 0);
+            assert_eq!(runtime.step(12, 0, function), 0);
+            let argument = runtime.step(5, constructor.argument().value(), 0);
+            assert_ne!(argument, u64::MAX);
+            machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(0));
+            runtime.step(16, 0, argument)
+        })
+        .unwrap_err();
+        machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+        assert_eq!(native_failure, core_failure);
+    }
+}

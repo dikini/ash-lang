@@ -10,7 +10,7 @@ use std::{
 };
 
 use ash::{
-    build::{BuildConfiguration, NativeLinkInput, build_prepared, prepare_program},
+    build::{BuildBackend, BuildConfiguration, NativeLinkInput, build_prepared, prepare_program},
     driver::{RunConfiguration, compile_path},
     module::ModuleRoots,
 };
@@ -97,11 +97,37 @@ fn build_case(
     source: &str,
     modules: &[(&str, &str)],
     native: NativeLinkInput,
+    backend: BuildBackend,
 ) -> PathBuf {
     let directory = fixture.0.join(name);
     fs::create_dir(&directory).unwrap();
     for (file, text) in std::iter::once(("entry.ash", source)).chain(modules.iter().copied()) {
         fs::write(directory.join(file), text).unwrap();
+    }
+    if backend == BuildBackend::Llvm {
+        let (option, library) = match &native {
+            NativeLinkInput::StaticArchive(path) => ("--native-static", path),
+            NativeLinkInput::SharedLibrary(path) => ("--native-shared", path),
+        };
+        let cache = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
+        let output = directory.join("program");
+        checked_tool(
+            Command::new(env!("CARGO_BIN_EXE_ash"))
+                .args(["build", "--backend", "llvm", option])
+                .arg(library)
+                .arg("--cargo-target-dir")
+                .arg(cache.join("ffi-native-hosts"))
+                .arg("--output")
+                .arg(&output)
+                .arg(directory.join("entry.ash")),
+        );
+        for file in std::iter::once("entry.ash").chain(modules.iter().map(|(file, _)| *file)) {
+            fs::remove_file(directory.join(file)).unwrap();
+        }
+        fs::remove_dir_all(directory.join(".ash-build")).unwrap();
+        return output;
     }
     let compiled = compile_path(RunConfiguration {
         entry: directory.join("entry.ash"),
@@ -201,6 +227,10 @@ fn run_host(executable: &Path, fixture: &Fixture, supply_loader_path: bool) -> (
 
 #[test]
 fn generated_pointer_hosts_preserve_native_calls_and_bytes_with_both_linkages() {
+    check_pointer_hosts(BuildBackend::Evaluator);
+}
+
+fn check_pointer_hosts(backend: BuildBackend) {
     let fixture = Fixture::new();
     let inputs = fixture.native_inputs();
     let source = POINTERS;
@@ -211,6 +241,7 @@ fn generated_pointer_hosts_preserve_native_calls_and_bytes_with_both_linkages() 
             source,
             &[("native.ash", NATIVE)],
             input,
+            backend,
         );
         if linkage == "shared" {
             let (output, calls) = run_host(&executable, &fixture, false);
@@ -249,6 +280,10 @@ fn generated_pointer_hosts_preserve_native_calls_and_bytes_with_both_linkages() 
 
 #[test]
 fn ordinary_binding_checks_null_length_and_release_with_both_linkages() {
+    check_binding_hosts(BuildBackend::Evaluator);
+}
+
+fn check_binding_hosts(backend: BuildBackend) {
     let fixture = Fixture::new();
     for (linkage, input) in ["static", "shared"]
         .into_iter()
@@ -260,6 +295,7 @@ fn ordinary_binding_checks_null_length_and_release_with_both_linkages() {
             BINDING_ENTRY,
             &[("native.ash", NATIVE), ("binding.ash", BINDING)],
             input,
+            backend,
         );
         let (output, calls) = run_host(&executable, &fixture, true);
         assert!(output.status.success(), "{linkage}: {output:?}");
@@ -269,6 +305,15 @@ fn ordinary_binding_checks_null_length_and_release_with_both_linkages() {
         );
         assert!(output.stderr.is_empty(), "{linkage}: {output:?}");
         assert_eq!(calls, b"merfbebb", "{linkage}: native call count/order");
+    }
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn llvm_pointer_and_binding_hosts_match_core_with_both_linkages() {
+    for backend in [BuildBackend::Evaluator, BuildBackend::Llvm] {
+        check_pointer_hosts(backend);
+        check_binding_hosts(backend);
     }
 }
 
@@ -293,6 +338,7 @@ fn direct_sqlite_getters_return_nonnull_repeatable_addresses() {
         SQLITE_ENTRY,
         &[("sqlite.ash", SQLITE)],
         NativeLinkInput::SharedLibrary(library),
+        BuildBackend::Evaluator,
     );
     let (output, calls) = run_host(&executable, &fixture, false);
     assert!(output.status.success(), "{output:?}");

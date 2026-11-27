@@ -7,7 +7,7 @@ use std::{
 };
 
 use ash::{
-    build::{BuildConfiguration, NativeLinkInput, build_prepared, prepare_program},
+    build::{BuildBackend, BuildConfiguration, NativeLinkInput, build_prepared, prepare_program},
     driver::{RunConfiguration, compile_path, run_path},
     module::ModuleRoots,
 };
@@ -82,6 +82,18 @@ fn other_tuple_results_have_no_pointer_pair_abi() {
 
 #[test]
 fn generated_native_pointer_pair_preserves_c_field_order_without_sources() {
+    check_generated_native_pointer_pair(BuildBackend::Evaluator);
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn llvm_native_pointer_pair_matches_core_and_c() {
+    for backend in [BuildBackend::Evaluator, BuildBackend::Llvm] {
+        check_generated_native_pointer_pair(backend);
+    }
+}
+
+fn check_generated_native_pointer_pair(backend: BuildBackend) {
     let fixture = Fixture::new(&format!(
         r"{DECLARATION}main : Unit -> Int ! {{Pair}}
 main () = match pair () {{
@@ -121,6 +133,7 @@ main () = match pair () {{
     let compiled = compile_path(fixture.configuration()).unwrap();
     fs::remove_file(fixture.0.join("entry.ash")).unwrap();
     let mut configuration = BuildConfiguration::new(fixture.0.join("program"));
+    configuration.backend = backend;
     configuration.native_inputs = vec![NativeLinkInput::StaticArchive(archive)];
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
@@ -128,6 +141,13 @@ main () = match pair () {{
     configuration.cargo_target_directory = Some(target.join("ffi-native-hosts"));
     let prepared = prepare_program(&compiled, configuration).unwrap();
     assert!(prepared.generated_rust().contains("NativePointerPair"));
+    if backend == BuildBackend::Llvm {
+        assert!(
+            prepared
+                .generated_rust()
+                .contains("__run_private_llvm_image")
+        );
+    }
     drop(compiled);
     let built = build_prepared(prepared).unwrap_or_else(|error| {
         let log = error
@@ -136,11 +156,7 @@ main () = match pair () {{
             .unwrap_or_default();
         panic!("{error}\n{log}");
     });
-    let generated = built.generated_source();
-    let generated_directory = generated.parent().unwrap();
-    fs::remove_file(generated).unwrap();
-    fs::remove_file(generated_directory.join("program-image.bin")).unwrap();
-    fs::remove_file(generated_directory.join("expected-facts.bin")).unwrap();
+    fs::remove_dir_all(fixture.0.join(".ash-build")).unwrap();
     let output = Command::new(built.executable()).output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "21");

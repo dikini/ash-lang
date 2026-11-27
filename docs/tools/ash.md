@@ -12,13 +12,14 @@ a program from standard input.
 
 ## Building an executable
 
-The program-build path generates a Rust host containing private checked Core,
-the existing evaluator and typed native bridges on Linux x86-64 GNU. Foreign
-calls support Address/Bytes pointer arguments, Address or flat Address-pair
-results, Unit as C void, and by-value machine scalars.
+The default program-build path generates a Rust host containing private
+checked Core, the existing evaluator and typed native bridges on Linux x86-64
+GNU. Foreign calls support Address/Bytes pointer arguments, Address or flat
+Address-pair results, Unit as C void, and by-value machine scalars.
 
 ```text
-ash build --output ./program [--target TARGET] [--cargo-target-dir PATH] \
+ash build --output ./program [--backend evaluator|llvm] \
+    [--target TARGET] [--cargo-target-dir PATH] \
     [--native-static PATH]... [--native-shared PATH]... entry.ash
 ./program
 ```
@@ -30,8 +31,8 @@ Build options must precede the entry path; `--output` is required exactly once.
 Success prints the executable's absolute path. The resulting program prints its
 result value on one line. It can run after the original Ash source files are
 removed. The compiler validates the final Core representation before packaging.
-Startup reconstructs it with fresh identities and invokes the evaluator without
-repeating source or Core validation.
+Startup reconstructs it with fresh identities and enters the selected backend
+using the compiler's validation.
 
 Building requires the matching Ash checkout, Rust toolchain and cached Cargo
 dependencies. Native tools run offline with one build job. `--cargo-target-dir`
@@ -60,6 +61,41 @@ a PR or checkpoint is live, then preserve lasting conclusions and scoped results
 in documentation and discard obsolete build/review history when the PR closes.
 Keep records needed by another live PR or checkpoint until that need ends.
 The generator does not infer PR closure or delete published executables.
+
+### LLVM builds
+
+Select the opt-in LLVM backend with `ash build --backend llvm`. The profile
+takes closed programs with `Bool`, `Unit`, `Int`, `Bytes`, `String`, tuple
+and nominal data results. It supports direct recursive calls, ordinary
+function values with captures, calls through function arguments, construction
+and structural matching, and guarded recursive data in local bindings.
+Linked rank-1 instantiations and selected interface evidence use the checked
+lexical environment. Managed byte and string operations use the existing
+runtime. Integer addition, multiplication, and equality use mathematical
+integers. The host prepares runtime state before invoking the compiled entry.
+The backend supports authenticated checked I32 add and multiply inside
+`i32_handle`, including nested boundaries, and the conversions used by the
+checked I32 profile. The ordinary call path supports checked fixed handler
+routes across source modules and nested handlers, including separate slots
+for keys that become equal. The standard `with`, `try`, and `catch` forms
+use this path for resume, decline, and forwarding to enclosing handlers.
+Stored callables keep the checked environments used by standard search and
+qualified continuation protocols. The compiled call path has a depth limit
+of 512 ordinary calls and instantiation bodies. The default backend is
+`evaluator`.
+
+The LLVM path uses `clang-21` 21.1.8 and `opt-21` on the supported GNU target.
+It retains the input IR and object beside the generated host in
+`.ash-build`. Static archives and shared libraries support authenticated
+native calls with by-value machine scalars, opaque addresses, and readonly
+`Bytes` arguments. Whole `Unit` passes no C arguments. C replies can be
+scalar, address, flat address-pair or void. The host reserves pair backing
+before calling C. Scoped calls use the exact lexical native boundary and
+preserve checked authority through explicit release. Unsupported programs
+fail during preparation.
+Build diagnostics and publication follow the same rules as evaluator builds.
+Rust callers can use `build::build_path` to compile a fixed handler with its
+checked linkage and lower it to LLVM in one build.
 
 ### Native link inputs
 

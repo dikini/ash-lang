@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    build::{BuildConfiguration, NativeLinkInput, build_prepared, prepare_program},
+    build::{BuildBackend, BuildConfiguration, NativeLinkInput, build_prepared, prepare_program},
     driver::RunConfiguration,
     module::ModuleRoots,
 };
@@ -58,36 +58,65 @@ fn checked_tool(command: &mut Command) {
 
 #[test]
 fn transformed_owned_search_replays_or_settles_without_source_or_image_files() {
-    let output = run_transformed_owned_search(OWNED);
+    let output = run_transformed_owned_search(OWNED, BuildBackend::Evaluator);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"(231, 20, true)\n");
 }
 
 #[test]
 fn native_completion_refuses_an_open_ticket_or_a_close_before_the_saved_action() {
+    for (source, diagnostic) in completion_failure_cases() {
+        let output = run_transformed_owned_search(&source, BuildBackend::Evaluator);
+        assert_completion_failure(&output, diagnostic);
+    }
+}
+
+fn completion_failure_cases() -> [(String, &'static str); 2] {
     const SETTLE: &str = "        let (ready, snapshot) = R.settle(R.arm((ready, action)))\n";
     const FINISH: &str = "        let ready = R.finish_ticket(ready)\n";
     let original = format!("{SETTLE}{FINISH}");
     assert_eq!(OWNED.matches(&original).count(), 1);
     let reversed = format!("{FINISH}{SETTLE}");
-    for (replacement, diagnostic) in [
+    [
         (SETTLE, "ticket must close before arena release"),
         (
             reversed.as_str(),
             "required control event missing or out of order",
         ),
-    ] {
-        let output = run_transformed_owned_search(&OWNED.replace(&original, replacement));
-        assert!(!output.status.success(), "{output:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains(diagnostic),
-            "{output:?}"
-        );
+    ]
+    .map(|(replacement, diagnostic)| (OWNED.replace(&original, replacement), diagnostic))
+}
+
+fn assert_completion_failure(output: &Output, diagnostic: &str) {
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+        "{output:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn llvm_owned_search_and_native_completion_match_core_and_c() {
+    let core = run_transformed_owned_search(OWNED, BuildBackend::Evaluator);
+    let llvm = run_transformed_owned_search(OWNED, BuildBackend::Llvm);
+    assert!(core.status.success(), "{core:?}");
+    assert_eq!(core.stdout, b"(231, 20, true)\n");
+    assert_eq!(llvm.status, core.status, "{llvm:?}");
+    assert_eq!(llvm.stdout, core.stdout);
+    assert_eq!(llvm.stderr, core.stderr);
+    for (source, diagnostic) in completion_failure_cases() {
+        let core = run_transformed_owned_search(&source, BuildBackend::Evaluator);
+        let llvm = run_transformed_owned_search(&source, BuildBackend::Llvm);
+        assert_completion_failure(&core, diagnostic);
+        assert_completion_failure(&llvm, diagnostic);
+        assert_eq!(llvm.status, core.status);
+        assert_eq!(llvm.stderr, core.stderr);
     }
 }
 
-fn run_transformed_owned_search(owned: &str) -> Output {
+fn run_transformed_owned_search(owned: &str, backend: BuildBackend) -> Output {
     let fixture = Fixture::new();
     for (name, source) in [
         ("entry.ash", ENTRY),
@@ -153,8 +182,9 @@ fn run_transformed_owned_search(owned: &str) -> Output {
     fs::write(fixture.0.join("scoped-native-resource.h"), HEADER).unwrap();
     checked_tool(
         Command::new("cc")
+            .current_dir(&fixture.0)
             .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-c"])
-            .arg(&c)
+            .arg(c.file_name().unwrap())
             .arg("-o")
             .arg(&object),
     );
@@ -180,8 +210,9 @@ fn run_transformed_owned_search(owned: &str) -> Output {
     .unwrap();
     checked_tool(
         Command::new("cc")
+            .current_dir(&fixture.0)
             .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-c"])
-            .arg(&control)
+            .arg(control.file_name().unwrap())
             .arg("-o")
             .arg(&control_object),
     );
@@ -193,6 +224,7 @@ fn run_transformed_owned_search(owned: &str) -> Output {
             .arg(&control_object),
     );
     let mut configuration = BuildConfiguration::new(fixture.0.join("program"));
+    configuration.backend = backend;
     configuration.native_inputs = vec![NativeLinkInput::StaticArchive(archive)];
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
@@ -200,6 +232,13 @@ fn run_transformed_owned_search(owned: &str) -> Output {
     configuration.cargo_target_directory = Some(target.join("ffi-native-hosts"));
     let prepared = prepare_program(&compiled, configuration).unwrap();
     assert!(prepared.generated_rust().contains("NativePointerPair"));
+    if backend == BuildBackend::Llvm {
+        assert!(
+            prepared
+                .generated_rust()
+                .contains("__run_private_llvm_image")
+        );
+    }
     drop(compiled);
     let built = build_prepared(prepared).unwrap_or_else(|error| {
         let log = error
@@ -208,11 +247,7 @@ fn run_transformed_owned_search(owned: &str) -> Output {
             .unwrap_or_default();
         panic!("{error}\n{log}");
     });
-    let generated = built.generated_source();
-    let generated_directory = generated.parent().unwrap();
-    fs::remove_file(generated).unwrap();
-    fs::remove_file(generated_directory.join("program-image.bin")).unwrap();
-    fs::remove_file(generated_directory.join("expected-facts.bin")).unwrap();
+    fs::remove_dir_all(fixture.0.join(".ash-build")).unwrap();
     let mut child = Command::new(built.executable())
         .current_dir(&fixture.0)
         .stdout(Stdio::piped())

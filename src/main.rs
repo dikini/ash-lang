@@ -7,10 +7,10 @@ use std::{
 };
 
 use {
-    ash::build::BuildConfiguration, ash::build::NativeLinkInput, ash::build::build_path,
-    ash::driver::FileFailure, ash::driver::Observation, ash::driver::PipelineFailure,
-    ash::driver::RunConfiguration, ash::driver::run_path, ash::module::LoadGraphError,
-    ash::module::ModuleRoots, ash::render,
+    ash::build::BuildBackend, ash::build::BuildConfiguration, ash::build::NativeLinkInput,
+    ash::build::build_path, ash::driver::FileFailure, ash::driver::Observation,
+    ash::driver::PipelineFailure, ash::driver::RunConfiguration, ash::driver::run_path,
+    ash::module::LoadGraphError, ash::module::ModuleRoots, ash::render,
 };
 
 fn main() -> ExitCode {
@@ -246,6 +246,7 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
     let mut output = None;
     let mut target = None;
     let mut cache = None;
+    let mut backend = None;
     let mut native_inputs = Vec::new();
     let mut entry_seen = false;
     while let Some(argument) = arguments.next() {
@@ -256,6 +257,17 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
             Some("--output") => {
                 let path = arguments.next().ok_or(ConfigurationFailure::Usage)?;
                 if output.replace(PathBuf::from(path)).is_some() {
+                    return Err(ConfigurationFailure::Usage);
+                }
+            }
+            Some("--backend") => {
+                let value = arguments.next().ok_or(ConfigurationFailure::Usage)?;
+                let value = match value.to_str() {
+                    Some("llvm") => BuildBackend::Llvm,
+                    Some("evaluator") => BuildBackend::Evaluator,
+                    _ => return Err(ConfigurationFailure::Usage),
+                };
+                if backend.replace(value).is_some() {
                     return Err(ConfigurationFailure::Usage);
                 }
             }
@@ -301,6 +313,7 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
         build.target = target;
     }
     build.cargo_target_directory = cache;
+    build.backend = backend.unwrap_or_default();
     build.native_inputs = native_inputs;
     Ok(Invocation::Build(source, build))
 }

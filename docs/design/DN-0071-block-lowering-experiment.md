@@ -8,8 +8,474 @@
   [AD-0007](../decisions/AD-0007-typed-core-dialects.md),
   [AD-0013](../decisions/AD-0013-generated-native-bridges-and-program-builds.md)
 
-> This exploratory note proposes a disposable comparison. The specification
-> governs current Ash. A decision and task would govern any production backend.
+> This note records the opt-in production LLVM profile and its
+> experiments. The specification governs current Ash. [AD-0013][production-native-builds]
+> records the production architecture. Tagged returns remain a proposal.
+
+## Production LLVM backend proposal
+
+The initial Linux x86-64 GNU backend starts from the independently
+validated Core produced by the file compiler. It lowers ordinary
+applications to calls and lexical control to LLVM blocks, then links an
+LLVM object through the native build path. The Core evaluator remains the
+default and the reference for behavior.
+
+### Entry, admission, and build
+
+Select LLVM with `ash build --backend llvm`. The default build uses the
+evaluator host and its existing tool requirements.
+
+```sh
+ash build --backend llvm --output program entry.ash
+```
+
+The initial target is `x86_64-unknown-linux-gnu`, qualified with LLVM 21.1.8.
+An explicit LLVM build reports unsupported Core, target, or toolchain as a
+build refusal. Source errors keep their existing diagnostics. A later tool or
+linker failure retains its diagnostic log and preserves the destination.
+[Current tool contract][production-tool]
+
+```text
+driver, file compilation with checked linkage
+    -> CompiledProgram with validated Core and source provenance
+build, LLVM preparation
+    -> admit the entry and required definitions and initializers
+    -> lower and validate the typed operations and call signatures
+    -> prepare LLVM blocks and the matching generated host
+build::build_prepared
+    -> verify LLVM SSA, compile the object, link the host, publish the executable
+executable
+    -> prepare runtime state, call the compiled entry, report the result
+```
+
+- The driver supplies checked binders, types, call and capture facts, and source
+  provenance. Resolve lowering targets by these facts. Start with the closed
+  Effect Core profile needed by the file compiler. Classify the input at
+  preparation and check the entry, every reachable callee, and every initializer
+  that executes. Stateful startup and opaque or unsupported calls require an
+  admitted lowering or an explicit build refusal. [Core boundary][production-core]
+- The lowerer checks the input types, call signatures, authenticated checked
+  operations and selected handler binders. The LLVM verifier checks the
+  emitted SSA, including dominance and edge inputs. Known callees use
+  direct calls. Admitted function values use an ordinary call with their
+  certified environment. The compiler emits the supported Ash code in one
+  LLVM module.
+- Preparation produces a matching object and generated host. The synchronous
+  C entry takes an opaque host state and its runtime operation callback. Its
+  private 64-bit result carries a Boolean or signals terminal failure. The
+  host checks the result and reports the original structured runtime cause
+  where available. The generated host owns the native call and the state
+  remains live through the entire invocation.
+  [Observation rules][production-observation]
+- The build uses the existing publication and cleanup path. It keeps the
+  generated host, LLVM input, object and tool diagnostic log. Clang compiles
+  at `-O2` for the target in the LLVM module. The executable runs with its
+  linked host and owned state after the source and build scratch are removed.
+  The internal ABI belongs to the matching generated build.
+
+Validate Core transformations again if a slice changes Core. A checked
+program supplies the proof for lowering. It does not itself justify dropping
+required runtime admission or cleanup. Even a function-only recursive group
+has managed preparation. For the first scalar slice, retain the existing
+preparation operations for that group and any required call-entry work at the
+same semantic points. Factor and reuse the relevant runtime operations in the
+generated host. Carry terminal failures with their original kind and origin.
+Stack or scalar representations for managed data need a proof that preserves
+the reservation, lifetime, and observable failure obligations at their uses.
+[Managed construction][production-managed] · [Recursive bindings][production-recursive]
+
+### First production slices
+
+Each slice uses the real build entry. Build preparation owns admission,
+linking, and publication. The backend supplies validated emissions, and the
+evaluator supplies the reference outcomes. The qualification below records
+the checks for these boundaries.
+
+1. **Publish one native scalar executable.** Admit `main : Unit -> Bool`,
+   Boolean literals and branches, and direct calls to known capture-free
+   Boolean functions. Retain supported function-only startup preparation.
+   Use the fixture below with both Boolean arguments. Build each using the
+   opt-in path and run the executable after its source is removed. Compare
+   the result and exit with the evaluator build. Verify the direct call in the
+   input to LLVM optimization and the host's use of the compiled entry.
+   Exercise structured startup failure under controlled resource refusal.
+   Check that an unsupported entry or failed link preserves an existing output.
+   Keep the default build covered by its current integration checks.
+2. **Lower checked I32 calls and their boundary.** Admit an authenticated
+   checked add and multiply beneath the canonical `i32_handle`. The fixture
+   may match its result to return `Bool` through the scalar host ABI. Use
+   typed success and failure edges and retain managed preparation and the
+   exact numerical result or failure disposition. Check success, signed
+   extremes, add overflow, multiply overflow, and nearest-boundary selection
+   against Core through a built executable. In an observed build, assert
+   that add overflow skips the multiply site. Reject a mismatched callee
+   and an invalid checked-success use at their respective boundaries.
+   [Machine scalar rules][production-scalars]
+3. **Add ordinary calls for a fixed handler.** Admit one exact published
+   slot and a selected checked method whose body uses the supported profile.
+   Retain the slot and method facts from the production compiler's checked
+   linkage and bind them to the validated Core consumed by lowering.
+   Pass the installed handler, scalarized payload where justified, and
+   ordinary success callable. Check capture ownership and lifetime through
+   invocation. Run the two DN-0071 callers across the 32 inputs through the
+   built entry, using individual Boolean observations. Exercise
+   `Done(true)`, count success entries and replies in instrumented builds,
+   and cover a non-tail success call in the ordinary profile. Reject an
+   unresolved slot or method and exercise the equal-key fixture at admission
+   so slot order and identity are preserved.
+   [Fixed callables][fixed-callable-rules]
+4. **Qualify the ordinary backend profile.** Run the default and opt-in
+   build regressions on the chosen target. Inspect calls and checked edges
+   in emitted IR and optimized code. Record end-to-end build and execution
+   results, including compile, link, startup, text size, and representative
+   steady execution. Use the intended release packaging. Retain a split
+   control to identify calls that disappear when LLVM sees both bodies.
+   Record the supported profile and diagnostics in the tool guide before
+   proposing broader admission.
+
+```ash
+invert : Bool -> Bool
+invert value = match value {
+    true => false
+    false => true
+}
+
+main : Unit -> Bool
+main () = invert false
+```
+
+The prepared-list experiment supplies evidence for the fold worker.
+[The follow-on slices](#follow-on-production-slices) cover source list
+construction and lifetime, retained ordinary callables, and native libraries.
+
+### Initial profile qualification
+
+The [native build tests][production-llvm-tests] build both backends from the
+same entry source and compare the executable's output and exit status.
+The scalar test runs after removing the source and generated build
+directory. Malformed startup data and an injected control-frame reservation
+failure are refused before the compiled entry. An unsupported result and
+an injected native link refusal preserve the earlier executable. The
+retained link log identifies the failed object link.
+
+The checked I32 tests cover exact success results, including the two signed
+extremes, both overflow sites, and nested boundaries. The instrumented
+multiply traps if it executes. Add overflow returns normally and the
+success-path control reaches the trap. Admission rejects a substituted
+checked subtract in the same position. The checked block control also
+rejects a success value forwarded on an overflow edge.
+
+The fixed handler tests check each pinned Boolean result and the order,
+count, and reply of ordinary success calls. Each of the baseline,
+`Done(true)`, and non-tail variants executes both callers over all 32
+inputs. The equal-key source control evaluates successfully under Core
+and hits the private image's metadata admission boundary in the LLVM
+build. An unresolved implementation remains a source failure.
+
+Run the build regressions and measure the actual release executables on the
+qualified target.
+
+```sh
+cargo test --offline --locked --lib \
+    llvm_startup_refusals_precede_the_compiled_entry
+cargo test --offline --locked --test cli_build --test program_build \
+    --test program_build_native --test machine_numerics -- --test-threads=1
+cargo test --offline --locked --test program_build_llvm \
+    -- --ignored --test-threads=1
+cargo build --offline --locked --release --bin ash
+python3 -B docs/design/block-lowering/qualify.py \
+    --ash target/release/ash --cache target/llvm-qualification
+python3 -B docs/design/block-lowering/verify.py \
+    --ash target/release/ash --lower-chain --shared-handler
+```
+
+#### Release executable measurements
+
+Measured on an AMD Ryzen 7 7435HS running x86-64 GNU Linux 7.0.0-44,
+with Rust 1.97.1 and LLVM 21.1.8. Each pair reports evaluator / LLVM.
+Build columns are medians of three warm builds per backend. The host
+compile column times the Cargo command, which includes linking. The
+linker column times the linker driver within that command. Execution
+columns are medians of 31 fresh processes per backend with alternating
+order, including image startup, program execution, and printing.
+
+| Fixture | Build (ms) | Host (ms) | Linker (ms) |
+| --- | ---: | ---: | ---: |
+| Boolean | 610.0 / 1,061.7 | 388.9 / 647.2 | 64.9 / 57.7 |
+| Checked I32 | 624.1 / 1,122.5 | 387.4 / 651.7 | 65.8 / 63.2 |
+| Handler 32 | 615.4 / 1,166.5 | 384.7 / 651.1 | 61.8 / 59.8 |
+| Handler 2,048 | 619.2 / 1,224.7 | 389.4 / 649.3 | 65.1 / 63.9 |
+
+| Fixture | Execute (ms) | Executable `.text` (B) |
+| --- | ---: | ---: |
+| Boolean | 1.785 / 1.648 | 2,409,895 / 1,277,908 |
+| Checked I32 | 3.391 / 3.018 | 2,409,895 / 1,283,479 |
+| Handler 32 | 4.725 / 4.472 | 2,409,895 / 1,291,483 |
+| Handler 2,048 | 87.043 / 91.674 | 2,409,895 / 1,299,474 |
+
+LLVM verification plus object compilation took 55.2 ms for the Boolean
+fixture, 98.3 ms for checked I32, and 149.8 to 198.6 ms for the handler
+fixtures. The Boolean result is the startup proxy. The 2,048-request
+fixture calls the 32-case matrix 64 times in one process. Subtracting
+the 32-request median gives about 40.8 µs per additional request for
+the evaluator and 43.3 µs for LLVM, including managed runtime work.
+The measured LLVM executable has about 46% less text on these fixtures.
+Its warm build costs more, and the long handler batch takes 5.3% longer.
+
+The release handler result measures the whole managed path. It supplies
+no timing comparison between ordinary and tagged returns at the retained
+call site. Enable tagged returns only on the evidence in the
+[tagged-return gate](#tagged-return-enablement).
+
+#### Code generation in the initial profile
+
+The scalar fixture emits two direct Ash calls. The checked fixture retains
+12 signed overflow intrinsics in optimized LLVM and 12 overflow jumps in the
+linked object input. The instrumented add failure checks the ordering of its
+overflow edge and the later multiply.
+
+The fixed handler emits one direct call to `ash_llvm_handler_method`. Its
+accepting path still has one indirect success call at `-O2`. The host operation
+that installs the call frame returns a closure body coordinate, which native
+code maps to a compiled address. LLVM cannot infer a single target through
+this host operation. The indirect call also appears in the object
+disassembly. The [split worker control](#measured-shared-handler-comparison)
+retains its callback, and the combined scalar worker control removes it
+when the target is visible. Removing the production call would require
+exposing its target to LLVM or a verified lowering of the success protocol.
+The release measurements use ordinary calls throughout.
+
+[production-llvm-tests]: ../../tests/program_build_llvm.rs
+
+### Follow-on production slices
+
+These slices extend the qualified Linux x86-64 GNU profile. The
+[tool guide][production-tool] describes the supported build path.
+Each slice exercises the file compiler,
+validated Core, LLVM admission and lowering, the linked host, and execution.
+Use the existing whole-program source linker for imports. Reuse checked
+bindings, capture and evidence facts, and managed runtime operations at their
+existing boundaries. Mixed evaluator/native execution, separately compiled Ash
+libraries, and the tagged-return optimization are outside this sequence.
+
+For each slice, build the same entry with `ash build --backend llvm` and with
+the evaluator backend as the Core reference. Use the same source roots and
+native inputs. Compare the result bytes and exit status, and compare any
+structured failure by kind and causal source site. For instrumented cases,
+compare the named event sequence as well. Give each native run fresh fixture
+state and use the C fixture as an independent ABI and call-order check.
+Verify that the generated host enters the compiled Ash body. Rerun the
+positive executables after removing their copied Ash sources and build
+scratch, keeping any explicit shared libraries available. Record the source,
+target, toolchain, commands, and observations with each acceptance check.
+
+#### Ordinary pure programs
+
+1. **P1. Mathematical integers and entry results.** Depends on the initial
+   production profile. Extend the private entry ABI and host observation to
+   carry `Int` with owned backing through output. Lower literals, equality,
+   addition, and multiplication through the existing integer semantics.
+   Build the [imported `42` example][llvm-imported-int] unchanged and compare
+   its output with Core. Add signed and beyond-machine-range results. Under
+   controlled refusal while preparing a large result, compare the failure
+   and require empty result output.
+2. **P2. Managed data and direct recursion.** Depends on P1. Lower tuple and
+   constructor creation, structural patterns and results, recursive groups
+   and direct recursive calls. Preserve evaluation and initialization order,
+   actual backing reservations, and the lifetime of shared and guarded cyclic
+   data. Build [`factorial.ash`][llvm-factorial] unchanged and compare the
+   complete decimal result for `400!`. Compare a shared tail and finite
+   rendering of a guarded cycle against Core. Inject a reservation refusal
+   during construction and check that no partial result is published.
+   Exercise deep recursion under the admitted execution limits.
+3. **P3. Function values and captures.** Depends on P2. Lower indirect
+   calls through checked function values and retain actual captures through
+   invocation, including after a creator returns. Build
+   [`boolean_map_fold.ash`][llvm-boolean-map-fold] unchanged and compare
+   `false` with Core. The built entry must construct, map, and fold its own
+   list. Add a returned closure with a nonempty capture and invoke it after
+   the creator returns. The benchmark callbacks are capture-free.
+4. **P4. Generic and library code.** Depends on P3. Lower linked rank-1
+   instantiations and selected interface evidence. Admit the managed
+   `Bytes` and `String` operations and result representations used by the
+   library fixtures. Compare one imported generic function instantiated at
+   two types, an imported call whose result distinguishes the selected
+   evidence, and byte and string construction and UTF-8 conversion with
+   Core. Use the [polymorphism][llvm-polymorphism] and
+   [byte and string][llvm-bytes-strings] tests as fixture sources. Rerun
+   factorial, Boolean map/fold and [numeric map/fold][llvm-numeric-map-fold]
+   through both build paths as the pure-program gate.
+
+#### Effects
+
+Use Ash's [ordinary continuation protocols][llvm-ordinary-control].
+The checked callable and its actual captures carry the authority to enter,
+omit, or reuse an action. Preserve exact handler routes and explicit
+completion through the ordinary call path.
+
+1. **E1. Exact handler routing.** Depends on P4 and the initial fixed
+   handler slice. Extend one known route to imported fixed callables, nested
+   handlers, and multiple published slots. Preserve slot order and identity
+   when instantiation makes keys equal. Build the [equal-key][llvm-equal-key]
+   and [payload-forwarding][llvm-payload-forwarding] fixtures. Compare the
+   result and selected method sequence with Core. Keep the
+   [restricted equal-key case][llvm-restricted-key] as a source rejection.
+2. **E2. Resume, decline, and suffix work.** Depends on E1. Carry ordinary
+   success callables through non-tail resume, decline, and forwarding to an
+   outer handler. Build the [Memory and exception fixtures][llvm-std-control]
+   through their checked `with`, `try`, and `catch` paths. Compare results
+   and event order with Core. Check that decline skips the protected suffix,
+   that a non-tail caller continues after its callback returns, and that a
+   request from a catch body reaches the surrounding handler.
+3. **E3. Retained and qualified callables.** Depends on E2. Retain checked
+   captures and lexical evidence through storage and later invocation.
+   Preserve the permitted reuse and explicit completion of the admitted
+   callable. Build the [search syntax fixture][llvm-search] and compare route
+   results, visitation order, and empty frontiers for depth-first,
+   breadth-first, and A* search. Run the [pure Ticket case][llvm-ticket]
+   through both backends and compare completion and result. Require source
+   rejection for copying an [abstract handler capture][llvm-abstract-capture].
+
+#### Native libraries
+
+Carry the checked symbol and signature from the linked `NativeInterpret`
+boundary to the existing typed bridge. Preserve synchronous invocation,
+argument order, and the preparation and ownership obligations of the
+[native execution rules][llvm-native-rules].
+
+1. **N1. Static linking and scalar calls.** Depends on P2 and the initial
+   production profile. Link a static archive and lower calls for
+   `Unit`/C `void` and admitted by-value machine scalars. Return to the
+   compiled Ash caller. Use the static-archive cases from the
+   [scalar ABI fixture][llvm-scalar-abi] to compare signed, unsigned, and
+   floating-point results with Core and C. Add a no-argument C void call with
+   an observable event. Compare exact call order and counts. Remove a required
+   symbol and require link failure with a retained diagnostic, zero native
+   invocations, and preservation of the previous executable.
+2. **N2. Addresses, Bytes, and shared linking.** Depends on N1 and P4.
+   Lower opaque addresses, readonly `Bytes` arguments, and admitted mixed
+   flat arguments. Retain Bytes backing until the synchronous call and
+   result conversion complete. Enable the existing shared-library link
+   input. Build the [pointer and binding fixtures][llvm-pointer-hosts] with
+   static and shared inputs. Compare null handling, pointer equality and
+   exact native traces with Core. Run the full scalar and libm fixture with
+   its shared dependency. With the fixture library off the loader path,
+   require the same loader refusal before any C call.
+3. **N3. Pointer-pair replies and scoped authority.** Depends on N2.
+   Finish actual managed reply preparation before calling C. Publish the
+   ordered pair on return and preserve the checked Scope and phase contract
+   through acquisition, use, and explicit release. Build the
+   [pointer-pair][llvm-pointer-pair] and [scoped resource][llvm-completion]
+   cases. Compare pair field order and release order with Core and C.
+   Inject refusal at reply-storage preparation and require zero calls to
+   the affected symbol and no result publication on either backend.
+
+#### Combined effects and native resource gate
+
+Depends on E3 and N3. Build the existing [owned-search entry][llvm-owned-entry]
+against the same native fixture on both backends. Compare `(231, 20, true)`
+and the C oracle's event order for yield, the two entries, pruning, saved
+completion, stream close, and arena release. Run both existing mutations
+that omit the ticket close or move it before the saved action. Both must
+fail with their corresponding C oracle diagnostic and empty result output.
+Keep source rejection for dropping the mandatory remainder as a separate
+control. The [existing owned-search tests][llvm-owned-oracle] supply the
+Core reference and failure mutations. Run the combined gate with the pure,
+effect, and native regressions on one pinned integration candidate.
+
+The opt-in combined test runs the positive case and both C oracle mutations
+through both backends after deleting the source and build scratch.
+
+```sh
+cargo test --locked --lib \
+    llvm_owned_search_and_native_completion_match_core_and_c -- --ignored
+```
+
+#### Follow-on acceptance evidence still open
+
+- P1, P2, and N3 compare injected allocation refusals at the runtime
+  boundary. The generated executables still need refusal checks that compare
+  the causal source site and confirm empty result output. The N3 runtime
+  check also observes that the C symbol is never called.
+- E1 and E2 compare executable results for routing and continuation behavior.
+  The paired method and event traces still need to be recorded for the
+  follow-on fixtures. The original fixed-handler qualification has a
+  separate method and reply probe.
+- E3 compares the search solutions, empty frontiers, and Ticket results.
+  Paired DFS, BFS, and A* visitation traces still need to be recorded.
+
+### Tagged-return enablement
+
+Keep ordinary calls in the initial profile. Consider a private tagged return
+only for a hot method boundary where the shipping LLVM pipeline still
+retains the ordinary callback, after giving LLVM the visibility the build can
+afford. DN-0071 measured a repeatable gain for the split optimized fixture and
+a cost at `-O0`. Its combined ordinary build removed the callback and was
+faster than the split tagged build in the review comparison.
+See the [shared handler measurements](#measured-shared-handler-comparison).
+
+1. **Prove the rewrite before partitioning.** Use the exact validated slot,
+   method body, and callers. Prove that each returning path either declines
+   with a final answer or invokes success once in tail position. Establish
+   that success cannot escape or be used elsewhere, and that the caller has
+   the required live captures and permissions. Preserve the order of
+   evaluation, failure, cleanup, and scope release across the transfer.
+   Keep ordinary calls if the method is opaque to Ash or if the proof fails.
+2. **Verify the replacement and its ABI.** Return typed `Resume(reply)` or
+   `Done(answer)` from the shared method and branch to the caller's local
+   block. Validate tag refinement and both call signatures. Choose the
+   layout for the target and keep it private to the backend. The best
+   candidates keep the answer and reply cheap to return and captures cheap
+   to keep live. Retain the ordinary entry for other callers and count any
+   extra text and build cost. Check both forms against Core, including both
+   decline payloads, entry counts and replies, and the escape, repeated,
+   and non-tail controls.
+3. **Require a measured win in the shipping configuration.** Compare with
+   the same-partition ordinary build and with a combined or LTO ordinary
+   build if that packaging is viable. Check optimized code for a retained
+   indirect transfer in the ordinary candidate. Use predeclared workloads
+   with representative acceptance rates, capture sizes, and result layouts.
+   Run at least two independent paired optimized comparisons and an
+   ordinary-versus-ordinary noise control. Set the allowable text, build,
+   and startup costs from the target's requirements before testing.
+   Enable the rewrite for a measured class of sites only when the median
+   paired hot-path gain exceeds the measured noise in both repeats and
+   the costs fit those limits. Recheck when the ABI, LLVM pipeline,
+   or packaging changes.
+
+Keep cold, unoptimized, and unmeasured sites on ordinary calls. Track block
+interpreter benefit separately if that execution lane adopts typed blocks.
+The block gain can come from fewer worker activations even where LLVM
+already removes the callback from ordinary native code.
+
+[production-native-builds]: ../decisions/AD-0013-generated-native-bridges-and-program-builds.md#decision
+[production-tool]: ../tools/ash.md#building-an-executable
+[production-core]: ../decisions/AD-0007-typed-core-dialects.md#decision
+[production-observation]: ../../spec/dynamic-semantics.md#observation
+[production-managed]: ../../spec/dynamic-semantics.md#managed-construction
+[production-recursive]: ../../spec/dynamic-semantics.md#recursive-bindings
+[production-scalars]: ../../spec/dynamic-semantics.md#machine-scalar-operations
+[llvm-imported-int]: ../tools/ash.md#complete-module-tree-example
+[llvm-factorial]: ../../benchmarks/pure/factorial.ash
+[llvm-boolean-map-fold]: ../../benchmarks/pure/boolean_map_fold.ash
+[llvm-numeric-map-fold]: ../../benchmarks/pure/map_fold.ash
+[llvm-polymorphism]: ../../tests/polymorphism.rs
+[llvm-bytes-strings]: ../../tests/bytes_strings.rs
+[llvm-ordinary-control]: ../../spec/static-semantics.md#local-interface-backed-requests-and-handlers
+[llvm-equal-key]: ../../tests/fixtures/interface-effects/coalesced.ash
+[llvm-restricted-key]: ../../tests/fixtures/interface-effects/coalesced_restricted.ash
+[llvm-payload-forwarding]: ../../tests/fixtures/interface-effects/handler_payload_forwarding.ash
+[llvm-std-control]: ../../libraries/README.md#standard-continuation-libraries
+[llvm-search]: ../../tests/fixtures/std-search/syntax_entry.ash
+[llvm-ticket]: ../../tests/fixtures/generic-capture/pure_coroutine.ash
+[llvm-abstract-capture]: ../../tests/fixtures/std-search/abstract_capture.ash
+[llvm-native-rules]: ../../spec/dynamic-semantics.md#native-symbol-execution
+[llvm-scalar-abi]: ../../tests/machine_numerics.rs
+[llvm-pointer-hosts]: ../../tests/program_build_native.rs
+[llvm-pointer-pair]: ../../tests/foreign_pointer_pair.rs
+[llvm-completion]: ../tasks/effects-resources-requirements-gap-audit.md#completion-paths-and-disposal-order-2026-11-21
+[llvm-owned-entry]: ../../tests/fixtures/continuation-control/owned_entry.ash
+[llvm-owned-oracle]: ../../src/driver/continuation_control_tests.rs
 
 ## Question
 
@@ -57,8 +523,8 @@ more a typed execution representation can expose. [Direct-call derivation](../..
   that depends on runtime values still needs its branch or a proof that the
   branch is unreachable. Construction outside the lowered workers keeps the
   managed reservation, initialization, and publication rules.
-- Limit the experiment to the three worker shapes below on Linux x86-64. The
-  harness supplies prepared inputs and converts results for comparison. Its
+- Limit the first experiment to the three worker shapes below on Linux x86-64.
+  The harness supplies prepared inputs and converts results for comparison. Its
   layouts and status codes are private. General recursive data construction,
   a foreign ABI for Ash values, arbitrary indirect calls, and runtime reclamation
   are outside the experiment.
@@ -265,18 +731,32 @@ x86-64 assembly from `llc -O2`.
 
 | Inputs visible to LLVM | Observed result |
 | --- | --- |
-| Three unrestricted `i32` values | Both overflow checks remain, with two overflow jumps in the assembly. |
-| Three widened bytes | LLVM replaces both checked operations with plain add and multiply. The assembly has no overflow jumps. |
-| Widened bytes for `a` and `b`, unrestricted `c` | LLVM removes the add check. The multiply still tests overflow. |
-| Dynamic `a` and `b`, constant `c` of `0` or `1` | LLVM removes the multiply check. The add's overflow flag still determines success. |
-| Three constant triples from `main` | LLVM inlines and folds the calls to `(true, 20)`, `(false, 0)`, and `(false, 0)`. The add overflow in the second case takes precedence over multiplication by zero. |
+| Three unrestricted `i32` values | Two overflow jumps remain. |
+| Three widened bytes | Plain add and multiply, with no overflow jumps. |
+| Widened `a` and `b`, unrestricted `c` | Only multiply checks overflow. |
+| Dynamic `a` and `b`, constant `c` at 0 or 1 | Only add checks overflow. |
+| Three constant triples from `main` | LLVM inlines and folds all results. |
 
-These are code-shape observations from handwritten IR. Repeat the comparison
-with IR derived from validated Core, using dynamic byte inputs to distinguish
-range-based elimination from folding constant calls. This comparison needs only
-the local widening fact. A separate interval pass would need evidence that the
-block interpreter benefits or that checked LLVM lowering retains a redundant
-test after the operand bound is exposed.
+The constant results are `(true, 20)`, `(false, 0)`, and `(false, 0)`.
+The second case fails at the add before it reaches multiplication by zero.
+
+The [Core-derived comparison][checked-chain-probe] reproduced the
+unrestricted, three-byte, and three-constant-triple results in the table with
+LLVM 21.1.8. Core, the block interpreter, and native execution at `-O0` and
+`-O2` agreed on six unrestricted and four dynamic byte cases. The native
+constant adapters call the emitted unrestricted worker with the same triples
+used by Core. LLVM folded all three adapters at `-O2`, including the failed
+addition with a zero multiplier. Before optimization the byte worker contains
+both checked operations and three zero extensions. After optimization it
+contains ordinary add and multiply and no overflow tests. The mixed-width and
+single-constant rows describe the handwritten comparison.
+
+The probe derives the bound from the local widening operation. A separate
+interval pass would need evidence that the block interpreter benefits or that
+checked LLVM lowering retains a redundant test after the bound is exposed.
+The comparison measures code shape and agreement across execution paths.
+
+[checked-chain-probe]: block-lowering/README.md#checked-i32-chain-lowerer
 
 ### Fixed handler and local success continuation
 
@@ -429,6 +909,9 @@ derives its body from Core. Its native harness translates only fixture inputs
 and return envelopes. Compare full source observations as well as worker-only
 timings so preparation and teardown costs remain visible.
 
+[Pinned reference cases and runner](block-lowering/README.md) provide the
+shared source and native comparison inputs.
+
 ### Commit slices
 
 Each slice leaves an executable check at its own boundary. The subjects name
@@ -494,18 +977,479 @@ integer triples, and all eight inputs through both handler variants.
 
 LLVM's `default<O2>` pipeline reduces both handwritten handler variants to
 an XOR, a select, and a return. Ordinary inlining and simplification already
-remove the continuation in this sample. The proposed experiment repeats the
-comparison with IR derived from Core and checks the effect on block
-interpretation.
+remove the continuation in this sample. The measured comparison below
+uses IR derived from Core and also measures block interpretation.
 
 Retain exact inputs, commands, output checks, IR, measurements, and contrary
 findings as design evidence. Dispose of the probe after the comparison unless
 it remains useful as an isolated reproduction. A later production decision
 would identify the retained owner, runtime contracts, and integration gate.
 
+### Measured handler comparison
+
+The [benchmark runner](block-lowering/README.md#handler-benchmark) uses the
+eight pinned handler cases in manifest order. Each lane checks every output.
+The repeat counts apply to full eight-input batches. The optimized Rust
+test harness measures Core and the two block workers. Clang compiles each
+emitted worker at `-O0` and `-O2` for the same `x86_64-pc-linux-gnu`
+target. The C loop and the existing integer ABI adapters use `-O2`
+and link as separate objects without LTO.
+
+The steady time excludes compilation. Core initializes and tears down
+a fresh evaluator and executes the source `main` for each batch. Its
+per-input time includes a share of that work and the result tuple. The
+block lanes reuse the validated worker and include its frame scratch
+storage. The native lanes pass runtime inputs through the adapter and
+accumulate results in the C loop. The worker time includes that loop and
+adapter. The harness warms each steady lane with about 10% as many batches
+as it times.
+
+Source preparation compiles and validates Core. For the block lanes it also
+selects the fixed slot, lowers and validates the block program, and applies
+and validates the local rewrite for that lane. The Core end-to-end sample
+includes source preparation, execution through the driver, and observing the
+result. The block sample sums source preparation, one checked result batch,
+and teardown. The native sample sums source preparation, writing the LLVM
+IR, Rust teardown, Clang's worker compile and link, and a fresh process
+checking one result batch. The native samples reuse the C loop and adapter
+objects. All samples use warm filesystem caches and exclude building the
+experiment tooling.
+
+#### Timings
+
+The run used logical CPU 0 on an AMD Ryzen 7 7435HS under Linux, with
+Rust 1.97.1 and LLVM 21.1.8. Each lane recorded nine samples. Each steady
+sample ran 4,000 Core batches, 200,000 block batches, or 4,000,000 native
+batches. The table shows medians. The [measurement receipt][handler-results]
+includes raw samples, ranges, and input and emitted IR hashes.
+
+| Lane | Steady ns/input | Prepare ms | End-to-end ms |
+| --- | ---: | ---: | ---: |
+| Core | 33,849.68 | 4.45 | 4.85 |
+| Block ordinary | 355.95 | 4.56 | 4.64 |
+| Block local | 144.19 | 4.53 | 4.62 |
+| LLVM ordinary `-O0` | 7.27 | 28.70 | 75.62 |
+| LLVM local `-O0` | 3.22 | 26.97 | 73.52 |
+| LLVM ordinary `-O2` | 2.87 | 30.03 | 76.41 |
+| LLVM local `-O2` | 2.88 | 29.09 | 75.68 |
+
+The preparation column measures source preparation for Core and the block
+interpreter, and LLVM IR-to-object compilation for the native lanes. Each
+end-to-end measurement includes one eight-input batch. Source preparation
+dominates the interpreter totals. Native link time alone was about 41 ms,
+and a fresh run of an already linked worker took 1.23–1.28 ms across the four
+lane medians. Both costs dominate the time for one batch of worker calls.
+
+[handler-results]: block-lowering/benchmark-results.json
+
+#### Calls, allocations, and code shape
+
+| Lane | Calls per batch | Heap cells per batch | Peak depth or stack | Text |
+| --- | ---: | ---: | --- | ---: |
+| Core | 69 | 53 | 4 evaluator frames | — |
+| Block ordinary | 12 | 0 | 3 worker activations | — |
+| Block local | 0 | 0 | 1 worker activation | — |
+| LLVM ordinary `-O0` | 12 | 0 | 48 B | 119 B |
+| LLVM local `-O0` | 0 | 0 | 2 B | 37 B |
+| LLVM ordinary `-O2` | 0 | 0 | 0 B | 7 B |
+| LLVM local `-O2` | 0 | 0 | 0 B | 7 B |
+
+Core counts dynamic `Apply` entries across the full source batch, retained
+evaluator heap cells, and the machine's maximum explicit frame depth.
+The heap count covers cells. Environments, trace buffers, and frame scratch
+storage use separate host allocations. The blocks and native workers make
+no Ash heap cells. The ordinary block interpreter creates the closure value
+in its registers and allocates argument scratch for each worker activation.
+Four accepted inputs reach the indirect success call. All eight enter the
+method through the direct call. The local block worker has neither call.
+
+Native text sizes cover the whole worker object's `.text` section, including
+alignment between functions. Worker stack depths measure the furthest
+address below the dispatch entry stack pointer and exclude the adapter and
+C loop. The ordinary `-O0` call chain uses 8 bytes in dispatch, 24 in the
+method, and two 8-byte return addresses on the accepting path. It stores
+the Boolean mask on the stack and reads it through the continuation
+environment. The local `-O0` worker branches within one function, with
+two bytes of spill storage in the x86-64 red zone. Clang's stack report
+records zero frame adjustment for that worker.
+
+LLVM's `default<O2>` IR reduces both Core-derived variants to an XOR,
+a select, and a return. Clang emits byte-identical worker text with a
+move, XOR, AND, and return. Both calls and all stack traffic within
+the worker disappear.
+
+The local rewrite cut steady block interpretation by 59% in this probe,
+where fewer worker activations also mean less register and argument setup.
+The native `-O0` loop took 56% less time. At `-O2`, the measured ranges
+overlap.
+
+## Follow-up experiment
+
+Can Ash remove a success callback at a shared handler boundary that LLVM
+compiles separately from its callers? The measured handler let LLVM see the
+method and its one continuation together. Here two callers share one checked
+method, and the native build keeps the method in a separate object. LLVM
+can see the body of each continuation in the caller object and only its
+function signature at the indirect call site. The hypothesis is that
+ordinary `-O2` keeps the indirect transfer across this boundary.
+
+A scratch C model matched all 32 expected results in both forms on LLVM
+21.1.8. The split method kept an indirect call in optimized IR. An `-O2`
+pass over the combined modules removed calls from both ordinary dispatches.
+The experiment will test these shapes when derived from validated Core.
+
+### Fixture and Core shape
+
+Use one fixed `Answer` request with Boolean reply and answer types. Reuse
+the Boolean handler slot and the runner with identity finish. Give
+`ask` a `(Bool, Bool)` payload containing `payload` and `flip`. Two
+ordinary wrappers install the handler with the runtime `accept` bit.
+Their success functions capture the runtime `mask` and compute XOR or AND.
+Keep the call and its success work inside the handler body in both
+wrappers so decline skips that work.
+
+```ash
+dispatch_xor (flag, payload, flip, mask) = handle (Answer) using (run flag) {
+    let reply = request (payload, flip)
+    xor (reply, mask)
+}
+```
+
+The following projection shows the validated Core calls after resolving the
+slot, method evidence, and identity finish. The fixed entry and both calls
+select the same checked `ask` binder. [Elaboration rules][fixed-callable-rules]
+
+```text
+request.entry(h: Bool, args: (Bool, Bool), next: Bool -> Bool) -> Bool =
+    apply checked_ask (h, args, next)
+
+checked_ask(h: Bool, args: (Bool, Bool), next: Bool -> Bool) -> Bool =
+    match h
+        true  => let reply = xor(args.payload, args.flip)
+                 apply next reply
+        false => false
+
+dispatch_xor(accept, payload, flip, mask) =
+    apply request.entry (accept, (payload, flip), fun reply => xor(reply, mask))
+
+dispatch_and(accept, payload, flip, mask) =
+    apply request.entry (accept, (payload, flip), fun reply => and(reply, mask))
+```
+
+Pin all 16 Boolean inputs for each wrapper. The expected value is false on
+decline. On acceptance, apply the wrapper's operation to
+`payload XOR flip` and `mask`. The prepared harness invokes both wrapper
+entries with runtime inputs. Observe one input at a time. Use the Core
+node-entry trace for the wrapper's success expression to check one entry
+on acceptance and zero on decline. Check those counts in the block and
+native observed runs and compare the reply they transfer with the
+independent `payload XOR flip` expectation.
+
+[fixed-callable-rules]: ../../spec/elaboration.md#interface-backed-requests-and-fixed-callables
+
+### Block shapes at the object boundary
+
+The ordinary baseline specializes the known fixed entry and
+closure-converts each success function. The two dispatches call the same
+shared `ask` symbol. Its accepting path transfers through the callback it
+received. A tail jump still counts as an indirect transfer.
+
+```text
+caller object, one entry for each op in {xor, and}
+dispatch_op(accept: bool, payload: bool, flip: bool, mask: bool) -> bool
+entry:
+    next = closure after_op [mask]
+    answer = call ask(accept, payload, flip, next)
+    return answer
+after_op(env: {mask: bool}, reply: bool) -> bool
+entry:
+    return op(reply, env.mask)
+
+method object
+ask(accept: bool, payload: bool, flip: bool, next: bool -> bool) -> bool
+entry:
+    branch accept -> resume(payload, flip, next), decline
+resume(payload: bool, flip: bool, next: bool -> bool):
+    reply = xor(payload, flip)
+    answer = call_indirect next(reply)
+    return answer
+decline:
+    return false
+```
+
+The alternative returns the control decision across the same boundary.
+The caller branches to its local continuation with the reply and the live
+mask. `Step` is a private block result with one tag bit and one Boolean
+payload. The block validator checks its signature, tag refinement, and
+edge arguments. Both callers share one `ask_step` body. The native method
+returns an `i8` with the payload in bit zero, the `Resume` tag in bit one,
+and zeros in the other bits. Emit each method declaration and definition
+from the same validated signature, calling convention, and ABI attributes.
+
+```text
+caller object, one entry for each op in {xor, and}
+dispatch_op(accept: bool, payload: bool, flip: bool, mask: bool) -> bool
+entry:
+    step = call ask_step(accept, payload, flip)
+    switch step -> Resume: success(step.reply, mask), Done: done(step.answer)
+success(reply: bool, mask: bool):
+    return op(reply, mask)
+done(answer: bool):
+    return answer
+
+method object
+ask_step(accept: bool, payload: bool, flip: bool) -> Step
+entry:
+    branch accept -> resume(payload, flip), decline
+resume(payload: bool, flip: bool):
+    return Resume(xor(payload, flip))
+decline:
+    return Done(false)
+```
+
+Use validated Core to establish the fixed entry, selected method, and
+call sites. Check the rewrite on the validated ordinary block graph before
+partitioning LLVM. The fixed entry forwards `next` only to the checked
+method. Each declining path returns a final value without using `next`.
+Each resuming path uses it once and returns that call's result directly.
+Check escape, use permissions, strict operand order, and capture
+availability at each caller. Escaping, repeated, or non-tail uses and an
+unavailable method body all fail rewrite admission. Keep the validated
+ordinary graph for the pair if the rewrite fails. Revalidate the resulting
+block graph. A direct-style tagged return can express the same transformation.
+
+The Core-derived ordinary emissions matched all 32 inputs in the split
+`-O0`, split `-O2`, and combined `-O2` builds on LLVM 21.1.8. Both split
+dispatches reach the indirect success transfer through the shared method.
+Neither combined dispatch reaches that transfer.
+
+The `Done(true)` control changes only the shared handler's decline arm
+in the Ash source. It follows the same validated Core and lowering path.
+All 16 declining inputs return true with zero success entries in Core,
+both block forms, and both instrumented LLVM forms at `-O0` and `-O2`.
+The 16 accepting inputs retain their pinned results and replies.
+
+### Measurements and decision
+
+- Extend the [handler benchmark harness][shared-benchmark] to invoke both
+  four-input entries. Compare Core and both block variants with native
+  builds of both forms at `-O0` and `-O2`. Keep one shared method body per
+  split form, the same caller and method object partition, and the same
+  LLVM build, target, symbol visibility, and ABI adapter. Compile without
+  LTO or inlining restrictions. For the visibility control, link the two
+  ordinary IR modules before the `-O2` pipeline. Keep the harness separate.
+- Compare all 32 results with Core and the pinned expectations. In a
+  separate observed run, check the success entry count and reply per
+  input. For steady execution, time accepted inputs, declined inputs, and
+  the mixed matrix as three batches with the same case order in each lane.
+  Generate a Core `main` for each batch. Report per-input Core time as a share
+  of executing that `main`, including evaluator setup and its result tuple.
+  Use runtime inputs for the block and native workers, identical warmups,
+  and nine paired samples with alternating lane order.
+- Record medians and ranges for prepared execution and one mixed batch
+  from source to checked result. Break out source compilation through Core
+  validation, lowering and IR emission, native object compilation,
+  linking, and startup. Time the uninstrumented workers.
+- Inspect optimized IR and final machine code from both entries through
+  the shared method. Count direct calls, indirect calls and tail jumps,
+  and any capture stores or loads by path. Report caller and method text
+  bytes separately, the peak worker stack footprint, interpreter activation
+  depth, and managed heap publications separately from host scratch.
+  Include tag handling and the caller branch in the local form's cost.
+- Record a native runtime benefit only when the ordinary split-object
+  `-O2` path retains the indirect transfer, the local path removes it,
+  and paired timing differences show an improvement on an independent
+  repeat. If only the split ordinary build retains it, attribute the
+  difference to visibility at this boundary. Record timing separately
+  when the differences are within measurement noise or the tag and
+  branch cost more.
+
+[shared-benchmark]: block-lowering/README.md#handler-benchmark
+
+### Follow-up commit slices
+
+1. **Pin the shared handler fixture.** Check in the source, the 32-input
+   matrix, and independently computed expectations. Verify the Core result
+   and the checked slot and method identity for both wrappers.
+2. **Lower the ordinary block graph.** Bind both dispatch entries to one
+   checked method and their own success functions. Derive the graph from
+   validated Core and validate its signatures and targets. Compare all
+   results and entry counts with Core and check observed replies against
+   the fixture. Exercise a mismatched target or signature at validation.
+3. **Emit the split-object baseline.** Use the same external worker
+   signatures for both future forms. Verify the method interface before
+   splitting the native build. Check both native entries on the full
+   matrix at `-O0` and `-O2`. Run the same matrix with the combined `-O2`
+   control and record which transfers remain reachable from each dispatch.
+   If the split `-O2` baseline loses its indirect transfer, record that
+   the hypothesis failed.
+4. **Lower the method result and local joins.** Add the typed `Step`
+   signature and refined edges, then check the method interface and emit
+   the local form through the same native harness. Check both forms'
+   outputs and success observations. Use validated ordinary block
+   controls for escaping, repeated, and non-tail uses, with an expected
+   outcome for each. Verify that these controls keep their call path and
+   malformed tag uses fail validation.
+5. **Measure both forms and record the outcome.** Run the paired comparison,
+   retain timings and optimized artifacts, and record what survives LLVM
+   and what changes runtime. Keep the probe as an isolated reproduction
+   while it supplies evidence for a later backend decision.
+
+### Measured shared handler comparison
+
+The release Rust harness uses one compiled Core program per batch and
+the same two prepared block graphs across all batches. The three
+batches contain 16 accepted, 16 declined, and all 32 inputs. The
+harness checks each lane against the pinned outputs. The native loop
+and adapter use `-O2` and link separately from the workers without LTO.
+
+Native object compilation includes both worker objects. The checked
+one-shot interval includes process launch, comparison of all 32 results,
+and process exit. The native source-to-result interval adds source
+preparation, block lowering and validation, writing LLVM, Rust teardown,
+object compilation, linking, and the checked process run. It reuses the
+compiled C loop and adapter. The interpreter source-to-result measurements
+include compiling, executing and checking one mixed batch, and teardown.
+
+#### Shared handler timings
+
+The run used one logical CPU of an AMD Ryzen 7 7435HS under Linux,
+Rust 1.97.1, and LLVM 21.1.8. Each run recorded nine samples per
+lane. Each steady sample repeated its batch 300 times for Core,
+50,000 times for blocks, and 1,500,000 times for native code.
+
+The following medians are from the first run, in nanoseconds per input.
+
+| Lane | Accept | Decline | Mixed |
+| --- | ---: | ---: | ---: |
+| Core | 44,375.12 | 33,476.05 | 39,702.15 |
+| Block ordinary | 484.98 | 314.89 | 404.74 |
+| Block local | 341.11 | 316.82 | 334.08 |
+| Ordinary `-O0` | 9.78 | 7.61 | 7.60 |
+| Local `-O0` | 10.88 | 10.90 | 10.89 |
+| Ordinary `-O2` | 7.58 | 7.76 | 9.29 |
+| Local `-O2` | 5.22 | 5.24 | 5.22 |
+
+Core's normalized time includes evaluator setup, trace and heap retention,
+and constructing the result tuple in `main`. Native timings include the
+same input loop and adapter for both representations.
+
+The preparation column is source compilation through Core validation for
+the interpreter lanes, and Clang compilation of both objects for native
+lanes. The native link took about 41 ms and the checked process run about
+1.3 ms. Preparation dominates one checked batch in all lanes.
+
+| Lane | Prepare or compile (ms) | End to end (ms) |
+| --- | ---: | ---: |
+| Core | 6.78 | 8.20 |
+| Block ordinary | 6.90 | 7.07 |
+| Block local | 6.89 | 7.11 |
+| Ordinary `-O0` | 55.91 | 105.54 |
+| Local `-O0` | 55.05 | 104.88 |
+| Ordinary `-O2` | 61.19 | 111.33 |
+| Local `-O2` | 61.04 | 110.78 |
+
+Paired savings below subtract local time from ordinary time in
+nanoseconds per input. Positive values favor the local form. Both
+runs and the common code artifacts are in the [measurement receipt][shared-results].
+
+| Native level | Batch | Run 1 | Run 2 |
+| --- | --- | ---: | ---: |
+| `-O0` | accept | -1.10 | -3.21 |
+| `-O0` | decline | -3.27 | -1.08 |
+| `-O0` | mixed | -3.27 | -3.31 |
+| `-O2` | accept | +2.37 | +2.37 |
+| `-O2` | decline | +2.54 | +3.79 |
+| `-O2` | mixed | +4.06 | +4.04 |
+
+At `-O2`, every paired observation favors the local form in both
+runs. The mixed savings range from 2.44 to 4.35 ns in the first run
+and 2.31 to 4.17 ns in the repeat. The decline path also improves at
+`-O2`, where the ordinary method skips the callback. The measured
+difference covers a change to mask transport, tag decoding, and branch
+shape together. At `-O0`, the local form takes longer in every pair.
+
+A review repeat reproduced the input hashes, linked code, and direction
+of every paired result. Its median mixed savings were 2.44 ns per input
+at `-O2` and its median mixed cost was 1.01 ns per input at `-O0`. The
+size of the timing difference varied across runs.
+
+A separate review check timed the combined ordinary executable alongside
+the two split `-O2` executables. It used the same CPU, mixed batch, loop,
+adapter, and 1,500,000 rounds per sample. It ran each of the six lane orders
+twice. Times are in nanoseconds per input.
+
+| Form | Median | Range |
+| --- | ---: | ---: |
+| Ordinary split | 9.65 | 7.79–15.48 |
+| Local split | 7.15 | 5.22–9.63 |
+| Ordinary combined | 4.64 | 3.67–6.45 |
+
+The combined ordinary executable was faster than the local split
+executable in all 12 paired samples. The median paired difference was
+2.10 ns per input. These samples use the same small fixture and include
+the loop and adapter.
+
+Block interpretation improves most on acceptance, where the local form
+removes a worker activation. The native result supports the tagged return
+for this split boundary. The combined-module control lets LLVM erase the
+transfer through ordinary inlining.
+
+[shared-results]: block-lowering/shared-handler-benchmark-results.json
+
+#### Calls and allocation
+
+The Core mixed batch entered 273 applications and retained 257 evaluator
+heap cells. It peaked at four explicit evaluator frames. Both blocks and
+native forms publish zero Ash heap cells. Each block worker activation
+uses host argument scratch. The ordinary block mixed batch enters 32
+methods and 16 success functions, plus its 32 dispatch activations.
+The local block mixed batch enters 32 methods and its 32 dispatch
+activations. Peak depth falls from three worker activations to two
+on acceptance and stays at two on decline.
+
+The two native split forms each execute one direct shared call per input.
+Only the ordinary form transfers indirectly on acceptance, for 16 such
+transfers in the mixed batch. On decline neither form invokes a callback.
+
+#### Code shape and stack
+
+| Split lane | Caller text | Method text | Accept stack | Decline stack |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary `-O0` | 125 B | 75 B | 48 B | 40 B |
+| Local `-O0` | 155 B | 41 B | 18 B | 18 B |
+| Ordinary `-O2` | 91 B | 21 B | 16 B | 16 B |
+| Local `-O2` | 51 B | 24 B | 16 B | 16 B |
+
+Text is the worker objects' `.text` size, including alignment. Stack depth
+is the furthest address below the dispatch entry stack pointer, including
+the return addresses from calls inside the worker. At `-O0` the ordinary
+method reserves 24 bytes and takes an indirect call on acceptance. The
+local method uses two bytes in the x86-64 red zone. At `-O2` every
+dispatch still calls the shared method once. The ordinary accepting path
+uses an indirect tail jump, so it adds no second return address. The
+local caller saves the live mask in a callee-saved register. Both forms
+push one word in the dispatch at `-O2`.
+
+Both ordinary dispatches store the mask in their environment slot and
+each invoked success function reads it once. The declined path skips
+that read. At `-O0`, the local callers spill Boolean values to their own
+scratch slots. At `-O2` they decode the tag with scalar instructions and
+keep the mask in a register across the shared call. Clang removes the
+local conditional branch at this level. The optimized combined-module
+ordinary control has no calls reachable from either dispatch.
+
+### Implications for a production LLVM backend
+
+The two handler experiments motivate the
+[ordinary-call baseline](#production-llvm-backend-proposal) and the
+[tagged-return gate](#tagged-return-enablement). The combined worker
+timings favor giving LLVM visibility where the packaging permits.
+The split results justify testing the tagged form at hot boundaries
+that retain the callback after optimization.
+
 ## Open questions
 
-- Does the handler comparison still converge at `-O2` with IR derived from Core?
 - Which representation wins once list preparation is charged to the same run?
 - Which remaining lexical metadata matters for native requests and restricted
   captures when subsequent experiments admit those boundaries?

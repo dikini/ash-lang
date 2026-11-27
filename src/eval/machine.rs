@@ -57,10 +57,10 @@ use crate::{
         NodeId, Primitive, PureComputation, PureExprKind, PureValue, ValidatedEffectProgram,
         ValidatedProgram,
     },
-    machine_scalar::{MachineOperation, Scalar},
+    machine_scalar::{MachineOperation, Scalar, ScalarKind},
     module::ModuleId,
-    resolved::BinderId,
-    types::{EffectInstance, OperationId, TypeWorkBudget},
+    resolved::{BinderId, is_builtin_address},
+    types::{EffectInstance, OperationId, Type, TypeWorkBudget},
 };
 
 /// Inspectable lexical values available while evaluating one expression.
@@ -407,11 +407,36 @@ impl Evaluation {
         (self.value, self.heap)
     }
 
+    #[cfg(test)]
+    pub(crate) fn retained_heap_cells(&self) -> usize {
+        self.heap.cells().len()
+    }
+
     /// Returns effect-boundary observations, or an empty slice for pure Core.
     #[must_use]
     pub fn effect_trace(&self) -> &[EffectTraceEvent] {
         self.effect_trace.as_deref().unwrap_or_default()
     }
+}
+
+fn own_observed_value(
+    program: &ExecutableProgram,
+    cells: Vec<HeapCell>,
+    value: Value,
+) -> Result<(ObservedHeapOwner, Value), RuntimeFailure> {
+    let heap = ObservedHeap::with_cells(Arc::clone(program.registry()), cells)?;
+    let value = match value {
+        Value::Location(root) => {
+            Value::Data(ObservedValue::new(ObservedHeapOwner::clone(&heap), root))
+        }
+        Value::PackedInteger { digits, negative } => Value::Data(ObservedValue::integer(
+            ObservedHeapOwner::clone(&heap),
+            digits,
+            negative,
+        )),
+        value => value,
+    };
+    Ok((heap, value))
 }
 
 /// A structured evaluator invariant or runtime resource failure.
@@ -831,21 +856,14 @@ impl<'runtime> Machine<'runtime> {
         &mut self,
         owner: crate::types::NominalTypeId,
         body: NodeId,
-        mut environment: Environment,
+        environment: Environment,
     ) -> Result<(), RuntimeFailure> {
-        let next = self
-            .next_activation
-            .checked_add(1)
-            .ok_or(RuntimeFailure::ResourceCapacity)?;
-        let key = ActivationKey(self.next_activation);
-        let instantiation =
-            environment
-                .instantiation
-                .open_scope(owner, key, &mut self.instantiation_work)?;
-        // Every fallible operation precedes publication. All lexical/native
-        // activations share this monotonic namespace.
-        environment.instantiation = instantiation;
-        self.next_activation = next;
+        let environment = activate_lexical_scope(
+            owner,
+            environment,
+            &mut self.next_activation,
+            &mut self.instantiation_work,
+        )?;
         self.apply(Transition::direct(Control::Evaluate(body, environment)));
         Ok(())
     }
@@ -1022,24 +1040,11 @@ impl<'runtime> Machine<'runtime> {
                             1,
                             RuntimePhase::Evaluation,
                         )?;
-                        let heap = ObservedHeap::with_cells(
-                            Arc::clone(self.program.registry()),
+                        let (heap, value) = own_observed_value(
+                            &self.program,
                             std::mem::take(&mut self.heap),
+                            value,
                         )?;
-                        let value = match value {
-                            Value::Location(root) => Value::Data(ObservedValue::new(
-                                ObservedHeapOwner::clone(&heap),
-                                root,
-                            )),
-                            Value::PackedInteger { digits, negative } => {
-                                Value::Data(ObservedValue::integer(
-                                    ObservedHeapOwner::clone(&heap),
-                                    digits,
-                                    negative,
-                                ))
-                            }
-                            value => value,
-                        };
                         return Ok(Evaluation {
                             value,
                             trace: std::mem::take(&mut self.trace),
@@ -1363,63 +1368,15 @@ impl<'runtime> Machine<'runtime> {
         caller: &Instantiation,
         value: Value,
     ) -> Result<(), RuntimeFailure> {
-        let program = self.program.clone();
-        let PureExprKind::Computation(PureComputation::TypeApplication(application)) =
-            pure_expression(&program, node)?
-        else {
-            return Err(RuntimeFailure::InvalidControlState);
-        };
-        if let Value::Location(location) = &value {
-            // The validated constructor node, registry fact and returned cell
-            // must agree before a nullary constructor can erase its arguments.
-            charge_runtime_work(&mut self.instantiation_work, 3, RuntimePhase::Evaluation)?;
-            if let PureExprKind::Value(PureValue::Constructor(constructor)) =
-                pure_expression(&program, application.function())?
-            {
-                let identity = constructor.constructor();
-                if !program
-                    .registry()
-                    .constructor(identity)
-                    .is_some_and(|fact| fact.payload.is_none())
-                    || !matches!(
-                        self.heap.get(*location).and_then(HeapCell::constructor_fields),
-                        Some((found, None)) if found == identity
-                    )
-                {
-                    return Err(RuntimeFailure::InvalidControlState);
-                }
-                self.apply(Transition::direct(Control::Return(value)));
-                return Ok(());
-            }
-        }
-        match value {
-            Value::Polymorphic {
-                abstraction,
-                mut environment,
-            } => {
-                let PureExprKind::Computation(PureComputation::TypeAbstraction(abstraction)) =
-                    pure_expression(&self.program, abstraction)?
-                else {
-                    return Err(RuntimeFailure::InvalidControlState);
-                };
-                environment.instantiation = environment.instantiation.apply(
-                    caller,
-                    abstraction.parameters(),
-                    application.arguments(),
-                    application.row_arguments(),
-                    &mut self.instantiation_work,
-                )?;
-                self.apply(Transition::direct(Control::Evaluate(
-                    abstraction.body(),
-                    environment,
-                )));
-            }
-
-            value @ Value::ConstructorFunction(_) => {
-                self.apply(Transition::direct(Control::Return(value)))
-            }
-            _ => return Err(RuntimeFailure::InvalidControlState),
-        }
+        let control = instantiated_control(
+            &self.program,
+            node,
+            caller,
+            value,
+            &self.heap,
+            &mut self.instantiation_work,
+        )?;
+        self.apply(Transition::direct(control));
         Ok(())
     }
 
@@ -1459,28 +1416,16 @@ impl<'runtime> Machine<'runtime> {
                 let Some(symbol) = &source_symbol else {
                     continue;
                 };
-                let Some(ExecutableNode::Effect(expression)) = handler_program.node(*node) else {
-                    return Err(RuntimeFailure::InvalidControlState);
-                };
-                let EffectExprKind::Operation(EffectOperation::NativeInterpret(boundary)) =
-                    &expression.kind
-                else {
-                    return Err(RuntimeFailure::InvalidControlState);
-                };
-                for entry in boundary.interpretations() {
-                    charge_effect_work(&mut self.instantiation_work, 1, RuntimePhase::Access)?;
-                    if !Arc::ptr_eq(entry.symbol(), symbol) {
-                        continue;
-                    }
-                    let handled = environment.instantiation.effect(
-                        entry.effect(),
-                        &mut self.instantiation_work,
-                        Some(RuntimePhase::Access),
-                    )?;
-                    if same_effect_instance(&handled, &effect, &mut self.instantiation_work)? {
-                        self.trace_effect(EffectTraceEvent::Request(operation));
-                        return self.invoke_native(symbol, value);
-                    }
+                if native_boundary_handles(
+                    &handler_program,
+                    *node,
+                    &environment.instantiation,
+                    symbol,
+                    &effect,
+                    &mut self.instantiation_work,
+                )? {
+                    self.trace_effect(EffectTraceEvent::Request(operation));
+                    return self.invoke_native(symbol, value);
                 }
                 continue;
             }
@@ -1506,145 +1451,201 @@ impl<'runtime> Machine<'runtime> {
         symbol: &Arc<crate::foreign::checked_source::CheckedForeignSymbol>,
         value: Value,
     ) -> Result<(), RuntimeFailure> {
-        use crate::foreign::{
-            checked_source::{NativeArgument as Shape, NativeResult},
-            source_runtime::{NativeArgument, NativeReply},
-        };
-        let shapes = symbol.arguments();
-        charge_runtime_work(
+        let result = invoke_native_value(
+            self.source_bindings,
+            symbol,
+            value,
+            &mut self.heap,
             &mut self.instantiation_work,
-            shapes.len(),
-            RuntimePhase::Access,
         )?;
-        // Keep owned ordinary values, including each Bytes Arc/prefix backing,
-        // alive until the synchronous callback has returned.
-        let mut retained = Vec::new();
-        if !shapes.is_empty() {
-            reserve_control(
-                &mut retained,
-                shapes.len(),
-                RuntimeResource::HeapCells,
-                false,
-            )?;
-        }
-        match shapes.len() {
-            0 if matches!(value, Value::Unit) => {}
-            0 => return Err(RuntimeFailure::ForeignBinding),
-            1 => retained.push(value),
-            _ => {
-                let Value::Location(location) = value else {
-                    return Err(RuntimeFailure::ForeignBinding);
-                };
-                let location =
-                    resolve_location_with_work(&self.heap, location, &mut self.instantiation_work)?;
-                let Some(fields) = self.heap.get(location).and_then(HeapCell::tuple_fields) else {
-                    return Err(RuntimeFailure::ForeignBinding);
-                };
-                if fields.len() != shapes.len() {
-                    return Err(RuntimeFailure::ForeignBinding);
-                }
-                retained.extend(fields.iter().cloned());
-            }
-        }
-        let mut arguments = Vec::new();
-        if !shapes.is_empty() {
-            reserve_control(
-                &mut arguments,
-                shapes.len(),
-                RuntimeResource::HeapCells,
-                false,
-            )?;
-        }
-        for (shape, value) in shapes.iter().zip(&retained) {
-            let argument = match (shape, value) {
-                (Shape::Address, Value::Address(pointer)) => {
-                    NativeArgument::Pointer(pointer.as_ptr())
-                }
-                (Shape::Bytes, bytes) => {
-                    let (bytes, string) =
-                        borrowed_bytes(bytes, &self.heap, &mut self.instantiation_work)?;
-                    if string {
-                        return Err(RuntimeFailure::ForeignBinding);
-                    }
-                    NativeArgument::Pointer(bytes.as_ptr().cast_mut().cast())
-                }
-                (Shape::Scalar(kind), Value::MachineScalar(value)) if value.kind() == *kind => {
-                    NativeArgument::Scalar(*value)
-                }
-                _ => return Err(RuntimeFailure::ForeignBinding),
-            };
-            arguments.push(argument);
-        }
-        let bindings = self.source_bindings.ok_or(RuntimeFailure::ForeignBinding)?;
-        if !bindings.contains_checked_symbol(symbol) {
-            return Err(RuntimeFailure::ForeignBinding);
-        }
-        let pair_reply = if symbol.result() == NativeResult::PointerPair {
-            Some(self.prepare_native_pair_reply()?)
-        } else {
-            None
-        };
-        let reply = bindings.invoke(symbol, &arguments)?;
-        let result = match (symbol.result(), reply) {
-            (NativeResult::Address, NativeReply::Address(pointer)) => {
-                Value::Address(super::value::Address::new(pointer))
-            }
-            (NativeResult::Void, NativeReply::Void) => Value::Unit,
-            (NativeResult::Scalar(kind), NativeReply::Scalar(value)) if value.kind() == kind => {
-                Value::MachineScalar(value)
-            }
-            (NativeResult::PointerPair, NativeReply::PointerPair(pair)) => {
-                self.publish_native_pair_reply(pair_reply.expect("prepared native pair"), pair)
-            }
-            _ => return Err(RuntimeFailure::ForeignBinding),
-        };
-        drop(retained);
         self.apply(Transition::direct(Control::Return(result)));
         Ok(())
     }
+}
 
-    /// Admit both actual fields and their persistent heap slot before C runs.
-    fn prepare_native_pair_reply(&mut self) -> Result<NativePairReply, RuntimeFailure> {
-        charge_effect_work(&mut self.instantiation_work, 3, RuntimePhase::Access)?;
-        let mut fields = Vec::new();
-        reserve_runtime_storage(
-            &mut fields,
-            2,
-            RuntimeResource::ResultHeapCells,
-            RuntimePhase::Access,
-            RuntimeFailure::HeapCapacity,
-            true,
-        )?;
-        fields.resize(2, Value::Unit);
-        let fields = fields.into_boxed_slice();
-        admit_heap_cell(self.heap.len())?;
-        reserve_runtime_storage(
-            &mut self.heap,
-            1,
-            RuntimeResource::ResultHeapCells,
-            RuntimePhase::Access,
-            RuntimeFailure::HeapCapacity,
+fn activate_lexical_scope(
+    owner: crate::types::NominalTypeId,
+    mut environment: Environment,
+    next_activation: &mut u32,
+    work: &mut TypeWorkBudget,
+) -> Result<Environment, RuntimeFailure> {
+    let next = next_activation
+        .checked_add(1)
+        .ok_or(RuntimeFailure::ResourceCapacity)?;
+    let key = ActivationKey(*next_activation);
+    let instantiation = environment.instantiation.open_scope(owner, key, work)?;
+    // All lexical/native activations in this execution share one namespace.
+    environment.instantiation = instantiation;
+    *next_activation = next;
+    Ok(environment)
+}
+
+fn native_boundary_handles(
+    program: &ExecutableProgram,
+    node: NodeId,
+    instantiation: &Instantiation,
+    symbol: &Arc<crate::foreign::checked_source::CheckedForeignSymbol>,
+    effect: &EffectInstance,
+    work: &mut TypeWorkBudget,
+) -> Result<bool, RuntimeFailure> {
+    let Some(ExecutableNode::Effect(expression)) = program.node(node) else {
+        return Err(RuntimeFailure::InvalidControlState);
+    };
+    let EffectExprKind::Operation(EffectOperation::NativeInterpret(boundary)) = &expression.kind
+    else {
+        return Err(RuntimeFailure::InvalidControlState);
+    };
+    for entry in boundary.interpretations() {
+        charge_effect_work(work, 1, RuntimePhase::Access)?;
+        if Arc::ptr_eq(entry.symbol(), symbol) {
+            let handled = instantiation.effect(entry.effect(), work, Some(RuntimePhase::Access))?;
+            if same_effect_instance(&handled, effect, work)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn invoke_native_value(
+    bindings: Option<&crate::foreign::source_bindings::SourceNativeBindings>,
+    symbol: &Arc<crate::foreign::checked_source::CheckedForeignSymbol>,
+    value: Value,
+    heap: &mut Vec<HeapCell>,
+    work: &mut TypeWorkBudget,
+) -> Result<Value, RuntimeFailure> {
+    use crate::foreign::{
+        checked_source::{NativeArgument as Shape, NativeResult},
+        source_runtime::{NativeArgument, NativeReply},
+    };
+    let shapes = symbol.arguments();
+    charge_runtime_work(work, shapes.len(), RuntimePhase::Access)?;
+    // Keep owned ordinary values, including each Bytes Arc/prefix backing,
+    // alive until the synchronous callback has returned.
+    let mut retained = Vec::new();
+    if !shapes.is_empty() {
+        reserve_control(
+            &mut retained,
+            shapes.len(),
+            RuntimeResource::HeapCells,
             false,
         )?;
-        let location = self.heap.len();
-        self.heap.push(HeapCell::Tuple(fields));
-        Ok(NativePairReply { location })
     }
-
-    /// The synchronous callback cannot change this machine's prepared storage.
-    /// Replace only Unit placeholders; publication performs no fallible work.
-    fn publish_native_pair_reply(
-        &mut self,
-        prepared: NativePairReply,
-        pair: crate::foreign::source_runtime::NativePointerPair,
-    ) -> Value {
-        let HeapCell::Tuple(fields) = &mut self.heap[prepared.location] else {
-            unreachable!("prepared native pair backing");
+    match shapes.len() {
+        0 if matches!(value, Value::Unit) => {}
+        0 => return Err(RuntimeFailure::ForeignBinding),
+        1 => retained.push(value),
+        _ => {
+            let Value::Location(location) = value else {
+                return Err(RuntimeFailure::ForeignBinding);
+            };
+            let location = resolve_location_with_work(heap, location, work)?;
+            let Some(fields) = heap.get(location).and_then(HeapCell::tuple_fields) else {
+                return Err(RuntimeFailure::ForeignBinding);
+            };
+            if fields.len() != shapes.len() {
+                return Err(RuntimeFailure::ForeignBinding);
+            }
+            retained.extend(fields.iter().cloned());
+        }
+    }
+    let mut arguments = Vec::new();
+    if !shapes.is_empty() {
+        reserve_control(
+            &mut arguments,
+            shapes.len(),
+            RuntimeResource::HeapCells,
+            false,
+        )?;
+    }
+    for (shape, value) in shapes.iter().zip(&retained) {
+        let argument = match (shape, value) {
+            (Shape::Address, Value::Address(pointer)) => NativeArgument::Pointer(pointer.as_ptr()),
+            (Shape::Bytes, bytes) => {
+                let (bytes, string) = borrowed_bytes(bytes, heap, work)?;
+                if string {
+                    return Err(RuntimeFailure::ForeignBinding);
+                }
+                NativeArgument::Pointer(bytes.as_ptr().cast_mut().cast())
+            }
+            (Shape::Scalar(kind), Value::MachineScalar(value)) if value.kind() == *kind => {
+                NativeArgument::Scalar(*value)
+            }
+            _ => return Err(RuntimeFailure::ForeignBinding),
         };
-        fields[0] = Value::Address(super::value::Address::new(pair.first));
-        fields[1] = Value::Address(super::value::Address::new(pair.second));
-        Value::Location(prepared.location)
+        arguments.push(argument);
     }
+    let bindings = bindings.ok_or(RuntimeFailure::ForeignBinding)?;
+    if !bindings.contains_checked_symbol(symbol) {
+        return Err(RuntimeFailure::ForeignBinding);
+    }
+    let pair_reply = if symbol.result() == NativeResult::PointerPair {
+        Some(prepare_native_pair_reply(heap, work)?)
+    } else {
+        None
+    };
+    let reply = bindings.invoke(symbol, &arguments)?;
+    let result = match (symbol.result(), reply) {
+        (NativeResult::Address, NativeReply::Address(pointer)) => {
+            Value::Address(super::value::Address::new(pointer))
+        }
+        (NativeResult::Void, NativeReply::Void) => Value::Unit,
+        (NativeResult::Scalar(kind), NativeReply::Scalar(value)) if value.kind() == kind => {
+            Value::MachineScalar(value)
+        }
+        (NativeResult::PointerPair, NativeReply::PointerPair(pair)) => {
+            publish_native_pair_reply(heap, pair_reply.expect("prepared native pair"), pair)
+        }
+        _ => return Err(RuntimeFailure::ForeignBinding),
+    };
+    drop(retained);
+    Ok(result)
+}
+
+/// Admit both actual fields and their persistent heap slot before C runs.
+fn prepare_native_pair_reply(
+    heap: &mut Vec<HeapCell>,
+    work: &mut TypeWorkBudget,
+) -> Result<NativePairReply, RuntimeFailure> {
+    charge_effect_work(work, 3, RuntimePhase::Access)?;
+    let mut fields = Vec::new();
+    reserve_runtime_storage(
+        &mut fields,
+        2,
+        RuntimeResource::ResultHeapCells,
+        RuntimePhase::Access,
+        RuntimeFailure::HeapCapacity,
+        true,
+    )?;
+    fields.resize(2, Value::Unit);
+    let fields = fields.into_boxed_slice();
+    admit_heap_cell(heap.len())?;
+    reserve_runtime_storage(
+        heap,
+        1,
+        RuntimeResource::ResultHeapCells,
+        RuntimePhase::Access,
+        RuntimeFailure::HeapCapacity,
+        false,
+    )?;
+    let location = heap.len();
+    heap.push(HeapCell::Tuple(fields));
+    Ok(NativePairReply { location })
+}
+
+/// The synchronous callback cannot change this machine's prepared storage.
+/// Replace only Unit placeholders; publication performs no fallible work.
+fn publish_native_pair_reply(
+    heap: &mut [HeapCell],
+    prepared: NativePairReply,
+    pair: crate::foreign::source_runtime::NativePointerPair,
+) -> Value {
+    let HeapCell::Tuple(fields) = &mut heap[prepared.location] else {
+        unreachable!("prepared native pair backing");
+    };
+    fields[0] = Value::Address(super::value::Address::new(pair.first));
+    fields[1] = Value::Address(super::value::Address::new(pair.second));
+    Value::Location(prepared.location)
 }
 
 fn legacy_failure(
@@ -2499,6 +2500,66 @@ fn return_primitive_right(
     )?)))
 }
 
+fn instantiated_control(
+    program: &ExecutableProgram,
+    node: NodeId,
+    caller: &Instantiation,
+    value: Value,
+    heap: &[HeapCell],
+    work: &mut TypeWorkBudget,
+) -> Result<Control, RuntimeFailure> {
+    let PureExprKind::Computation(PureComputation::TypeApplication(application)) =
+        pure_expression(program, node)?
+    else {
+        return Err(RuntimeFailure::InvalidControlState);
+    };
+    if let Value::Location(location) = &value {
+        // The validated constructor node, registry fact and returned cell
+        // must agree before a nullary constructor can erase its arguments.
+        charge_runtime_work(work, 3, RuntimePhase::Evaluation)?;
+        if let PureExprKind::Value(PureValue::Constructor(constructor)) =
+            pure_expression(program, application.function())?
+        {
+            let identity = constructor.constructor();
+            if !program
+                .registry()
+                .constructor(identity)
+                .is_some_and(|fact| fact.payload.is_none())
+                || !matches!(
+                    heap.get(*location).and_then(HeapCell::constructor_fields),
+                    Some((found, None)) if found == identity
+                )
+            {
+                return Err(RuntimeFailure::InvalidControlState);
+            }
+            return Ok(Control::Return(value));
+        }
+    }
+    match value {
+        Value::Polymorphic {
+            abstraction,
+            mut environment,
+        } => {
+            let PureExprKind::Computation(PureComputation::TypeAbstraction(abstraction)) =
+                pure_expression(program, abstraction)?
+            else {
+                return Err(RuntimeFailure::InvalidControlState);
+            };
+            environment.instantiation = environment.instantiation.apply(
+                caller,
+                abstraction.parameters(),
+                application.arguments(),
+                application.row_arguments(),
+                work,
+            )?;
+            Ok(Control::Evaluate(abstraction.body(), environment))
+        }
+
+        value @ Value::ConstructorFunction(_) => Ok(Control::Return(value)),
+        _ => Err(RuntimeFailure::InvalidControlState),
+    }
+}
+
 fn return_application_function(
     argument: NodeId,
     caller_environment: Environment,
@@ -3066,6 +3127,729 @@ fn matches_pattern_with_work(
         }
     }
     Ok(true)
+}
+
+/// Runtime operations used by an admitted, matching LLVM object.
+///
+/// The generated host keeps this state live for one synchronous invocation.
+#[doc(hidden)]
+pub struct LlvmRuntime<'a> {
+    checked: &'a ValidatedEffectProgram,
+    source_bindings: Option<&'a crate::foreign::source_bindings::SourceNativeBindings>,
+    program: ExecutableProgram,
+    environment: Environment,
+    scopes: Vec<Environment>,
+    callees: Vec<Value>,
+    values: Vec<Value>,
+    tuples: Vec<Frame>,
+    recursive: Vec<Frame>,
+    native_boundaries: Vec<(NodeId, Instantiation)>,
+    next_activation: u32,
+    handlers: Vec<LlvmArithmeticBoundary>,
+    integer_left: Option<Value>,
+    native_calls: usize,
+    heap: Vec<HeapCell>,
+    work: TypeWorkBudget,
+    failure: Option<RuntimeFailure>,
+}
+
+/// Distinguishes a newly entered body coordinate from an ordinary return value.
+pub(crate) const LLVM_CALL_BODY_TAG: u64 = 3 << 32;
+
+struct LlvmArithmeticBoundary {
+    module: ModuleId,
+    scopes: usize,
+    callees: usize,
+    tuples: usize,
+    recursive: usize,
+    native_boundaries: usize,
+}
+
+impl LlvmRuntime<'_> {
+    /// Executes one prepared runtime operation. An all-ones result signals
+    /// terminal failure, and the host retains its structured cause.
+    pub fn step(&mut self, operation: u32, coordinate: u32, value: u64) -> u64 {
+        if self.failure.is_some() {
+            return u64::MAX;
+        }
+        match self.perform(operation, coordinate, value) {
+            Ok(value) => value,
+            Err(error) => {
+                self.failure = Some(error);
+                u64::MAX
+            }
+        }
+    }
+
+    fn scope(&mut self, environment: Environment) -> Result<(), RuntimeFailure> {
+        reserve_managed(&mut self.scopes, 1, RuntimeResource::FrameStorage, false)?;
+        self.scopes
+            .push(std::mem::replace(&mut self.environment, environment));
+        Ok(())
+    }
+
+    fn pack(&mut self, value: Value) -> Result<u64, RuntimeFailure> {
+        if let Some(inline) = Self::inline_value(&value) {
+            return Ok(inline);
+        }
+        let index = self.prepare_value_slot()?;
+        self.values.push(value);
+        Ok((2 << 32) | u64::from(index))
+    }
+
+    fn inline_value(value: &Value) -> Option<u64> {
+        match value {
+            Value::Boolean(bit) => Some(u64::from(*bit)),
+            Value::Unit => Some(2),
+            Value::MachineScalar(Scalar::I32(value)) => Some((1 << 32) | u64::from(*value as u32)),
+            _ => None,
+        }
+    }
+
+    fn prepare_value_slot(&mut self) -> Result<u32, RuntimeFailure> {
+        let index =
+            u32::try_from(self.values.len()).map_err(|_| RuntimeFailure::ResourceCapacity)?;
+        reserve_managed(&mut self.values, 1, RuntimeResource::FrameStorage, false)?;
+        Ok(index)
+    }
+
+    fn unpack(&self, raw: u64) -> Result<Value, RuntimeFailure> {
+        match raw {
+            0 => Ok(Value::Boolean(false)),
+            1 => Ok(Value::Boolean(true)),
+            2 => Ok(Value::Unit),
+            raw if raw >> 32 == 1 => Ok(Value::MachineScalar(Scalar::I32(raw as i32))),
+            raw if raw >> 32 == 2 => self
+                .values
+                .get(raw as u32 as usize)
+                .cloned()
+                .ok_or(RuntimeFailure::InvalidControlState),
+            _ => Err(RuntimeFailure::InvalidControlState),
+        }
+    }
+
+    fn compiled_control(&mut self, control: Control) -> Result<u64, RuntimeFailure> {
+        match control {
+            Control::Evaluate(body, environment) => {
+                // Compiled calls and instantiation bodies use the host stack.
+                const MAX_NATIVE_CALLS: usize = 512;
+                if self.native_calls == MAX_NATIVE_CALLS {
+                    return Err(resource_failure(
+                        ResourceFailureCause::ConfiguredCapacity,
+                        RuntimePhase::Evaluation,
+                        RuntimeResource::FrameStorage,
+                        Some(1),
+                        Some(0),
+                    ));
+                }
+                self.scope(environment)?;
+                self.native_calls += 1;
+                Ok(LLVM_CALL_BODY_TAG | u64::from(body.value()))
+            }
+            Control::Return(value) => self.pack(value),
+        }
+    }
+
+    fn native_request(&mut self, site: NodeId, value: Value) -> Result<u64, RuntimeFailure> {
+        use crate::foreign::checked_source::NativeResult;
+        let Some(ExecutableNode::Effect(expression)) = self.program.node(site) else {
+            return Err(RuntimeFailure::InvalidControlState);
+        };
+        let EffectExprKind::Operation(EffectOperation::Request(request)) = &expression.kind else {
+            return Err(RuntimeFailure::InvalidControlState);
+        };
+        let effect = self.environment.instantiation.effect(
+            request.effect(),
+            &mut self.work,
+            Some(RuntimePhase::Access),
+        )?;
+        charge_effect_work(&mut self.work, 1, RuntimePhase::Access)?;
+        let symbol = self
+            .program
+            .registry()
+            .native_symbol(request.operation())
+            .map(Arc::clone)
+            .ok_or(RuntimeFailure::ForeignBinding)?;
+        for (node, instantiation) in self.native_boundaries.iter().rev() {
+            charge_effect_work(&mut self.work, 1, RuntimePhase::Access)?;
+            if native_boundary_handles(
+                &self.program,
+                *node,
+                instantiation,
+                &symbol,
+                &effect,
+                &mut self.work,
+            )? {
+                let bindings = self.source_bindings.ok_or(RuntimeFailure::ForeignBinding)?;
+                let slot = if matches!(
+                    symbol.result(),
+                    NativeResult::Void | NativeResult::Scalar(ScalarKind::I32)
+                ) {
+                    None
+                } else {
+                    Some(self.prepare_value_slot()?)
+                };
+                let value = invoke_native_value(
+                    Some(bindings),
+                    &symbol,
+                    value,
+                    &mut self.heap,
+                    &mut self.work,
+                )?;
+                if let Some(index) = slot {
+                    self.values.push(value);
+                    return Ok((2 << 32) | u64::from(index));
+                }
+                return Self::inline_value(&value).ok_or(RuntimeFailure::InvalidControlState);
+            }
+        }
+        Err(RuntimeFailure::ForeignBinding)
+    }
+
+    fn enter_native_boundary(&mut self, node: NodeId) -> Result<(), RuntimeFailure> {
+        let Some(ExecutableNode::Effect(expression)) = self.program.node(node) else {
+            return Err(RuntimeFailure::InvalidControlState);
+        };
+        if !matches!(
+            expression.kind,
+            EffectExprKind::Operation(EffectOperation::NativeInterpret(_))
+        ) {
+            return Err(RuntimeFailure::InvalidControlState);
+        }
+        charge_effect_work(&mut self.work, 1, RuntimePhase::Access)?;
+        reserve_runtime_storage(
+            &mut self.native_boundaries,
+            1,
+            RuntimeResource::FrameStorage,
+            RuntimePhase::Access,
+            RuntimeFailure::HeapCapacity,
+            false,
+        )?;
+        self.native_boundaries
+            .push((node, self.environment.instantiation.clone()));
+        Ok(())
+    }
+
+    fn perform(
+        &mut self,
+        operation: u32,
+        coordinate: u32,
+        value: u64,
+    ) -> Result<u64, RuntimeFailure> {
+        disposal::check()?;
+        let flag = coordinate;
+        let coordinate = || {
+            self.checked
+                .node_id_at(coordinate)
+                .ok_or(RuntimeFailure::MissingNode)
+        };
+        match operation {
+            0 | 1 => {
+                let PureExprKind::Variable(variable) =
+                    pure_expression(&self.program, coordinate()?)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let value = self
+                    .environment
+                    .lookup_with_work(variable.binder(), &self.program, &mut self.work)?
+                    .ok_or(RuntimeFailure::MissingBinding)?;
+                if operation == 1 {
+                    if !matches!(value, Value::Function(_) | Value::Intrinsic(_)) {
+                        return Err(RuntimeFailure::UnexpectedFunctionValue);
+                    }
+                    reserve_managed(&mut self.callees, 1, RuntimeResource::FrameStorage, false)?;
+                    self.callees.push(value);
+                    return Ok(0);
+                }
+                self.pack(value)
+            }
+            2 => {
+                let function = self
+                    .callees
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                let argument = self.unpack(value)?;
+                let transition = return_application_argument(function, argument, &mut self.heap)?;
+                self.compiled_control(transition.control)
+            }
+            3 | 14 => {
+                if operation == 14 {
+                    self.native_calls = self
+                        .native_calls
+                        .checked_sub(1)
+                        .ok_or(RuntimeFailure::InvalidControlState)?;
+                }
+                self.environment = self
+                    .scopes
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                Ok(0)
+            }
+            4 => {
+                let PureExprKind::Computation(PureComputation::Match(matcher)) =
+                    pure_expression(&self.program, coordinate()?)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let (transition, arm) = return_match_selected(
+                    matcher.arms().to_vec().into_boxed_slice(),
+                    self.environment.clone(),
+                    self.unpack(value)?,
+                    &self.heap,
+                )?;
+                let Control::Evaluate(_, environment) = transition.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                self.scope(environment)?;
+                Ok(arm as u64)
+            }
+            5 => {
+                let transition = dispatch_entry(
+                    &self.program,
+                    coordinate()?,
+                    self.environment.clone(),
+                    &mut self.heap,
+                    &mut self.work,
+                )?;
+                let Control::Return(result) = transition.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                self.pack(result)
+            }
+            6 => {
+                let PureExprKind::Computation(PureComputation::Tuple(tuple)) =
+                    pure_expression(&self.program, coordinate()?)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let transition = enter_tuple(tuple, self.environment.clone(), &mut self.work)?;
+                reserve_managed(&mut self.tuples, 1, RuntimeResource::FrameStorage, false)?;
+                self.tuples.push(
+                    transition
+                        .frame
+                        .ok_or(RuntimeFailure::InvalidControlState)?,
+                );
+                Ok(0)
+            }
+            7 => {
+                let Frame::Tuple {
+                    elements,
+                    next,
+                    values,
+                    environment,
+                } = self
+                    .tuples
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let item = self.unpack(value)?;
+                let transition =
+                    return_tuple(elements, next, values, environment, item, &mut self.heap)?;
+                if let Some(frame) = transition.frame {
+                    self.tuples.push(frame);
+                    Ok(0)
+                } else if let Control::Return(value) = transition.control {
+                    self.pack(value)
+                } else {
+                    Err(RuntimeFailure::InvalidControlState)
+                }
+            }
+            8 => {
+                let PureExprKind::Computation(PureComputation::Bind(binding)) =
+                    pure_expression(&self.program, coordinate()?)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let environment = self
+                    .environment
+                    .clone()
+                    .extend(binding.binder().id(), self.unpack(value)?)?;
+                self.scope(environment)?;
+                Ok(0)
+            }
+            9 => {
+                let Value::Intrinsic(intrinsic) = self
+                    .callees
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?
+                else {
+                    return Err(RuntimeFailure::UnexpectedFunctionValue);
+                };
+                let argument = self.unpack(value)?;
+                let result = apply_intrinsic(intrinsic, argument, &mut self.heap, &mut self.work)?;
+                self.pack(result)
+            }
+            10 => {
+                let Value::Intrinsic(intrinsic) = self
+                    .callees
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?
+                else {
+                    return Err(RuntimeFailure::UnexpectedFunctionValue);
+                };
+                if !intrinsic.authentic_module()
+                    || intrinsic.operation()
+                        != crate::core::packed::Intrinsic::Machine(
+                            ScalarKind::I32,
+                            MachineOperation::Handle,
+                        )
+                {
+                    return Err(RuntimeFailure::InvalidControlState);
+                }
+                let thunk = dispatch_entry(
+                    &self.program,
+                    coordinate()?,
+                    self.environment.clone(),
+                    &mut self.heap,
+                    &mut self.work,
+                )?;
+                let Control::Return(thunk) = thunk.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let entered = return_application_argument(thunk, Value::Unit, &mut self.heap)?;
+                let Control::Evaluate(_, environment) = entered.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                charge_runtime_work(&mut self.work, 1, RuntimePhase::Evaluation)?;
+                reserve_control(&mut self.handlers, 1, RuntimeResource::FrameStorage, false)?;
+                self.handlers.push(LlvmArithmeticBoundary {
+                    module: intrinsic.module(),
+                    scopes: self.scopes.len(),
+                    callees: self.callees.len(),
+                    tuples: self.tuples.len(),
+                    recursive: self.recursive.len(),
+                    native_boundaries: self.native_boundaries.len(),
+                });
+                self.scope(environment)?;
+                Ok(0)
+            }
+            11 => {
+                let boundary = self
+                    .handlers
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                let result = if flag == 0 {
+                    let Value::MachineScalar(result @ Scalar::I32(_)) = self.unpack(value)? else {
+                        return Err(RuntimeFailure::InvalidControlState);
+                    };
+                    Some(result)
+                } else {
+                    None
+                };
+                while self.scopes.len() > boundary.scopes {
+                    self.environment = self
+                        .scopes
+                        .pop()
+                        .ok_or(RuntimeFailure::InvalidControlState)?;
+                    disposal::check()?;
+                }
+                self.callees.truncate(boundary.callees);
+                self.tuples.truncate(boundary.tuples);
+                self.recursive.truncate(boundary.recursive);
+                self.native_boundaries.truncate(boundary.native_boundaries);
+                let value = machine_outcome(
+                    boundary.module,
+                    ScalarKind::I32,
+                    MachineOperation::Handle,
+                    if result.is_some() { 0 } else { 2 },
+                    result,
+                    &mut self.heap,
+                )?;
+                self.pack(value)
+            }
+            13 => {
+                let value = self.unpack(value)?;
+                if self.integer_left.replace(value).is_some() {
+                    return Err(RuntimeFailure::InvalidControlState);
+                }
+                Ok(0)
+            }
+            15 => {
+                let site = coordinate()?;
+                let ExecutableProgram::Effect(core) = &self.program else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let primitive = match pure_expression(&self.program, site)? {
+                    PureExprKind::Computation(PureComputation::Primitive(node)) => *node,
+                    PureExprKind::Computation(PureComputation::Apply(_)) => {
+                        let Some(LoweredCall::Integer(node)) = core.lowered_integer_call(site)
+                        else {
+                            return Err(RuntimeFailure::InvalidControlState);
+                        };
+                        node
+                    }
+                    _ => return Err(RuntimeFailure::InvalidControlState),
+                };
+                let right = self.unpack(value)?;
+                let left = self
+                    .integer_left
+                    .take()
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                let result = apply_primitive(
+                    primitive.primitive(),
+                    left,
+                    right,
+                    &mut self.heap,
+                    &mut self.work,
+                )?;
+                self.pack(result)
+            }
+            12 => {
+                let function = self.unpack(value)?;
+                if !matches!(function, Value::Function(_) | Value::ConstructorFunction(_)) {
+                    return Err(RuntimeFailure::UnexpectedFunctionValue);
+                }
+                reserve_managed(&mut self.callees, 1, RuntimeResource::FrameStorage, false)?;
+                self.callees.push(function);
+                Ok(0)
+            }
+            16 => {
+                let Some(constructor @ Value::ConstructorFunction(_)) = self.callees.pop() else {
+                    return Err(RuntimeFailure::UnexpectedFunctionValue);
+                };
+                let argument = self.unpack(value)?;
+                let transition =
+                    return_application_argument(constructor, argument, &mut self.heap)?;
+                let Control::Return(result) = transition.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                self.pack(result)
+            }
+            17 => {
+                let PureExprKind::Computation(PureComputation::RecursiveBind(group)) =
+                    pure_expression(&self.program, coordinate()?)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let transition = enter_recursive_binding(
+                    &self.program,
+                    group,
+                    self.environment.clone(),
+                    &mut self.heap,
+                    &mut self.work,
+                )?;
+                let Control::Evaluate(_, environment) = transition.control else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                if let Some(frame) = transition.frame {
+                    reserve_managed(&mut self.recursive, 1, RuntimeResource::FrameStorage, false)?;
+                    self.recursive.push(frame);
+                }
+                self.scope(environment)?;
+                Ok(0)
+            }
+            18 => {
+                let Some(Frame::InitializeRecursive {
+                    pending,
+                    next,
+                    body,
+                    environment,
+                }) = self.recursive.pop()
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                let value = self.unpack(value)?;
+                let transition = return_recursive_initialization(
+                    pending,
+                    next,
+                    body,
+                    environment,
+                    value,
+                    &mut self.heap,
+                )?;
+                if let Some(frame) = transition.frame {
+                    self.recursive.push(frame);
+                }
+                Ok(0)
+            }
+            19 => {
+                let value = self.unpack(value)?;
+                let control = instantiated_control(
+                    &self.program,
+                    coordinate()?,
+                    &self.environment.instantiation,
+                    value,
+                    &self.heap,
+                    &mut self.work,
+                )?;
+                self.compiled_control(control)
+            }
+            20 => {
+                let abstraction = coordinate()?;
+                let environment = project_type_abstraction(
+                    &self.program,
+                    abstraction,
+                    self.environment.clone(),
+                    &mut self.work,
+                )?;
+                self.pack(Value::Polymorphic {
+                    abstraction,
+                    environment,
+                })
+            }
+            21 => self.native_request(coordinate()?, self.unpack(value)?),
+            22 => {
+                let PureExprKind::Computation(PureComputation::LocalNominalScope(scope)) =
+                    pure_expression(&self.program, coordinate()?)?
+                else {
+                    return Err(RuntimeFailure::InvalidControlState);
+                };
+                if !self.checked.scope_nominals().contains(&scope.owner()) {
+                    return Err(RuntimeFailure::InvalidControlState);
+                }
+                let environment = activate_lexical_scope(
+                    scope.owner(),
+                    self.environment.clone(),
+                    &mut self.next_activation,
+                    &mut self.work,
+                )?;
+                self.scope(environment)?;
+                Ok(0)
+            }
+            23 => {
+                self.enter_native_boundary(coordinate()?)?;
+                Ok(0)
+            }
+            24 => {
+                self.native_boundaries
+                    .pop()
+                    .ok_or(RuntimeFailure::InvalidControlState)?;
+                Ok(0)
+            }
+            _ => Err(RuntimeFailure::InvalidControlState),
+        }
+    }
+}
+
+pub(crate) fn run_llvm_effect(
+    checked: &ValidatedEffectProgram,
+    source_bindings: Option<&crate::foreign::source_bindings::SourceNativeBindings>,
+    native: impl FnOnce(&mut LlvmRuntime<'_>) -> u64,
+) -> Result<Evaluation, RuntimeFailure> {
+    let disposal = disposal::Scope::enter();
+    let result = (|| {
+        let mut state = LlvmRuntime {
+            checked,
+            source_bindings,
+            program: ExecutableProgram::Effect(checked.shared()),
+            environment: Environment::new(),
+            scopes: Vec::new(),
+            callees: Vec::new(),
+            values: Vec::new(),
+            tuples: Vec::new(),
+            recursive: Vec::new(),
+            native_boundaries: Vec::new(),
+            next_activation: 0,
+            handlers: Vec::new(),
+            integer_left: None,
+            native_calls: 0,
+            heap: Vec::new(),
+            work: TypeWorkBudget::unbounded(),
+            failure: None,
+        };
+        if !checked.scope_nominals().is_empty() {
+            state.environment.instantiation = state
+                .environment
+                .instantiation
+                .with_scope_inventory(checked.scope_nominals(), &mut state.work)?;
+        }
+        let mut node = checked.root();
+        loop {
+            let expression = checked.node(node).ok_or(RuntimeFailure::MissingNode)?;
+            if let EffectExprKind::Operation(EffectOperation::NativeInterpret(boundary)) =
+                &expression.kind
+            {
+                state.enter_native_boundary(node)?;
+                node = boundary.body();
+                continue;
+            }
+            let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
+                group,
+            ))) = &expression.kind
+            else {
+                break;
+            };
+            let transition = enter_recursive_binding(
+                &state.program,
+                group,
+                std::mem::replace(&mut state.environment, Environment::new()),
+                &mut state.heap,
+                &mut state.work,
+            )?;
+            if transition.frame.is_some() {
+                return Err(RuntimeFailure::InvalidControlState);
+            }
+            let Control::Evaluate(next, environment) = transition.control else {
+                return Err(RuntimeFailure::InvalidControlState);
+            };
+            state.environment = environment;
+            node = next;
+        }
+        disposal::check()?;
+        let startup_boundaries = state.native_boundaries.len();
+        let result = native(&mut state);
+        if let Some(failure) = state.failure.take() {
+            return Err(failure);
+        }
+        if !state.scopes.is_empty()
+            || !state.callees.is_empty()
+            || !state.tuples.is_empty()
+            || !state.recursive.is_empty()
+            || !state.handlers.is_empty()
+            || state.integer_left.is_some()
+            || state.native_boundaries.len() != startup_boundaries
+        {
+            return Err(RuntimeFailure::InvalidControlState);
+        }
+        let value = state.unpack(result)?;
+        let result_type = checked
+            .node(node)
+            .ok_or(RuntimeFailure::MissingNode)?
+            .ty
+            .unqualified_shape();
+        let valid_result = match (result_type, &value) {
+            (Type::Bool, Value::Boolean(_))
+            | (Type::Unit, Value::Unit)
+            | (
+                Type::Tuple(_)
+                | Type::Nominal(_)
+                | Type::Application(_, _)
+                | Type::Bytes
+                | Type::String,
+                Value::Location(_),
+            )
+            | (Type::Bytes, Value::Bytes(_))
+            | (Type::String, Value::String(_))
+            | (Type::Int, Value::SmallInteger(_) | Value::PackedInteger { .. }) => true,
+            (Type::Nominal(id), Value::MachineScalar(scalar)) => {
+                id.module().is_builtin_machine()
+                    && scalar.kind().nominal(id.module()) == *result_type
+            }
+            (Type::Nominal(id), Value::Address(_)) => is_builtin_address(*id),
+            _ => false,
+        };
+        if !valid_result {
+            return Err(RuntimeFailure::InvalidControlState);
+        }
+        charge_runtime_work(&mut state.work, 1, RuntimePhase::Evaluation)?;
+        let (heap, value) =
+            own_observed_value(&state.program, std::mem::take(&mut state.heap), value)?;
+        Ok(Evaluation {
+            value,
+            trace: Vec::new(),
+            max_frame_depth: 0,
+            effect_trace: None,
+            heap,
+            #[cfg(test)]
+            runtime_work: state.work.used(),
+            #[cfg(test)]
+            allocation_frames: AllocationFrameObservations::default(),
+        })
+    })();
+    disposal.finish(result)
 }
 
 /// Evaluates one compiler-validated pure Core program.
