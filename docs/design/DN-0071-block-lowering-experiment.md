@@ -949,6 +949,44 @@ The retained pass passed the existing evaluator and architecture suites,
 the generic LLVM and checked overflow parity tests, and the combined
 Core, LLVM, and C search and native completion check.
 
+##### Local activations, search allocation, and LLVM locals
+
+Retain three slices in order, starting from `78b570fa`. For each slice,
+build the same release Core and hosted LLVM workloads, check complete
+outputs, and compare with the preceding commit and CPython. Use paired
+workload timings to check the LLVM regression guard. Keep each measured
+slice and its evidence in a separate commit. Use the existing focused
+tests for the retained implementation.
+
+1. **Use indexed Core activations.** Derive a bounded execution plan from
+   admitted function bodies. Start with ordinary pure bodies whose
+   arguments and let values can stay in local slots and whose branches
+   can run within the activation. Use the same plan for unary arguments
+   and proven flat tuple fields. The caller evaluates the callable and
+   operands in source order, transfers values to the activation, and
+   receives the result at its existing continuation or pending binding.
+   Keep the general machine for bodies outside the proof, including
+   observed syntax and traced execution. Compare Boolean and numeric
+   map/fold, polymorphic map/fold, and Boolean tree against Core. Check
+   existing capture, trace, arithmetic, and resource tests. Factorial
+   and Fibonacci are controls.
+2. **Reduce search allocation.** Use allocation samples and the frozen
+   4,104-vertex search to identify the largest reusable transient or
+   avoidable persistent backing. Preserve paid preparation, retained
+   values, and ordered completion. Check the full labelled route and
+   the existing combined Core, LLVM, and C search and native completion
+   gate. Report allocation calls and peak RSS with the paired timings.
+   Use the retained first slice as the comparison base.
+3. **Lower indexed LLVM locals.** Consume the first slice's checked
+   activation information in the hosted LLVM emitter. Start with
+   eligible ordinary bodies that can keep their inputs, let values, and
+   results in LLVM values across local branches. Keep actual captured
+   state and checked runtime boundaries for ordinary entry. Inspect the
+   emitted IR for removed local callbacks and compare the Boolean and
+   generic collection results with Core. Check the existing generic,
+   overflow, and combined native parity fixtures. Use the retained
+   second slice as the comparison base.
+
 ## Candidate directions
 
 Start with typed blocks and explicit edges. Lower ordinary code in direct style.
