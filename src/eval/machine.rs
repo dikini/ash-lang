@@ -3379,9 +3379,15 @@ pub(crate) const LLVM_CALL_BODY_TAG: u64 = 3 << 32;
 
 // The high bits 10 identify a signed 62-bit mathematical Int. This is
 // disjoint from the ordinary tags and from the all-ones failure sentinel.
-const LLVM_SMALL_INT_TAG: u64 = 2 << 62;
-const LLVM_SMALL_INT_MASK: u64 = (1 << 62) - 1;
-const LLVM_SMALL_INT_LIMIT: i128 = 1 << 61;
+pub(crate) const LLVM_SMALL_INT_TAG: u64 = 2 << 62;
+pub(crate) const LLVM_SMALL_INT_MASK: u64 = (1 << 62) - 1;
+pub(crate) const LLVM_SMALL_INT_LIMIT: i128 = 1 << 61;
+
+pub(crate) fn encode_llvm_small_int(value: i128) -> Option<u64> {
+    (-LLVM_SMALL_INT_LIMIT..LLVM_SMALL_INT_LIMIT)
+        .contains(&value)
+        .then_some(LLVM_SMALL_INT_TAG | (value as u64 & LLVM_SMALL_INT_MASK))
+}
 
 struct LlvmArithmeticBoundary {
     module: ModuleId,
@@ -3429,11 +3435,7 @@ impl LlvmRuntime<'_> {
             Value::Boolean(bit) => Some(u64::from(*bit)),
             Value::Unit => Some(2),
             Value::MachineScalar(Scalar::I32(value)) => Some((1 << 32) | u64::from(*value as u32)),
-            Value::SmallInteger(value)
-                if (-LLVM_SMALL_INT_LIMIT..LLVM_SMALL_INT_LIMIT).contains(value) =>
-            {
-                Some(LLVM_SMALL_INT_TAG | (*value as u64 & LLVM_SMALL_INT_MASK))
-            }
+            Value::SmallInteger(value) => encode_llvm_small_int(*value),
             _ => None,
         }
     }
@@ -3966,6 +3968,13 @@ impl LlvmRuntime<'_> {
                     .native_calls
                     .checked_sub(1)
                     .ok_or(RuntimeFailure::InvalidControlState)?;
+                Ok(0)
+            }
+            27 => {
+                // The generated inline integer path computes the same
+                // magnitude-based charge as apply_integer_arithmetic.
+                let cells = usize::try_from(value).map_err(|_| RuntimeFailure::ResourceCapacity)?;
+                charge_runtime_work(&mut self.work, cells, RuntimePhase::Evaluation)?;
                 Ok(0)
             }
             _ => Err(RuntimeFailure::InvalidControlState),

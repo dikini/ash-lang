@@ -290,7 +290,11 @@ main () = (
         assert!(function.contains("i64 %pair_left, i64 %pair_right"));
         assert!(function.contains("br i1 %condition"));
         assert!(function.contains("call i64 @ash_llvm_pair_"));
-        for opcode in [0, 1, 2, 4, 6, 7] {
+        assert!(function.contains("add nsw i64"));
+        assert!(function.contains("%small_equal"));
+        assert!(function.contains("%step(ptr %ctx, i32 27,"));
+        assert!(function.contains("%step(ptr %ctx, i32 15,"));
+        for opcode in [0, 1, 2, 4, 5, 6, 7] {
             assert!(!function.contains(&format!("%step(ptr %ctx, i32 {opcode},")));
         }
     }
@@ -330,16 +334,21 @@ fn llvm_integer_results_match_core_after_source_removal() {
         (
             r#"import @builtin.machine as M
 
-main : Unit -> Int
-main () = match (M.i32_from_int 0, M.i32_from_int 42) {
-    (M.I32Converted(zero), M.I32Converted(positive)) => match M.i32_sub(zero, positive) {
-        M.I32Value(negative) => (M.i32_to_int negative) * 1
-        _ => 0
+main : Unit -> (Int, Int, Int, Bool)
+main () = match (M.i32_from_int 0, M.i32_from_int 1) {
+    (M.I32Converted(zero), M.I32Converted(one)) => match M.i32_sub(zero, one) {
+        M.I32Value(negative) => {
+            let minus_one = M.i32_to_int negative
+            let minimum = minus_one * 2305843009213693952
+            let below = minimum + minus_one
+            (minus_one + minus_one, minimum + 0, below, below == minus_one * 2305843009213693953)
+        }
+        _ => (0, 0, 0, false)
     }
-    _ => 0
+    _ => (0, 0, 0, false)
 }
 "#,
-            "-42\n",
+            "(-2, -2305843009213693952, -2305843009213693953, true)\n",
         ),
         (
             r#"main : Unit -> Int

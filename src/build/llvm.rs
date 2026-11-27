@@ -16,7 +16,10 @@ use crate::{
         packed::Intrinsic,
         primitive::{Primitive, PrimitiveNode},
     },
-    eval::LLVM_CALL_BODY_TAG,
+    eval::{
+        LLVM_CALL_BODY_TAG, LLVM_SMALL_INT_LIMIT, LLVM_SMALL_INT_MASK, LLVM_SMALL_INT_TAG,
+        encode_llvm_small_int,
+    },
     evidence_validation::ValidatedInterfaceProgram,
     machine_scalar::{MachineOperation, ScalarKind},
     resolved::{BinderId, EffectMethodMode},
@@ -154,7 +157,7 @@ struct Expr {
 }
 
 enum ExprKind {
-    Immediate(u32),
+    Immediate(u64),
     Read {
         site: u32,
         binder: BinderId,
@@ -275,7 +278,7 @@ impl Lowering<'_> {
         let ty = Scalar::from_type(&node.ty)?;
         let kind = match &node.kind {
             EffectExprKind::Pure(PureExprKind::Value(PureValue::Boolean(value))) => {
-                ExprKind::Immediate(u32::from(value.value()))
+                ExprKind::Immediate(u64::from(value.value()))
             }
             EffectExprKind::Pure(PureExprKind::Value(PureValue::Unit(_))) => ExprKind::Immediate(2),
             EffectExprKind::Pure(PureExprKind::Variable(variable)) => {
@@ -299,11 +302,16 @@ impl Lowering<'_> {
                 self.function(id, depth + 1)?;
                 ExprKind::Literal(self.coordinate(id)?)
             }
+            EffectExprKind::Pure(PureExprKind::Value(PureValue::Integer(integer))) => {
+                if let Some(encoded) = integer.value().to_i128().and_then(encode_llvm_small_int) {
+                    // Inline integer literals need no backing or runtime work charge.
+                    ExprKind::Immediate(encoded)
+                } else {
+                    ExprKind::Literal(self.coordinate(id)?)
+                }
+            }
             EffectExprKind::Pure(PureExprKind::Value(
-                PureValue::Integer(_)
-                | PureValue::String(_)
-                | PureValue::Float(_)
-                | PureValue::Constructor(_),
+                PureValue::String(_) | PureValue::Float(_) | PureValue::Constructor(_),
             )) => ExprKind::Literal(self.coordinate(id)?),
             EffectExprKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
                 abstraction,
@@ -730,7 +738,7 @@ fn integer_pair(argument: &Expr) -> Option<[&Expr; 2]> {
 // lookup and tuple preparation before any other operand work.
 fn register_argument(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Read { .. } | ExprKind::Literal(_) => true,
+        ExprKind::Read { .. } | ExprKind::Literal(_) | ExprKind::Immediate(_) => true,
         ExprKind::Integer { left, right, .. } => {
             register_argument(left) && register_argument(right)
         }
@@ -759,7 +767,7 @@ fn verify_pair_worker(
 ) -> Result<bool> {
     work.charge(1).map_err(|_| Failure::Resource)?;
     Ok(match &expr.kind {
-        ExprKind::Immediate(_) => expr.ty == Scalar::Bool,
+        ExprKind::Immediate(_) => matches!(expr.ty, Scalar::Bool | Scalar::Int),
         ExprKind::Literal(_) => expr.ty == Scalar::Int,
         ExprKind::Read { binder, .. } => expr.ty == Scalar::Int && fields.contains(binder),
         ExprKind::Integer { left, right, .. } => {
@@ -800,7 +808,10 @@ fn verify_pair_worker(
 fn verify(expr: &Expr, definitions: &[Definition], handled: bool) -> Result<()> {
     match &expr.kind {
         ExprKind::Immediate(value) => {
-            if (*value < 2 && expr.ty == Scalar::Bool) || (*value == 2 && expr.ty == Scalar::Unit) {
+            if (*value < 2 && expr.ty == Scalar::Bool)
+                || (*value == 2 && expr.ty == Scalar::Unit)
+                || (*value & !LLVM_SMALL_INT_MASK == LLVM_SMALL_INT_TAG && expr.ty == Scalar::Int)
+            {
                 return Ok(());
             }
             return Err(Failure::Invalid);
@@ -1031,6 +1042,15 @@ pub(super) fn compile(
         "target triple = \"x86_64-unknown-linux-gnu\"\n\n",
         "declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)\n",
         "declare { i32, i1 } @llvm.smul.with.overflow.i32(i32, i32)\n\n",
+        "declare i64 @llvm.abs.i64(i64, i1 immarg)\n",
+        "declare i64 @llvm.ctlz.i64(i64, i1 immarg)\n\n",
+        "define internal i64 @ash_llvm_magnitude_bytes(i64 %value) {\n",
+        "  %absolute = call i64 @llvm.abs.i64(i64 %value, i1 false)\n",
+        "  %zeros = call i64 @llvm.ctlz.i64(i64 %absolute, i1 false)\n",
+        "  %round = sub nuw i64 71, %zeros\n",
+        "  %bytes = lshr i64 %round, 3\n",
+        "  ret i64 %bytes\n",
+        "}\n\n",
     ));
     for (index, expr) in lower.code.iter().enumerate() {
         let expr = expr.as_ref().ok_or(Failure::Invalid)?;
@@ -1164,6 +1184,105 @@ impl Emitter<'_> {
         ))
     }
 
+    fn inline_integer(
+        &mut self,
+        primitive: Primitive,
+        site: u32,
+        left: &str,
+        right: &str,
+    ) -> String {
+        let id = self.fresh();
+        let tag_mask = !LLVM_SMALL_INT_MASK;
+        let tag = LLVM_SMALL_INT_TAG;
+        writeln!(
+            self.output,
+            "  %tag_left{id} = and i64 {left}, {tag_mask}
+  %tag_right{id} = and i64 {right}, {tag_mask}
+  %inline_left{id} = icmp eq i64 %tag_left{id}, {tag}
+  %inline_right{id} = icmp eq i64 %tag_right{id}, {tag}
+  %inline_both{id} = and i1 %inline_left{id}, %inline_right{id}
+  br i1 %inline_both{id}, label %small_{id}, label %exact_{id}
+small_{id}:
+  %shift_left{id} = shl i64 {left}, 2
+  %shift_right{id} = shl i64 {right}, 2
+  %small_left{id} = ashr i64 %shift_left{id}, 2
+  %small_right{id} = ashr i64 %shift_right{id}, 2"
+        )
+        .unwrap();
+        match primitive {
+            Primitive::Add => {
+                // Two signed 62-bit operands always sum within signed i64.
+                // The smaller inline width determines whether to pack it.
+                let limit = LLVM_SMALL_INT_LIMIT;
+                let minimum = -limit;
+                let mask = LLVM_SMALL_INT_MASK;
+                writeln!(
+                    self.output,
+                    "  %small_sum{id} = add nsw i64 %small_left{id}, %small_right{id}
+  %small_low{id} = icmp sge i64 %small_sum{id}, {minimum}
+  %small_high{id} = icmp slt i64 %small_sum{id}, {limit}
+  %small_fits{id} = and i1 %small_low{id}, %small_high{id}
+  br i1 %small_fits{id}, label %small_add_{id}, label %exact_{id}
+small_add_{id}:
+  %small_bits{id} = and i64 %small_sum{id}, {mask}
+  %small_value{id} = or i64 %small_bits{id}, {tag}"
+                )
+                .unwrap();
+            }
+            Primitive::Equal => {
+                writeln!(
+                    self.output,
+                    "  %small_equal{id} = icmp eq i64 {left}, {right}
+  %small_value{id} = zext i1 %small_equal{id} to i64"
+                )
+                .unwrap();
+            }
+            Primitive::Multiply => unreachable!("multiply uses the exact runtime path"),
+        }
+        writeln!(
+            self.output,
+            "  %bytes_left{id} = call i64 @ash_llvm_magnitude_bytes(i64 %small_left{id})
+  %bytes_right{id} = call i64 @ash_llvm_magnitude_bytes(i64 %small_right{id})"
+        )
+        .unwrap();
+        if primitive == Primitive::Add {
+            writeln!(
+                self.output,
+                "  %cells{id} = add nuw i64 %bytes_left{id}, %bytes_right{id}"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                self.output,
+                "  %more_bytes{id} = icmp ugt i64 %bytes_left{id}, %bytes_right{id}
+  %cells{id} = select i1 %more_bytes{id}, i64 %bytes_left{id}, i64 %bytes_right{id}"
+            )
+            .unwrap();
+        }
+        writeln!(self.output, "  %charge{id} = add nuw i64 %cells{id}, 1").unwrap();
+        self.step(27, 0, &format!("%charge{id}"));
+        writeln!(
+            self.output,
+            "  br label %small_done_{id}
+small_done_{id}:
+  br label %integer_done_{id}
+exact_{id}:"
+        )
+        .unwrap();
+        self.step(13, 0, left);
+        let exact = self.step(15, site, right);
+        writeln!(
+            self.output,
+            "  br label %exact_done_{id}
+exact_done_{id}:
+  br label %integer_done_{id}
+integer_done_{id}:
+  %integer{id} = phi i64 [ %small_value{id}, %small_done_{id} ], [ {exact}, %exact_done_{id} ]"
+        )
+        .unwrap();
+        format!("%integer{id}")
+    }
+
     fn dispatch(&mut self, dispatch: &str) -> String {
         let id = self.fresh();
         let call_tag = LLVM_CALL_BODY_TAG >> 32;
@@ -1266,12 +1385,19 @@ impl Emitter<'_> {
                 self.step(9, 0, &value)
             }
             ExprKind::Integer {
-                site, left, right, ..
+                site,
+                primitive,
+                left,
+                right,
             } => {
                 let left = self.expr(left);
                 let right = self.expr(right);
-                self.step(13, 0, &left);
-                self.step(15, *site, &right)
+                if *primitive == Primitive::Multiply {
+                    self.step(13, 0, &left);
+                    self.step(15, *site, &right)
+                } else {
+                    self.inline_integer(*primitive, *site, &left, &right)
+                }
             }
             ExprKind::Checked {
                 operation,
