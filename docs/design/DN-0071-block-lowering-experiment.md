@@ -861,6 +861,30 @@ The existing evaluator and architecture suites, generic LLVM build parity,
 and the combined Core, LLVM, and C search and native completion check passed
 at the end of the loop.
 
+##### Pass argument fields and results directly
+
+Prepare the existing flat tuple parameter proof with the checked program.
+The proof identifies the ordered field binders and the entry arm and
+establishes that the body has no use of the whole argument, including in
+nested captures. The evaluator and hosted LLVM consume the same proof.
+Evaluate the callable first and the fields once in their existing order.
+Bind the resulting fields in the actual captured environment and enter the
+arm directly. Preserve ordinary application for calls that need the tuple
+value or whose target cannot use the prepared entry.
+
+In the result-only evaluator, deliver completed values directly to a
+pending ordinary let binding where the transition already has the value
+and the destination. Preserve the binding's lifetime, failure checks, and
+the continuations needed by its surrounding expression. Retain numbered
+lexical reads and the existing grouped writers. Contiguous activation
+storage and temporary liveness belong to the later lowering design.
+
+Compare release Core and hosted LLVM with the frozen `d083b4aa` hosts and
+the same CPython workloads. Check full outputs on each run and use paired
+timings and allocation counts to decide which pass to retain. Check the
+existing evaluator, architecture, generic LLVM, and combined Core/LLVM/C
+parity cases on the retained pass.
+
 ## Candidate directions
 
 Start with typed blocks and explicit edges. Lower ordinary code in direct style.
