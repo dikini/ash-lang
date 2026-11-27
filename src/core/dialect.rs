@@ -2247,6 +2247,14 @@ impl<F: CoreOperationFamily> ValidatedCoreProgram<F> {
         self.node(id).map(|_| id)
     }
 
+    pub(crate) fn activation(
+        &self,
+        body: NodeId,
+        parameter: BinderId,
+    ) -> Option<&super::activation::Activation> {
+        self.0.activation(body, parameter)
+    }
+
     pub(crate) fn lexical_slot(&self, id: NodeId) -> u8 {
         self.0.lexical_slot(id)
     }

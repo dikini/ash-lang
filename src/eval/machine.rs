@@ -3902,6 +3902,12 @@ pub struct LlvmRuntime<'a> {
 /// Distinguishes a newly entered body coordinate from an ordinary return value.
 pub(crate) const LLVM_CALL_BODY_TAG: u64 = 3 << 32;
 
+pub(crate) const LLVM_NATIVE_CALL_DEPTH_LIMIT: usize = 512;
+
+// A location is already backed by the invocation's managed heap. Its word
+// need not retain another Value in the host's handle table.
+const LLVM_LOCATION_TAG: u64 = 4 << 32;
+
 // The high bits 10 identify a signed 62-bit mathematical Int. This is
 // disjoint from the ordinary tags and from the all-ones failure sentinel.
 pub(crate) const LLVM_SMALL_INT_TAG: u64 = 2 << 62;
@@ -3966,6 +3972,11 @@ impl LlvmRuntime<'_> {
     }
 
     fn pack(&mut self, value: Value) -> Result<u64, RuntimeFailure> {
+        if let Value::Location(location) = &value
+            && let Ok(index) = u32::try_from(*location)
+        {
+            return Ok(LLVM_LOCATION_TAG | u64::from(index));
+        }
         if let Some(inline) = Self::inline_value(&value) {
             return Ok(inline);
         }
@@ -4002,6 +4013,13 @@ impl LlvmRuntime<'_> {
                 .get(raw as u32 as usize)
                 .cloned()
                 .ok_or(RuntimeFailure::InvalidControlState),
+            raw if raw >> 32 == LLVM_LOCATION_TAG >> 32 => {
+                let location = raw as u32 as usize;
+                if location >= self.heap.len() {
+                    return Err(RuntimeFailure::InvalidLocation);
+                }
+                Ok(Value::Location(location))
+            }
             raw if raw & !LLVM_SMALL_INT_MASK == LLVM_SMALL_INT_TAG => {
                 Ok(Value::SmallInteger(i128::from((raw << 2) as i64 >> 2)))
             }
@@ -4049,19 +4067,40 @@ impl LlvmRuntime<'_> {
         self.compiled_control(Control::Evaluate(plan.arm, environment))
     }
 
+    #[inline(never)]
+    fn finish_local_call(&mut self, body: NodeId, reads: u64) -> Result<u64, RuntimeFailure> {
+        let Some(Value::Function(closure)) = self.callees.pop() else {
+            return Err(RuntimeFailure::InvalidControlState);
+        };
+        if closure.body != body {
+            return Err(RuntimeFailure::InvalidControlState);
+        }
+        // The emitted body is total until this charge and cannot publish
+        // a value or call back into the runtime while its slots are live.
+        self.check_native_call_depth()?;
+        let reads = usize::try_from(reads).map_err(|_| RuntimeFailure::ResourceCapacity)?;
+        charge_runtime_work(&mut self.work, reads, RuntimePhase::Capture)?;
+        drop(closure);
+        disposal::check()?;
+        Ok(0)
+    }
+
     fn check_native_call_depth(&self) -> Result<(), RuntimeFailure> {
         // Compiled calls and instantiation bodies use the host stack.
-        const MAX_NATIVE_CALLS: usize = 512;
-        if self.native_calls >= MAX_NATIVE_CALLS {
-            return Err(resource_failure(
-                ResourceFailureCause::ConfiguredCapacity,
-                RuntimePhase::Evaluation,
-                RuntimeResource::FrameStorage,
-                Some(1),
-                Some(0),
-            ));
+        if self.native_calls >= LLVM_NATIVE_CALL_DEPTH_LIMIT {
+            return Err(Self::native_call_depth_failure());
         }
         Ok(())
+    }
+
+    fn native_call_depth_failure() -> RuntimeFailure {
+        resource_failure(
+            ResourceFailureCause::ConfiguredCapacity,
+            RuntimePhase::Evaluation,
+            RuntimeResource::FrameStorage,
+            Some(1),
+            Some(0),
+        )
     }
 
     fn native_request(&mut self, site: NodeId, value: Value) -> Result<u64, RuntimeFailure> {
@@ -4535,12 +4574,11 @@ impl LlvmRuntime<'_> {
                     .ok_or(RuntimeFailure::InvalidControlState)?;
                 Ok(0)
             }
-            // Specialized pair calls carry arguments in registers and
-            // need only the same native call-depth accounting.
+            // The register worker owns its nested depth until it returns.
             25 => {
                 self.check_native_call_depth()?;
                 self.native_calls += 1;
-                Ok(0)
+                Ok(self.native_calls as u64)
             }
             26 => {
                 self.native_calls = self
@@ -4557,6 +4595,8 @@ impl LlvmRuntime<'_> {
                 Ok(0)
             }
             28 => self.bind_tuple_arguments(coordinate()?, value),
+            29 => self.finish_local_call(coordinate()?, value),
+            30 => Err(Self::native_call_depth_failure()),
             _ => Err(RuntimeFailure::InvalidControlState),
         }
     }

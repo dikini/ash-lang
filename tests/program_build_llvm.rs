@@ -284,7 +284,10 @@ main () = (
     assert_eq!(paired.len(), 2);
     assert!(paired.iter().any(|function| {
         let (index, _) = function.split_once('(').unwrap();
+        // A computed argument needs the managed entry, which can bind
+        // proven tuple fields directly into the ordinary arm.
         ir.contains(&format!("call i64 @ash_llvm_fn_{index}("))
+            || ir.contains(&format!("call i64 @ash_llvm_tuple_arm_{index}("))
     }));
     for function in paired {
         assert!(function.contains("i64 %pair_left, i64 %pair_right"));

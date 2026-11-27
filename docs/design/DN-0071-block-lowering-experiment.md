@@ -1059,6 +1059,91 @@ passed.
 | Boolean tree | 103.74 → 105.07 | 112.10 → 108.02 | 21.24 | +1.4% [−1.1%, +2.4%] | −3.2% [−4.1%, −2.4%] |
 | Search, 4,104 vertices | 560.99 → 554.74 | 776.40 → 767.05 | 28.02 | −1.0% [−2.0%, +0.6%] | −1.3% [−1.7%, −0.8%] |
 
+##### LLVM local value results
+
+The hosted emitter uses the checked Core activation for known calls
+whose bodies only move values, branch, and return. Strict operands
+arrive as ABI words. Tuple field storage is unnecessary for these
+calls. The caller retains the actual callable through operand
+evaluation. The completion operation checks its body and the native
+depth limit, charges the executed source reads, and releases it before
+the caller can use the result. Generic calls and arithmetic bodies
+continue through their existing entries.
+
+The Boolean tree hot call uses the new entry. The existing Boolean
+branch fixture also uses it for unary calls. In both cases scalar
+promotion removes the private local storage, and the resulting worker
+contains no runtime callbacks. The generic collection and search
+modules in this comparison use their existing paths.
+
+The first native pass improved LLVM Boolean tree by 6.0% against the
+search allocation slice. Its cumulative comparison showed small LLVM
+factorial and Fibonacci regressions. The refinement carries the
+current depth through verified recursive workers in a register. The
+outer worker enters and leaves the host depth counter once. A recursive
+entry checks the same 512-call limit after evaluating its operands. A
+refusal still reaches the structured runtime failure path.
+
+The depth pass cleared both integer controls. Its cumulative search
+timing showed a 0.4% LLVM slowdown and a separate paired rerun found
+0.6%. The emitted search module was byte-identical across those builds.
+The final refinement encodes an ordinary heap location directly in the
+LLVM word when the index fits in 32 bits. The receiving runtime checks
+it against the invocation's actual heap. This removes repeated table
+entries for already-backed values. Wider indexes, owning values, and
+prepaid native result slots keep their existing transport.
+
+The existing generic and packed-value, checked overflow, and Boolean
+branch and recursive-pair LLVM parity cases passed. The latter checks
+for a managed fallback when the argument needs ordinary evaluation and
+accepts the existing direct tuple entry for that path. The combined
+Core, LLVM, and C native completion gate also passed. A built program
+reached the logical native call depth of 512 and returned 510. One
+additional recursive call produced the structured control-frame
+exhaustion and complete cleanup.
+
+The final pass also passed the existing LLVM reservation-refusal
+checks. Local worker inspection used LLVM scalar promotion to verify
+SSA values and the absence of callbacks inside the body. The eligible
+Boolean tree module contains one local worker call site. The generic
+collections benefit from the shared heap-location encoding. The search
+LLVM executable peaked at 251.80 MiB compared with 326.70 MiB for
+`78b570fa`. Its allocation count stayed at the second slice's 3,712,757
+calls, 15.6% below the original count.
+
+This table compares the LLVM slice with its immediate predecessor,
+`83e8370d`. It uses 21 paired rounds after three warmups on one pinned
+CPU. Each invocation checked its full output. Times are median wall
+milliseconds and changes have family-adjusted 95% intervals.
+
+| Workload | Core before → after | LLVM before → after | CPython | Core wall change | LLVM wall change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Factorial | 31.09 → 31.58 | 32.99 → 32.87 | 37.73 | +0.8% [+0.2%, +2.4%] | −0.2% [−2.0%, +0.4%] |
+| Fibonacci | 233.24 → 232.42 | 68.24 → 47.57 | 120.54 | −0.3% [−0.9%, −0.1%] | −30.3% [−30.5%, −30.0%] |
+| Numeric map/fold | 96.37 → 94.87 | 109.82 → 96.95 | 25.18 | −1.6% [−3.1%, −0.4%] | −11.6% [−12.1%, −10.7%] |
+| Boolean map/fold | 104.71 → 103.36 | 129.90 → 111.71 | 25.53 | −1.1% [−3.4%, +0.5%] | −14.5% [−15.5%, −13.8%] |
+| Polymorphic map/fold | 135.63 → 133.39 | 212.27 → 197.59 | 25.34 | −1.9% [−2.9%, −0.6%] | −6.8% [−7.4%, −6.2%] |
+| Boolean tree | 101.90 → 102.44 | 108.46 → 90.93 | 21.22 | +0.5% [−1.4%, +2.9%] | −16.3% [−16.9%, −15.2%] |
+| Search, 4,104 vertices | 555.52 → 552.33 | 773.33 → 694.51 | 28.16 | −0.5% [−1.1%, +1.6%] | −10.2% [−10.5%, −9.7%] |
+
+The cumulative comparison uses the same final samples, paired against
+`78b570fa` in the same rounds.
+
+| Workload | Core before → after | LLVM before → after | CPython | Core wall change | LLVM wall change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Factorial | 33.10 → 31.58 | 32.71 → 32.87 | 37.73 | −3.8% [−5.8%, −3.3%] | +0.5% [−0.1%, +1.5%] |
+| Fibonacci | 247.82 → 232.42 | 66.61 → 47.57 | 120.54 | −6.5% [−7.7%, −6.1%] | −28.5% [−29.2%, −28.3%] |
+| Numeric map/fold | 113.91 → 94.87 | 110.00 → 96.95 | 25.18 | −16.7% [−17.2%, −15.9%] | −12.2% [−13.1%, −10.5%] |
+| Boolean map/fold | 110.66 → 103.36 | 131.55 → 111.71 | 25.53 | −6.8% [−7.5%, −5.2%] | −15.1% [−16.2%, −14.6%] |
+| Polymorphic map/fold | 150.58 → 133.39 | 215.76 → 197.59 | 25.34 | −11.7% [−13.4%, −9.8%] | −8.2% [−8.9%, −7.9%] |
+| Boolean tree | 125.13 → 102.44 | 111.65 → 90.93 | 21.22 | −18.2% [−18.9%, −15.4%] | −18.3% [−19.3%, −17.6%] |
+| Search, 4,104 vertices | 554.96 → 552.33 | 772.62 → 694.51 | 28.16 | −0.3% [−1.3%, +1.1%] | −10.2% [−10.6%, −9.9%] |
+
+Six LLVM workloads improved against the original baseline. The
+factorial interval spans improvement and slowdown, in both wall and CPU
+time. Core search timing was also inconclusive. The final search takes
+about 20 times CPython time on Core and 25 times on LLVM.
+
 ## Candidate directions
 
 Start with typed blocks and explicit edges. Lower ordinary code in direct style.
