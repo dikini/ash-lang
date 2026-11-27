@@ -982,7 +982,7 @@ pub struct Machine<'runtime> {
     activation_slots: Vec<Value>,
     nullary_values: [Option<(crate::types::ConstructorId, Location)>; 16],
     lexical_addresses: [Option<(NodeId, usize)>; 64],
-    instantiated_views: [Option<InstantiatedView>; 16],
+    instantiated_views: [Option<InstantiatedView>; INSTANTIATED_VIEW_SLOTS],
     instantiation_work: TypeWorkBudget,
     tuple_parameters: [Option<TupleParameterCacheEntry>; 16],
     integer_worker: Option<(NodeId, BinderId, Option<integer_worker::Worker>)>,
@@ -3224,6 +3224,8 @@ fn return_primitive_right(
     )?)))
 }
 
+const INSTANTIATED_VIEW_SLOTS: usize = 16;
+
 struct InstantiatedView {
     node: NodeId,
     abstraction: NodeId,
@@ -3949,6 +3951,7 @@ pub struct LlvmRuntime<'a> {
     integer_left: Option<Value>,
     native_calls: usize,
     heap: Vec<HeapCell>,
+    instantiated_views: [Option<InstantiatedView>; INSTANTIATED_VIEW_SLOTS],
     work: TypeWorkBudget,
     failure: Option<RuntimeFailure>,
 }
@@ -4595,15 +4598,19 @@ impl LlvmRuntime<'_> {
             }
             19 => {
                 let value = self.unpack(value)?;
+                let node = coordinate()?;
+                let index = node.value() as usize % self.instantiated_views.len();
                 let control = instantiated_control(
                     &self.program,
-                    coordinate()?,
+                    node,
                     &self.environment.instantiation,
                     value,
                     &self.heap,
                     &mut self.work,
-                    None,
+                    Some(&mut self.instantiated_views[index]),
                 )?;
+                // A replaced snapshot can report a teardown failure.
+                disposal::check()?;
                 self.compiled_control(control)
             }
             20 => {
@@ -4712,6 +4719,7 @@ pub(crate) fn run_llvm_effect(
             integer_left: None,
             native_calls: 0,
             heap: Vec::new(),
+            instantiated_views: std::array::from_fn(|_| None),
             work: TypeWorkBudget::unbounded(),
             failure: None,
         };
