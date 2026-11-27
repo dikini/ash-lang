@@ -790,6 +790,31 @@ bytes a word at a time.
 Full workspace verification, all 14 opt-in LLVM build tests, and the
 combined Core, LLVM, and C search and native completion check passed.
 
+#### Prepare lexical slots before execution
+
+Attach lexical slots to the existing execution metadata on validated Core.
+Lowering uses the resolved binder identities, parameter and pattern order,
+and the derived capture layout to prepare addresses before evaluation. The
+first slice indexes the ordered suffix of a lexical environment. Parameters,
+let bindings, and match bindings extend that suffix in their existing order.
+Capture entries use the order selected for the callable. A relative slot
+can select the same binder in either a linked or grouped environment.
+
+The evaluator uses the prepared slot before a binder search. Hosted LLVM
+emits the same slot at a variable read. Both verify the binder against the
+active environment and use the ordinary lookup when projection, recursion,
+or shared Core changes the expected layout. Keep existing work charges and
+structured failures. Keep lexical Scope and type instantiation snapshots
+separate from value slots.
+
+Build and compare the candidate and frozen Core and LLVM hosts with the same
+CPython workloads. Check the complete result on each timed run. Use Boolean
+and polymorphic map/fold, Boolean tree, and large search to measure the
+candidate, with Fibonacci and factorial as controls. Use separated paired
+timings so LLVM slowdowns remain visible. Check the existing evaluator,
+architecture, and focused LLVM parity tests on the retained candidate.
+Temporary placement and a separate lowering IR are later design work.
+
 ## Candidate directions
 
 Start with typed blocks and explicit edges. Lower ordinary code in direct style.
