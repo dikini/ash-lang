@@ -560,7 +560,8 @@ handling and 11–12% in memory-copy routines. Separate allocator probes counted
 map/fold, and 5.12 million for one 4,104-vertex search. These counts include
 temporary storage. The numeric and Boolean list builders differ. The
 polymorphic numeric comparison uses the same builder and callbacks as its
-monomorphic control. Fibonacci's improvement transfers to generic calls.
+monomorphic control. Indexed arguments and smaller return records are
+candidates for the shared evaluator.
 Factorial's remaining cost is different: byte packing alone accounted for 35%
 of samples. Keeping arithmetic-ready digits is a separate representation
 experiment.
@@ -581,7 +582,7 @@ arithmetic failure cases, or bound output storage. A list length determines the
 number of output nodes for a successful length-preserving map. Callback work
 and allocation need their own bounds. In search, a depth bound sizes path
 scratch while total work depends on the explored paths. A bound determines a
-reservation size; actual persistent storage still needs fallible preparation.
+reservation size. Actual persistent storage still needs fallible preparation.
 Any speculative bulk reservation must preserve the existing incremental path
 from before callbacks or native work. The
 [native pointer-pair rule](../../spec/dynamic-semantics.md#native-symbol-execution)
@@ -598,6 +599,49 @@ than projected Ash speedups.
 [Lua](https://www.lua.org/doc/jucs05.pdf) ·
 [Xi and Pfenning](https://www.cs.cmu.edu/~fp/papers/pldi98dml.pdf) ·
 [Hoffmann, Aehlig and Hofmann](https://www.cs.cmu.edu/~janh/assets/pdf/HoffmannAH12.pdf)
+
+### Paired comparison after implementation
+
+Commit `d5427f6b` inspects direct cells before following aliases and retains
+tuple operand descriptors in the checked arena. The evaluator passes fields
+directly when the actual closure immediately matches its argument in a
+single arm with up to eight flat binders and the whole argument is unused.
+Other call shapes use the ordinary tuple path. Tuple fields retain their
+fallible preflight. An elided tuple has no heap-cell reservation of its own.
+
+Compare the frozen hosts from `569166d4` with release hosts built from
+`d5427f6b`. Each lane uses identical workload sources across the two Ash
+versions and checks the expected value or complete labelled route. Times are
+median wall milliseconds from 11 fresh processes per lane, with two warmups
+and shuffled lane order. The first five rows execute 32 kernels per process.
+
+| Workload | Before | After | CPython | Core wall time reduction |
+| --- | ---: | ---: | ---: | ---: |
+| Factorial | 26.9 | 26.0 | 30.4 | 3% |
+| Fibonacci | 257.3 | 253.8 | 122.8 | 1% |
+| Numeric map/fold | 176.6 | 144.9 | 27.2 | 18% |
+| Boolean map/fold | 211.9 | 145.5 | 28.0 | 31% |
+| Polymorphic numeric map/fold | 210.4 | 174.1 | 27.2 | 17% |
+| Boolean tree | 247.6 | 165.9 | 22.7 | 33% |
+| Search, 72 vertices | 13.3 | 12.8 | 17.0 | 3% |
+| Search, 520 vertices | 79.0 | 73.7 | 18.7 | 7% |
+| Search, 4,104 vertices | 695.3 | 641.9 | 29.8 | 8% |
+
+The allocation probe counted 41% fewer `malloc` and `calloc` calls for
+Boolean map/fold, 30% fewer for polymorphic numeric map/fold, and 25%
+fewer for the largest search. Boolean tree peak RSS fell from 36.1 to
+4.7 MiB. The paired Fibonacci and factorial controls moved by less than 4%.
+The remaining graph run still makes 3.84 million allocation calls.
+
+The after profiles still put the evaluator loop, return handling, dispatch,
+and memory copies among the largest visible costs. The graph also continues
+to pay for lexical lookup and type substitution. The current tuple proof
+covers flat binder patterns. Nested constructor matches and multiple arms
+still use general matching. The next shared comparison should test indexed
+locals and direct lowering of matches and calls, with separate counts for tuple
+publication, match scratch, and environment entries before testing a
+size-based bulk reservation. Full workspace verification and the combined
+Core, LLVM, and C continuation and native completion check passed.
 
 ## Candidate directions
 
