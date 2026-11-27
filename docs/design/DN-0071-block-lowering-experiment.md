@@ -1229,6 +1229,62 @@ within measurement uncertainty. Core Fibonacci still takes longer.
 Profiles of the baseline and final builds put more than 99% of its
 samples in the integer worker, outside the new resume path.
 
+### Clang optimization and cross-language ThinLTO
+
+Both experiments used the workloads above and the hosted implementation
+at `1b683da9`. Each comparison used 21 paired rounds after three warmups
+on one pinned CPU. Every run matched the frozen result. The tables
+report median wall milliseconds and family-adjusted 95% intervals for
+the paired changes.
+
+For the optimization-level comparison, Clang 21.1.8 built `-O2` and `-O3`
+objects from the same checked Ash IR. Each pair linked the same Rust
+host objects. The rebuilt `-O2` executables matched the frozen baseline
+byte for byte.
+
+| Workload | `-O2` ms | `-O3` ms | `-O3` paired change |
+| --- | ---: | ---: | ---: |
+| Factorial | 20.36 | 20.30 | −0.08% [−3.34%, +0.96%] |
+| Fibonacci | 48.17 | 48.17 | +0.11% [−0.16%, +0.91%] |
+| Numeric map/fold | 101.94 | 101.93 | −0.49% [−1.06%, +0.84%] |
+| Boolean map/fold | 109.63 | 109.45 | +0.12% [−0.75%, +0.95%] |
+| Polymorphic map/fold | 192.35 | 192.96 | +0.40% [−0.51%, +1.87%] |
+| Boolean tree | 82.18 | 82.73 | +0.78% [+0.06%, +1.51%] |
+| Search, 4,104 vertices | 707.22 | 708.28 | +0.21% [−0.89%, +1.44%] |
+
+Factorial and Fibonacci produced byte-identical executables at both
+levels. The only clear timing change was the 0.78% Boolean tree
+slowdown. The sum of the seven per-module median Clang object-generation
+times rose from 715 ms to 725 ms. These timings exclude linking.
+
+For the ThinLTO comparison, Rust 1.97.1 used `-C linker-plugin-lto`. Clang 21.1.8
+generated `-O2` ThinLTO bitcode from the same Ash IR. Rust's LLD 22.1.6
+linked the joint build. The separate LLVM 22 control used that LLD to
+compile the Ash bitcode into a relocatable PIC object before linking it
+with the Rust ThinLTO host. This controls for the native code-generation
+pipeline when comparing joint optimization with a separate Ash object.
+
+| Workload | Current | Rust LTO | Separate | Joint | Joint vs. separate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Factorial | 34.75 | 34.43 | 34.25 | 33.09 | −2.0% [−14.4%, +7.0%] |
+| Fibonacci | 52.40 | 52.28 | 43.13 | 42.62 | +0.6% [−4.3%, +2.6%] |
+| Numeric map/fold | 109.01 | 107.88 | 109.02 | 110.49 | +0.3% [−0.6%, +3.9%] |
+| Boolean map/fold | 109.49 | 109.08 | 110.40 | 110.05 | +0.6% [−0.6%, +1.6%] |
+| Generic map/fold | 193.68 | 191.59 | 192.91 | 192.76 | +0.2% [−1.3%, +1.3%] |
+| Boolean tree | 82.99 | 81.50 | 81.40 | 81.10 | −0.1% [−1.1%, +0.7%] |
+| Search | 700.16 | 695.78 | 696.59 | 698.69 | −0.1% [−0.7%, +1.0%] |
+
+Fibonacci improved by about 20% in paired runs against the current build.
+The separate LLVM 22 path reproduced the gain. Every joint-versus-separate
+interval spans zero. The standalone Ash entry symbol disappeared in the
+joint search build. Its generated workers still call `step` indirectly for
+structural matches. Rust-only ThinLTO accounts for almost all of the
+35.5% reduction in executable file size.
+
+For this hosted build, the experiments identify code-generation and file-size
+wins. The remaining per-operation callbacks point to lowering the checked
+operations themselves as the next architectural question.
+
 ## Candidate directions
 
 Start with typed blocks and explicit edges. Lower ordinary code in direct style.
