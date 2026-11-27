@@ -1156,6 +1156,12 @@ and 9.5% respectively. Destruction samples include work outside
 teardown. The allocator percentages measure time in those functions and
 give no estimate of the speedup from changing allocators.
 
+In search, allocation routines alone accounted for 9.2% on Core and
+23.0% on LLVM, and free accounted for 4.3% and 7.9%. Applied to the
+unprofiled CPU medians, the full allocator shares equal roughly 91 ms
+and 250 ms per run. Destruction accounts for another 47 ms and 95 ms.
+Fibonacci spent less than 0.2 ms in allocator routines on either backend.
+
 1. Prepare a Core resume point for a Boolean match on an ordinary call
    through a lexical binding. The saved point selects a checked arm
    when the result arrives. Verify branch order, tail recursion, and the
@@ -1171,6 +1177,57 @@ give no estimate of the speedup from changing allocators.
    native resource gate.
 
 Each slice uses the existing allocator and resource cleanup paths.
+
+The 4,104-vertex search exercised the prepared Core resume point 77,861
+times. The first paired comparison found no search speedup. The next
+build moved resume setup out of the main evaluator loop and had the
+completed Boolean select its arm directly.
+
+The LLVM Boolean map and fold each entered a checked local worker 12,800
+times. An indirect tuple call with a closure field returned the same
+result as Core through the ordinary entry. The fixed handler retains
+its ordinary success call, and the existing probe now follows the
+argument used by that dispatch in the emitted IR.
+
+The hosted cache avoided 62 of 25,664 full instantiations in the
+sustained polymorphic map/fold and avoided zero of 96,314 in the larger
+search. Reuse requires both exact snapshots and a retained entry. The
+cache retains the existing key and cost and observes teardown failure
+before opening the next compiled frame.
+
+LLVM admits cache entries from the empty caller snapshot. The final
+counter run still avoided all 62 instantiations in polymorphic map/fold.
+An instantiated caller uses the ordinary checked computation and leaves
+the cache entry available for reuse.
+
+The evaluator tests, architecture inventory, LLVM reservation refusals,
+higher-order parity, fixed-handler probe, and the combined Core, LLVM,
+and C native resource gate passed. The combined gate compared completion
+and the refusals for incorrect native resource order.
+
+The final comparison used 21 paired rounds after three warmups on one
+pinned CPU. All invocations checked the complete output. The table gives
+median wall milliseconds with family-adjusted 95% intervals for the
+paired wall change from `5e8bd665` to `1b683da9`. The CPython version
+was 3.12.9.
+
+| Workload | Core before → after | LLVM before → after | CPython | Core wall change | LLVM wall change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Factorial | 31.50 → 32.20 | 32.83 → 32.27 | 37.77 | +1.7% [−0.3%, +2.7%] | −1.7% [−2.7%, −0.2%] |
+| Fibonacci | 232.45 → 245.96 | 47.51 → 47.49 | 120.12 | +5.6% [+3.4%, +7.0%] | −0.1% [−0.8%, +0.4%] |
+| Numeric map/fold | 94.64 → 95.04 | 97.81 → 97.03 | 25.22 | 0.0% [−1.6%, +1.2%] | −0.6% [−1.2%, +0.4%] |
+| Boolean map/fold | 105.32 → 104.39 | 112.37 → 104.12 | 25.68 | 0.0% [−1.8%, +0.8%] | −7.5% [−7.7%, −6.4%] |
+| Polymorphic map/fold | 133.19 → 134.55 | 195.11 → 192.76 | 25.30 | +0.8% [−0.1%, +2.6%] | −0.5% [−2.4%, +0.9%] |
+| Boolean tree | 102.00 → 103.87 | 91.53 → 81.38 | 21.38 | +0.6% [−0.7%, +3.1%] | −11.3% [−12.7%, −9.7%] |
+| Search, 4,104 vertices | 558.50 → 559.02 | 692.68 → 688.16 | 28.11 | +0.4% [−0.4%, +0.8%] | −0.6% [−1.0%, −0.1%] |
+
+The LLVM numeric map/fold slowdown in the first combined build cleared
+after ordinary call staging was separated from local entry selection
+and cache setup. Restricting cache admission cleared the measured LLVM
+polymorphic map/fold slowdown. The final LLVM timings improved or stayed
+within measurement uncertainty. Core Fibonacci still takes longer.
+Profiles of the baseline and final builds put more than 99% of its
+samples in the integer worker, outside the new resume path.
 
 ## Candidate directions
 
