@@ -731,12 +731,20 @@ for argument in arguments:
             "\nentry:\n  call i32 @putchar(i32 58)\n  call i32 @fflush(ptr null)\n",
             1,
         )
-        argument = re.findall(r"call i64 %step\(ptr %ctx, i32 2, i32 0, i64 (%v[0-9]+)\)", method)
-        assert len(argument) == 2, argument
-        call = re.compile(r"(  %v[0-9]+ = call i64 %target[0-9]+\()")
-        assert len(call.findall(method)) == 1
+        call = re.compile(r"  %v[0-9]+ = call i64 (%target[0-9]+)\(")
+        [target] = call.findall(method)
+        dispatch = re.search(
+            re.escape(target) + r" = call ptr @ash_llvm_lookup\(i64 (%v[0-9]+)\)",
+            method,
+        )
+        assert dispatch
+        argument = re.search(
+            re.escape(dispatch[1]) + r" = call i64 %step\(ptr %ctx, i32 2, i32 0, i64 ([^\s)]+)\)",
+            method,
+        )
+        assert argument
         before_call = (
-            f"  %observedReply = trunc i64 {argument[-1]} to i32\n"
+            f"  %observedReply = trunc i64 {argument[1]} to i32\n"
             "  %observedDigit = add i32 %observedReply, 48\n"
             "  call i32 @putchar(i32 %observedDigit)\n"
             "  call i32 @fflush(ptr null)\n"
