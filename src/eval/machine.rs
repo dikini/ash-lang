@@ -730,12 +730,7 @@ enum Frame {
     ApplyArgument {
         function: Value,
     },
-    Tuple {
-        elements: Box<[NodeId]>,
-        next: usize,
-        values: Vec<Value>,
-        environment: Environment,
-    },
+    Tuple(TupleFrame),
     Match {
         node: NodeId,
         environment: Environment,
@@ -762,6 +757,15 @@ enum Frame {
         node: NodeId,
         caller: Instantiation,
     },
+}
+
+#[derive(Debug)]
+struct TupleFrame {
+    node: NodeId,
+    arity: usize,
+    next: usize,
+    values: Vec<Value>,
+    environment: Environment,
 }
 
 /// Private result storage prepared before a synchronous native pair call.
@@ -816,7 +820,7 @@ pub struct Machine<'runtime> {
     effect_trace: Option<Vec<EffectTraceEvent>>,
     heap: Vec<HeapCell>,
     instantiation_work: TypeWorkBudget,
-    pair_parameters: Option<(NodeId, BinderId, Option<PairParameters>)>,
+    tuple_parameters: [Option<TupleParameterCacheEntry>; 16],
     integer_worker: Option<(NodeId, BinderId, Option<integer_worker::Worker>)>,
     #[cfg(test)]
     integer_worker_depth: Option<usize>,
@@ -844,7 +848,7 @@ impl<'runtime> Machine<'runtime> {
             heap: Vec::new(),
 
             instantiation_work: TypeWorkBudget::unbounded(),
-            pair_parameters: None,
+            tuple_parameters: [None; 16],
             integer_worker: None,
             #[cfg(test)]
             integer_worker_depth: None,
@@ -881,7 +885,7 @@ impl<'runtime> Machine<'runtime> {
             heap: Vec::new(),
 
             instantiation_work: TypeWorkBudget::unbounded(),
-            pair_parameters: None,
+            tuple_parameters: [None; 16],
             integer_worker: None,
             #[cfg(test)]
             integer_worker_depth: None,
@@ -1333,23 +1337,14 @@ impl<'runtime> Machine<'runtime> {
                 )?;
                 self.apply(Transition::direct(Control::Return(result)));
             }
-            Frame::Tuple {
-                elements,
-                next: 2,
-                values,
-                environment,
-            } if elements.len() == 2 => {
-                let direct = match (values.as_slice(), &value) {
-                    ([Value::SmallInteger(left)], Value::SmallInteger(right)) => {
-                        self.enter_integer_pair_call(*left, *right)?
-                    }
-                    _ => None,
-                };
-                let transition = if let Some(direct) = direct {
+            Frame::Tuple(mut tuple) if tuple.next == tuple.arity => {
+                tuple.values.push(value);
+                let transition = if let Some(direct) = self.enter_tuple_call(&mut tuple.values)? {
                     direct
                 } else {
-                    return_tuple(elements, 2, values, environment, value, &mut self.heap)?
+                    publish_tuple(tuple.values, &mut self.heap)?
                 };
+                drop(tuple.environment);
                 disposal::check()?;
                 self.apply(transition);
             }
@@ -1368,10 +1363,9 @@ impl<'runtime> Machine<'runtime> {
         Ok(())
     }
 
-    fn enter_integer_pair_call(
+    fn enter_tuple_call(
         &mut self,
-        left: i128,
-        right: i128,
+        values: &mut Vec<Value>,
     ) -> Result<Option<Transition>, RuntimeFailure> {
         // Compiler-syntax evaluation observes entries and uses its own guards.
         if self.syntax_host.is_some() || !self.quote_guards.is_empty() {
@@ -1384,47 +1378,61 @@ impl<'runtime> Machine<'runtime> {
             return Ok(None);
         };
         let (body, parameter) = (closure.body, closure.parameter);
-        let plan = match self.pair_parameters {
-            Some((cached_body, cached_parameter, plan))
-                if (cached_body, cached_parameter) == (body, parameter) =>
-            {
-                plan
-            }
+        let index = body.value() as usize % self.tuple_parameters.len();
+        let plan = match self.tuple_parameters[index] {
+            Some(entry) if (entry.body, entry.parameter) == (body, parameter) => entry.plan,
             _ => {
-                let plan = PairParameters::derive(&self.program, body, parameter);
-                self.pair_parameters = Some((body, parameter, plan));
-                plan
-            }
-        };
-        let Some(plan) = plan else {
-            return Ok(None);
-        };
-        if !self.record_trace {
-            let key_matches = matches!(
-                &self.integer_worker,
-                Some((cached_body, cached_parameter, _))
-                    if (*cached_body, *cached_parameter) == (body, parameter)
-            );
-            if !key_matches {
-                self.integer_worker = Some((
+                let plan = TupleParameters::derive(&self.program, body, parameter);
+                self.tuple_parameters[index] = Some(TupleParameterCacheEntry {
                     body,
                     parameter,
-                    integer_worker::Worker::lower(&self.program, plan),
-                ));
+                    plan,
+                });
+                plan
             }
-            if let Some((_, _, Some(worker))) = &self.integer_worker
-                && worker.matches_closure(closure)
-            {
-                let result = worker.run(
-                    left,
-                    right,
-                    &mut self.heap,
-                    &mut self.instantiation_work,
-                    #[cfg(test)]
-                    &mut self.integer_worker_depth,
-                )?;
-                self.frames.pop();
-                return Ok(Some(Transition::direct(Control::Return(result))));
+        };
+        let Some(plan) = plan.filter(|plan| plan.arity == values.len()) else {
+            return Ok(None);
+        };
+        let mut small_pair = None;
+        if let ([Value::SmallInteger(left), Value::SmallInteger(right)], [left_id, right_id]) =
+            (values.as_slice(), plan.binders())
+        {
+            small_pair = Some([(*left_id, *left), (*right_id, *right)]);
+            if !self.record_trace {
+                let key_matches = matches!(
+                    &self.integer_worker,
+                    Some((cached_body, cached_parameter, _))
+                        if (*cached_body, *cached_parameter) == (body, parameter)
+                );
+                if !key_matches {
+                    self.integer_worker = Some((
+                        body,
+                        parameter,
+                        integer_worker::Worker::lower(
+                            &self.program,
+                            PairParameters {
+                                arm: plan.arm,
+                                left: *left_id,
+                                right: *right_id,
+                            },
+                        ),
+                    ));
+                }
+                if let Some((_, _, Some(worker))) = &self.integer_worker
+                    && worker.matches_closure(closure)
+                {
+                    let result = worker.run(
+                        *left,
+                        *right,
+                        &mut self.heap,
+                        &mut self.instantiation_work,
+                        #[cfg(test)]
+                        &mut self.integer_worker_depth,
+                    )?;
+                    self.frames.pop();
+                    return Ok(Some(Transition::direct(Control::Return(result))));
+                }
             }
         }
         let Some(Frame::ApplyArgument {
@@ -1433,9 +1441,14 @@ impl<'runtime> Machine<'runtime> {
         else {
             return Err(RuntimeFailure::InvalidControlState);
         };
-        let environment = closure
-            .environment
-            .extend_small_integer_pair([(plan.left, left), (plan.right, right)])?;
+        let mut environment = closure.environment;
+        if let Some(pair) = small_pair {
+            environment = environment.extend_small_integer_pair(pair)?;
+        } else {
+            for (binder, value) in plan.binders().iter().copied().zip(values.drain(..)) {
+                environment = environment.extend(binder, value)?;
+            }
+        }
         if self.record_trace {
             self.trace.push(TraceEvent::Enter(body));
             self.trace.push(TraceEvent::Enter(plan.scrutinee));
@@ -2121,7 +2134,7 @@ fn dispatch_node(
             enter_constructor(program, *constructor, heap)?
         }
         PureExprKind::Computation(PureComputation::Tuple(tuple)) => {
-            enter_tuple(tuple, environment, work)?
+            enter_tuple(node, tuple, environment, work)?
         }
         PureExprKind::Computation(PureComputation::Match(match_node)) => {
             enter_match(node, match_node, environment)
@@ -2234,6 +2247,7 @@ fn enter_constructor(
 }
 
 fn enter_tuple(
+    node: NodeId,
     tuple: &crate::core::data::TupleNode,
     environment: Environment,
     work: &mut TypeWorkBudget,
@@ -2242,26 +2256,24 @@ fn enter_tuple(
         return Err(RuntimeFailure::InvalidControlState);
     };
     let count = tuple.elements().len();
-    // Copy the node handles and prepare every local value slot before entering
-    // an operand. The resulting frame can append fields without allocating.
+    // Pay for the ordered operand visits and prepare every value slot before
+    // entering the first operand. The immutable arena retains the operands.
     charge_runtime_work(
         work,
         count.saturating_mul(2).saturating_add(1),
         RuntimePhase::Evaluation,
     )?;
-    let mut elements = Vec::new();
-    reserve_managed(&mut elements, count, RuntimeResource::FrameStorage, true)?;
-    elements.extend_from_slice(tuple.elements());
     let mut values = Vec::new();
     reserve_managed(&mut values, count, RuntimeResource::HeapCells, true)?;
     Ok(Transition::suspend(
         Control::Evaluate(first, environment.clone()),
-        Frame::Tuple {
-            elements: elements.into_boxed_slice(),
+        Frame::Tuple(TupleFrame {
+            node,
+            arity: count,
             next: 1,
             values,
             environment,
-        },
+        }),
     ))
 }
 
@@ -2501,15 +2513,28 @@ fn enter_application(
     )
 }
 
-#[derive(Clone, Copy)]
 struct PairParameters {
-    scrutinee: NodeId,
     arm: NodeId,
     left: BinderId,
     right: BinderId,
 }
 
-impl PairParameters {
+#[derive(Clone, Copy)]
+struct TupleParameterCacheEntry {
+    body: NodeId,
+    parameter: BinderId,
+    plan: Option<TupleParameters>,
+}
+
+#[derive(Clone, Copy)]
+struct TupleParameters {
+    scrutinee: NodeId,
+    arm: NodeId,
+    arity: usize,
+    binders: [BinderId; 8],
+}
+
+impl TupleParameters {
     fn derive(program: &ExecutableProgram, body: NodeId, parameter: BinderId) -> Option<Self> {
         let PureExprKind::Computation(PureComputation::Match(matcher)) =
             pure_expression(program, body).ok()?
@@ -2526,14 +2551,17 @@ impl PairParameters {
         let CorePatternKind::Tuple(fields) = &arm.pattern().kind else {
             return None;
         };
-        let [left, right] = fields.as_ref() else {
-            return None;
-        };
-        let (CorePatternKind::Binder(left), CorePatternKind::Binder(right)) =
-            (&left.kind, &right.kind)
-        else {
-            return None;
-        };
+        let mut binders = [BinderId::new(0); 8];
+        for (slot, field) in binders
+            .get_mut(..fields.len())?
+            .iter_mut()
+            .zip(fields.iter())
+        {
+            let CorePatternKind::Binder(binder) = &field.kind else {
+                return None;
+            };
+            *slot = binder.id();
+        }
         if variable.binder() != parameter
             || !Self::parameter_unused(program, arm.body(), parameter, &mut 128, 32)
         {
@@ -2542,9 +2570,13 @@ impl PairParameters {
         Some(Self {
             scrutinee,
             arm: arm.body(),
-            left: left.id(),
-            right: right.id(),
+            arity: fields.len(),
+            binders,
         })
+    }
+
+    fn binders(&self) -> &[BinderId] {
+        &self.binders[..self.arity]
     }
 
     fn parameter_unused(
@@ -2600,12 +2632,7 @@ fn dispatch_return(
             caller_environment,
         } => return_application_function(argument, caller_environment, value),
         Frame::ApplyArgument { function } => return_application_argument(function, value, heap),
-        Frame::Tuple {
-            elements,
-            next,
-            values,
-            environment,
-        } => return_tuple(elements, next, values, environment, value, heap),
+        Frame::Tuple(tuple) => return_tuple(program, tuple, value, heap),
         Frame::Match { node, environment } => {
             return_match(match_arms(program, node)?, environment, value, heap)
         }
@@ -2620,30 +2647,39 @@ fn dispatch_return(
 }
 
 fn return_tuple(
-    elements: Box<[NodeId]>,
-    next: usize,
-    mut values: Vec<Value>,
-    environment: Environment,
+    program: &ExecutableProgram,
+    mut frame: TupleFrame,
     value: Value,
     heap: &mut Vec<HeapCell>,
 ) -> Result<Transition, RuntimeFailure> {
-    values.push(value);
-    if let Some(element) = elements.get(next).copied() {
-        Ok(Transition::suspend(
-            Control::Evaluate(element, environment.clone()),
-            Frame::Tuple {
-                elements,
-                next: next + 1,
-                values,
-                environment,
-            },
-        ))
-    } else {
-        let location = allocate_heap(heap, HeapCell::Tuple(values.into_boxed_slice()))?;
-        Ok(Transition::direct(Control::Return(Value::Location(
-            location,
-        ))))
+    frame.values.push(value);
+    if frame.next == frame.arity {
+        return publish_tuple(frame.values, heap);
     }
+    let PureExprKind::Computation(PureComputation::Tuple(tuple)) =
+        pure_expression(program, frame.node)?
+    else {
+        return Err(RuntimeFailure::InvalidControlState);
+    };
+    let next = *tuple
+        .elements()
+        .get(frame.next)
+        .ok_or(RuntimeFailure::InvalidControlState)?;
+    frame.next += 1;
+    Ok(Transition::suspend(
+        Control::Evaluate(next, frame.environment.clone()),
+        Frame::Tuple(frame),
+    ))
+}
+
+fn publish_tuple(
+    values: Vec<Value>,
+    heap: &mut Vec<HeapCell>,
+) -> Result<Transition, RuntimeFailure> {
+    let location = allocate_heap(heap, HeapCell::Tuple(values.into_boxed_slice()))?;
+    Ok(Transition::direct(Control::Return(Value::Location(
+        location,
+    ))))
 }
 
 fn match_arms(
@@ -3275,6 +3311,12 @@ fn admit_heap_cell(len: usize) -> Result<(), RuntimeFailure> {
 }
 
 fn resolve_location(heap: &[HeapCell], start: Location) -> Result<Location, RuntimeFailure> {
+    match heap.get(start) {
+        Some(HeapCell::Alias(_)) => {}
+        Some(HeapCell::Uninitialized) => return Err(RuntimeFailure::UninitializedLocation),
+        Some(_) => return Ok(start),
+        None => return Err(RuntimeFailure::InvalidLocation),
+    }
     let mut current = start;
     let mut seen = std::collections::HashSet::new();
     loop {
@@ -3709,12 +3751,14 @@ impl LlvmRuntime<'_> {
                 self.pack(result)
             }
             6 => {
+                let node = coordinate()?;
                 let PureExprKind::Computation(PureComputation::Tuple(tuple)) =
-                    pure_expression(&self.program, coordinate()?)?
+                    pure_expression(&self.program, node)?
                 else {
                     return Err(RuntimeFailure::InvalidControlState);
                 };
-                let transition = enter_tuple(tuple, self.environment.clone(), &mut self.work)?;
+                let transition =
+                    enter_tuple(node, tuple, self.environment.clone(), &mut self.work)?;
                 reserve_managed(&mut self.tuples, 1, RuntimeResource::FrameStorage, false)?;
                 self.tuples.push(
                     transition
@@ -3724,12 +3768,7 @@ impl LlvmRuntime<'_> {
                 Ok(0)
             }
             7 => {
-                let Frame::Tuple {
-                    elements,
-                    next,
-                    values,
-                    environment,
-                } = self
+                let Frame::Tuple(tuple) = self
                     .tuples
                     .pop()
                     .ok_or(RuntimeFailure::InvalidControlState)?
@@ -3737,8 +3776,7 @@ impl LlvmRuntime<'_> {
                     return Err(RuntimeFailure::InvalidControlState);
                 };
                 let item = self.unpack(value)?;
-                let transition =
-                    return_tuple(elements, next, values, environment, item, &mut self.heap)?;
+                let transition = return_tuple(&self.program, tuple, item, &mut self.heap)?;
                 if let Some(frame) = transition.frame {
                     self.tuples.push(frame);
                     Ok(0)
@@ -5543,10 +5581,8 @@ mod tests {
             &mut Vec<HeapCell>,
         ) -> Result<Transition, RuntimeFailure>;
         type ReturnTuple = fn(
-            Box<[NodeId]>,
-            usize,
-            Vec<Value>,
-            Environment,
+            &ExecutableProgram,
+            TupleFrame,
             Value,
             &mut Vec<HeapCell>,
         ) -> Result<Transition, RuntimeFailure>;
@@ -5594,6 +5630,7 @@ mod tests {
         let _: fn(ApplicationNode, Environment) -> Transition = enter_application;
         let _: fn(PrimitiveNode, Environment) -> Transition = enter_primitive;
         let _: fn(
+            NodeId,
             &crate::core::data::TupleNode,
             Environment,
             &mut TypeWorkBudget,

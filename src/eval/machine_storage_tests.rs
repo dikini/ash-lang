@@ -609,6 +609,34 @@ fn managed_arithmetic_keeps_exact_signed_digits_and_unchanged_heap_on_refusal() 
 }
 
 #[test]
+fn heap_location_resolution_handles_direct_cells_and_alias_failures() {
+    let heap = [
+        HeapCell::Tuple(Box::new([Value::Unit])),
+        HeapCell::Alias(0),
+        HeapCell::Alias(3),
+        HeapCell::Alias(2),
+        HeapCell::Alias(5),
+        HeapCell::Uninitialized,
+        HeapCell::Alias(7),
+    ];
+    assert_eq!(resolve_location(&heap, 0), Ok(0));
+    assert_eq!(resolve_location(&heap, 1), Ok(0));
+    assert_eq!(resolve_location(&heap, 2), Err(RuntimeFailure::AliasLoop));
+    for index in [4, 5] {
+        assert_eq!(
+            resolve_location(&heap, index),
+            Err(RuntimeFailure::UninitializedLocation)
+        );
+    }
+    for index in [6, 7] {
+        assert_eq!(
+            resolve_location(&heap, index),
+            Err(RuntimeFailure::InvalidLocation)
+        );
+    }
+}
+
+#[test]
 fn managed_tuple_preparation_refuses_before_entering_its_first_operand() {
     let program = managed_tuple_program();
     let PureExprKind::Computation(PureComputation::Tuple(tuple)) =
@@ -618,7 +646,12 @@ fn managed_tuple_preparation_refuses_before_entering_its_first_operand() {
     };
     native::reset();
     native::FAIL_CONTROL_RESERVATION.set(Some(ResourceFailureCause::AllocatorRefused));
-    let result = enter_tuple(tuple, Environment::new(), &mut TypeWorkBudget::unbounded());
+    let result = enter_tuple(
+        program.root(),
+        tuple,
+        Environment::new(),
+        &mut TypeWorkBudget::unbounded(),
+    );
     native::reset();
     let Err(failure) = result else {
         panic!("managed tuple preparation must refuse before publishing an operand transition");
@@ -659,13 +692,14 @@ fn managed_tuple_preparation_has_exact_cumulative_work_and_fresh_retry() {
     else {
         panic!("tuple fixture");
     };
-    // Two copied node handles, two prepared Value slots, one transition.
+    // Two operand visits, two prepared Value slots, one transition.
     let required = 2 * tuple.elements().len() + 1;
     for prefix in [0, 17] {
         for remaining in 0..required {
             let mut short = TypeWorkBudget::with_limit(prefix + remaining);
             short.charge(prefix).unwrap();
-            let Err(failure) = enter_tuple(tuple, Environment::new(), &mut short) else {
+            let Err(failure) = enter_tuple(program.root(), tuple, Environment::new(), &mut short)
+            else {
                 panic!("unpaid tuple preparation must not enter an operand");
             };
             assert_resource_failure(
@@ -678,7 +712,7 @@ fn managed_tuple_preparation_has_exact_cumulative_work_and_fresh_retry() {
         for _ in 0..2 {
             let mut exact = TypeWorkBudget::with_limit(prefix + required);
             exact.charge(prefix).unwrap();
-            enter_tuple(tuple, Environment::new(), &mut exact).unwrap();
+            enter_tuple(program.root(), tuple, Environment::new(), &mut exact).unwrap();
             assert_eq!(exact.used(), prefix + required);
         }
     }

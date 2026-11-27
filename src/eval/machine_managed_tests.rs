@@ -70,6 +70,58 @@ main () = (remember(7, 11)) ()
 }
 
 #[test]
+fn mixed_tuple_arguments_pass_fields_through_a_callback() {
+    let source = r#"choose : (Bool, Unit, Bool) -> Bool
+choose (flag, ignored, fallback) = match flag {
+    true => fallback
+    false => false
+}
+
+call : ((Bool, Unit, Bool) -> Bool) -> Bool
+call next = next(true, (), true)
+
+main : Unit -> Bool
+main () = call choose
+"#;
+    let direct = evaluate_effect(&super::tests::effect_program(source)).unwrap();
+    let source = source.replace(
+        "call next = next(true, (), true)",
+        "call next = {\n    let argument = (true, (), true)\n    next argument\n}",
+    );
+    let reference = evaluate_effect(&super::tests::effect_program(&source)).unwrap();
+    assert!(matches!(reference.value, Value::Boolean(true)));
+    assert!(matches!(direct.value, Value::Boolean(true)));
+    assert_eq!(reference.heap.cell_count(), 1);
+    assert_eq!(direct.heap.cell_count(), 0);
+}
+
+#[test]
+fn direct_tuple_arguments_preserve_captured_callable_fields() {
+    let program = super::tests::effect_program(
+        r#"invoke : (Bool, Unit -> Bool) -> Bool
+invoke (flag, next) = match flag {
+    true => false
+    false => next ()
+}
+
+run : Bool -> Bool
+run captured = {
+    let next : Unit -> Bool = fn(()) {
+        captured
+    }
+    invoke(false, next)
+}
+
+main : Unit -> Bool
+main () = run true
+"#,
+    );
+    let evaluation = evaluate_effect(&program).unwrap();
+    assert!(matches!(evaluation.value, Value::Boolean(true)));
+    assert_eq!(evaluation.heap.cell_count(), 0);
+}
+
+#[test]
 fn integer_pair_binding_reports_refused_environment_backing() {
     let program = super::tests::effect_program(
         r#"first : (Int, Int) -> Int
@@ -91,7 +143,7 @@ main () = first(7, 11)
             };
             let body = function.body();
             let parameter = function.parameter().id();
-            PairParameters::derive(&machine.program, body, parameter)?;
+            TupleParameters::derive(&machine.program, body, parameter)?;
             Some((body, parameter, node.origin.clone()))
         })
         .expect("checked pair destructuring");
@@ -105,7 +157,9 @@ main () = first(7, 11)
         }),
     });
     machine_test_hooks::FAIL_CONTROL_RESERVATION.set(Some(ResourceFailureCause::AllocatorRefused));
-    let Err(RuntimeFailure::Report(report)) = machine.enter_integer_pair_call(7, 11) else {
+    let Err(RuntimeFailure::Report(report)) =
+        machine.enter_tuple_call(&mut vec![Value::SmallInteger(7), Value::SmallInteger(11)])
+    else {
         panic!("paired binding should report the refused reservation");
     };
     let resource = report.primary.resource().unwrap();
