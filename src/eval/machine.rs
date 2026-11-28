@@ -90,11 +90,20 @@ struct EnvironmentEntry {
 }
 
 enum EnvironmentEntryKind {
-    Binding { binder: BinderId, value: Value },
+    Binding {
+        binder: BinderId,
+        value: Value,
+    },
     SmallIntegerPair([(BinderId, i128); 2]),
     CompactPair([(BinderId, u64); 2]),
-    Recursive { code: EnvironmentArc<RecursiveCode> },
+    Recursive {
+        code: EnvironmentArc<RecursiveCode>,
+    },
     Indexed(EnvironmentArc<IndexedBindings>),
+    Match {
+        bindings: Vec<(BinderId, Value)>,
+        captured: Option<usize>,
+    },
 }
 
 struct IndexedBindings {
@@ -200,17 +209,25 @@ impl EnvironmentEntry {
         if let Some(parent) = self.parent.take() {
             pending.push(parent);
         }
-        if let EnvironmentEntryKind::Binding { value, .. } = &mut self.kind {
-            let environment = match value {
-                Value::Function(closure) => &mut closure.environment,
-                Value::Polymorphic { environment, .. } => environment,
-                _ => return,
-            };
-            if let Some(captured) = environment.head.take() {
-                pending.push(captured);
+        let value = match &mut self.kind {
+            EnvironmentEntryKind::Binding { value, .. } => value,
+            EnvironmentEntryKind::Match { bindings, captured } => {
+                let Some(index) = *captured else {
+                    return;
+                };
+                &mut bindings[index].1
             }
-            environment.len = 0;
+            _ => return,
+        };
+        let environment = match value {
+            Value::Function(closure) => &mut closure.environment,
+            Value::Polymorphic { environment, .. } => environment,
+            _ => return,
+        };
+        if let Some(captured) = environment.head.take() {
+            pending.push(captured);
         }
+        environment.len = 0;
     }
 }
 
@@ -230,6 +247,13 @@ impl fmt::Debug for Environment {
                 ),
                 EnvironmentEntryKind::CompactPair(pair) => binders.extend(
                     pair.iter()
+                        .rev()
+                        .map(|(binder, _)| *binder)
+                        .take(BINDER_LIMIT - binders.len()),
+                ),
+                EnvironmentEntryKind::Match { bindings, .. } => binders.extend(
+                    bindings
+                        .iter()
                         .rev()
                         .map(|(binder, _)| *binder)
                         .take(BINDER_LIMIT - binders.len()),
@@ -322,6 +346,13 @@ impl Environment {
                 EnvironmentEntryKind::CompactPair(pair) => {
                     if let Some((_, value)) = pair.iter().find(|(found, _)| *found == binder) {
                         return Some(unpack_local(*value));
+                    }
+                }
+                EnvironmentEntryKind::Match { bindings, .. } => {
+                    if let Some((_, value)) =
+                        bindings.iter().rev().find(|(found, _)| *found == binder)
+                    {
+                        return Some(value.clone());
                     }
                 }
                 EnvironmentEntryKind::Indexed(group) => {
@@ -426,6 +457,50 @@ impl Environment {
         {
             return self.extend_pair(EnvironmentEntryKind::CompactPair([(left, a), (right, b)]));
         }
+        if bindings.count >= 3 && bindings.spill.is_empty() {
+            let mut captures = bindings.inline[..bindings.count]
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.is_some_and(|(_, value)| owns_captures(value)));
+            let captured = captures.next().map(|(index, _)| index);
+            // One captured root plus the parent has the same pending
+            // disposal bound and traversal order as linked bindings.
+            if captures.next().is_none() {
+                disposal::check()?;
+                let phase = RuntimePhase::Evaluation;
+                let len = checked_environment_len(self.len, bindings.count, phase)?;
+                let mut group = Vec::new();
+                reserve_runtime_storage(
+                    &mut group,
+                    bindings.count,
+                    RuntimeResource::EnvironmentBindings,
+                    phase,
+                    RuntimeFailure::EnvironmentCapacity,
+                    true,
+                )?;
+                for entry in &bindings.inline[..bindings.count] {
+                    let (binder, value) = entry.expect("occupied match binding");
+                    group.push((binder, value.clone()));
+                }
+                let head = allocate_environment_storage(
+                    EnvironmentEntry {
+                        kind: EnvironmentEntryKind::Match {
+                            bindings: group,
+                            captured,
+                        },
+                        parent: self.head,
+                        visible_len: len,
+                        instantiation: self.instantiation.clone(),
+                    },
+                    phase,
+                )?;
+                return Ok(Self {
+                    head: Some(head),
+                    len,
+                    instantiation: self.instantiation,
+                });
+            }
+        }
         for (binder, value) in bindings.into_iter() {
             self = self.extend(binder, value.clone())?;
         }
@@ -446,11 +521,7 @@ impl Environment {
         }
         // The existing linked entries detach captured roots one at a time
         // during teardown. Keep that bound for values that own such roots.
-        if values.iter().any(|value| match value {
-            Value::Function(closure) => closure.environment.head.is_some(),
-            Value::Polymorphic { environment, .. } => environment.head.is_some(),
-            _ => false,
-        }) {
+        if values.iter().any(owns_captures) {
             for (binder, value) in plan.binders().iter().copied().zip(values.drain(..)) {
                 self = self.extend(binder, value)?;
             }
@@ -539,6 +610,14 @@ impl Environment {
             len,
             instantiation: self.instantiation,
         })
+    }
+}
+
+fn owns_captures(value: &Value) -> bool {
+    match value {
+        Value::Function(closure) => closure.environment.head.is_some(),
+        Value::Polymorphic { environment, .. } => environment.head.is_some(),
+        _ => false,
     }
 }
 

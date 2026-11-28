@@ -740,6 +740,132 @@ fn grouped_arguments_keep_captured_roots_within_bounded_teardown() {
 }
 
 #[test]
+fn grouped_match_bindings_keep_addresses_and_exact_lookup_work() {
+    let checked = tests::effect_program("main : Unit -> Bool\nmain () = true\n");
+    let node = checked.root();
+    let program = ExecutableProgram::Effect(checked.shared());
+    let binders = [1, 2, 3, 4, 5].map(BinderId::new);
+    let parent = Environment::new().extend(binders[0], Value::Unit).unwrap();
+    let values = [
+        Value::Boolean(true),
+        Value::Function(Closure {
+            parameter: binders[0],
+            body: node,
+            program: program.clone(),
+            environment: parent.clone(),
+            origin_node: node,
+        }),
+        Value::SmallInteger(17),
+        Value::Boolean(false),
+    ];
+    let scratch = || {
+        let mut scratch = MatchScratch::new();
+        for (binder, value) in binders[1..].iter().copied().zip(&values) {
+            scratch.push((binder, value)).unwrap();
+        }
+        scratch
+    };
+    let environment = parent.clone().extend_match(scratch()).unwrap();
+    assert_eq!(environment.len(), binders.len());
+    assert!(EnvironmentArc::ptr_eq(
+        environment.head.as_ref().unwrap().parent.as_ref().unwrap(),
+        parent.head.as_ref().unwrap()
+    ));
+
+    let mut linked = parent.clone();
+    for (binder, value) in binders[1..].iter().copied().zip(&values) {
+        linked = linked.extend(binder, value.clone()).unwrap();
+    }
+    for (address, binder) in binders.into_iter().enumerate() {
+        let visits = binders.len() - address;
+        let mut work = TypeWorkBudget::with_limit(visits);
+        let mut actual_address = None;
+        let actual = environment
+            .lookup_recording_address(binder, &program, &mut work, Some(&mut actual_address))
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual_address, Some(address));
+        assert_eq!(work.used(), visits);
+
+        let mut short = TypeWorkBudget::with_limit(visits - 1);
+        assert!(
+            environment
+                .lookup_address(address, binder, &mut short)
+                .is_none()
+        );
+        assert_eq!(short.used(), 0);
+        let refusal = environment
+            .lookup_with_work(binder, &program, &mut short)
+            .unwrap_err();
+        let mut linked_short = TypeWorkBudget::with_limit(visits - 1);
+        assert_eq!(
+            refusal,
+            linked
+                .lookup_with_work(binder, &program, &mut linked_short)
+                .unwrap_err()
+        );
+        assert_eq!(short.used(), linked_short.used());
+
+        let mut work = TypeWorkBudget::with_limit(visits);
+        let addressed = environment
+            .lookup_address(address, binder, &mut work)
+            .unwrap();
+        assert_eq!(addressed.to_string(), actual.to_string());
+        assert_eq!(work.used(), visits);
+        if let Value::Function(closure) = addressed {
+            assert!(EnvironmentArc::ptr_eq(
+                closure.environment.head.as_ref().unwrap(),
+                parent.head.as_ref().unwrap(),
+            ));
+        }
+    }
+
+    native::FAIL_CONTROL_RESERVATION.set(Some(ResourceFailureCause::AllocatorRefused));
+    let refusal = parent.extend_match(scratch()).unwrap_err();
+    assert_resource_failure(
+        refusal,
+        ResourceFailureCause::AllocatorRefused,
+        RuntimePhase::Evaluation,
+    );
+}
+
+#[test]
+fn grouped_match_capture_chains_release_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let checked = tests::effect_program("main : Unit -> Bool\nmain () = true\n");
+            let node = checked.root();
+            let program = ExecutableProgram::Effect(checked.shared());
+            let mut current = Environment::new()
+                .extend(BinderId::new(0), Value::Unit)
+                .unwrap();
+            for _ in 0..4_000 {
+                let closure = Value::Function(Closure {
+                    parameter: BinderId::new(1),
+                    body: node,
+                    program: program.clone(),
+                    environment: current,
+                    origin_node: node,
+                });
+                let mut bindings = MatchScratch::new();
+                bindings.push((BinderId::new(2), &closure)).unwrap();
+                bindings.push((BinderId::new(3), &Value::Unit)).unwrap();
+                bindings.push((BinderId::new(4), &Value::Unit)).unwrap();
+                current = Environment::new().extend_match(bindings).unwrap();
+            }
+            let scope = disposal::Scope::enter();
+            let limit = disposal::NoGrowth::enter();
+            drop(current);
+            drop(limit);
+            scope.finish(Ok(())).unwrap();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
 fn indexed_group_addresses_select_the_exact_binder_and_pay_before_returning() {
     let program = tests::effect_program("main : Unit -> Bool\nmain () = true\n");
     let node = program.root();

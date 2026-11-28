@@ -58,6 +58,11 @@ impl Worker {
                 {
                     return false;
                 }
+                EnvironmentEntryKind::Match { bindings, .. }
+                    if bindings.iter().any(|(binder, _)| *binder == self.recursive) =>
+                {
+                    return false;
+                }
                 EnvironmentEntryKind::Indexed(group)
                     if group.binders().contains(&self.recursive) =>
                 {
