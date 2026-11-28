@@ -6,20 +6,13 @@ use super::{
     Arguments, emit_instructions, emit_simple_invoke, erase_word, load_field, machine,
     recover_word, register_type,
 };
-use crate::build::stage0::{
-    CONTROL_HEADER_BYTES, CONTROL_SLOT_BYTES, CONTROL_STORAGE_LIMIT,
-    ir::{
-        Block, BlockId, Callee, End, Function, FunctionId, Instruction, Invoke, Program, Reg, Repr,
-        Reservation,
-    },
+use crate::build::stage0::ir::{
+    Block, BlockId, Callee, End, Function, FunctionId, Instruction, Invoke, Program, Reg, Repr,
+    Reservation,
 };
 
 pub(super) fn runtime(ir: &mut String) {
-    writeln!(
-        ir,
-        "@__ash_s0_control_limit_value = private constant i64 {CONTROL_STORAGE_LIMIT}"
-    )
-    .unwrap();
+    ir.push_str("@__ash_s0_control_limit_value = private constant i64 -1\n");
     ir.push_str(include_str!("../control.ll"));
 }
 
@@ -84,14 +77,28 @@ push:
     }
 
     for (id, function) in program.functions.iter().enumerate() {
+        let inputs: Vec<_> = function.blocks.iter().map(block_inputs).collect();
+        let saved: BTreeSet<_> = inputs.iter().flatten().copied().collect();
+        let mut slots = vec![None; function.registers.len()];
+        let mut bytes = 0;
+        for reg in saved {
+            slots[reg] = Some(bytes);
+            // The x86-64 payload is word-aligned. Checked machine results use two words.
+            bytes += if matches!(program.types[function.registers[reg]], Repr::MachineResult) {
+                16
+            } else {
+                8
+            };
+        }
         let writer = FunctionWriter {
             program,
             function,
             id,
+            slots,
         };
-        writer.starter(ir, callable[id]);
-        for (block_id, block) in function.blocks.iter().enumerate() {
-            writer.block(ir, block_id, block, refuse);
+        writer.starter(ir, callable[id], bytes);
+        for (block_id, (block, inputs)) in function.blocks.iter().zip(inputs).enumerate() {
+            writer.block(ir, block_id, block, inputs, refuse);
         }
     }
 }
@@ -100,6 +107,7 @@ struct FunctionWriter<'a> {
     program: &'a Program,
     function: &'a Function,
     id: FunctionId,
+    slots: Vec<Option<usize>>,
 }
 
 impl FunctionWriter<'_> {
@@ -107,18 +115,18 @@ impl FunctionWriter<'_> {
         register_type(self.program, self.function.registers[reg])
     }
 
-    fn slot(&self, ir: &mut String, reg: Reg, name: &str) {
-        let offset = CONTROL_HEADER_BYTES + CONTROL_SLOT_BYTES * reg;
-        writeln!(ir, "  %{name} = getelementptr i8, ptr %frame, i64 {offset}").unwrap();
-    }
-
     fn store(&self, ir: &mut String, reg: Reg, value: &str) {
-        let name = format!("slot_store_{reg}");
-        self.slot(ir, reg, &name);
-        writeln!(ir, "  store {} %{value}, ptr %{name}", self.ty(reg)).unwrap();
+        if let Some(offset) = self.slots[reg] {
+            writeln!(
+                ir,
+                "  %slot_store_{reg} = getelementptr i8, ptr %values, i64 {offset}\n  store {} %{value}, ptr %slot_store_{reg}",
+                self.ty(reg)
+            )
+            .unwrap();
+        }
     }
 
-    fn starter(&self, ir: &mut String, callable: bool) {
+    fn starter(&self, ir: &mut String, callable: bool, bytes: usize) {
         let id = self.id;
         let params = self
             .function
@@ -126,14 +134,14 @@ impl FunctionWriter<'_> {
             .iter()
             .map(|reg| format!("{} %r{reg}", self.ty(*reg)))
             .collect::<Vec<_>>();
-        let bytes = self.function.registers.len() * CONTROL_SLOT_BYTES;
         writeln!(ir, "
 define internal ptr @__ash_s0_push{id}(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %r1, {}) {{
 entry:
   %frame = call ptr @__ash_s0_enter_control(ptr %ctx, ptr %parent, ptr @__ash_s0_step{id}_0, i64 {bytes}, ptr %reply, ptr %reused)
   %allocated = icmp ne ptr %frame, null
   br i1 %allocated, label %initialize, label %return
-initialize:", params.join(", ")).unwrap();
+initialize:
+  %values = getelementptr %s0_control, ptr %frame, i64 1", params.join(", ")).unwrap();
         self.store(ir, 1, "r1");
         for reg in &self.function.parameters {
             self.store(ir, *reg, &format!("r{reg}"));
@@ -193,31 +201,29 @@ entry:").unwrap();
         ir: &mut String,
         block_id: BlockId,
         block: &Block,
+        inputs: BTreeSet<Reg>,
         refuse: Option<Reservation>,
     ) {
         let id = self.id;
         let end = block.end.as_ref().expect("sealed block");
-        let mut inputs = BTreeSet::new();
-        for (_, op) in &block.instructions {
-            instruction_inputs(op, &mut inputs);
-        }
-        end_inputs(end, &mut inputs);
-        for (defined, _) in &block.instructions {
-            inputs.remove(defined);
-        }
 
         writeln!(
             ir,
             "
 define internal ptr @__ash_s0_step{id}_{block_id}(ptr %ctx, ptr %frame) {{
 entry:
-  %step = getelementptr %s0_control, ptr %frame, i32 0, i32 1"
+  %step = getelementptr %s0_control, ptr %frame, i32 0, i32 1
+  %values = getelementptr %s0_control, ptr %frame, i64 1"
         )
         .unwrap();
         for reg in inputs {
-            let name = format!("slot_load_{reg}");
-            self.slot(ir, reg, &name);
-            writeln!(ir, "  %r{reg} = load {}, ptr %{name}", self.ty(reg)).unwrap();
+            let offset = self.slots[reg].expect("step input has a saved slot");
+            writeln!(
+                ir,
+                "  %slot_load_{reg} = getelementptr i8, ptr %values, i64 {offset}\n  %r{reg} = load {}, ptr %slot_load_{reg}",
+                self.ty(reg)
+            )
+            .unwrap();
         }
         emit_instructions(ir, self.program, self.function, block);
         for &(reg, _) in &block.instructions {
@@ -354,7 +360,7 @@ entry:
         }
         writeln!(ir, "  %pushed = icmp ne ptr %child, null\n  br i1 %pushed, label %suspend, label %failed\nsuspend:\n  store ptr @__ash_s0_resume{id}_{block}, ptr %step\n  ret ptr %child\nfailed:").unwrap();
         self.step(ir, failure);
-        writeln!(ir, "}}\ndefine internal ptr @__ash_s0_resume{id}_{block}(ptr %ctx, ptr %frame) {{\nentry:\n  %step = getelementptr %s0_control, ptr %frame, i32 0, i32 1\n  %pending = getelementptr %s0_control, ptr %frame, i32 0, i32 4\n  %call{block} = load {{ i1, i64 }}, ptr %pending\n  %word_result{block} = extractvalue {{ i1, i64 }} %call{block}, 1").unwrap();
+        writeln!(ir, "}}\ndefine internal ptr @__ash_s0_resume{id}_{block}(ptr %ctx, ptr %frame) {{\nentry:\n  %step = getelementptr %s0_control, ptr %frame, i32 0, i32 1\n  %values = getelementptr %s0_control, ptr %frame, i64 1\n  %pending = getelementptr %s0_control, ptr %frame, i32 0, i32 4\n  %call{block} = load {{ i1, i64 }}, ptr %pending\n  %word_result{block} = extractvalue {{ i1, i64 }} %call{block}, 1").unwrap();
         if handler {
             machine::handle(ir, block);
         } else {
@@ -379,6 +385,20 @@ entry:
         );
         ir.push_str("}\n");
     }
+}
+
+// Each step is a separate LLVM function. SSA definitions used in another
+// step and live incoming parameters need slots. Other results stay in SSA.
+fn block_inputs(block: &Block) -> BTreeSet<Reg> {
+    let mut inputs = BTreeSet::new();
+    for (_, op) in &block.instructions {
+        instruction_inputs(op, &mut inputs);
+    }
+    end_inputs(block.end.as_ref().expect("sealed block"), &mut inputs);
+    for (defined, _) in &block.instructions {
+        inputs.remove(defined);
+    }
+    inputs
 }
 
 fn instruction_inputs(op: &Instruction, inputs: &mut BTreeSet<Reg>) {

@@ -66,24 +66,12 @@ fn mutual_and_captured_tail_calls_keep_one_live_activation() {
 
     // Use the same compiled storage path with a small live limit. A chain of
     // 1200 suspended callers refuses even though many calls run natively.
-    let small_control = |graph: &ir::Program| {
-        let contents = llvm::emit(graph, None, false, &mut TypeWorkBudget::unbounded()).unwrap();
-        let limit = format!(
-            "@__ash_s0_control_limit_value = private constant i64 {}",
-            super::super::CONTROL_STORAGE_LIMIT
-        );
-        assert!(contents.contains(&limit));
-        contents.replace(
-            &limit,
-            "@__ash_s0_control_limit_value = private constant i64 4096",
-        )
-    };
     let full = link_ir(
         &directory,
         "resumptions",
         &graph,
         &[],
-        &small_control(&graph),
+        &control_limited_ir(&graph, 4096),
     );
     let output = Command::new(full).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -115,7 +103,7 @@ fn mutual_and_captured_tail_calls_keep_one_live_activation() {
     );
     assert_eq!(execute::execute_display(&graph).unwrap(), expected);
 
-    let contents = small_control(&graph);
+    let contents = control_limited_ir(&graph, 4096);
     assert!(contents.contains("musttail call"));
     let tight = link_ir(&directory, "tail-transfers", &graph, &[], &contents);
     let production = publish(&compiled, directory.join("ordinary"), &[]);

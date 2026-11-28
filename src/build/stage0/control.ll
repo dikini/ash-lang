@@ -1,5 +1,6 @@
 ; Active explicit control is separate from invocation-owned Ash backing.
-; The budget descends with each live frame and is restored when it returns.
+; The remaining addressable bytes descend with each live frame.
+; Tests may inject a smaller capacity at the same reservation boundary.
 ; Header fields are parent, step, remaining bytes, reply address, and child reply.
 %s0_control = type { ptr, ptr, i64, ptr, { i1, i64 } }
 
@@ -14,13 +15,16 @@ nested:
   br label %check
 check:
   %available = phi i64 [ %limit, %entry ], [ %parent_bytes, %nested ]
-  %size = add i64 %slots, ptrtoint (ptr getelementptr (%s0_control, ptr null, i64 1) to i64)
-  %room = icmp ule i64 %size, %available
+  %header = icmp uge i64 %available, ptrtoint (ptr getelementptr (%s0_control, ptr null, i64 1) to i64)
+  %payload = sub i64 %available, ptrtoint (ptr getelementptr (%s0_control, ptr null, i64 1) to i64)
+  %fits = icmp ule i64 %slots, %payload
+  %room = and i1 %header, %fits
   br i1 %room, label %allocate, label %capacity
 capacity:
   call void @__ash_s0_record_failure(ptr %ctx, i8 3)
   ret ptr null
 allocate:
+  %size = add i64 %slots, ptrtoint (ptr getelementptr (%s0_control, ptr null, i64 1) to i64)
   %frame = call ptr @malloc(i64 %size)
   %denied = icmp eq ptr %frame, null
   br i1 %denied, label %storage, label %publish
@@ -65,8 +69,8 @@ compare:
   %old_left_slot = getelementptr %s0_control, ptr %reused, i32 0, i32 2
   %old_left = load i64, ptr %old_left_slot
   %capacity = sub i64 %available, %old_left
-  %needed = add i64 %slots, ptrtoint (ptr getelementptr (%s0_control, ptr null, i64 1) to i64)
-  %fits = icmp ule i64 %needed, %capacity
+  %payload = sub i64 %capacity, ptrtoint (ptr getelementptr (%s0_control, ptr null, i64 1) to i64)
+  %fits = icmp ule i64 %slots, %payload
   br i1 %fits, label %reuse, label %replace
 reuse:
   %step_slot = getelementptr %s0_control, ptr %reused, i32 0, i32 1

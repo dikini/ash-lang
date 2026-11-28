@@ -81,6 +81,16 @@ fn link_with_work(
     link_ir(directory, name, program, archives, &contents)
 }
 
+fn control_limited_ir(graph: &ir::Program, bytes: u64) -> String {
+    let contents = llvm::emit(graph, None, false, &mut TypeWorkBudget::unbounded()).unwrap();
+    let limit = "@__ash_s0_control_limit_value = private constant i64 -1";
+    assert!(contents.contains(limit));
+    contents.replace(
+        limit,
+        &format!("@__ash_s0_control_limit_value = private constant i64 {bytes}"),
+    )
+}
+
 fn link_ir(
     directory: &Path,
     name: &str,

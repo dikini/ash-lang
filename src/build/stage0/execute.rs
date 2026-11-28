@@ -1,9 +1,6 @@
 //! Reference execution of the lowered graph, without consulting Core.
 
-use super::{
-    CALL_DEPTH_EXHAUSTED, CONTROL_HEADER_BYTES, CONTROL_SLOT_BYTES, CONTROL_STORAGE_LIMIT,
-    FOREIGN_BINDING, HEAP_CAPACITY, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*,
-};
+use super::{FOREIGN_BINDING, HEAP_CAPACITY, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*};
 use crate::{
     core::Primitive,
     foreign::source_runtime::{NativeArgument, NativeCallError, NativeReply},
@@ -150,8 +147,6 @@ fn run(
 struct Activation {
     function: FunctionId,
     block: BlockId,
-    depth: usize,
-    control_bytes: usize,
     values: Vec<Value>,
     returning_to: Option<(BlockId, BlockId, bool)>,
 }
@@ -162,11 +157,13 @@ impl Activation {
         function: FunctionId,
         arguments: &[Value],
         environment: Option<usize>,
-        depth: usize,
-        control_bytes: usize,
-    ) -> Self {
+    ) -> Outcome<Self> {
         let body = &program.functions[function];
-        let mut values = vec![Value::Unit; body.registers.len()];
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(body.registers.len())
+            .map_err(|_| STORAGE_REFUSED)?;
+        values.resize(body.registers.len(), Value::Unit);
         assert_eq!(body.parameters.len(), arguments.len());
         for (&reg, &value) in body.parameters.iter().zip(arguments) {
             values[reg] = value;
@@ -174,30 +171,12 @@ impl Activation {
         if let Some(index) = environment {
             values[1] = Value::Record(index);
         }
-        Self {
+        Ok(Self {
             function,
             block: 0,
-            depth,
-            control_bytes,
             values,
             returning_to: None,
-        }
-    }
-
-    fn child_control_bytes(&self, function: &Function) -> Outcome<usize> {
-        if self.control_bytes == 0
-            && (self.depth + 1 < crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT || !function.has_calls())
-        {
-            return Ok(0);
-        }
-        let bytes = self.control_bytes
-            + CONTROL_HEADER_BYTES
-            + CONTROL_SLOT_BYTES * function.registers.len();
-        if bytes > CONTROL_STORAGE_LIMIT {
-            Err(CALL_DEPTH_EXHAUSTED)
-        } else {
-            Ok(bytes)
-        }
+        })
     }
 
     fn read_arguments<'a>(
@@ -604,7 +583,7 @@ impl Invocation {
         argument: Value,
         environment: Option<usize>,
     ) -> Outcome<Value> {
-        let mut active = Activation::new(program, function, &[argument], environment, 0, 0);
+        let mut active = Activation::new(program, function, &[argument], environment)?;
         let mut callers = Vec::<Activation>::new();
         let mut failure = None;
         loop {
@@ -844,23 +823,9 @@ impl Invocation {
                 } => {
                     let value = active.values[value];
                     if let Value::Deferred(function, environment) = value {
-                        let control_bytes =
-                            match active.child_control_bytes(&program.functions[function]) {
-                                Ok(bytes) => bytes,
-                                Err(reason) => {
-                                    failure = Some(reason);
-                                    active.block = target;
-                                    continue;
-                                }
-                            };
-                        let child = Activation::new(
-                            program,
-                            function,
-                            &[Value::Unit],
-                            environment,
-                            active.depth + 1,
-                            control_bytes,
-                        );
+                        callers.try_reserve(1).map_err(|_| STORAGE_REFUSED)?;
+                        let child =
+                            Activation::new(program, function, &[Value::Unit], environment)?;
                         active.returning_to = Some((success, target, false));
                         callers.push(std::mem::replace(&mut active, child));
                     } else {
@@ -1022,23 +987,8 @@ impl Invocation {
                     let mut values = [Value::Unit; MAX_FIELD_ARGUMENTS];
                     let (function, environment, arguments) =
                         self.call_operands(program, &active, callee, arguments, &mut values);
-                    let target = &program.functions[function];
-                    let control_bytes = match active.child_control_bytes(target) {
-                        Ok(bytes) => bytes,
-                        Err(reason) => {
-                            failure = Some(reason);
-                            active.block = failed;
-                            continue;
-                        }
-                    };
-                    let child = Activation::new(
-                        program,
-                        function,
-                        arguments,
-                        environment,
-                        active.depth + 1,
-                        control_bytes,
-                    );
+                    callers.try_reserve(1).map_err(|_| STORAGE_REFUSED)?;
+                    let child = Activation::new(program, function, arguments, environment)?;
                     active.returning_to =
                         Some((success, failed, matches!(callee, Callee::CheckedHandler(_))));
                     callers.push(std::mem::replace(&mut active, child));
@@ -1055,51 +1005,12 @@ impl Invocation {
                     active.block = 0;
                 }
                 End::TailCall {
-                    callee,
-                    arguments,
-                    failure: failed,
+                    callee, arguments, ..
                 } => {
                     let mut values = [Value::Unit; MAX_FIELD_ARGUMENTS];
                     let (function, environment, arguments) =
                         self.call_operands(program, &active, callee, arguments, &mut values);
-                    let target = &program.functions[function];
-                    let (depth, control_bytes) = if active.control_bytes > 0 {
-                        let parent_bytes = callers.last().map_or(0, |parent| parent.control_bytes);
-                        let required = parent_bytes
-                            + CONTROL_HEADER_BYTES
-                            + CONTROL_SLOT_BYTES * target.registers.len();
-                        (active.depth, active.control_bytes.max(required))
-                    } else if matches!(callee, Callee::Direct(_))
-                        && super::llvm::native_tail_compatible(
-                            program,
-                            &program.functions[active.function],
-                            target,
-                        )
-                    {
-                        (active.depth, 0)
-                    } else {
-                        match active.child_control_bytes(target) {
-                            Ok(bytes) => (active.depth + 1, bytes),
-                            Err(reason) => {
-                                failure = Some(reason);
-                                active.block = failed;
-                                continue;
-                            }
-                        }
-                    };
-                    if control_bytes > CONTROL_STORAGE_LIMIT {
-                        failure = Some(CALL_DEPTH_EXHAUSTED);
-                        active.block = failed;
-                        continue;
-                    }
-                    active = Activation::new(
-                        program,
-                        function,
-                        arguments,
-                        environment,
-                        depth,
-                        control_bytes,
-                    );
+                    active = Activation::new(program, function, arguments, environment)?;
                 }
                 End::Return(reg) => {
                     let result = active.values[reg];

@@ -24,6 +24,17 @@ main () = count 0
 "#,
         ),
         (
+            "non-tail-500000",
+            r#"descend : Int -> Int
+descend n = match n == 500000 {
+    true => 0
+    false => descend(n + 1) + 1
+}
+main : Unit -> Int
+main () = descend 0
+"#,
+        ),
+        (
             "captured-520",
             r#"main : Unit -> Int
 main () = {
@@ -119,7 +130,14 @@ main () = {
             );
             assert_eq!(execute::execute_display(&graph).unwrap(), expected);
         } else {
-            assert_eq!(expected, "520");
+            assert_eq!(
+                expected,
+                if name == "non-tail-500000" {
+                    "500000"
+                } else {
+                    "520"
+                }
+            );
             assert_eq!(execute::execute_integer(&graph).unwrap(), expected);
         }
         let binary = publish(&compiled, directory.join(name), &[]);
@@ -129,37 +147,22 @@ main () = {
             format!("{expected} : {}\n", observed.type_display()).as_bytes()
         );
         assert!(output.stderr.is_empty());
-    }
 
-    // Each call still needs a live activation because its result selects a
-    // branch. Refusal must unwind the explicit frames and publish no value.
-    let source = directory.join("control-storage.ash");
-    fs::write(
-        &source,
-        r#"repeat : Bool -> Bool
-repeat value = match repeat value {
-    true => false
-    false => true
-}
-main : Unit -> Bool
-main () = repeat true
-"#,
-    )
-    .unwrap();
-    let compiled = compile(source);
-    let (core, _) = compiled.effect_build_input().unwrap();
-    let mut graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
-    super::super::tail::lower(&mut graph, &mut TypeWorkBudget::unbounded()).unwrap();
-    assert_eq!(
-        execute::execute(&graph, false).0,
-        Err(super::super::CALL_DEPTH_EXHAUSTED)
-    );
-    let binary = publish(&compiled, directory.join("control-storage"), &[]);
-    let output = Command::new(binary).output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        output.stderr,
-        format!("{}\n", super::super::CALL_DEPTH_EXHAUSTED).as_bytes()
-    );
+        if name == "non-tail-500000" {
+            let binary = link_ir(
+                &directory,
+                "control-storage",
+                &graph,
+                &[],
+                &control_limited_ir(&graph, 4096),
+            );
+            let output = Command::new(binary).output().unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                output.stderr,
+                format!("{}\n", super::super::CALL_DEPTH_EXHAUSTED).as_bytes()
+            );
+        }
+    }
 }

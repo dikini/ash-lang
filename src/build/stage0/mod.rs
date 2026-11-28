@@ -16,9 +16,6 @@ const WORK_EXHAUSTED: &str = "runtime.work-budget-exhausted";
 const CALL_DEPTH_EXHAUSTED: &str = "runtime.capacity-exhausted";
 const FOREIGN_BINDING: &str = "runtime.foreign-binding";
 const FOREIGN_BINDING_FAILURE: u8 = 7;
-const CONTROL_STORAGE_LIMIT: usize = 64 * 1024 * 1024;
-const CONTROL_HEADER_BYTES: usize = 48;
-const CONTROL_SLOT_BYTES: usize = 16;
 
 use std::borrow::Cow;
 
