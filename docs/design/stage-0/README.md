@@ -85,6 +85,38 @@ A paired run measured 1.73 ms per process after both slices and 1.68 ms on
 the hardened checkpoint. Each lane ran 40 timed samples with interleaved
 order. Raw samples and hashes are in `target/dn0072-collections/`.
 
+### Four-way baseline
+
+The integrated tree at `7b78c6e1` built the release compiler and both native
+lanes. Each execution sample started a fresh process. There were 40 measured
+runs per lane on one CPU, with five warmups and interleaved lane order.
+Core includes source checking. In the separate prepared Core column, each
+measurement starts from the already checked program and includes observation
+and teardown. CPython uses `-I -B`.
+
+Median execution times are in milliseconds.
+
+| Workload | Core CLI | Prepared Core | Hosted LLVM | Standalone | CPython |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fibonacci 22 | 14.93 | 7.11 | 4.71 | 7.24 | 19.78 |
+| Factorial 400 | 7.71 | 0.25 | 3.72 | 2.61 | 16.43 |
+| Boolean map/fold | 12.29 | 2.75 | 6.99 | 2.61 | 16.75 |
+
+Build times are in seconds. Allocation counts cover whole process runs.
+
+| Workload | Hosted build | Native build | Core | Hosted | Native | CPython |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fibonacci 22 | 1.073 | 0.288 | 18,579 | 1,753 | 57,314 | 3,750 |
+| Factorial 400 | 1.044 | 0.268 | 16,741 | 2,752 | 1,185 | 3,745 |
+| Boolean map/fold | 1.083 | 0.175 | 44,912 | 24,437 | 3,932 | 3,827 |
+
+Each build time is one sample after the 392-second hosted cache warmup.
+Allocation counts are intercepted calls to `malloc`, `calloc`, and `realloc`
+from separate, untimed runs. CPython's internal object allocator can serve
+many objects through a single intercepted call. The receipt retains the
+individual allocation and free counts alongside executable and input hashes.
+Raw data are in `target/dn0072-four-way/baseline.json`.
+
 ## Retention
 
 Keep the measurements with [DN-0072][note] as evidence for the original

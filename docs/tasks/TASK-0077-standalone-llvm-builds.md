@@ -30,6 +30,13 @@ depends on both interface-backed effects and scoped native lowering.
 6. Share polymorphic map and fold over Boolean and managed nominal values.
    Verify their callback ABI and layout checks against Core, including
    refusal where an erased value would hide a different tuple layout.
+7. From the integrated collection checkpoint, measure the three pure control
+   programs in Core, hosted LLVM, standalone LLVM, and CPython. Then lower
+   result-forwarding direct self-calls through the existing typed graph.
+   Compare a generic list search with a captured predicate against Core, the
+   original lowered graph, and the real standalone build. Check empty input,
+   early and late hits, a miss, and a storage refusal before a later hit.
+   Preserve the compiled depth refusal and inspect the native backedge.
 
 ## Progress
 
@@ -95,5 +102,14 @@ agree with Core, including a captured mapper. A program that would hide a
 tuple layout behind a polymorphic field is refused during preparation. The
 Boolean control remains in the differential suite.
 
+The workspace gate passed all seven stages on `04738fd1`. The merge at
+`7b78c6e1` has the same tree. The [four-way baseline][baseline] uses that
+tree. The search slice depends on its shared word ABI and keeps the existing
+argument preparation, managed storage, failure status, and logical call
+depth. Its proof requires an exact self-target without captures and a
+success continuation that forwards the result unchanged. The search
+predicate can capture the needle and pass through the shared word ABI.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
+[baseline]: ../design/stage-0/README.md#four-way-baseline
