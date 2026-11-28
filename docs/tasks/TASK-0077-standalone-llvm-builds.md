@@ -193,6 +193,13 @@ The complete workspace gate and all nine standalone probes passed on
 The [Core follow-up][core-scratch] reran the six graph cases and reproduced
 the same standalone executable bytes.
 
+The Core substitution change passed the full workspace gate on
+`56f1681e`. Local `main` merged it at `37af33ea` with the tested source
+and configuration and the independently added design notes. The
+[callable provenance prototype][core-provenance] compared the six graph
+cases and polymorphic map/fold and reproduced all seven standalone
+executables byte-for-byte.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline
@@ -200,3 +207,4 @@ the same standalone executable bytes.
 [arguments]: ../design/stage-0/README.md#direct-tuple-arguments
 [backtracking]: ../design/stage-0/README.md#ordered-graph-backtracking
 [core-scratch]: ../design/stage-0/README.md#core-type-substitution-on-the-graph-benchmark
+[core-provenance]: ../design/stage-0/README.md#callable-provenance-prototype
