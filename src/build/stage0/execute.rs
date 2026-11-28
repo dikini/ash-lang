@@ -185,7 +185,9 @@ impl Invocation {
                     Instruction::Unit => Value::Unit,
                     Instruction::SmallInt(number) => self.integer_value(Integer::from_i64(*number)),
                     // The reference executor keeps the semantic payload.
-                    Instruction::Erase(value) | Instruction::Recover(value) => values[*value],
+                    Instruction::Erase(value)
+                    | Instruction::Recover(value)
+                    | Instruction::CoerceClosure(value) => values[*value],
                     Instruction::IsNull(value) => {
                         let Value::Address(address) = values[*value] else {
                             unreachable!("checked address")

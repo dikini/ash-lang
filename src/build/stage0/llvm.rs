@@ -179,20 +179,13 @@ fn emit_function(
                     writeln!(ir, "  %r{reg} = add i64 {tagged}, 0").unwrap();
                 }
                 Instruction::Erase(value) => {
-                    let source = ty(*value);
-                    match source {
-                        "i64" => writeln!(ir, "  %r{reg} = add i64 %r{value}, 0").unwrap(),
-                        "ptr" => writeln!(ir, "  %r{reg} = ptrtoint ptr %r{value} to i64").unwrap(),
-                        _ => writeln!(ir, "  %r{reg} = zext {source} %r{value} to i64").unwrap(),
-                    }
+                    erase_word(ir, &format!("r{reg}"), &format!("r{value}"), ty(*value))
                 }
                 Instruction::Recover(value) => {
-                    let target = ty(*reg);
-                    match target {
-                        "i64" => writeln!(ir, "  %r{reg} = add i64 %r{value}, 0").unwrap(),
-                        "ptr" => writeln!(ir, "  %r{reg} = inttoptr i64 %r{value} to ptr").unwrap(),
-                        _ => writeln!(ir, "  %r{reg} = trunc i64 %r{value} to {target}").unwrap(),
-                    }
+                    recover_word(ir, &format!("r{reg}"), &format!("r{value}"), ty(*reg))
+                }
+                Instruction::CoerceClosure(value) => {
+                    writeln!(ir, "  %r{reg} = freeze {{ ptr, ptr }} %r{value}").unwrap();
                 }
                 Instruction::IsNull(value) => {
                     writeln!(ir, "  %r{reg} = icmp eq ptr %r{value}, null").unwrap();
@@ -275,10 +268,13 @@ fn emit_function(
                     environment,
                 } => {
                     let env = environment.map_or_else(|| "null".into(), |reg| format!("%r{reg}"));
-                    let callable = if program.functions[*function].can_fail() {
-                        "f"
-                    } else {
+                    let target = &program.functions[*function];
+                    let callable = if !target.can_fail()
+                        || program.word_callable(target.registers[0], target.result)
+                    {
                         "closure"
+                    } else {
+                        "f"
                     };
                     writeln!(ir, "  %code{reg} = insertvalue {{ ptr, ptr }} zeroinitializer, ptr @__ash_s0_{callable}{function}, 0\n  %r{reg} = insertvalue {{ ptr, ptr }} %code{reg}, ptr {env}, 1").unwrap();
                 }
@@ -341,6 +337,29 @@ fn emit_function(
                         writeln!(ir, "  %result{block_id} = call {returned} @__ash_s0_f{target}(ptr %ctx, {} %r{argument}, ptr null, i32 %depth{block_id})\n  br label %b{success}", ty(*argument)).unwrap();
                         continue;
                     }
+                    Invoke::Call {
+                        callee: Callee::Closure(reg),
+                        argument,
+                    } if program.word_callable(
+                        function.registers[*argument],
+                        function.registers[function.parameter(*success)],
+                    ) =>
+                    {
+                        writeln!(ir, "  %fn{block_id} = extractvalue {{ ptr, ptr }} %r{reg}, 0\n  %env{block_id} = extractvalue {{ ptr, ptr }} %r{reg}, 1").unwrap();
+                        erase_word(
+                            ir,
+                            &format!("word_arg{block_id}"),
+                            &format!("r{argument}"),
+                            ty(*argument),
+                        );
+                        writeln!(ir, "  %call{block_id} = call {{ i1, i64 }} %fn{block_id}(ptr %ctx, i64 %word_arg{block_id}, ptr %env{block_id}, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 0\n  %word_result{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 1").unwrap();
+                        recover_word(
+                            ir,
+                            &format!("result{block_id}"),
+                            &format!("word_result{block_id}"),
+                            ty(function.parameter(*success)),
+                        );
+                    }
                     Invoke::Call { callee, argument } => {
                         let (code, env) = match callee {
                             Callee::Direct(function) => {
@@ -364,7 +383,9 @@ fn emit_function(
         }
     }
     writeln!(ir, "}}").unwrap();
-    if !fallible {
+    if id != 0 && program.word_callable(function.registers[0], function.result) {
+        emit_word_callable(ir, id, ty(0), result, fallible);
+    } else if !fallible {
         // A first-class callable uses the status ABI unless lowering knows
         // its exact callee. The adapter leaves the worker's return scalar.
         let argument = ty(0);
@@ -380,6 +401,52 @@ entry:
         )
         .unwrap();
     }
+}
+
+fn erase_word(ir: &mut String, dest: &str, value: &str, source: &str) {
+    match source {
+        "i64" => writeln!(ir, "  %{dest} = add i64 %{value}, 0").unwrap(),
+        "ptr" => writeln!(ir, "  %{dest} = ptrtoint ptr %{value} to i64").unwrap(),
+        _ => writeln!(ir, "  %{dest} = zext {source} %{value} to i64").unwrap(),
+    }
+}
+
+fn recover_word(ir: &mut String, dest: &str, value: &str, target: &str) {
+    match target {
+        "i64" => writeln!(ir, "  %{dest} = add i64 %{value}, 0").unwrap(),
+        "ptr" => writeln!(ir, "  %{dest} = inttoptr i64 %{value} to ptr").unwrap(),
+        _ => writeln!(ir, "  %{dest} = trunc i64 %{value} to {target}").unwrap(),
+    }
+}
+
+fn emit_word_callable(
+    ir: &mut String,
+    id: FunctionId,
+    argument: &str,
+    result: &str,
+    fallible: bool,
+) {
+    writeln!(ir, "
+define internal {{ i1, i64 }} @__ash_s0_closure{id}(ptr %ctx, i64 %word, ptr %environment, i32 %depth) {{
+entry:").unwrap();
+    recover_word(ir, "argument", "word", argument);
+    if fallible {
+        writeln!(ir, "  %returned = call {{ i1, {result} }} @__ash_s0_f{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth)
+  %status = extractvalue {{ i1, {result} }} %returned, 0
+  %value = extractvalue {{ i1, {result} }} %returned, 1").unwrap();
+    } else {
+        writeln!(ir, "  %value = call {result} @__ash_s0_f{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth)
+  %status = or i1 true, false").unwrap();
+    }
+    erase_word(ir, "result", "value", result);
+    writeln!(
+        ir,
+        "  %header = insertvalue {{ i1, i64 }} zeroinitializer, i1 %status, 0
+  %reply = insertvalue {{ i1, i64 }} %header, i64 %result, 1
+  ret {{ i1, i64 }} %reply
+}}"
+    )
+    .unwrap();
 }
 
 fn emit_main(ir: &mut String, entry: &str, integer: bool, report_allocations: bool) {

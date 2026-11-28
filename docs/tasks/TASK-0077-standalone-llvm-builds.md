@@ -87,5 +87,11 @@ The reference graph returns the same values. The link map contains the
 emitted program, the compiler's C integer object, and platform link inputs.
 These executables require only libc as a shared dependency.
 
+The polymorphic collection fixture uses one map body and one fold body at
+Boolean and managed nominal element types. The reference graph and binary
+agree with Core, including a captured mapper. A program that would hide a
+tuple layout behind a polymorphic field is refused during preparation. The
+Boolean control remains in the differential suite.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

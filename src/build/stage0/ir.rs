@@ -98,6 +98,7 @@ pub enum Instruction {
     SmallInt(i64),
     Erase(Reg),
     Recover(Reg),
+    CoerceClosure(Reg),
     IsNull(Reg),
     NativeCall {
         import: usize,
@@ -245,6 +246,18 @@ impl Function {
 }
 
 impl Program {
+    pub fn word_value(&self, ty: Ty) -> bool {
+        matches!(
+            self.types[ty],
+            Repr::Bool | Repr::Unit | Repr::Erased | Repr::Address | Repr::Nominal | Repr::Int
+        )
+    }
+
+    pub fn word_callable(&self, domain: Ty, result: Ty) -> bool {
+        let transports_word = |ty| self.word_value(ty) || matches!(self.types[ty], Repr::Tuple(_));
+        transports_word(domain) && transports_word(result)
+    }
+
     pub fn layout(&mut self, tag: Option<u8>, fields: Vec<Ty>) -> LayoutId {
         let layout = Layout { tag, fields };
         if let Some(index) = self

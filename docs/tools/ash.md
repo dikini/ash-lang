@@ -112,11 +112,12 @@ arithmetic charge. The build compiles the integer support through Clang
 when the lowered graph uses Int.
 
 Known rank-1 functions can share one body across value instantiations.
-The current profile passes and returns individual type parameters through a
-machine word. Boolean and Unit values use their bits, and managed values
-carry the existing record address. Polymorphic values with dynamically
-selected callees and representation changes inside argument records are
-outside this profile.
+Type-parameter fields hold one machine word. Boolean and Unit use their
+bits, Int uses its tagged representation, and a managed nominal value
+carries its record address. Compatible callbacks share a word ABI with
+explicit captures. A known consumer can select the layout of a freshly
+constructed tuple. Erasure of a whole tuple with a type-dependent layout
+and dynamic selection of polymorphic functions remain outside this profile.
 
 The standalone profile also accepts checked interface-backed installations
 whose handlers and continuations lower to admitted ordinary calls. Handler
