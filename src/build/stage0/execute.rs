@@ -132,6 +132,8 @@ impl Invocation {
                 active.values[*result] = match instruction {
                     Instruction::Bool(value) => Value::Bool(*value),
                     Instruction::Unit => Value::Unit,
+                    // The reference executor keeps the semantic payload.
+                    Instruction::Erase(value) | Instruction::Recover(value) => values[*value],
                     Instruction::Field {
                         record,
                         layout,

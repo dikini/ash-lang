@@ -23,12 +23,14 @@ pub type Result<T> = std::result::Result<T, Failure>;
 pub const BOOL: Ty = 0;
 pub const UNIT: Ty = 1;
 pub const STORAGE: Ty = 2;
+pub const ERASED: Ty = 3;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Repr {
     Bool,
     Unit,
     Storage,
+    Erased,
     Tuple(LayoutId),
     Nominal,
     Closure { domain: Ty, result: Ty },
@@ -66,6 +68,8 @@ pub struct Block {
 pub enum Instruction {
     Bool(bool),
     Unit,
+    Erase(Reg),
+    Recover(Reg),
     Field {
         record: Reg,
         layout: LayoutId,

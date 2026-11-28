@@ -40,6 +40,7 @@ fn register_type(program: &Program, ty: Ty) -> &'static str {
     match program.types[ty] {
         Repr::Bool => "i1",
         Repr::Unit => "i8",
+        Repr::Erased => "i64",
         Repr::Closure { .. } => "{ ptr, ptr }",
         Repr::Storage | Repr::Tuple(_) | Repr::Nominal => "ptr",
     }
@@ -105,6 +106,16 @@ fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &
                     writeln!(ir, "  %r{reg} = or i1 false, {value}").unwrap()
                 }
                 Instruction::Unit => writeln!(ir, "  %r{reg} = add i8 0, 0").unwrap(),
+                Instruction::Erase(value) => {
+                    let source = ty(*value);
+                    let operation = if source == "ptr" { "ptrtoint" } else { "zext" };
+                    writeln!(ir, "  %r{reg} = {operation} {source} %r{value} to i64").unwrap();
+                }
+                Instruction::Recover(value) => {
+                    let target = ty(*reg);
+                    let operation = if target == "ptr" { "inttoptr" } else { "trunc" };
+                    writeln!(ir, "  %r{reg} = {operation} i64 %r{value} to {target}").unwrap();
+                }
                 Instruction::Field {
                     record,
                     layout,

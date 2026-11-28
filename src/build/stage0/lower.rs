@@ -8,7 +8,7 @@ use crate::{
         PureValue, ValidatedEffectProgram,
     },
     resolved::BinderId,
-    types::{ConstructorId, NominalTypeId, Type, TypeWorkBudget},
+    types::{ConstructorId, Kind, NominalTypeId, Type, TypeWorkBudget},
 };
 
 use super::ir::*;
@@ -24,7 +24,7 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> Result
         definitions: HashMap::new(),
         nominals: HashMap::new(),
         program: Program {
-            types: vec![Repr::Bool, Repr::Unit, Repr::Storage],
+            types: vec![Repr::Bool, Repr::Unit, Repr::Storage, Repr::Erased],
             layouts: Vec::new(),
             functions: Vec::new(),
         },
@@ -122,6 +122,7 @@ impl<'a> Lowering<'a> {
         match ty.unqualified_shape() {
             Type::Bool => Ok(BOOL),
             Type::Unit => Ok(UNIT),
+            Type::Variable(_) => Ok(ERASED),
             Type::Nominal(id) => {
                 if let Some(&ty) = self.nominals.get(id) {
                     return Ok(ty);
@@ -359,6 +360,12 @@ impl<'a> Lowering<'a> {
                             fields: vec![argument],
                         },
                     )
+                } else if let PureExprKind::Computation(PureComputation::TypeApplication(
+                    application,
+                )) = self.kind(fun)?
+                {
+                    let argument = nested(self, call.argument(), body, block)?;
+                    self.call_generic(application, argument, ty, body, block, depth)?
                 } else {
                     let direct = if let PureExprKind::Variable(variable) = self.kind(fun)? {
                         self.globals.get(&variable.binder()).copied()
@@ -456,6 +463,87 @@ impl<'a> Lowering<'a> {
             return Err("expression representation mismatch".into());
         }
         Ok(value)
+    }
+
+    fn call_generic(
+        &mut self,
+        application: &crate::core::type_ops::TypeApplicationNode,
+        mut argument: Reg,
+        result: Ty,
+        body: &mut Function,
+        block: &mut BlockId,
+        depth: usize,
+    ) -> Result<Reg> {
+        let PureExprKind::Variable(variable) = self.kind(application.function())? else {
+            return Err("standalone type applications need a known function".into());
+        };
+        let abstraction = *self
+            .globals
+            .get(&variable.binder())
+            .ok_or("type application requires a global scheme")?;
+        let PureExprKind::Computation(PureComputation::TypeAbstraction(scheme)) =
+            self.kind(abstraction)?
+        else {
+            return Err("type application has no checked abstraction".into());
+        };
+        if !application.row_arguments().is_empty()
+            || scheme
+                .parameters()
+                .iter()
+                .any(|(_, kind)| *kind != Kind::Type)
+        {
+            return Err(
+                "standalone generic calls require first-order value type parameters".into(),
+            );
+        }
+        let definition = scheme.body();
+        if !self.captures(definition, body, &Locals::new())?.is_empty() {
+            return Err("generic function needs a dynamic environment".into());
+        }
+        let generic = self.ty(&self
+            .core
+            .node(definition)
+            .ok_or("missing generic function")?
+            .ty)?;
+        let Repr::Closure {
+            domain,
+            result: returned,
+        } = self.program.types[generic]
+        else {
+            return Err("generic value is not a concrete callable".into());
+        };
+        if body.registers[argument] != domain {
+            if domain != ERASED || !self.word_compatible(body.registers[argument]) {
+                return Err(
+                    "generic argument needs an unsupported representation conversion".into(),
+                );
+            }
+            argument = body.emit(*block, ERASED, Instruction::Erase(argument));
+        }
+        if result != returned && (returned != ERASED || !self.word_compatible(result)) {
+            return Err("generic result needs an unsupported representation conversion".into());
+        }
+        let function = self.function(definition, &[], depth)?;
+        let value = body.invoke(
+            block,
+            returned,
+            Invoke::Call {
+                callee: Callee::Direct(function),
+                argument,
+            },
+        );
+        Ok(if result == returned {
+            value
+        } else {
+            body.emit(*block, result, Instruction::Recover(value))
+        })
+    }
+
+    fn word_compatible(&self, ty: Ty) -> bool {
+        matches!(
+            self.program.types[ty],
+            Repr::Bool | Repr::Unit | Repr::Tuple(_) | Repr::Nominal
+        )
     }
 
     #[allow(

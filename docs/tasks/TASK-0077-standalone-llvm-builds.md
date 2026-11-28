@@ -35,5 +35,11 @@ compiled call-depth limit and exits with the corresponding failure in both
 the reference graph and the executable. The native link audit found the
 emitted object and the platform startup and library inputs.
 
+The polymorphic fixture calls one identity at `Bool` and at a managed
+nominal type. The reference graph and executable agree with Core.
+The emitted module contains one shared body, with a Boolean conversion and
+a managed address round trip at its use sites. The Boolean construction,
+capture, refusal, and depth checks still pass.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

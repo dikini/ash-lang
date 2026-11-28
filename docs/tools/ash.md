@@ -105,6 +105,13 @@ x86-64 GNU. This profile accepts closed Boolean results with Unit, tuples,
 ordinary nominal variants, recursion, and higher-order calls with captures.
 It uses the same pinned Clang and Opt as the hosted LLVM backend.
 
+Known rank-1 functions can share one body across value instantiations.
+The current profile passes and returns individual type parameters through a
+machine word. Boolean and Unit values use their bits, and managed values
+carry the existing record address. Polymorphic values with dynamically
+selected callees and representation changes inside argument records are
+outside this profile.
+
 Preparation lowers validated Core to typed blocks. The executable starts
 through the platform C startup, runs generated code, and prints the Boolean
 result with its type. It links with the platform C library. The build

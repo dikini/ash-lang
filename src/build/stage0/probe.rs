@@ -144,6 +144,7 @@ fn boolean_map_fold() {
     for (name, entry) in [
         ("boolean-map-fold", "benchmarks/pure/boolean_map_fold.ash"),
         ("capturing", "docs/design/stage-0/capturing.ash"),
+        ("polymorphic", "docs/design/stage-0/polymorphic.ash"),
     ] {
         let compiled = compile(root.join(entry));
         let (core, _) = compiled
@@ -158,6 +159,21 @@ fn boolean_map_fold() {
         let (evaluated, count) = execute::execute(&graph, false);
         assert_eq!(evaluated.unwrap().to_string(), expected);
         let native = publish(&compiled, directory.join(name));
+        if name == "polymorphic" {
+            let mut config = BuildConfiguration::new(directory.join("polymorphic-inspection"));
+            config.backend = BuildBackend::Standalone;
+            let prepared = prepare_program(&compiled, config).unwrap();
+            let ir = prepared.generated_llvm().unwrap();
+            let definitions: Vec<_> = ir
+                .lines()
+                .filter_map(|line| line.strip_prefix("define internal i64 "))
+                .collect();
+            assert_eq!(definitions.len(), 1);
+            let (shared, _) = definitions[0].split_once('(').unwrap();
+            assert_eq!(ir.matches(&format!("call i64 {shared}(")).count(), 3);
+            assert!(ir.contains("ptrtoint ptr"));
+            assert!(ir.contains("inttoptr i64"));
+        }
         let output = command(Command::new(&native).env_clear().current_dir(&directory));
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
