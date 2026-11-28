@@ -14,12 +14,20 @@ const CALL_DEPTH_EXHAUSTED: &str = "runtime.capacity-exhausted";
 
 use crate::{core::ValidatedEffectProgram, types::TypeWorkBudget};
 
+pub(super) struct PreparedCode {
+    pub llvm: String,
+    pub integer_runtime: bool,
+}
+
 pub(super) fn prepare(
     core: &ValidatedEffectProgram,
     work: &mut TypeWorkBudget,
-) -> Result<String, Failure> {
+) -> Result<PreparedCode, Failure> {
     let program = lower::lower(core, work)?;
-    llvm::emit(&program, None, false, work)
+    Ok(PreparedCode {
+        llvm: llvm::emit(&program, None, false, work)?,
+        integer_runtime: program.uses_integers,
+    })
 }
 
 pub(super) use ir::Failure;

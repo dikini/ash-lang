@@ -25,6 +25,7 @@ pub const UNIT: Ty = 1;
 pub const STORAGE: Ty = 2;
 pub const ERASED: Ty = 3;
 pub const ADDRESS: Ty = 4;
+pub const INT: Ty = 5;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Repr {
@@ -33,6 +34,7 @@ pub enum Repr {
     Storage,
     Erased,
     Address,
+    Int,
     Tuple(LayoutId),
     Nominal,
     Closure { domain: Ty, result: Ty },
@@ -50,6 +52,14 @@ pub struct Program {
     pub layouts: Vec<Layout>,
     pub functions: Vec<Function>,
     pub imports: Vec<NativeImport>,
+    pub uses_integers: bool,
+    pub integer_literals: Vec<IntegerLiteral>,
+}
+
+#[derive(Debug)]
+pub struct IntegerLiteral {
+    pub negative: bool,
+    pub digits: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,6 +95,7 @@ pub struct Block {
 pub enum Instruction {
     Bool(bool),
     Unit,
+    SmallInt(i64),
     Erase(Reg),
     Recover(Reg),
     IsNull(Reg),
@@ -128,6 +139,12 @@ pub enum Reservation {
 
 #[derive(Debug)]
 pub enum Invoke {
+    IntegerLiteral(usize),
+    Integer {
+        primitive: crate::core::Primitive,
+        left: Reg,
+        right: Reg,
+    },
     Reserve {
         layout: LayoutId,
         work: usize,

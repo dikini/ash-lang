@@ -24,6 +24,12 @@ depends on both interface-backed effects and scoped native lowering.
 4. Admit a scoped native call and verify the combined effect and resource gate.
    Compare results and acquisition, calls and release in order against Core.
    Include normal and failing executions and audit native link inputs.
+5. Admit ordinary exact Int arithmetic. Compare Fibonacci, factorial, and a
+   small-promotion boundary case against Core. Audit the numeric runtime's
+   native link inputs.
+6. Share polymorphic map and fold over Boolean and managed nominal values.
+   Verify their callback ABI and layout checks against Core, including
+   refusal where an erased value would hide a different tuple layout.
 
 ## Progress
 
@@ -74,6 +80,12 @@ build, and Clippy. Its test stage reported one failure. The 20,000-binding
 evaluator stress test reaches its default Core validation work limit.
 The same test fails with the release runtime built before the standalone
 backend changes. Integration awaits a resolution of that workspace gate.
+
+The standalone Int build matches Core on Fibonacci 22, factorial 400, and
+a boundary computation that promotes past the immediate representation.
+The reference graph returns the same values. The link map contains the
+emitted program, the compiler's C integer object, and platform link inputs.
+These executables require only libc as a shared dependency.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

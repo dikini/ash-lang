@@ -100,6 +100,7 @@ pub struct PreparedProgramBuild {
     generated_rust: String,
     native_payloads: Option<emit::NativePayloads>,
     llvm: Option<String>,
+    integer_runtime: bool,
     preparation_work: usize,
     compilation_work: CompilationWork,
 }
@@ -419,13 +420,14 @@ fn prepare_program_with_linkage(
         {
             return Err(unsupported("compiler quote guards require the evaluator"));
         }
-        let llvm = super::stage0::prepare(core, &mut work)
+        let code = super::stage0::prepare(core, &mut work)
             .map_err(|error| BuildFailure(Failure::Standalone(error)))?;
         return Ok(PreparedProgramBuild {
             configuration,
             generated_rust: String::new(),
             native_payloads: None,
-            llvm: Some(llvm),
+            llvm: Some(code.llvm),
+            integer_runtime: code.integer_runtime,
             preparation_work: work.used(),
             compilation_work: *program.compilation_work(),
         });
@@ -492,6 +494,7 @@ fn prepare_program_with_linkage(
         generated_rust,
         native_payloads,
         llvm,
+        integer_runtime: false,
         preparation_work: work.used(),
         compilation_work: *program.compilation_work(),
     })
@@ -724,6 +727,34 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
         .llvm
         .expect("standalone preparation produces LLVM IR");
     let object = compile_llvm(&project, &build_log, &log, &ir)?;
+    let integer_object = if prepared.integer_runtime {
+        let source = project.join("integer-runtime.c");
+        let object = project.join("integer-runtime.o");
+        fs::write(&source, include_str!("stage0/integer.c"))?;
+        let status = Command::new("clang-21")
+            .arg(format!("--target={NATIVE_TARGET}"))
+            .args([
+                "-std=gnu11",
+                "-O2",
+                "-fPIC",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-c",
+            ])
+            .arg(source)
+            .arg("-o")
+            .arg(&object)
+            .stdout(Stdio::from(log.try_clone()?))
+            .stderr(Stdio::from(log.try_clone()?))
+            .status();
+        if !status.is_ok_and(|status| status.success()) {
+            return Err(BuildFailure(Failure::NativeTool(build_log)));
+        }
+        Some(object)
+    } else {
+        None
+    };
     let staging = project.join("linked-program");
     for (index, input) in prepared.configuration.native_inputs.iter().enumerate() {
         validate_native_input(input, index)?;
@@ -731,6 +762,7 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     let status = Command::new("clang-21")
         .arg(format!("--target={NATIVE_TARGET}"))
         .arg(object)
+        .args(integer_object)
         .args(
             prepared
                 .configuration

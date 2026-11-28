@@ -101,9 +101,15 @@ checked linkage and lower it to LLVM in one build.
 ### Standalone LLVM builds
 
 Select `ash build --backend standalone --output ./program entry.ash` on
-x86-64 GNU. This profile accepts closed Boolean results with Unit, tuples,
+x86-64 GNU. This profile accepts closed Boolean and Int results with Unit, tuples,
 ordinary nominal variants, recursion, and higher-order calls with captures.
 It uses the same pinned Clang and Opt as the hosted LLVM backend.
+
+The standalone Int profile supports exact addition, multiplication, and
+equality. Small values travel in one machine word. Larger results use
+invocation-owned digit storage. Both paths pay the operand-magnitude
+arithmetic charge. The build compiles the integer support through Clang
+when the lowered graph uses Int.
 
 Known rank-1 functions can share one body across value instantiations.
 The current profile passes and returns individual type parameters through a

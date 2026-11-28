@@ -130,11 +130,16 @@ fn publish(compiled: &CompiledProgram, output: PathBuf, archives: &[PathBuf]) ->
     let built = build_prepared(prepared).expect("publish standalone program");
     let project = built.generated_source().parent().unwrap();
     assert!(!project.join("Cargo.toml").exists());
+    let mut inputs = archives.to_vec();
+    let integer_runtime = project.join("integer-runtime.o");
+    if integer_runtime.exists() {
+        inputs.push(integer_runtime);
+    }
     audit(
         built.executable(),
         &project.join("native-link.map"),
         &project.join("ash-module.o"),
-        archives,
+        &inputs,
     );
     built.executable().to_owned()
 }
@@ -462,5 +467,37 @@ mod scoped {
                 );
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn ordinary_integers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-integers-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("integers");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    for (name, source) in [
+        ("fibonacci", "benchmarks/pure/fibonacci.ash"),
+        ("factorial", "benchmarks/pure/factorial.ash"),
+        ("integer_edges", "docs/design/stage-0/integer_edges.ash"),
+    ] {
+        let compiled = compile(root.join(source));
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let expected = crate::driver::execute(&compiled).unwrap().value_display();
+        let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+        assert_eq!(execute::execute_integer(&graph).unwrap(), expected);
+        let native = publish(&compiled, directory.join(name), &[]);
+        let output = command(Command::new(native).env_clear());
+        assert!(output.stderr.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{expected} : Int\n")
+        );
     }
 }
