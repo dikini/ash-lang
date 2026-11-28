@@ -13,6 +13,7 @@ use crate::{
     foreign::checked_source::{
         ForeignAdmissionReason, NativeArgument, NativeResult, authenticate_foreign_symbol,
     },
+    machine_scalar::ScalarKind,
     resolved::{BinderId, ResolvedNominalDeclarationKind, is_builtin_address},
     types::{
         ConstructorId, Kind, NominalTypeId, Type, TypeWorkBudget, clone_type_with_budget,
@@ -26,6 +27,7 @@ use super::ir::{
     NativeReturn, Program, Reg, Repr, Reservation, STORAGE, STRING, StageResult, Ty, UNIT,
 };
 
+mod machine;
 mod observe;
 mod packed;
 mod recursive;
@@ -40,7 +42,7 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
         code: Vec::new(),
         definitions: HashMap::new(),
         constructor_functions: HashMap::new(),
-        packed_functions: HashMap::new(),
+        intrinsic_functions: HashMap::new(),
         nominals: HashMap::new(),
         native: Vec::new(),
         native_scopes: Vec::new(),
@@ -64,6 +66,7 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
             recursive_data: false,
             recursive_groups: Vec::new(),
             uses_packed: false,
+            uses_machine: false,
             packed_literals: Vec::new(),
         },
     };
@@ -112,6 +115,7 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
             | Repr::Unit
             | Repr::Bytes
             | Repr::String
+            | Repr::Machine(_)
             | Repr::Address
             | Repr::Closure { .. }
     ) {
@@ -137,6 +141,27 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
             "native symbol conflicts with a standalone packed implementation symbol".into(),
         );
     }
+    if lower.program.uses_machine
+        && lower.program.imports.iter().any(|import| {
+            matches!(
+                import.name.as_str(),
+                "snprintf"
+                    | "strchr"
+                    | "strtof"
+                    | "strtod"
+                    | "strtold"
+                    | "strtol"
+                    | "fputc"
+                    | "newlocale"
+                    | "uselocale"
+                    | "freelocale"
+            )
+        })
+    {
+        return Err(
+            "native symbol conflicts with a standalone scalar implementation symbol".into(),
+        );
+    }
     lower.program.functions = lower
         .code
         .into_iter()
@@ -152,7 +177,7 @@ struct Lowering<'a> {
     code: Vec<Option<Function>>,
     definitions: HashMap<(NodeId, Vec<NodeId>, bool), FunctionId>,
     constructor_functions: HashMap<ConstructorId, (FunctionId, Ty)>,
-    packed_functions: HashMap<NodeId, FunctionId>,
+    intrinsic_functions: HashMap<NodeId, FunctionId>,
     nominals: HashMap<NominalTypeId, Ty>,
     native: Vec<&'a NativeInterpretation>,
     native_scopes: Vec<NodeId>,
@@ -207,6 +232,11 @@ impl<'a> Lowering<'a> {
             return Ok(self.intern(Repr::Closure { domain, result }));
         }
         let shape = ty.unqualified_shape();
+        if let Type::Nominal(id) = shape
+            && let Some(kind) = ScalarKind::from_nominal(*id)
+        {
+            return Ok(self.machine_type(kind));
+        }
         if let Some(representation) = self.newtype_representation(shape)? {
             return self.ty_at(&representation, depth + 1);
         }
@@ -617,8 +647,27 @@ impl<'a> Lowering<'a> {
             }
             EffectExprKind::Pure(_) => {}
         }
-        if let Some(LoweredCall::Integer(operation)) = self.core.shared().lowered_integer_call(id) {
-            return self.integer(operation, ty, body, block, locals, depth);
+        match self.core.shared().lowered_integer_call(id) {
+            Some(LoweredCall::Integer(operation)) => {
+                return self.integer(operation, ty, body, block, locals, depth);
+            }
+            Some(LoweredCall::CheckedI32 { kernel, .. }) => {
+                let PureExprKind::Computation(PureComputation::Apply(call)) = self.kind(id)? else {
+                    return Err("checked arithmetic has no application".into());
+                };
+                let PureExprKind::Computation(PureComputation::Tuple(tuple)) =
+                    self.kind(call.argument())?
+                else {
+                    return Err("checked arithmetic has no operands".into());
+                };
+                let &[left, right] = tuple.elements() else {
+                    return Err("checked arithmetic needs two operands".into());
+                };
+                let left = nested(self, left, body, block)?;
+                let right = nested(self, right, body, block)?;
+                return Ok(self.checked_i32(kernel, left, right, ty, body, block));
+            }
+            None => {}
         }
         if let Some(constructor) = self.constructor_value(id)? {
             if matches!(self.program.types[ty], Repr::Closure { .. }) {
@@ -642,6 +691,11 @@ impl<'a> Lowering<'a> {
             return Ok(Self::construct(body, block, ty, layout, None));
         }
         let value = match self.kind(id)? {
+            PureExprKind::Value(PureValue::Float(literal)) => body.emit(
+                *block,
+                ty,
+                Instruction::MachineBits(literal.scalar().to_int() as u64),
+            ),
             PureExprKind::Value(PureValue::String(literal)) => {
                 let source = self.packed_literal(literal.bytes(), STRING, body, *block)?;
                 body.invoke(
@@ -654,9 +708,11 @@ impl<'a> Lowering<'a> {
                 )
             }
             PureExprKind::Value(PureValue::Intrinsic(intrinsic))
-                if intrinsic.authentic_module() && packed::is_packed(intrinsic.operation()) =>
+                if intrinsic.authentic_module()
+                    && (packed::is_packed(intrinsic.operation())
+                        || matches!(intrinsic.operation(), Intrinsic::Machine(..))) =>
             {
-                self.packed_callable(id, intrinsic.operation(), ty, body, *block)?
+                self.intrinsic_callable(id, *intrinsic, ty, body, *block)?
             }
             PureExprKind::Value(PureValue::Boolean(value)) => {
                 body.emit(*block, BOOL, Instruction::Bool(value.value()))
@@ -775,6 +831,9 @@ impl<'a> Lowering<'a> {
                             }
                             operation if packed::is_packed(operation) => {
                                 self.packed_call(operation, value, ty, body, block)
+                            }
+                            Intrinsic::Machine(..) => {
+                                self.machine_call(*intrinsic, value, ty, body, block)
                             }
                             _ => Err("intrinsic outside the standalone profile".into()),
                         };

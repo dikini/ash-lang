@@ -84,12 +84,12 @@ fn link_with_work(
             .arg(&object),
     );
     let mut inputs = archives.to_vec();
-    if program.uses_integers || program.uses_packed {
+    if program.uses_integers || program.uses_packed || program.uses_machine {
         let source = stem.with_extension("runtime.c");
         let object = stem.with_extension("runtime.o");
         fs::write(
             &source,
-            super::native_runtime_source(program.uses_packed).as_bytes(),
+            super::native_runtime_source(program.uses_packed, program.uses_machine).as_bytes(),
         )
         .unwrap();
         command(
@@ -1437,4 +1437,136 @@ main () = {
         output.stderr,
         format!("{}\n", super::WORK_EXHAUSTED).as_bytes()
     );
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn machine_scalars() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-machine-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("machine");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    let bits = directory.join("bits.ash");
+    fs::write(
+        &bits,
+        r#"no prelude
+import @builtin.machine as M
+
+exact : M.F64Conversion -> Int
+exact M.F64Converted(value) = M.f64_to_bits value
+exact _ = 0
+
+main : Unit -> (M.F32, M.F64, M.F32Conversion, M.F32Conversion, Int, M.U64Arithmetic, M.U64Arithmetic)
+main () = {
+    let single : M.F32 = 0.1
+    let double : M.F64 = 0.00000000000000000001
+    match (M.u64_from_int 18446744073709551615, M.u64_from_int 2, M.u64_from_int 0) {
+        (M.U64Converted(max), M.U64Converted(two), M.U64Converted(zero)) => (single, double, M.f32_from_bits 2147483648, M.f32_from_bits 3369739348, exact (M.f64_from_bits 9221120237041090561), M.u64_add(max, two), M.u64_div(max, zero))
+        _ => main ()
+    }
+}
+"#,
+    )
+    .unwrap();
+    let fixtures = root.join("tests/fixtures");
+    let roots = crate::module::ModuleRoots::new([("lib", root.join("libraries"))]).unwrap();
+    let boundaries = directory.join("float-boundaries.ash");
+    fs::write(
+        &boundaries,
+        "no prelude\nimport @builtin.machine as M\nmain : Unit -> (M.F32Conversion, M.F64Conversion)\nmain () = (M.f32_from_bits 260046848, M.f64_from_bits 27021597764222976)\n",
+    )
+    .unwrap();
+    let terminal = directory.join("terminal.ash");
+    fs::write(
+        &terminal,
+        r#"import @builtin.machine as M
+import @builtin.string as S
+
+main : Unit -> M.I32Arithmetic
+main () = match M.i32_from_int 42 {
+    M.I32Converted(value) => M.i32_handle (fn(_) {
+        let text = "work"
+        match S.equal(text, text) {
+            true => value
+            false => M.i32_checked_add(value, value)
+        }
+    })
+    _ => main ()
+}
+"#,
+    )
+    .unwrap();
+    for (name, entry) in [
+        (
+            "hosted-i32",
+            fixtures.join("program-build-llvm/checked-i32.ash"),
+        ),
+        ("checked", fixtures.join("machine-numerics/checked.ash")),
+        (
+            "direct",
+            fixtures.join("machine-numerics/direct_checked.ash"),
+        ),
+        (
+            "operand-order",
+            fixtures.join("machine-numerics/direct_checked_operands.ash"),
+        ),
+        ("bits", bits),
+        ("float-boundaries", boundaries),
+        ("terminal", terminal),
+    ] {
+        let compiled = compile_path(RunConfiguration {
+            entry,
+            roots: roots.clone(),
+        })
+        .unwrap();
+        let expected = crate::driver::execute(&compiled).unwrap();
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let mut work = TypeWorkBudget::unbounded();
+        let mut graph = lower::lower(core, &mut work).unwrap();
+        super::tail::lower(&mut graph, &mut work).unwrap();
+        let actual = if graph.display.is_some() {
+            execute::execute_display(&graph)
+        } else {
+            execute::execute(&graph, false)
+                .0
+                .map(|value| value.to_string())
+        };
+        assert_eq!(actual, Ok(expected.value_display()), "{name}");
+        let native = publish(&compiled, directory.join(name), &[]);
+        let output = command(Command::new(native).env_clear());
+        assert_eq!(
+            output.stdout,
+            format!(
+                "{} : {}\n",
+                expected.value_display(),
+                expected.type_display()
+            )
+            .as_bytes(),
+            "{name}"
+        );
+        assert!(output.stderr.is_empty(), "{name}");
+        if name == "terminal" {
+            let reason = super::HEAP_CAPACITY;
+            let (failed, _) =
+                execute::execute_with_native(&graph, Some(ir::Reservation::Packed), None);
+            assert_eq!(failed, Err(reason));
+            let refusing = link(
+                &directory,
+                "terminal-refusal",
+                &graph,
+                Some(ir::Reservation::Packed),
+                false,
+                &[],
+            );
+            let output = Command::new(refusing).env_clear().output().unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+        }
+    }
 }

@@ -1,5 +1,7 @@
 //! Executable representations and typed SSA for the concrete stage-0 profile.
 
+use crate::machine_scalar::{MachineOperation, ScalarKind};
+
 pub type Ty = usize;
 pub type Reg = usize;
 pub type BlockId = usize;
@@ -40,6 +42,8 @@ pub enum Repr {
     Int,
     Bytes,
     String,
+    Machine(ScalarKind),
+    MachineResult,
     Tuple(LayoutId),
     Nominal,
     Closure { domain: Ty, result: Ty },
@@ -66,6 +70,7 @@ pub struct Program {
     pub recursive_data: bool,
     pub recursive_groups: Vec<Vec<LayoutId>>,
     pub uses_packed: bool,
+    pub uses_machine: bool,
     pub packed_literals: Vec<Box<[u8]>>,
 }
 
@@ -90,6 +95,7 @@ pub enum DisplayForm {
     String,
     Function,
     Address,
+    Machine(ScalarKind),
     Tuple {
         layout: LayoutId,
         children: Vec<usize>,
@@ -149,6 +155,22 @@ pub enum Instruction {
     Bool(bool),
     Unit,
     SmallInt(i64),
+    MachineBits(u64),
+    MachineConstruct {
+        kind: ScalarKind,
+        value: Reg,
+    },
+    MachineBinary {
+        kind: ScalarKind,
+        operation: MachineOperation,
+        left: Reg,
+        right: Reg,
+    },
+    MachineTagged {
+        value: Reg,
+        tag: u8,
+    },
+    MachinePayload(Reg),
     Erase(Reg),
     Recover(Reg),
     Retag(Reg),
@@ -198,6 +220,7 @@ pub enum Instruction {
 pub enum Callee {
     Direct(FunctionId),
     Closure(Reg),
+    CheckedHandler(Reg),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,6 +262,11 @@ pub enum PackedTest {
 pub enum Invoke {
     PrepareArguments(usize),
     IntegerLiteral(usize),
+    MachineInspect {
+        kind: ScalarKind,
+        value: Reg,
+    },
+    DemandI32(Reg),
     Integer {
         primitive: crate::core::Primitive,
         left: Reg,
@@ -378,6 +406,7 @@ impl Program {
                 | Repr::Int
                 | Repr::Bytes
                 | Repr::String
+                | Repr::Machine(_)
                 | Repr::Tuple(_)
                 | Repr::Closure { .. }
         )

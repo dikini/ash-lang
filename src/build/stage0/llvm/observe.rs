@@ -85,6 +85,9 @@ pub(super) fn emit(
             }
             DisplayForm::Function => writer.text("@__ash_s0_show_function"),
             DisplayForm::Address => writer.text("@__ash_s0_show_address"),
+            DisplayForm::Machine(kind) => {
+                writeln!(writer.ir, "  %scalar_write = call i32 @__ash_s0_scalar_write(ptr %stream, i64 %value, i32 {}, i32 {}, i32 {})\n  %scalar_written = icmp ne i32 %scalar_write, 0\n  br i1 %scalar_written, label %scalar_done, label %storage\nscalar_done:", kind.width(), i32::from(kind.signed()), i32::from(kind.float())).unwrap();
+            }
             DisplayForm::Bytes | DisplayForm::String => {
                 let text = i32::from(matches!(node.form, DisplayForm::String));
                 writeln!(writer.ir, "  %packed_write = call i32 @__ash_s0_packed_write(ptr %ctx, ptr %value, ptr %stream, i32 {text})\n  switch i32 %packed_write, label %storage [ i32 1, label %packed_done i32 -1, label %fail ]\npacked_done:").unwrap();

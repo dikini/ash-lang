@@ -5,12 +5,15 @@ use crate::{
     core::Primitive,
     foreign::source_runtime::{NativeArgument, NativeCallError, NativeReply},
     integer::Integer,
+    machine_scalar::{MachineOperation as Op, Scalar, ScalarKind, integer_operation},
 };
 
 pub type NativeProvider =
     fn(&NativeImport, &[NativeArgument]) -> std::result::Result<NativeReply, NativeCallError>;
 
 type Outcome<T> = std::result::Result<T, &'static str>;
+const I32_ZERO: &str = "checked I32 zero divisor";
+const I32_RANGE: &str = "checked I32 unrepresentable result";
 
 #[derive(Clone, Copy, Debug)]
 enum Value {
@@ -22,10 +25,36 @@ enum Value {
     Recursive(usize),
     PackedLiteral(usize),
     Packed(usize),
+    Machine(u64),
+    MachineResult(u64, u8),
     Closure(FunctionId, Option<usize>),
 }
 
 impl Value {
+    fn machine_bits(self) -> u64 {
+        let Self::Machine(bits) = self else {
+            unreachable!("checked machine operand")
+        };
+        bits
+    }
+
+    fn scalar(self, kind: ScalarKind) -> Scalar {
+        let bits = self.machine_bits();
+        let number = if kind.signed() {
+            i128::from(bits as i64)
+        } else {
+            i128::from(bits)
+        };
+        Scalar::from_int(kind, number).expect("checked scalar representation")
+    }
+
+    fn machine_result(self) -> (u64, u8) {
+        let Self::MachineResult(bits, tag) = self else {
+            unreachable!("checked scalar outcome")
+        };
+        (bits, tag)
+    }
+
     fn record(self) -> usize {
         let Self::Record(index) = self else {
             unreachable!("record operand")
@@ -113,7 +142,7 @@ struct Activation {
     block: BlockId,
     depth: usize,
     values: Vec<Value>,
-    returning_to: Option<(BlockId, BlockId)>,
+    returning_to: Option<(BlockId, BlockId, bool)>,
 }
 
 impl Activation {
@@ -278,6 +307,7 @@ impl Invocation {
             DisplayForm::Int => output.push_str(&self.integer(value).to_string()),
             DisplayForm::Address => output.push_str("<address>"),
             DisplayForm::Function => output.push_str("<function>"),
+            DisplayForm::Machine(kind) => output.push_str(&value.scalar(*kind).to_string()),
             DisplayForm::Bytes | DisplayForm::String => {
                 use std::fmt::Write;
                 let Value::Packed(index) = value else {
@@ -422,6 +452,51 @@ impl Invocation {
                     Instruction::Bool(value) => Value::Bool(*value),
                     Instruction::Unit => Value::Unit,
                     Instruction::SmallInt(number) => self.integer_value(Integer::from_i64(*number)),
+                    Instruction::MachineBits(bits) => Value::Machine(*bits),
+                    Instruction::MachineConstruct { kind, value } => {
+                        match self
+                            .integer(values[*value])
+                            .to_i128()
+                            .and_then(|value| Scalar::from_int(*kind, value))
+                        {
+                            Some(scalar) => Value::MachineResult(scalar.to_int() as u64, 0),
+                            None => Value::MachineResult(0, 1),
+                        }
+                    }
+                    Instruction::MachineBinary {
+                        kind,
+                        operation,
+                        left,
+                        right,
+                    } => {
+                        let left = values[*left].scalar(*kind);
+                        let right = values[*right].scalar(*kind);
+                        if operation.checked() {
+                            let (tag, scalar) = integer_operation(*operation, left, right);
+                            Value::MachineResult(
+                                scalar.map_or(0, |value| value.to_int() as u64),
+                                tag as u8,
+                            )
+                        } else {
+                            let a = left.to_int();
+                            let b = right.to_int();
+                            Value::Machine(u64::from(match operation {
+                                Op::Eq => a == b,
+                                Op::Ne => a != b,
+                                Op::Lt => a < b,
+                                Op::Le => a <= b,
+                                Op::Gt => a > b,
+                                Op::Ge => a >= b,
+                                _ => unreachable!("checked scalar comparison"),
+                            }))
+                        }
+                    }
+                    Instruction::MachineTagged { value, tag } => {
+                        Value::Bool(values[*value].machine_result().1 == *tag)
+                    }
+                    Instruction::MachinePayload(value) => {
+                        Value::Machine(values[*value].machine_result().0)
+                    }
                     // The reference executor keeps the semantic payload.
                     Instruction::Erase(value)
                     | Instruction::Recover(value)
@@ -545,6 +620,29 @@ impl Invocation {
                 }
                 End::Jump { block, value } => active.transfer(program, block, active.values[value]),
                 End::Invoke {
+                    operation: Invoke::MachineInspect { kind, value },
+                    success,
+                    ..
+                } => {
+                    let value = self.integer_value(Integer::from_i128(
+                        active.values[value].scalar(kind).to_int(),
+                    ));
+                    active.transfer(program, success, value);
+                }
+                End::Invoke {
+                    operation: Invoke::DemandI32(value),
+                    success,
+                    failure: target,
+                } => {
+                    let (bits, tag) = active.values[value].machine_result();
+                    if tag == 0 {
+                        active.transfer(program, success, Value::Machine(bits));
+                    } else {
+                        failure = Some(if tag == 1 { I32_ZERO } else { I32_RANGE });
+                        active.block = target;
+                    }
+                }
+                End::Invoke {
                     operation: Invoke::PrepareArguments(work),
                     success,
                     failure: target,
@@ -666,16 +764,18 @@ impl Invocation {
                     }
                     let (function, environment) = match callee {
                         Callee::Direct(function) => (function, None),
-                        Callee::Closure(reg) => match active.values[reg] {
-                            Value::Closure(function, environment) => (function, environment),
-                            _ => unreachable!("callable operand"),
-                        },
+                        Callee::Closure(reg) | Callee::CheckedHandler(reg) => {
+                            match active.values[reg] {
+                                Value::Closure(function, environment) => (function, environment),
+                                _ => unreachable!("callable operand"),
+                            }
+                        }
                     };
                     let mut values = [Value::Unit; MAX_FIELD_ARGUMENTS];
                     let arguments = active.read_arguments(arguments, &mut values);
                     let target = &program.functions[function];
                     let arguments =
-                        if matches!(callee, Callee::Closure(_)) && target.parameters != [0] {
+                        if !matches!(callee, Callee::Direct(_)) && target.parameters != [0] {
                             let [record] = arguments else {
                                 unreachable!("tuple closure entry")
                             };
@@ -693,7 +793,11 @@ impl Invocation {
                         environment,
                         active.depth + 1,
                     );
-                    active.returning_to = Some((success, failure));
+                    active.returning_to = Some((
+                        success,
+                        failure,
+                        matches!(callee, Callee::CheckedHandler(_)),
+                    ));
                     callers.push(std::mem::replace(&mut active, child));
                 }
                 End::TailSelf {
@@ -721,16 +825,33 @@ impl Invocation {
                     let Some(mut caller) = callers.pop() else {
                         return Ok(result);
                     };
-                    let (target, _) = caller.returning_to.take().expect("suspended caller");
-                    caller.transfer(program, target, result);
+                    let (target, _, handle) = caller.returning_to.take().expect("suspended caller");
+                    let value = if handle {
+                        Value::MachineResult(result.machine_bits(), 0)
+                    } else {
+                        result
+                    };
+                    caller.transfer(program, target, value);
                     active = caller;
                 }
                 End::Failure => {
                     let Some(mut caller) = callers.pop() else {
                         return Err(failure.expect("originating failure reason"));
                     };
-                    let (_, target) = caller.returning_to.take().expect("suspended caller");
-                    caller.block = target;
+                    let (success, target, handle) =
+                        caller.returning_to.take().expect("suspended caller");
+                    if handle
+                        && let Some(tag) = match failure {
+                            Some(I32_ZERO) => Some(1),
+                            Some(I32_RANGE) => Some(2),
+                            _ => None,
+                        }
+                    {
+                        failure = None;
+                        caller.transfer(program, success, Value::MachineResult(0, tag));
+                    } else {
+                        caller.block = target;
+                    }
                     active = caller;
                 }
                 End::Unreachable => unreachable!("checked exhaustive match"),

@@ -61,6 +61,7 @@ impl Lowering<'_> {
             Repr::Int => DisplayForm::Int,
             Repr::Bytes => DisplayForm::Bytes,
             Repr::String => DisplayForm::String,
+            Repr::Machine(kind) => DisplayForm::Machine(kind),
             Repr::Address => DisplayForm::Address,
             Repr::Closure { .. } => DisplayForm::Function,
             Repr::Tuple(layout) => {

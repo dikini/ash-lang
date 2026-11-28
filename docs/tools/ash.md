@@ -120,6 +120,11 @@ checked byte indexing and append, and UTF-8 validation. Copies use managed
 backing owned by the invocation. The compiler builds their native support
 alongside the integer helpers when the lowered program uses packed values.
 
+Machine scalars retain their exact widths and bits. The build lowers
+checked integer arithmetic, comparisons, conversions, and the sealed
+`i32_handle` boundary. Floating-point literals and bit conversions preserve
+the original IEEE payload.
+
 Known rank-1 functions can share one body across value instantiations.
 Type-parameter fields and tuple slots hold one machine word. Boolean and
 Unit use their bits, Int uses its tagged representation, and records and

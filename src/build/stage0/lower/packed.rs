@@ -36,27 +36,32 @@ impl Lowering<'_> {
         Ok(body.emit(block, ty, Instruction::PackedLiteral(index)))
     }
 
-    pub(super) fn packed_callable(
+    pub(super) fn intrinsic_callable(
         &mut self,
         id: NodeId,
-        operation: Intrinsic,
+        intrinsic: crate::core::packed::IntrinsicNode,
         ty: Ty,
         body: &mut Function,
         block: BlockId,
     ) -> StageResult<Reg> {
-        let function = if let Some(&function) = self.packed_functions.get(&id) {
+        let function = if let Some(&function) = self.intrinsic_functions.get(&id) {
             function
         } else {
             let Repr::Closure { domain, result } = self.program.types[ty] else {
-                return Err("packed intrinsic has no checked signature".into());
+                return Err("intrinsic has no checked signature".into());
             };
             let mut body = Function::new(domain, result);
             let mut block = 0;
-            let value = self.packed_call(operation, 0, result, &mut body, &mut block)?;
+            let value = match intrinsic.operation() {
+                Intrinsic::Machine(..) => {
+                    self.machine_call(intrinsic, 0, result, &mut body, &mut block)?
+                }
+                operation => self.packed_call(operation, 0, result, &mut body, &mut block)?,
+            };
             body.end(block, End::Return(value));
             let function = self.code.len();
             self.code.push(Some(body));
-            self.packed_functions.insert(id, function);
+            self.intrinsic_functions.insert(id, function);
             function
         };
         Ok(body.emit(
@@ -111,7 +116,7 @@ impl Lowering<'_> {
                 block,
             )?,
             Intrinsic::BytesAppendByte { appended, invalid } => {
-                let [bytes, suffix] = self.packed_pair(argument, body, *block)?;
+                let [bytes, suffix] = self.pair_fields(argument, body, *block)?;
                 self.packed_alternatives(
                     PackedTest::Appendable,
                     bytes,
@@ -124,7 +129,7 @@ impl Lowering<'_> {
                 )?
             }
             Intrinsic::BytesAt { found, invalid } => {
-                let [bytes, index] = self.packed_pair(argument, body, *block)?;
+                let [bytes, index] = self.pair_fields(argument, body, *block)?;
                 self.packed_alternatives(
                     PackedTest::ContainsIndex,
                     bytes,
@@ -137,7 +142,7 @@ impl Lowering<'_> {
                 )?
             }
             Intrinsic::BytesEqual | Intrinsic::StringEqual => {
-                let [left, right] = self.packed_pair(argument, body, *block)?;
+                let [left, right] = self.pair_fields(argument, body, *block)?;
                 body.invoke(
                     block,
                     BOOL,
@@ -153,17 +158,17 @@ impl Lowering<'_> {
         Ok(value)
     }
 
-    fn packed_pair(
+    pub(super) fn pair_fields(
         &self,
         argument: Reg,
         body: &mut Function,
         block: BlockId,
     ) -> StageResult<[Reg; 2]> {
         let Repr::Tuple(layout) = self.program.types[body.registers[argument]] else {
-            return Err("packed intrinsic has no argument pair".into());
+            return Err("intrinsic has no argument pair".into());
         };
         let &[left, right] = self.program.layouts[layout].fields.as_slice() else {
-            return Err("packed intrinsic has an incompatible argument pair".into());
+            return Err("intrinsic has an incompatible argument pair".into());
         };
         Ok(std::array::from_fn(|index| {
             let ty = [left, right][index];

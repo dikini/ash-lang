@@ -12,6 +12,7 @@ use super::{
     },
 };
 
+mod machine;
 mod observe;
 mod packed;
 
@@ -36,8 +37,11 @@ pub(super) fn emit_with_runtime_work(
     if program.recursive_data {
         ir.push_str(include_str!("recursive.ll"));
     }
-    if program.uses_integers || program.uses_packed {
+    if program.uses_integers || program.uses_packed || program.uses_machine {
         ir.push_str(include_str!("integer.ll"));
+    }
+    if program.uses_machine {
+        ir.push_str(include_str!("machine.ll"));
     }
     if program.uses_packed {
         packed::emit_support(&mut ir, program);
@@ -134,7 +138,8 @@ fn register_type(program: &Program, ty: Ty) -> &'static str {
     match program.types[ty] {
         Repr::Bool => "i1",
         Repr::Unit => "i8",
-        Repr::Erased | Repr::Int => "i64",
+        Repr::Erased | Repr::Int | Repr::Machine(_) => "i64",
+        Repr::MachineResult => "{ i64, i64 }",
         Repr::Storage
         | Repr::Tuple(_)
         | Repr::Nominal
@@ -281,6 +286,26 @@ fn emit_function(
                 Instruction::SmallInt(number) => {
                     let tagged = (*number as u64) << 1 | 1;
                     writeln!(ir, "  %r{reg} = add i64 {tagged}, 0").unwrap();
+                }
+                Instruction::MachineBits(bits) => {
+                    writeln!(ir, "  %r{reg} = add i64 {bits}, 0").unwrap();
+                }
+                Instruction::MachineConstruct { kind, value } => {
+                    writeln!(ir, "  %r{reg} = call {{ i64, i64 }} @__ash_s0_scalar_construct(i64 %r{value}, i32 {}, i32 {})", kind.width(), i32::from(kind.signed())).unwrap();
+                }
+                Instruction::MachineBinary {
+                    kind,
+                    operation,
+                    left,
+                    right,
+                } => {
+                    machine::binary(ir, *reg, *kind, *operation, *left, *right);
+                }
+                Instruction::MachineTagged { value, tag } => {
+                    writeln!(ir, "  %scalar_tag{reg} = extractvalue {{ i64, i64 }} %r{value}, 1\n  %r{reg} = icmp eq i64 %scalar_tag{reg}, {tag}").unwrap();
+                }
+                Instruction::MachinePayload(value) => {
+                    writeln!(ir, "  %r{reg} = extractvalue {{ i64, i64 }} %r{value}, 0").unwrap();
                 }
                 Instruction::Erase(value) => {
                     erase_word(ir, &format!("r{reg}"), &format!("r{value}"), ty(*value))
@@ -477,6 +502,10 @@ fn emit_function(
                         let negative = u8::from(literal.negative);
                         writeln!(ir, "  %result{block_id} = call i64 @__ash_s0_integer_literal(ptr %ctx, ptr @__ash_s0_lit{index}, i64 {length}, i32 {negative})\n  %test{block_id} = icmp ne i64 %result{block_id}, 0").unwrap();
                     }
+                    Invoke::MachineInspect { kind, value } => {
+                        writeln!(ir, "  %result{block_id} = call i64 @__ash_s0_scalar_inspect(ptr %ctx, i64 %r{value}, i32 {})\n  %test{block_id} = icmp ne i64 %result{block_id}, 0", i32::from(kind.signed())).unwrap();
+                    }
+                    Invoke::DemandI32(raw) => machine::demand(ir, block_id, *raw),
                     Invoke::Integer {
                         primitive,
                         left,
@@ -523,7 +552,7 @@ fn emit_function(
                         continue;
                     }
                     Invoke::Call {
-                        callee: Callee::Closure(reg),
+                        callee: callee @ (Callee::Closure(reg) | Callee::CheckedHandler(reg)),
                         arguments: Arguments::Value(argument),
                     } => {
                         writeln!(ir, "  %fn{block_id} = load ptr, ptr %r{reg}").unwrap();
@@ -533,13 +562,22 @@ fn emit_function(
                             &format!("r{argument}"),
                             ty(*argument),
                         );
-                        writeln!(ir, "  %call{block_id} = call {{ i1, i64 }} %fn{block_id}(ptr %ctx, i64 %word_arg{block_id}, ptr %r{reg}, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 0\n  %word_result{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 1").unwrap();
-                        recover_word(
-                            ir,
-                            &format!("result{block_id}"),
-                            &format!("word_result{block_id}"),
-                            ty(function.parameter(*success)),
-                        );
+                        writeln!(ir, "  %call{block_id} = call {{ i1, i64 }} %fn{block_id}(ptr %ctx, i64 %word_arg{block_id}, ptr %r{reg}, i32 %depth{block_id})\n  %word_result{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 1").unwrap();
+                        if matches!(callee, Callee::CheckedHandler(_)) {
+                            machine::handle(ir, block_id);
+                        } else {
+                            writeln!(
+                                ir,
+                                "  %test{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 0"
+                            )
+                            .unwrap();
+                            recover_word(
+                                ir,
+                                &format!("result{block_id}"),
+                                &format!("word_result{block_id}"),
+                                ty(function.parameter(*success)),
+                            );
+                        }
                     }
                     Invoke::Call {
                         callee: Callee::Direct(target),
@@ -549,7 +587,7 @@ fn emit_function(
                         writeln!(ir, "  %call{block_id} = call {{ i1, {returned} }} @__ash_s0_f{target}(ptr %ctx, {}, ptr null, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 0\n  %result{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 1", operands(arguments.registers())).unwrap();
                     }
                     Invoke::Call {
-                        callee: Callee::Closure(_),
+                        callee: Callee::Closure(_) | Callee::CheckedHandler(_),
                         arguments: Arguments::Fields { .. },
                     } => {
                         unreachable!("an indirect call takes one word argument")

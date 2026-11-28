@@ -102,6 +102,7 @@ pub struct PreparedProgramBuild {
     llvm: Option<String>,
     integer_runtime: bool,
     packed_runtime: bool,
+    machine_runtime: bool,
     preparation_work: usize,
     compilation_work: CompilationWork,
 }
@@ -430,6 +431,7 @@ fn prepare_program_with_linkage(
             llvm: Some(code.llvm),
             integer_runtime: code.integer_runtime,
             packed_runtime: code.packed_runtime,
+            machine_runtime: code.machine_runtime,
             preparation_work: work.used(),
             compilation_work: *program.compilation_work(),
         });
@@ -498,6 +500,7 @@ fn prepare_program_with_linkage(
         llvm,
         integer_runtime: false,
         packed_runtime: false,
+        machine_runtime: false,
         preparation_work: work.used(),
         compilation_work: *program.compilation_work(),
     })
@@ -735,7 +738,8 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
         let object = project.join("integer-runtime.o");
         fs::write(
             &source,
-            super::stage0::native_runtime_source(prepared.packed_runtime).as_bytes(),
+            super::stage0::native_runtime_source(prepared.packed_runtime, prepared.machine_runtime)
+                .as_bytes(),
         )?;
         let status = Command::new("clang-21")
             .arg(format!("--target={NATIVE_TARGET}"))

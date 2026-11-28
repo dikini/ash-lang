@@ -246,6 +246,14 @@ aliases, invalid byte and index alternatives, and invalid UTF-8. Packed
 backing refusal and a work refusal during result rendering both leave
 stdout empty.
 
+The machine-scalar slice lowers signed and unsigned arithmetic and checks
+division operands before the native operation. Checked I32 failure transfers
+through ordinary calls to the nearest arithmetic boundary. Numeric probes
+compare Core, post-Core execution, and linked binaries on operand order,
+nested handlers, wraparound, zero divisors, and exact IEEE bit transport.
+The floating-point status checks remain due with the native scalar ABI
+provider fixtures.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline
