@@ -32,6 +32,8 @@ pub const INT: Ty = 5;
 pub const BYTES: Ty = 6;
 pub const STRING: Ty = 7;
 pub const MAX_FIELD_ARGUMENTS: usize = 8;
+pub const INVALID_OBSERVATION: &str = "internal.invalid-observation";
+pub const OBSERVATION_FAILURE: u8 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repr {
@@ -98,6 +100,7 @@ pub enum DisplayForm {
     String,
     Function,
     Address,
+    Uninhabited,
     Machine(ScalarKind),
     Tuple {
         layout: LayoutId,
@@ -105,10 +108,18 @@ pub enum DisplayForm {
     },
     Nominal(Vec<DisplayCase>),
     Parameter(usize),
+    Representation(usize),
     Apply {
-        worker: usize,
-        arguments: Vec<usize>,
+        target: DisplayTarget,
+        arguments: Vec<Option<usize>>,
+        incoming: usize,
     },
+}
+
+#[derive(Debug)]
+pub enum DisplayTarget {
+    Worker(usize),
+    Parameter(usize),
 }
 
 #[derive(Debug)]

@@ -1,29 +1,24 @@
-//! Compile checked result types to parameterized display workers with bounded specialization.
+//! Compile constructor declarations to finite observation workers and closures.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::{
-    resolved::ResolvedNominalDeclarationKind,
-    types::{
-        Kind, NominalTypeId, Type, TypeStructureNode, TypeVariableId, clone_type_with_budget,
-        substitute_type_variables_with, visit_type_structure_with_budget,
-    },
+    machine_scalar::ScalarKind,
+    resolved::{ResolvedNominalDeclarationKind, ResolvedTypeVariable, is_builtin_address},
+    types::{Kind, NominalTypeId, Type},
 };
 
 use super::super::ir::{
-    DisplayCase, DisplayForm, DisplayNode, ERASED, Failure, Repr, ResultDisplay, StageResult, Ty,
+    DisplayCase, DisplayForm, DisplayNode, DisplayTarget, ERASED, Failure, Repr, ResultDisplay,
+    StageResult, Ty,
 };
 use super::Lowering;
-
-// First-order parameters are supplied at observation. A type constructor of
-// higher kind still specializes its consumer, independently of those arguments.
-type WorkerKey = (NominalTypeId, Vec<(TypeVariableId, Type)>, usize);
 
 #[derive(Default)]
 struct DisplayGraph {
     nodes: Vec<Option<DisplayNode>>,
-    workers: HashMap<WorkerKey, usize>,
-    pending: Vec<(WorkerKey, usize, Ty)>,
+    workers: HashMap<NominalTypeId, usize>,
+    pending: Vec<(NominalTypeId, usize)>,
 }
 
 impl DisplayGraph {
@@ -32,64 +27,72 @@ impl DisplayGraph {
         self.nodes.push(Some(DisplayNode { repr, form }));
         id
     }
+
+    fn worker(&mut self, nominal: NominalTypeId) -> usize {
+        *self.workers.entry(nominal).or_insert_with(|| {
+            let worker = self.nodes.len();
+            self.nodes.push(None);
+            self.pending.push((nominal, worker));
+            worker
+        })
+    }
+}
+
+enum DisplayTask<'a> {
+    Visit(&'a Type),
+    Scope,
+    Tuple(usize),
+    Apply {
+        target: DisplayTarget,
+        arity: usize,
+        incoming: usize,
+    },
 }
 
 impl Lowering<'_> {
     pub(super) fn observe_result(&mut self, ty: &Type) -> StageResult<ResultDisplay> {
         let mut graph = DisplayGraph::default();
-        let root = self.display_node(ty, &[], 0, &mut graph)?;
-        while let Some(((nominal, substitutions, captures), worker, repr)) = graph.pending.pop() {
-            let registry = self.core.registry();
+        let root = self.display_node(ty, &[], &mut graph)?;
+        let registry = self.core.registry();
+        while let Some((nominal, worker)) = graph.pending.pop() {
             let declaration = registry
                 .nominal(nominal)
                 .ok_or("missing nominal result declaration")?;
-            let mut parameters = registry
-                .nominal_parameters(nominal)
-                .unwrap_or_default()
-                .iter()
-                .filter(|parameter| parameter.kind == Kind::Type)
-                .map(|parameter| parameter.id)
-                .collect::<Vec<_>>();
-            for index in 0..captures {
-                parameters.push(observer_capture(index)?);
-            }
-            let substitutions = substitutions.into_iter().collect::<HashMap<_, _>>();
-            let mut cases = Vec::new();
-            for &constructor in &declaration.constructors {
-                self.pay(1)?;
-                let checked = registry
-                    .constructor(constructor)
-                    .ok_or("missing display constructor")?;
-                let (layout, tag) = self.constructor(constructor)?;
-                let payload = if let Some(declared) = &checked.payload {
-                    if substitutions.is_empty() {
-                        Some(self.display_node(declared, &parameters, 0, &mut graph)?)
-                    } else {
-                        let ty = substitute_type_variables_with(
-                            declared,
-                            &substitutions,
-                            |n| self.work.charge(n).map_err(|()| Failure::Resource),
-                            || Failure::Resource,
-                        )?;
-                        Some(self.display_node(&ty, &parameters, 0, &mut graph)?)
-                    }
+            let parameters = registry.nominal_parameters(nominal).unwrap_or_default();
+            let (repr, form) =
+                if declaration.declaration_kind == ResolvedNominalDeclarationKind::Newtype {
+                    let representation = declaration
+                        .representation
+                        .as_ref()
+                        .ok_or("newtype has no checked representation")?;
+                    let child = self.display_node(representation, parameters, &mut graph)?;
+                    (ERASED, DisplayForm::Representation(child))
                 } else {
-                    None
+                    let mut cases = Vec::new();
+                    for &constructor in &declaration.constructors {
+                        self.pay(1)?;
+                        let checked = registry
+                            .constructor(constructor)
+                            .ok_or("missing display constructor")?;
+                        let (layout, tag) = self.constructor(constructor)?;
+                        let payload = checked
+                            .payload
+                            .as_ref()
+                            .map(|ty| self.display_node(ty, parameters, &mut graph))
+                            .transpose()?;
+                        cases.push(DisplayCase {
+                            layout,
+                            tag,
+                            name: checked.spelling.clone(),
+                            payload,
+                        });
+                    }
+                    (self.nominal(nominal), DisplayForm::Nominal(cases))
                 };
-                cases.push(DisplayCase {
-                    layout,
-                    tag,
-                    name: checked.spelling.clone(),
-                    payload,
-                });
-            }
-            graph.nodes[worker] = Some(DisplayNode {
-                repr,
-                form: DisplayForm::Nominal(cases),
-            });
+            graph.nodes[worker] = Some(DisplayNode { repr, form });
         }
         Ok(ResultDisplay {
-            label: self.core.registry().display_type(ty),
+            label: registry.display_type(ty),
             root,
             nodes: graph
                 .nodes
@@ -102,24 +105,186 @@ impl Lowering<'_> {
     fn display_node(
         &mut self,
         ty: &Type,
-        parameters: &[TypeVariableId],
-        depth: usize,
+        parameters: &[ResolvedTypeVariable],
         graph: &mut DisplayGraph,
     ) -> StageResult<usize> {
+        let mut tasks = vec![DisplayTask::Visit(ty)];
+        let mut ready = Vec::new();
+        while let Some(task) = tasks.pop() {
+            let node = match task {
+                DisplayTask::Visit(ty) => {
+                    let Some(node) = self.schedule_display(ty, parameters, graph, &mut tasks)?
+                    else {
+                        continue;
+                    };
+                    Some(node)
+                }
+                DisplayTask::Scope => None,
+                DisplayTask::Tuple(arity) => {
+                    let mut children = Vec::new();
+                    children
+                        .try_reserve_exact(arity)
+                        .map_err(|_| Failure::Resource)?;
+                    children.extend(
+                        ready
+                            .drain(ready.len() - arity..)
+                            .map(|node: Option<usize>| node.expect("checked tuple field observer")),
+                    );
+                    // Every ordinary tuple field occupies one word, independent
+                    // of the types supplied to this worker.
+                    let layout = self.program.layout(true, None, vec![ERASED; arity]);
+                    let repr = self.intern(Repr::Tuple(layout));
+                    Some(graph.node(repr, DisplayForm::Tuple { layout, children }))
+                }
+                DisplayTask::Apply {
+                    target,
+                    arity,
+                    incoming,
+                } => {
+                    let mut arguments = Vec::new();
+                    arguments
+                        .try_reserve_exact(arity)
+                        .map_err(|_| Failure::Resource)?;
+                    arguments.extend(ready.drain(ready.len() - arity..));
+                    // A regular recursive edge can borrow its current arguments.
+                    let worker = if let DisplayTarget::Worker(worker) = target
+                        && incoming == 0
+                        && arguments.iter().enumerate().all(|(index, argument)| {
+                            argument.and_then(|node| graph.nodes[node].as_ref()).is_some_and(|node| {
+                                matches!(node.form, DisplayForm::Parameter(candidate) if index == candidate)
+                            })
+                        })
+                    {
+                        worker
+                    } else {
+                        graph.node(ERASED, DisplayForm::Apply { target, arguments, incoming })
+                    };
+                    Some(worker)
+                }
+            };
+            ready.try_reserve(1).map_err(|_| Failure::Resource)?;
+            ready.push(node);
+        }
+        Ok(ready.pop().flatten().expect("sealed result observer"))
+    }
+
+    fn schedule_display<'ty>(
+        &mut self,
+        ty: &'ty Type,
+        parameters: &[ResolvedTypeVariable],
+        graph: &mut DisplayGraph,
+        tasks: &mut Vec<DisplayTask<'ty>>,
+    ) -> StageResult<Option<usize>> {
         self.pay(1)?;
-        if depth >= 128 {
-            return Err("result observation type exceeds preparation depth".into());
+        if ty.function_view().is_some() {
+            return Ok(Some(graph.node(ERASED, DisplayForm::Function)));
         }
-        let shape = ty.unqualified_shape();
-        if let Type::Variable(variable) = shape {
-            let index = parameters
-                .iter()
-                .position(|candidate| candidate == variable)
-                .ok_or("result observation has an unbound type parameter")?;
-            return Ok(graph.node(ERASED, DisplayForm::Parameter(index)));
+        let mut head = ty.unqualified_shape();
+        let mut supplied = Vec::new();
+        while let Type::Application(function, argument) = head {
+            self.pay(1)?;
+            supplied.try_reserve(1).map_err(|_| Failure::Resource)?;
+            supplied.push(Some(argument.as_ref()));
+            head = function.unqualified_shape();
         }
-        if let Some(representation) = self.newtype_representation(shape)? {
-            return self.display_node(&representation, parameters, depth + 1, graph);
+        let application = match head {
+            Type::Variable(variable) => {
+                self.pay(parameters.len())?;
+                let (index, parameter) = parameters
+                    .iter()
+                    .enumerate()
+                    .find(|(_, candidate)| candidate.id == *variable)
+                    .ok_or("result observation has an unbound type parameter")?;
+                if supplied.is_empty() {
+                    return Ok(Some(graph.node(ERASED, DisplayForm::Parameter(index))));
+                }
+                let mut kind = &parameter.kind;
+                for argument in supplied.iter_mut().rev() {
+                    let Kind::Arrow(domain, codomain) = kind else {
+                        return Err("result observer applies a ground parameter".into());
+                    };
+                    if **domain == Kind::Scope {
+                        *argument = None;
+                    }
+                    kind = codomain;
+                }
+                let mut incoming = 0;
+                while let Kind::Arrow(_, codomain) = kind {
+                    self.pay(1)?;
+                    incoming += 1;
+                    kind = codomain;
+                }
+                Some((DisplayTarget::Parameter(index), incoming))
+            }
+            Type::Nominal(nominal) => {
+                if let Some(kind) = ScalarKind::from_nominal(*nominal) {
+                    let repr = self.machine_type(kind);
+                    return Ok(Some(graph.node(repr, DisplayForm::Machine(kind))));
+                }
+                let registry = self.core.registry();
+                let declaration = registry.nominal(*nominal);
+                if declaration.is_some_and(|declaration| {
+                    matches!(
+                        declaration.declaration_kind,
+                        ResolvedNominalDeclarationKind::Data
+                            | ResolvedNominalDeclarationKind::Newtype
+                    )
+                }) {
+                    let formals = registry.nominal_parameters(*nominal).unwrap_or_default();
+                    let incoming = formals
+                        .len()
+                        .checked_sub(supplied.len())
+                        .ok_or("result observer overapplies a nominal constructor")?;
+                    for (formal, argument) in formals.iter().zip(supplied.iter_mut().rev()) {
+                        if formal.kind == Kind::Scope {
+                            *argument = None;
+                        }
+                    }
+                    Some((DisplayTarget::Worker(graph.worker(*nominal)), incoming))
+                } else if !is_builtin_address(*nominal)
+                    && declaration.is_some_and(|declaration| {
+                        declaration.declaration_kind
+                            == ResolvedNominalDeclarationKind::ForeignAbstract
+                            && !declaration
+                                .representation
+                                .as_ref()
+                                .and_then(|ty| ty.unqualified_shape().outer_nominal())
+                                .is_some_and(is_builtin_address)
+                    })
+                {
+                    // Only the authenticated opaque Address ABI can provide a value.
+                    return Ok(Some(graph.node(ERASED, DisplayForm::Uninhabited)));
+                } else {
+                    None
+                }
+            }
+            Type::Tuple(fields) => {
+                self.pay(fields.len())?;
+                tasks
+                    .try_reserve(fields.len().saturating_add(1))
+                    .map_err(|_| Failure::Resource)?;
+                tasks.push(DisplayTask::Tuple(fields.len()));
+                tasks.extend(fields.iter().rev().map(DisplayTask::Visit));
+                return Ok(None);
+            }
+            _ => None,
+        };
+        if let Some((target, incoming)) = application {
+            let arity = supplied.len();
+            tasks
+                .try_reserve(arity.saturating_add(1))
+                .map_err(|_| Failure::Resource)?;
+            tasks.push(DisplayTask::Apply {
+                target,
+                arity,
+                incoming,
+            });
+            tasks.extend(
+                supplied
+                    .into_iter()
+                    .map(|argument| argument.map_or(DisplayTask::Scope, DisplayTask::Visit)),
+            );
+            return Ok(None);
         }
         let repr = self.ty(ty)?;
         let form = match self.program.types[repr] {
@@ -128,150 +293,9 @@ impl Lowering<'_> {
             Repr::Int => DisplayForm::Int,
             Repr::Bytes => DisplayForm::Bytes,
             Repr::String => DisplayForm::String,
-            Repr::Machine(kind) => DisplayForm::Machine(kind),
             Repr::Address => DisplayForm::Address,
-            Repr::Closure { .. } => DisplayForm::Function,
-            Repr::Tuple(layout) => {
-                let Type::Tuple(fields) = shape else {
-                    return Err("nominal result tuple has no checked field types".into());
-                };
-                let mut children = Vec::new();
-                for field in fields {
-                    children.push(self.display_node(field, parameters, depth + 1, graph)?);
-                }
-                DisplayForm::Tuple { layout, children }
-            }
-            Repr::Nominal => {
-                let mut head = shape;
-                let mut args = Vec::new();
-                while let Type::Application(f, arg) = head {
-                    self.pay(1)?;
-                    args.push(arg.as_ref());
-                    head = f.unqualified_shape();
-                }
-                let Type::Nominal(id) = head else {
-                    return Err("nominal result has no data declaration".into());
-                };
-                let registry = self.core.registry();
-                let declaration = registry
-                    .nominal(*id)
-                    .ok_or("missing nominal result declaration")?;
-                if declaration.declaration_kind != ResolvedNominalDeclarationKind::Data {
-                    return Err(
-                        "result observation needs an ordinary nominal data declaration".into(),
-                    );
-                }
-                let formals = registry.nominal_parameters(*id).unwrap_or_default();
-                if formals.len() != args.len() {
-                    return Err("result observation needs a closed nominal type".into());
-                }
-                let mut arguments = Vec::new();
-                let mut static_args = Vec::new();
-                for (parameter, arg) in formals.iter().zip(args.into_iter().rev()) {
-                    if parameter.kind == Kind::Type {
-                        arguments.push(self.display_node(arg, parameters, depth + 1, graph)?);
-                    } else {
-                        let ty = clone_type_with_budget(arg, self.work)
-                            .map_err(|()| Failure::Resource)?;
-                        static_args.push((parameter.id, ty));
-                    }
-                }
-                // A partially applied higher-kinded argument may close over
-                // first-order renderer arguments of this worker. Carry their
-                // observers explicitly and key the specialization on the
-                // argument recipe with those captures in canonical slots.
-                let captures = self.capture_display_arguments(
-                    &mut static_args,
-                    parameters,
-                    &mut arguments,
-                    graph,
-                )?;
-                let key = (*id, static_args, captures);
-                let worker = if let Some(&worker) = graph.workers.get(&key) {
-                    worker
-                } else {
-                    let worker = graph.nodes.len();
-                    graph.nodes.push(None);
-                    let pending_args = key
-                        .1
-                        .iter()
-                        .map(|(var, ty)| {
-                            Ok((
-                                *var,
-                                clone_type_with_budget(ty, self.work)
-                                    .map_err(|()| Failure::Resource)?,
-                            ))
-                        })
-                        .collect::<StageResult<_>>()?;
-                    graph
-                        .pending
-                        .push(((key.0, pending_args, key.2), worker, repr));
-                    graph.workers.insert(key, worker);
-                    worker
-                };
-                // Recursive workers commonly forward exactly their current
-                // arguments. Borrow the existing renderer table in that case.
-                if arguments.is_empty()
-                    || arguments.iter().enumerate().all(|(index, &node)| {
-                        graph.nodes[node].as_ref().is_some_and(|renderer| {
-                            matches!(renderer.form, DisplayForm::Parameter(candidate) if index == candidate)
-                        })
-                    })
-                {
-                    return Ok(worker);
-                }
-                DisplayForm::Apply { worker, arguments }
-            }
             _ => return Err("result field outside the standalone observation profile".into()),
         };
-        Ok(graph.node(repr, form))
+        Ok(Some(graph.node(repr, form)))
     }
-
-    fn capture_display_arguments(
-        &mut self,
-        static_args: &mut [(TypeVariableId, Type)],
-        parameters: &[TypeVariableId],
-        arguments: &mut Vec<usize>,
-        graph: &mut DisplayGraph,
-    ) -> StageResult<usize> {
-        if static_args.is_empty() || parameters.is_empty() {
-            return Ok(0);
-        }
-        let mut free = HashSet::new();
-        for (_, ty) in &*static_args {
-            visit_type_structure_with_budget(ty, self.work, |node, _| {
-                if let TypeStructureNode::Type(Type::Variable(id)) = node {
-                    free.insert(*id);
-                }
-                Ok(false)
-            })
-            .map_err(|()| Failure::Resource)?;
-        }
-        let mut renames = HashMap::new();
-        for (index, parameter) in parameters.iter().enumerate() {
-            if free.contains(parameter) {
-                let slot = observer_capture(renames.len())?;
-                renames.insert(*parameter, Type::Variable(slot));
-                arguments.push(graph.node(ERASED, DisplayForm::Parameter(index)));
-            }
-        }
-        if !renames.is_empty() {
-            for (_, ty) in static_args.iter_mut() {
-                *ty = substitute_type_variables_with(
-                    ty,
-                    &renames,
-                    |n| self.work.charge(n).map_err(|()| Failure::Resource),
-                    || Failure::Resource,
-                )?;
-            }
-        }
-        Ok(renames.len())
-    }
-}
-
-// Declared nominal formals have resolved identities. Generated identities
-// here name compiler-private observer arguments outside those declarations.
-fn observer_capture(index: usize) -> StageResult<TypeVariableId> {
-    let index = u32::try_from(index).map_err(|_| Failure::Resource)?;
-    Ok(TypeVariableId::generated(u32::MAX - index))
 }

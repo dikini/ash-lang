@@ -6,7 +6,10 @@ use crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT;
 
 use super::super::{
     FOREIGN_BINDING, FOREIGN_BINDING_FAILURE,
-    ir::{DisplayForm, LayoutId, Program, ResultDisplay},
+    ir::{
+        DisplayForm, DisplayTarget, INVALID_OBSERVATION, LayoutId, OBSERVATION_FAILURE, Program,
+        ResultDisplay,
+    },
 };
 use super::{erase_word, load_field, recover_word, register_type};
 
@@ -36,6 +39,11 @@ pub(super) fn emit(
         string(ir, name, text);
     }
     string(ir, "foreign_binding", &format!("{FOREIGN_BINDING}\n"));
+    string(
+        ir,
+        "invalid_observation",
+        &format!("{INVALID_OBSERVATION}\n"),
+    );
     string(ir, "suffix", &format!(" : {}\n", display.label));
     for (id, node) in display.nodes.iter().enumerate() {
         if let DisplayForm::Nominal(cases) = &node.form {
@@ -71,7 +79,7 @@ pub(super) fn emit(
     };
     let mut render = String::new();
     erase_word(&mut render, "word", "value", result);
-    writeln!(render, "  %shown = call i1 @__ash_s0_show{root}(ptr %ctx, ptr %stream, i64 %word, ptr {path}, ptr null, i1 false, i32 0)").unwrap();
+    writeln!(render, "  %shown = call i1 @__ash_s0_show{root}(ptr %ctx, ptr %stream, i64 %word, ptr {path}, ptr null, ptr null, i1 false, i32 0)").unwrap();
     writeln!(
         ir,
         r#"
@@ -122,11 +130,13 @@ failed:
   %is_work = icmp eq i8 %reason, 1
   %is_depth = icmp eq i8 %reason, 3
   %is_heap = icmp eq i8 %reason, 4
-  %is_quote = icmp eq i8 %reason, {FOREIGN_BINDING_FAILURE}
+  %is_foreign = icmp eq i8 %reason, {FOREIGN_BINDING_FAILURE}
+  %is_observation = icmp eq i8 %reason, {OBSERVATION_FAILURE}
   %backing = select i1 %is_heap, ptr @__ash_s0_show_heap, ptr @__ash_s0_show_storage
   %general = select i1 %is_depth, ptr @__ash_s0_show_depth, ptr %backing
   %runtime = select i1 %is_work, ptr @__ash_s0_show_work, ptr %general
-  %message = select i1 %is_quote, ptr @__ash_s0_show_foreign_binding, ptr %runtime
+  %evaluation = select i1 %is_foreign, ptr @__ash_s0_show_foreign_binding, ptr %runtime
+  %message = select i1 %is_observation, ptr @__ash_s0_show_invalid_observation, ptr %evaluation
   %stderr_stream = load ptr, ptr @stderr
   call i32 @fputs(ptr %message, ptr %stderr_stream)
   br label %cleanup
@@ -157,14 +167,18 @@ fn emit_node(
     let node = &display.nodes[id];
     let ty = register_type(program, node.repr);
     let argument_count = match &node.form {
-        DisplayForm::Apply { arguments, .. } => arguments.len(),
+        DisplayForm::Apply {
+            arguments,
+            incoming,
+            ..
+        } => arguments.len() + incoming,
         _ => 0,
     };
     if explicit {
         writeln!(ir, "
-define internal ptr @__ash_s0_push_render{id}(ptr %ctx, ptr %parent, ptr %stream, i64 %word, ptr %path, ptr %arguments, i1 %flat) {{
+define internal ptr @__ash_s0_push_render{id}(ptr %ctx, ptr %parent, ptr %stream, i64 %word, ptr %path, ptr %arguments, ptr %incoming, i1 %flat) {{
 entry:
-  %frame = call ptr @__ash_s0_render_push(ptr %ctx, ptr %parent, ptr @__ash_s0_render{id}, ptr %stream, i64 %word, ptr %path, ptr %arguments, i1 %flat, i64 ptrtoint (ptr getelementptr (%s0_observer, ptr null, i64 {argument_count}) to i64))
+  %frame = call ptr @__ash_s0_render_push(ptr %ctx, ptr %parent, ptr @__ash_s0_render{id}, ptr %stream, i64 %word, ptr %path, ptr %arguments, ptr %incoming, i1 %flat, i64 ptrtoint (ptr getelementptr (%s0_observer, ptr null, i64 {argument_count}) to i64))
   ret ptr %frame
 }}
 define internal ptr @__ash_s0_render{id}(ptr %ctx, ptr %frame) {{").unwrap();
@@ -187,16 +201,24 @@ read:
   %phase = load i64, ptr %phase_slot
   %flat_slot = getelementptr %s0_render, ptr %data, i32 0, i32 5
   %flat = load i1, ptr %flat_slot
+  %incoming_slot = getelementptr %s0_render, ptr %data, i32 0, i32 6
+  %incoming = load ptr, ptr %incoming_slot
 ",
         );
     } else {
+        // Keep wide observer argument lists out of shallow machine frames.
+        let depth_limit = if argument_count <= 16 {
+            LLVM_NATIVE_CALL_DEPTH_LIMIT
+        } else {
+            0
+        };
         writeln!(ir, "
-define internal i1 @__ash_s0_show{id}(ptr %ctx, ptr %stream, i64 %word, ptr %path, ptr %arguments, i1 %flat, i32 %depth) {{
+define internal i1 @__ash_s0_show{id}(ptr %ctx, ptr %stream, i64 %word, ptr %path, ptr %arguments, ptr %incoming, i1 %flat, i32 %depth) {{
 entry:
-  %room = icmp ult i32 %depth, {LLVM_NATIVE_CALL_DEPTH_LIMIT}
+  %room = icmp ult i32 %depth, {depth_limit}
   br i1 %room, label %initialize, label %explicit
 explicit:
-  %frame = call ptr @__ash_s0_push_render{id}(ptr %ctx, ptr null, ptr %stream, i64 %word, ptr %path, ptr %arguments, i1 %flat)
+  %frame = call ptr @__ash_s0_push_render{id}(ptr %ctx, ptr null, ptr %stream, i64 %word, ptr %path, ptr %arguments, ptr %incoming, i1 %flat)
   call void @__ash_s0_run_control(ptr %ctx, ptr %frame)
   %reason = getelementptr %invocation, ptr %ctx, i32 0, i32 2
   %status = load i8, ptr %reason
@@ -229,7 +251,7 @@ initialize:
     // Only the ultimate value observer charges traversal.
     if !matches!(
         node.form,
-        DisplayForm::Apply { .. } | DisplayForm::Parameter(_)
+        DisplayForm::Apply { .. } | DisplayForm::Parameter(_) | DisplayForm::Representation(_)
     ) {
         writer.ir.push_str("  %paid = call zeroext i1 @__ash_s0_charge(ptr %ctx, i64 1)\n  br i1 %paid, label %show, label %fail\nshow:\n");
     }
@@ -246,10 +268,22 @@ initialize:
     }
     match &node.form {
         DisplayForm::Parameter(index) => {
-            writeln!(writer.ir, "  %argument = getelementptr %s0_observer, ptr %arguments, i64 {index}\n  %observer = load %s0_observer, ptr %argument\n  %observer_entry = extractvalue %s0_observer %observer, {}\n  %observer_arguments = extractvalue %s0_observer %observer, 2", usize::from(explicit)).unwrap();
-            writer.child("%observer_entry", "%word", "%observer_arguments", "%flat");
+            writer.parameter(*index, "%incoming");
         }
-        DisplayForm::Apply { worker, arguments } => {
+        DisplayForm::Representation(child) => {
+            writer.child(
+                &observer_entry(*child, explicit),
+                "%word",
+                "%arguments",
+                "null",
+                "%flat",
+            );
+        }
+        DisplayForm::Apply {
+            target,
+            arguments,
+            incoming,
+        } => {
             if explicit {
                 writer
                     .ir
@@ -261,22 +295,34 @@ initialize:
                 )
                 .unwrap();
             }
-            for (index, &argument) in arguments.iter().enumerate() {
-                let value = if let DisplayForm::Parameter(bound) = display.nodes[argument].form {
-                    writeln!(writer.ir, "  %bound{index} = getelementptr %s0_observer, ptr %arguments, i64 {bound}\n  %observer{index} = load %s0_observer, ptr %bound{index}").unwrap();
-                    format!("%observer{index}")
-                } else {
-                    writeln!(writer.ir, "  %observer{index} = insertvalue %s0_observer {{ ptr @__ash_s0_show{argument}, ptr @__ash_s0_push_render{argument}, ptr null }}, ptr %arguments, 2").unwrap();
-                    format!("%observer{index}")
+            for (index, argument) in arguments.iter().enumerate() {
+                let value = match argument {
+                    None => "zeroinitializer".into(),
+                    Some(argument) => {
+                        if let DisplayForm::Parameter(bound) = display.nodes[*argument].form {
+                            writeln!(writer.ir, "  %bound{index} = getelementptr %s0_observer, ptr %arguments, i64 {bound}\n  %observer{index} = load %s0_observer, ptr %bound{index}").unwrap();
+                        } else {
+                            writeln!(writer.ir, "  %observer{index} = insertvalue %s0_observer {{ ptr @__ash_s0_show{argument}, ptr @__ash_s0_push_render{argument}, ptr null }}, ptr %arguments, 2").unwrap();
+                        }
+                        format!("%observer{index}")
+                    }
                 };
                 writeln!(writer.ir, "  %slot{index} = getelementptr %s0_observer, ptr %applied, i64 {index}\n  store %s0_observer {value}, ptr %slot{index}").unwrap();
             }
-            writer.child(
-                &observer_entry(*worker, explicit),
-                "%word",
-                "%applied",
-                "%flat",
-            );
+            for index in 0..*incoming {
+                let dest = arguments.len() + index;
+                writeln!(writer.ir, "  %received{index} = getelementptr %s0_observer, ptr %incoming, i64 {index}\n  %later{index} = load %s0_observer, ptr %received{index}\n  %slot{dest} = getelementptr %s0_observer, ptr %applied, i64 {dest}\n  store %s0_observer %later{index}, ptr %slot{dest}").unwrap();
+            }
+            match target {
+                DisplayTarget::Worker(worker) => writer.child(
+                    &observer_entry(*worker, explicit),
+                    "%word",
+                    "%applied",
+                    "null",
+                    "%flat",
+                ),
+                DisplayTarget::Parameter(index) => writer.parameter(*index, "%applied"),
+            }
         }
         DisplayForm::Bool => {
             writer.ir.push_str(
@@ -290,6 +336,9 @@ initialize:
         }
         DisplayForm::Function => writer.text("@__ash_s0_show_function"),
         DisplayForm::Address => writer.text("@__ash_s0_show_address"),
+        DisplayForm::Uninhabited => {
+            writeln!(writer.ir, "  call void @__ash_s0_record_failure(ptr %ctx, i8 {OBSERVATION_FAILURE})\n  br label %fail").unwrap();
+        }
         DisplayForm::Machine(kind) => {
             writeln!(writer.ir, "  %scalar_write = call i32 @__ash_s0_scalar_write(ptr %stream, i64 %value, i32 {}, i32 {}, i32 {})\n  %scalar_written = icmp ne i32 %scalar_write, 0\n  br i1 %scalar_written, label %scalar_done, label %storage\nscalar_done:", kind.width(), i32::from(kind.signed()), i32::from(kind.float())).unwrap();
         }
@@ -338,7 +387,10 @@ initialize:
             }
         }
     }
-    if !matches!(node.form, DisplayForm::Nominal(_)) {
+    if !matches!(
+        node.form,
+        DisplayForm::Nominal(_) | DisplayForm::Uninhabited
+    ) {
         writer.finish();
     }
     writer.ir.push_str(
@@ -444,19 +496,31 @@ impl Writer<'_> {
             &observer_entry(child, self.explicit),
             &format!("%childword{id}"),
             "%arguments",
+            "null",
             if flat { "true" } else { "false" },
         );
     }
 
-    fn child(&mut self, entry: &str, word: &str, arguments: &str, flat: &str) {
+    fn parameter(&mut self, index: usize, incoming: &str) {
+        writeln!(self.ir, "  %argument = getelementptr %s0_observer, ptr %arguments, i64 {index}\n  %observer = load %s0_observer, ptr %argument\n  %observer_entry = extractvalue %s0_observer %observer, {}\n  %observer_arguments = extractvalue %s0_observer %observer, 2", usize::from(self.explicit)).unwrap();
+        self.child(
+            "%observer_entry",
+            "%word",
+            "%observer_arguments",
+            incoming,
+            "%flat",
+        );
+    }
+
+    fn child(&mut self, entry: &str, word: &str, arguments: &str, incoming: &str, flat: &str) {
         let id = self.next();
         if self.explicit {
             // Zero denotes first entry. A nonzero phase resumes after a child.
             let phase = id + 1;
             self.phases.push(phase);
-            writeln!(self.ir, "  store i64 {phase}, ptr %phase_slot\n  %child{id} = call ptr {entry}(ptr %ctx, ptr %frame, ptr %stream, i64 {word}, ptr %path, ptr {arguments}, i1 {flat})\n  %allocated{id} = icmp ne ptr %child{id}, null\n  br i1 %allocated{id}, label %descend{id}, label %fail\ndescend{id}:\n  ret ptr %child{id}\nshown{phase}:").unwrap();
+            writeln!(self.ir, "  store i64 {phase}, ptr %phase_slot\n  %child{id} = call ptr {entry}(ptr %ctx, ptr %frame, ptr %stream, i64 {word}, ptr %path, ptr {arguments}, ptr {incoming}, i1 {flat})\n  %allocated{id} = icmp ne ptr %child{id}, null\n  br i1 %allocated{id}, label %descend{id}, label %fail\ndescend{id}:\n  ret ptr %child{id}\nshown{phase}:").unwrap();
         } else {
-            writeln!(self.ir, "  %child{id} = call i1 {entry}(ptr %ctx, ptr %stream, i64 {word}, ptr %path, ptr {arguments}, i1 {flat}, i32 %next_depth)\n  br i1 %child{id}, label %shown{id}, label %fail\nshown{id}:").unwrap();
+            writeln!(self.ir, "  %child{id} = call i1 {entry}(ptr %ctx, ptr %stream, i64 {word}, ptr %path, ptr {arguments}, ptr {incoming}, i1 {flat}, i32 %next_depth)\n  br i1 %child{id}, label %shown{id}, label %fail\nshown{id}:").unwrap();
         }
     }
 }

@@ -342,10 +342,9 @@ impl Invocation {
         enum Step {
             Value {
                 observer: Observer,
+                incoming: usize,
                 value: Value,
                 flatten_tuple: bool,
-                depth: usize,
-                used: usize,
             },
             Text(&'static str),
             Leave(usize),
@@ -358,22 +357,20 @@ impl Invocation {
         };
         let mut pending = vec![Step::Value {
             observer: root,
+            incoming: 0,
             value,
             flatten_tuple: false,
-            depth: 0,
-            used: 0,
         }];
-        let mut arguments = vec![Vec::<Observer>::new()];
+        let mut arguments = vec![Vec::<Option<Observer>>::new()];
         let mut active = std::collections::HashSet::<usize>::new();
         while let Some(step) = pending.pop() {
-            let (observer, value, flatten_tuple, depth, mut used) = match step {
+            let (observer, incoming, value, flatten_tuple) = match step {
                 Step::Value {
                     observer,
+                    incoming,
                     value,
                     flatten_tuple,
-                    depth,
-                    used,
-                } => (observer, value, flatten_tuple, depth, used),
+                } => (observer, incoming, value, flatten_tuple),
                 Step::Text(text) => {
                     output.push_str(text);
                     continue;
@@ -388,24 +385,18 @@ impl Invocation {
                 }
             };
             let form = &display.nodes[observer.node].form;
-            if depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
-                let argument_bytes = match form {
-                    DisplayForm::Apply { arguments, .. } => arguments.len().saturating_mul(24),
-                    _ => 0,
-                };
-                used = used
-                    .saturating_add(CONTROL_HEADER_BYTES + 48)
-                    .saturating_add(argument_bytes);
-                if used > CONTROL_STORAGE_LIMIT {
-                    return Err(CALL_DEPTH_EXHAUSTED);
-                }
-            }
-            let visit = |observer, value, flatten_tuple| Step::Value {
+            let extra = match form {
+                DisplayForm::Tuple { children, .. } => children.len().saturating_mul(2),
+                _ => 2,
+            };
+            pending
+                .try_reserve(extra.saturating_add(2))
+                .map_err(|_| STORAGE_REFUSED)?;
+            let visit = |observer, incoming, value, flatten_tuple| Step::Value {
                 observer,
+                incoming,
                 value,
                 flatten_tuple,
-                depth: depth + 1,
-                used,
             };
             let child_observer = |node| Observer {
                 node,
@@ -415,45 +406,67 @@ impl Invocation {
                 || (matches!(form, DisplayForm::Tuple { .. }) && !flatten_tuple)
             {
                 let index = self.resolved_record(value);
-                if !active.insert(index) {
+                if active.contains(&index) {
                     output.push_str("<cycle>");
                     continue;
                 }
+                active.try_reserve(1).map_err(|_| STORAGE_REFUSED)?;
+                active.insert(index);
                 pending.push(Step::Leave(index));
             }
             match form {
                 DisplayForm::Parameter(index) => {
                     pending.push(visit(
-                        arguments[observer.arguments][*index],
+                        arguments[observer.arguments][*index].expect("checked observer argument"),
+                        incoming,
                         value,
                         flatten_tuple,
                     ));
                 }
+                DisplayForm::Representation(child) => {
+                    pending.push(visit(child_observer(*child), 0, value, flatten_tuple));
+                }
                 DisplayForm::Apply {
-                    worker,
+                    target,
                     arguments: recipes,
+                    incoming: remaining,
                 } => {
                     let scope = arguments.len();
-                    let supplied = recipes
-                        .iter()
-                        .map(|&node| {
+                    let mut supplied = Vec::new();
+                    supplied
+                        .try_reserve_exact(recipes.len() + remaining)
+                        .map_err(|_| STORAGE_REFUSED)?;
+                    for recipe in recipes {
+                        let resolved = recipe.map(|node| {
                             if let DisplayForm::Parameter(index) = display.nodes[node].form {
                                 arguments[observer.arguments][index]
+                                    .expect("checked observer argument")
                             } else {
                                 child_observer(node)
                             }
-                        })
-                        .collect();
+                        });
+                        supplied.push(resolved);
+                    }
+                    assert_eq!(arguments[incoming].len(), *remaining);
+                    supplied.extend_from_slice(&arguments[incoming]);
+                    let (callee, actual) = match target {
+                        DisplayTarget::Worker(node) => (
+                            Observer {
+                                node: *node,
+                                arguments: scope,
+                            },
+                            0,
+                        ),
+                        DisplayTarget::Parameter(index) => (
+                            arguments[observer.arguments][*index]
+                                .expect("checked renderer constructor"),
+                            scope,
+                        ),
+                    };
+                    arguments.try_reserve(1).map_err(|_| STORAGE_REFUSED)?;
                     arguments.push(supplied);
                     pending.push(Step::LeaveArguments);
-                    pending.push(visit(
-                        Observer {
-                            node: *worker,
-                            arguments: scope,
-                        },
-                        value,
-                        flatten_tuple,
-                    ));
+                    pending.push(visit(callee, actual, value, flatten_tuple));
                 }
                 DisplayForm::Bool => {
                     output.push_str(if value.boolean() { "true" } else { "false" })
@@ -462,6 +475,7 @@ impl Invocation {
                 DisplayForm::Int => output.push_str(&self.integer(value).to_string()),
                 DisplayForm::Address => output.push_str("<address>"),
                 DisplayForm::Function => output.push_str("<function>"),
+                DisplayForm::Uninhabited => return Err(INVALID_OBSERVATION),
                 DisplayForm::Machine(kind) => output.push_str(&value.scalar(*kind).to_string()),
                 DisplayForm::Bytes | DisplayForm::String => {
                     use std::fmt::Write;
@@ -487,7 +501,7 @@ impl Invocation {
                     for (index, (&child, &field)) in
                         children.iter().zip(&record.fields).enumerate().rev()
                     {
-                        pending.push(visit(child_observer(child), field, false));
+                        pending.push(visit(child_observer(child), 0, field, false));
                         if index > 0 {
                             pending.push(Step::Text(", "));
                         }
@@ -504,7 +518,7 @@ impl Invocation {
                     if let Some(child) = case.payload {
                         output.push('(');
                         pending.push(Step::Text(")"));
-                        pending.push(visit(child_observer(child), record.fields[0], true));
+                        pending.push(visit(child_observer(child), 0, record.fields[0], true));
                     }
                 }
             }
