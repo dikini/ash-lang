@@ -1,6 +1,6 @@
 //! Native code generation from the same graph used by reference execution.
 
-use std::fmt::Write;
+use std::{collections::HashSet, fmt::Write};
 
 use crate::{core::Primitive, eval::LLVM_NATIVE_CALL_DEPTH_LIMIT, types::TypeWorkBudget};
 
@@ -8,11 +8,12 @@ use super::{
     CALL_DEPTH_EXHAUSTED, HEAP_CAPACITY, STORAGE_REFUSED, WORK_EXHAUSTED,
     ir::{
         Arguments, BOOL, BlockId, Callee, End, Failure, Function, FunctionId, INT, Instruction,
-        Invoke, LayoutId, NativeReturn, Program, Reg, Repr, Reservation, StageResult, Ty,
+        Invoke, LayoutId, Program, Reg, Repr, Reservation, StageResult, Ty,
     },
 };
 
 mod machine;
+mod native;
 mod observe;
 mod packed;
 
@@ -83,15 +84,11 @@ pub(super) fn emit_with_runtime_work(
             .collect();
         writeln!(ir, "%recursive{id} = type {{ {} }}", fields.join(", ")).unwrap();
     }
+    let mut declared = HashSet::new();
     for import in &program.imports {
-        writeln!(
-            ir,
-            "declare {} {}({})",
-            native_return(import.result),
-            link_name(&import.name),
-            vec!["ptr"; import.arguments].join(", ")
-        )
-        .unwrap();
+        if declared.insert(&import.name) {
+            native::declare(&mut ir, import);
+        }
     }
     let mut callable = vec![false; program.functions.len()];
     for (_, instruction) in program
@@ -147,14 +144,6 @@ fn register_type(program: &Program, ty: Ty) -> &'static str {
         | Repr::Bytes
         | Repr::String
         | Repr::Closure { .. } => "ptr",
-    }
-}
-
-fn native_return(result: NativeReturn) -> &'static str {
-    match result {
-        NativeReturn::Void => "void",
-        NativeReturn::Address => "ptr",
-        NativeReturn::PointerPair => "{ ptr, ptr }",
     }
 }
 
@@ -356,39 +345,18 @@ fn emit_function(
                 Instruction::IsNull(value) => {
                     writeln!(ir, "  %r{reg} = icmp eq ptr %r{value}, null").unwrap();
                 }
+                Instruction::NullAddress => {
+                    writeln!(ir, "  %r{reg} = inttoptr i64 0 to ptr").unwrap();
+                }
+                Instruction::AddressEqual(left, right) => {
+                    writeln!(ir, "  %r{reg} = icmp eq ptr %r{left}, %r{right}").unwrap();
+                }
                 Instruction::NativeCall {
                     import,
                     arguments,
                     backing,
                 } => {
-                    let import = &program.imports[*import];
-                    let name = link_name(&import.name);
-                    let operands: Vec<_> =
-                        arguments.iter().map(|reg| format!("ptr %r{reg}")).collect();
-                    let operands = operands.join(", ");
-                    match import.result {
-                        NativeReturn::Void => {
-                            writeln!(
-                                ir,
-                                "  call void {name}({operands})\n  %r{reg} = add i8 0, 0"
-                            )
-                            .unwrap();
-                        }
-                        NativeReturn::Address => {
-                            writeln!(ir, "  %r{reg} = call ptr {name}({operands})").unwrap();
-                        }
-                        NativeReturn::PointerPair => {
-                            let (record, layout) =
-                                backing.expect("result backing prepared before C");
-                            writeln!(ir, "  %reply{reg} = call {{ ptr, ptr }} {name}({operands})")
-                                .unwrap();
-                            for index in 0..2 {
-                                writeln!(ir, "  %native_field{reg}_{index} = extractvalue {{ ptr, ptr }} %reply{reg}, {index}\n  %native_word{reg}_{index} = ptrtoint ptr %native_field{reg}_{index} to i64\n  %native_addr{reg}_{index} = getelementptr %layout{layout}, ptr %r{record}, i32 0, i32 {index}\n  store i64 %native_word{reg}_{index}, ptr %native_addr{reg}_{index}").unwrap();
-                            }
-                            writeln!(ir, "  %r{reg} = getelementptr i8, ptr %r{record}, i64 0")
-                                .unwrap();
-                        }
-                    }
+                    native::emit_call(ir, &program.imports[*import], *reg, arguments, *backing);
                 }
                 Instruction::Field {
                     record,

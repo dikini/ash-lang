@@ -16,7 +16,7 @@ use crate::{
     machine_scalar::ScalarKind,
     resolved::{BinderId, ResolvedNominalDeclarationKind, is_builtin_address},
     types::{
-        ConstructorId, Kind, NominalTypeId, Type, TypeWorkBudget, clone_type_with_budget,
+        ConstructorId, NominalTypeId, Type, TypeWorkBudget, clone_type_with_budget,
         substitute_type_variables_with,
     },
 };
@@ -297,13 +297,6 @@ impl<'a> Lowering<'a> {
                 if shape.outer_nominal().is_some_and(|id| {
                     self.core.registry().nominal(id).is_some_and(|decl| {
                         decl.declaration_kind == ResolvedNominalDeclarationKind::Data
-                            && self.core.registry().nominal_parameters(id).is_some_and(
-                                |parameters| {
-                                    parameters
-                                        .iter()
-                                        .all(|parameter| parameter.kind == Kind::Type)
-                                },
-                            )
                     })
                 }) =>
             {
@@ -740,7 +733,13 @@ impl<'a> Lowering<'a> {
             PureExprKind::Value(PureValue::Intrinsic(intrinsic))
                 if intrinsic.authentic_module()
                     && (packed::is_packed(intrinsic.operation())
-                        || matches!(intrinsic.operation(), Intrinsic::Machine(..))) =>
+                        || matches!(
+                            intrinsic.operation(),
+                            Intrinsic::Machine(..)
+                                | Intrinsic::AddressNull
+                                | Intrinsic::AddressIsNull
+                                | Intrinsic::AddressEqual
+                        )) =>
             {
                 self.intrinsic_callable(id, *intrinsic, ty, body, *block)?
             }
@@ -815,10 +814,10 @@ impl<'a> Lowering<'a> {
                         }
                         let value = nested(self, call.argument(), body, block)?;
                         return match intrinsic.operation() {
-                            Intrinsic::AddressIsNull
-                                if ty == BOOL && body.registers[value] == ADDRESS =>
-                            {
-                                Ok(body.emit(*block, BOOL, Instruction::IsNull(value)))
+                            operation @ (Intrinsic::AddressNull
+                            | Intrinsic::AddressIsNull
+                            | Intrinsic::AddressEqual) => {
+                                self.address_call(operation, value, ty, body, *block)
                             }
                             Intrinsic::IntegerArithmetic(primitive) => {
                                 let Repr::Tuple(layout) = self.program.types[body.registers[value]]
@@ -1313,6 +1312,26 @@ impl<'a> Lowering<'a> {
         compatible(&self.program, from, to, self.work)
     }
 
+    fn address_call(
+        &self,
+        operation: Intrinsic,
+        value: Reg,
+        ty: Ty,
+        body: &mut Function,
+        block: BlockId,
+    ) -> StageResult<Reg> {
+        let instruction = match operation {
+            Intrinsic::AddressNull => Instruction::NullAddress,
+            Intrinsic::AddressIsNull => Instruction::IsNull(value),
+            Intrinsic::AddressEqual => {
+                let [left, right] = self.pair_fields(value, body, block)?;
+                Instruction::AddressEqual(left, right)
+            }
+            _ => unreachable!("checked address intrinsic"),
+        };
+        Ok(body.emit(block, ty, instruction))
+    }
+
     fn native_request(
         &mut self,
         request: &RequestNode,
@@ -1345,23 +1364,19 @@ impl<'a> Lowering<'a> {
                 _ => Failure::Unsupported("native symbol authority did not authenticate"),
             }
         })?;
-        if symbol
-            .arguments()
-            .iter()
-            .any(|argument| *argument != NativeArgument::Address)
-        {
-            return Err("standalone native calls accept address arguments".into());
-        }
         let result = match symbol.result() {
             NativeResult::Address if ty == ADDRESS => NativeReturn::Address,
             NativeResult::Void if ty == UNIT => NativeReturn::Void,
+            NativeResult::Scalar(kind) if self.program.types[ty] == Repr::Machine(kind) => {
+                NativeReturn::Scalar(kind)
+            }
             NativeResult::PointerPair
                 if matches!(self.program.types[ty], Repr::Tuple(layout)
                 if self.program.layouts[layout].fields == [ADDRESS, ADDRESS]) =>
             {
                 NativeReturn::PointerPair
             }
-            _ => return Err("native result is outside the standalone address ABI".into()),
+            _ => return Err("native result does not match the checked ABI".into()),
         };
         let name = symbol.symbol().native_name();
         if matches!(
@@ -1389,45 +1404,56 @@ impl<'a> Lowering<'a> {
         self.pay(name.len())?;
         let import = NativeImport {
             name: name.to_owned(),
-            arguments: symbol.arguments().len(),
+            arguments: symbol.arguments().to_vec(),
             result,
         };
-        let import = if let Some(index) = self
-            .program
-            .imports
-            .iter()
-            .position(|other| other.name == name)
-        {
-            if self.program.imports[index] != import {
+        let mut existing = None;
+        for (index, declaration) in self.program.imports.iter().enumerate() {
+            if declaration.name != name {
+                continue;
+            }
+            if !declaration.same_abi(&import) {
                 return Err("native link name has incompatible checked signatures".into());
             }
-            index
-        } else {
+            if *declaration == import {
+                existing = Some(index);
+                break;
+            }
+        }
+        let import = existing.unwrap_or_else(|| {
             let index = self.program.imports.len();
             self.program.imports.push(import);
             index
-        };
+        });
 
         let operand = self.expr(request.operand(), body, block, locals, depth + 1)?;
-        let arguments = match (
-            self.program.imports[import].arguments,
-            body.registers[operand],
-        ) {
-            (0, UNIT) => Vec::new(),
-            (1, ADDRESS) => vec![operand],
-            (count, ty)
-                if matches!(self.program.types[ty], Repr::Tuple(layout)
-                if self.program.layouts[layout].fields.len() == count
-                    && self.program.layouts[layout].fields.iter().all(|&field| field == ADDRESS)) =>
-            {
-                let Repr::Tuple(layout) = self.program.types[ty] else {
-                    unreachable!()
+        let expected: Vec<_> = symbol
+            .arguments()
+            .iter()
+            .map(|argument| match argument {
+                NativeArgument::Address => ADDRESS,
+                NativeArgument::Bytes => BYTES,
+                NativeArgument::Scalar(kind) => self.machine_type(*kind),
+            })
+            .collect();
+        let operand_type = body.registers[operand];
+        let arguments = match expected.as_slice() {
+            [] if operand_type == UNIT => Vec::new(),
+            [expected] if operand_type == *expected => vec![operand],
+            expected => {
+                let Repr::Tuple(layout) = self.program.types[operand_type] else {
+                    return Err("native operand does not match the checked ABI".into());
                 };
-                (0..count)
-                    .map(|index| {
+                if self.program.layouts[layout].fields != expected {
+                    return Err("native operands do not match the checked ABI".into());
+                }
+                expected
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &ty)| {
                         body.emit(
                             *block,
-                            ADDRESS,
+                            ty,
                             Instruction::Field {
                                 record: operand,
                                 layout,
@@ -1437,7 +1463,6 @@ impl<'a> Lowering<'a> {
                     })
                     .collect()
             }
-            _ => return Err("native operand does not match the checked address ABI".into()),
         };
         let backing = if result == NativeReturn::PointerPair {
             let Repr::Tuple(layout) = self.program.types[ty] else {

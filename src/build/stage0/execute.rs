@@ -32,6 +32,12 @@ enum Value {
 }
 
 impl Value {
+    fn address(self) -> *mut core::ffi::c_void {
+        let Self::Address(address) = self else {
+            unreachable!("checked address")
+        };
+        address
+    }
     fn machine_bits(self) -> u64 {
         let Self::Machine(bits) = self else {
             unreachable!("checked machine operand")
@@ -540,11 +546,10 @@ impl Invocation {
                         let byte = self.bytes(program, values[*source])[index];
                         self.integer_value(Integer::from_u64(byte.into()))
                     }
-                    Instruction::IsNull(value) => {
-                        let Value::Address(address) = values[*value] else {
-                            unreachable!("checked address")
-                        };
-                        Value::Bool(address.is_null())
+                    Instruction::IsNull(value) => Value::Bool(values[*value].address().is_null()),
+                    Instruction::NullAddress => Value::Address(core::ptr::null_mut()),
+                    Instruction::AddressEqual(left, right) => {
+                        Value::Bool(values[*left].address() == values[*right].address())
                     }
                     Instruction::NativeCall {
                         import,
@@ -554,11 +559,18 @@ impl Invocation {
                         let import = &program.imports[*import];
                         let arguments: Vec<_> = arguments
                             .iter()
-                            .map(|reg| {
-                                let Value::Address(address) = values[*reg] else {
-                                    unreachable!("checked address")
-                                };
-                                NativeArgument::Pointer(address)
+                            .zip(&import.arguments)
+                            .map(|(&reg, argument)| {
+                                use crate::foreign::checked_source::NativeArgument as Kind;
+                                match argument {
+                                    Kind::Address => NativeArgument::Pointer(values[reg].address()),
+                                    Kind::Bytes => NativeArgument::Pointer(
+                                        self.bytes(program, values[reg]).as_ptr().cast_mut().cast(),
+                                    ),
+                                    Kind::Scalar(kind) => {
+                                        NativeArgument::Scalar(values[reg].scalar(*kind))
+                                    }
+                                }
                             })
                             .collect();
                         let native = self.native.expect("native test provider");
@@ -568,6 +580,11 @@ impl Invocation {
                                 if import.result == NativeReturn::Address =>
                             {
                                 Value::Address(address)
+                            }
+                            NativeReply::Scalar(scalar)
+                                if import.result == NativeReturn::Scalar(scalar.kind()) =>
+                            {
+                                Value::Machine(scalar.to_int() as u64)
                             }
                             NativeReply::PointerPair(pair)
                                 if import.result == NativeReturn::PointerPair =>

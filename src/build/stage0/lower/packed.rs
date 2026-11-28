@@ -56,6 +56,11 @@ impl Lowering<'_> {
                 Intrinsic::Machine(..) => {
                     self.machine_call(intrinsic, 0, result, &mut body, &mut block)?
                 }
+                operation @ (Intrinsic::AddressNull
+                | Intrinsic::AddressIsNull
+                | Intrinsic::AddressEqual) => {
+                    self.address_call(operation, 0, result, &mut body, block)?
+                }
                 operation => self.packed_call(operation, 0, result, &mut body, &mut block)?,
             };
             body.end(block, End::Return(value));

@@ -139,14 +139,16 @@ The standalone profile also accepts checked interface-backed installations
 whose handlers and continuations lower to admitted ordinary calls. Handler
 selection is explicit in the generated code.
 
-Scoped native calls support Address arguments and zero-argument signatures,
-with Address, flat pointer-pair, or void replies. Scope-indexed foreign
-values use their checked pointer representation. The compiler selects the
-original checked declarations within the interpretation's lexical scope.
-The generated code reserves pointer-pair result backing before calling the
-provider. Link provider archives and shared libraries with the native input
-options below. Native declarations use a link name outside the executable's
-entry, internal symbols, and its C allocation and output functions.
+Native calls support opaque addresses, readonly Bytes and by-value machine
+scalar arguments, including mixed signatures. Bytes and scalar slots require
+an unscoped symbol with an empty phase contract. Scoped signatures use
+address-like slots and address, flat pointer-pair or void replies.
+The compiler selects the original
+checked declarations in their lexical interpretation, keeps byte backing
+live through the call, and reserves pointer-pair result backing before
+invoking the provider. Link archives and shared libraries with the native
+input options below. Native declarations use link names distinct from the
+executable's entry, internal symbols, and C runtime helper dependencies.
 
 Preparation lowers validated Core to typed blocks. The executable starts
 through the platform C startup, runs generated code, and prints its result

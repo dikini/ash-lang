@@ -116,6 +116,26 @@ fn llvm_owned_search_and_native_completion_match_core_and_c() {
     }
 }
 
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn standalone_owned_search_and_native_completion_match_core_and_c() {
+    let core = run_transformed_owned_search(OWNED, BuildBackend::Evaluator);
+    let native = run_transformed_owned_search(OWNED, BuildBackend::Standalone);
+    assert!(core.status.success(), "{core:?}");
+    assert_eq!(native.status, core.status);
+    assert_eq!(core.stdout, b"(231, 20, true)\n");
+    assert_eq!(native.stdout, b"(231, 20, true) : (Int, Int, Bool)\n");
+    assert_eq!(native.stderr, core.stderr);
+    for (source, diagnostic) in completion_failure_cases() {
+        let core = run_transformed_owned_search(&source, BuildBackend::Evaluator);
+        let native = run_transformed_owned_search(&source, BuildBackend::Standalone);
+        assert_completion_failure(&core, diagnostic);
+        assert_completion_failure(&native, diagnostic);
+        assert_eq!(native.status, core.status);
+        assert_eq!(native.stderr, core.stderr);
+    }
+}
+
 fn run_transformed_owned_search(owned: &str, backend: BuildBackend) -> Output {
     let fixture = Fixture::new();
     for (name, source) in [
@@ -231,7 +251,12 @@ fn run_transformed_owned_search(owned: &str, backend: BuildBackend) -> Output {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
     configuration.cargo_target_directory = Some(target.join("ffi-native-hosts"));
     let prepared = prepare_program(&compiled, configuration).unwrap();
-    assert!(prepared.generated_rust().contains("NativePointerPair"));
+    if backend == BuildBackend::Standalone {
+        assert!(prepared.generated_rust().is_empty());
+        assert!(prepared.generated_llvm().is_some());
+    } else {
+        assert!(prepared.generated_rust().contains("NativePointerPair"));
+    }
     if backend == BuildBackend::Llvm {
         assert!(
             prepared

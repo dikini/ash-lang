@@ -1,5 +1,6 @@
 //! Executable representations and typed SSA for the concrete stage-0 profile.
 
+use crate::foreign::checked_source::NativeArgument;
 use crate::machine_scalar::{MachineOperation, ScalarKind};
 
 pub type Ty = usize;
@@ -124,13 +125,41 @@ pub enum NativeReturn {
     Void,
     Address,
     PointerPair,
+    Scalar(ScalarKind),
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct NativeImport {
     pub name: String,
-    pub arguments: usize,
+    pub arguments: Vec<NativeArgument>,
     pub result: NativeReturn,
+}
+
+impl NativeImport {
+    pub fn same_abi(&self, other: &Self) -> bool {
+        fn same_scalar(a: ScalarKind, b: ScalarKind) -> bool {
+            a.width() == b.width()
+                && a.float() == b.float()
+                && (a.width() >= 32 || a.signed() == b.signed())
+        }
+        fn pointers(argument: NativeArgument) -> bool {
+            matches!(argument, NativeArgument::Address | NativeArgument::Bytes)
+        }
+        let result = match (self.result, other.result) {
+            (NativeReturn::Scalar(a), NativeReturn::Scalar(b)) => same_scalar(a, b),
+            (a, b) => a == b,
+        };
+        result
+            && self.arguments.len() == other.arguments.len()
+            && self
+                .arguments
+                .iter()
+                .zip(&other.arguments)
+                .all(|(&a, &b)| match (a, b) {
+                    (NativeArgument::Scalar(a), NativeArgument::Scalar(b)) => same_scalar(a, b),
+                    _ => pointers(a) && pointers(b),
+                })
+    }
 }
 
 #[derive(Debug)]
@@ -193,6 +222,8 @@ pub enum Instruction {
         index: Reg,
     },
     IsNull(Reg),
+    NullAddress,
+    AddressEqual(Reg, Reg),
     NativeCall {
         import: usize,
         arguments: Vec<Reg>,

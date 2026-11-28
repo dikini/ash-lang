@@ -262,6 +262,18 @@ outward forwarding, standard search exhaustion and results, and retained
 Ticket completion against Core. The restricted equal-key fixture still
 fails source checking.
 
+The native ABI slice lowers authenticated scalar and readonly byte operands
+through target C signatures. Signed and unsigned narrow lanes use the
+target's extension rules. Floating-point lanes carry the checked IEEE bits.
+The combined gate verifies scope-indexed continuations, their ordered C
+observations, and explicit ticket and arena completion. The two C-oracle
+mutations refuse a missing close and a close before the saved action.
+
+The scalar and float-status fixtures compare the native result against Core
+and C. Static and shared pointer and byte fixtures compare result values,
+null and alias observations, call counts, and order. The shared-loader
+refusal occurs before the provider runs.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline
