@@ -102,14 +102,23 @@ checked linkage and lower it to LLVM in one build.
 
 Select `ash build --backend standalone --output ./program entry.ash` on
 x86-64 GNU. This profile accepts closed results made from Boolean, Int, Unit,
-tuples, and ordinary nominal data. It supports recursion and higher-order
-calls with captures and uses the same pinned Clang and Opt as hosted LLVM.
+Bytes, String, tuples, and ordinary nominal data. Module and local newtypes
+use their checked representations. Results keep the original nominal type
+spelling. Function and address values render as `<function>` and `<address>`.
+The profile supports recursion, higher-order calls with captures, and guarded
+recursive data. Rendering marks a repeated value on the active path as
+`<cycle>`. The build uses the same pinned Clang and Opt as hosted LLVM.
 
 The standalone Int profile supports exact addition, multiplication, and
 equality. Small values travel in one machine word. Larger results use
 invocation-owned digit storage. Both paths pay the operand-magnitude
 arithmetic charge. The build compiles the integer support through Clang
 when the lowered graph uses Int.
+
+Canonical Bytes and String operations preserve byte length, exact equality,
+checked byte indexing and append, and UTF-8 validation. Copies use managed
+backing owned by the invocation. The compiler builds their native support
+alongside the integer helpers when the lowered program uses packed values.
 
 Known rank-1 functions can share one body across value instantiations.
 Type-parameter fields and tuple slots hold one machine word. Boolean and

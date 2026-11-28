@@ -5,7 +5,7 @@ use std::fmt::Write;
 use crate::{core::Primitive, eval::LLVM_NATIVE_CALL_DEPTH_LIMIT, types::TypeWorkBudget};
 
 use super::{
-    CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED,
+    CALL_DEPTH_EXHAUSTED, HEAP_CAPACITY, STORAGE_REFUSED, WORK_EXHAUSTED,
     ir::{
         Arguments, BOOL, BlockId, Callee, End, Failure, Function, FunctionId, INT, Instruction,
         Invoke, LayoutId, NativeReturn, Program, Reg, Repr, Reservation, StageResult, Ty,
@@ -13,6 +13,7 @@ use super::{
 };
 
 mod observe;
+mod packed;
 
 pub fn emit(
     program: &Program,
@@ -32,8 +33,14 @@ pub(super) fn emit_with_runtime_work(
 ) -> StageResult<String> {
     let mut ir = String::from("target triple = \"x86_64-unknown-linux-gnu\"\n");
     ir.push_str(include_str!("runtime.ll"));
-    if program.uses_integers {
+    if program.recursive_data {
+        ir.push_str(include_str!("recursive.ll"));
+    }
+    if program.uses_integers || program.uses_packed {
         ir.push_str(include_str!("integer.ll"));
+    }
+    if program.uses_packed {
+        packed::emit_support(&mut ir, program);
     }
     for (index, literal) in program.integer_literals.iter().enumerate() {
         write!(
@@ -64,6 +71,13 @@ pub(super) fn emit_with_runtime_work(
             )
             .collect();
         writeln!(ir, "%layout{id} = type {{ {} }}", fields.join(", ")).unwrap();
+    }
+    for (id, layouts) in program.recursive_groups.iter().enumerate() {
+        let fields: Vec<_> = layouts
+            .iter()
+            .map(|layout| format!("%layout{layout}"))
+            .collect();
+        writeln!(ir, "%recursive{id} = type {{ {} }}", fields.join(", ")).unwrap();
     }
     for import in &program.imports {
         writeln!(
@@ -121,9 +135,13 @@ fn register_type(program: &Program, ty: Ty) -> &'static str {
         Repr::Bool => "i1",
         Repr::Unit => "i8",
         Repr::Erased | Repr::Int => "i64",
-        Repr::Storage | Repr::Tuple(_) | Repr::Nominal | Repr::Address | Repr::Closure { .. } => {
-            "ptr"
-        }
+        Repr::Storage
+        | Repr::Tuple(_)
+        | Repr::Nominal
+        | Repr::Address
+        | Repr::Bytes
+        | Repr::String
+        | Repr::Closure { .. } => "ptr",
     }
 }
 
@@ -273,6 +291,40 @@ fn emit_function(
                 Instruction::Retag(value) => {
                     writeln!(ir, "  %r{reg} = getelementptr i8, ptr %r{value}, i64 0").unwrap();
                 }
+                Instruction::RecursivePart {
+                    record,
+                    group,
+                    index,
+                } => {
+                    writeln!(ir, "  %r{reg} = getelementptr %recursive{group}, ptr %r{record}, i32 0, i32 {index}").unwrap();
+                }
+                Instruction::RecursiveRef(slot) => {
+                    writeln!(ir, "  %slot{reg} = ptrtoint ptr %r{slot} to i64\n  %marked{reg} = or i64 %slot{reg}, 1\n  %r{reg} = inttoptr i64 %marked{reg} to ptr").unwrap();
+                }
+                Instruction::SetRecursive { slot, value } => {
+                    writeln!(
+                        ir,
+                        "  store ptr %r{value}, ptr %r{slot}\n  %r{reg} = add i8 0, 0"
+                    )
+                    .unwrap();
+                }
+                Instruction::PackedLiteral(index) => {
+                    writeln!(
+                        ir,
+                        "  %r{reg} = getelementptr i8, ptr @__ash_s0_packed_literal{index}, i64 0"
+                    )
+                    .unwrap();
+                }
+                Instruction::PackedLength(value) => {
+                    writeln!(ir, "  %len{reg} = load i64, ptr %r{value}\n  %len_bits{reg} = shl i64 %len{reg}, 1\n  %r{reg} = or i64 %len_bits{reg}, 1").unwrap();
+                }
+                Instruction::PackedByte { source, index } => {
+                    writeln!(
+                        ir,
+                        "  %r{reg} = call i64 @__ash_s0_packed_byte(ptr %r{source}, i64 %r{index})"
+                    )
+                    .unwrap();
+                }
                 Instruction::IsNull(value) => {
                     writeln!(ir, "  %r{reg} = icmp eq ptr %r{value}, null").unwrap();
                 }
@@ -319,17 +371,31 @@ fn emit_function(
                         program.layouts[*layout].fields[*index],
                         function.registers[*reg]
                     );
-                    load_field(
-                        ir,
-                        program,
-                        *layout,
-                        *index,
-                        &format!("r{record}"),
-                        &format!("r{reg}"),
-                    );
+                    let record = if program.recursive_data && program.layouts[*layout].tag.is_some()
+                    {
+                        writeln!(
+                            ir,
+                            "  %resolved{reg} = call ptr @__ash_s0_resolve_record(ptr %r{record})"
+                        )
+                        .unwrap();
+                        format!("resolved{reg}")
+                    } else {
+                        format!("r{record}")
+                    };
+                    load_field(ir, program, *layout, *index, &record, &format!("r{reg}"));
                 }
                 Instruction::TagIs { record, tag } => {
-                    writeln!(ir, "  %tag{reg} = load i8, ptr %r{record}\n  %r{reg} = icmp eq i8 %tag{reg}, {tag}").unwrap();
+                    let record = if program.recursive_data {
+                        writeln!(
+                            ir,
+                            "  %resolved{reg} = call ptr @__ash_s0_resolve_record(ptr %r{record})"
+                        )
+                        .unwrap();
+                        format!("resolved{reg}")
+                    } else {
+                        format!("r{record}")
+                    };
+                    writeln!(ir, "  %tag{reg} = load i8, ptr %{record}\n  %r{reg} = icmp eq i8 %tag{reg}, {tag}").unwrap();
                 }
                 Instruction::Initialize {
                     record,
@@ -431,6 +497,22 @@ fn emit_function(
                     Invoke::Reserve { layout, work, site } => {
                         let forced = refuse == Some(*site);
                         writeln!(ir, "  %result{block_id} = call ptr @__ash_s0_reserve(ptr %ctx, i64 ptrtoint (ptr getelementptr (%layout{layout}, ptr null, i64 1) to i64), i64 {work}, i1 {forced})\n  %test{block_id} = icmp ne ptr %result{block_id}, null").unwrap();
+                    }
+                    Invoke::ReserveRecursive { group, work } => {
+                        let forced = refuse == Some(Reservation::RecursiveGroup);
+                        writeln!(ir, "  %result{block_id} = call ptr @__ash_s0_reserve(ptr %ctx, i64 ptrtoint (ptr getelementptr (%recursive{group}, ptr null, i64 1) to i64), i64 {work}, i1 {forced})\n  %test{block_id} = icmp ne ptr %result{block_id}, null").unwrap();
+                    }
+                    Invoke::PackedCopy { source, suffix } => {
+                        let suffix = suffix.map_or_else(|| "0".into(), |reg| format!("%r{reg}"));
+                        let forced = i32::from(refuse == Some(Reservation::Packed));
+                        writeln!(ir, "  %result{block_id} = call ptr @__ash_s0_packed_copy(ptr %ctx, ptr %r{source}, i64 {suffix}, i32 {forced})\n  %test{block_id} = icmp ne ptr %result{block_id}, null").unwrap();
+                    }
+                    Invoke::PackedTest {
+                        test,
+                        source,
+                        other,
+                    } => {
+                        packed::emit_test(ir, block_id, *test, *source, *other);
                     }
                     Invoke::Call {
                         callee: Callee::Direct(target),
@@ -570,6 +652,7 @@ fn emit_main(ir: &mut String, entry: &str, integer: bool, report_allocations: bo
         ("false", "false : Bool"),
         ("work", WORK_EXHAUSTED),
         ("storage", STORAGE_REFUSED),
+        ("heap", HEAP_CAPACITY),
         ("stack", CALL_DEPTH_EXHAUSTED),
         ("output_error", "internal.output-write"),
     ] {
@@ -629,7 +712,9 @@ failure:
   %reason = load i8, ptr %reason_slot
   %is_work = icmp eq i8 %reason, 1
   %is_stack = icmp eq i8 %reason, 3
-  %allocation = select i1 %is_work, ptr @__ash_s0_message_work, ptr @__ash_s0_message_storage
+  %is_heap = icmp eq i8 %reason, 4
+  %backing = select i1 %is_heap, ptr @__ash_s0_message_heap, ptr @__ash_s0_message_storage
+  %allocation = select i1 %is_work, ptr @__ash_s0_message_work, ptr %backing
   %diagnostic = select i1 %is_stack, ptr @__ash_s0_message_stack, ptr %allocation
   %errors = load ptr, ptr @stderr
   call i32 @fputs(ptr %diagnostic, ptr %errors)

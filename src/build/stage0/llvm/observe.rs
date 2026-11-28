@@ -22,8 +22,12 @@ pub(super) fn emit(
         ("unit", "()"),
         ("true", "true"),
         ("false", "false"),
+        ("cycle", "<cycle>"),
+        ("function", "<function>"),
+        ("address", "<address>"),
         ("work", "runtime.work-budget-exhausted\n"),
         ("storage", "runtime.storage-reservation-failed\n"),
+        ("heap", "runtime.heap-capacity\n"),
         ("depth", "runtime.capacity-exhausted\n"),
         ("output", "internal.output-write\n"),
     ] {
@@ -39,14 +43,37 @@ pub(super) fn emit(
     }
     for (id, node) in display.nodes.iter().enumerate() {
         let ty = register_type(program, node.repr);
-        writeln!(ir, "\ndefine internal i1 @__ash_s0_show{id}(ptr %ctx, ptr %stream, {ty} %value, i32 %depth) {{").unwrap();
+        writeln!(ir, "\ndefine internal i1 @__ash_s0_show{id}(ptr %ctx, ptr %stream, {ty} %value, ptr %path, i32 %depth) {{").unwrap();
         writeln!(ir, "entry:\n  %room = icmp ult i32 %depth, {LLVM_NATIVE_CALL_DEPTH_LIMIT}\n  br i1 %room, label %charge, label %limit\ncharge:\n  %paid = call zeroext i1 @__ash_s0_charge(ptr %ctx, i64 1)\n  br i1 %paid, label %show, label %fail\nlimit:\n  call void @__ash_s0_record_failure(ptr %ctx, i8 3)\n  br label %fail\nshow:\n  %next_depth = add i32 %depth, 1").unwrap();
         let mut writer = Writer {
             ir,
             program,
             display,
             block: 0,
+            record: "value",
+            path: "path",
         };
+        if program.recursive_data {
+            if matches!(node.form, DisplayForm::Nominal(_)) {
+                writer
+                    .ir
+                    .push_str("  %record = call ptr @__ash_s0_resolve_record(ptr %value)\n");
+                writer.record = "record";
+            }
+            if matches!(
+                node.form,
+                DisplayForm::Nominal(_)
+                    | DisplayForm::Tuple {
+                        parentheses: true,
+                        ..
+                    }
+            ) {
+                writeln!(writer.ir, "  %seen = call i1 @__ash_s0_on_path(ptr %{}, ptr %path)\n  br i1 %seen, label %cycle, label %visit\ncycle:", writer.record).unwrap();
+                writer.text("@__ash_s0_show_cycle");
+                writeln!(writer.ir, "  ret i1 true\nvisit:\n  %active = alloca %render_path\n  store ptr %{}, ptr %active\n  %parent = getelementptr %render_path, ptr %active, i32 0, i32 1\n  store ptr %path, ptr %parent", writer.record).unwrap();
+                writer.path = "active";
+            }
+        }
         match &node.form {
             DisplayForm::Bool => {
                 writer.ir.push_str("  %text = select i1 %value, ptr @__ash_s0_show_true, ptr @__ash_s0_show_false\n");
@@ -55,6 +82,12 @@ pub(super) fn emit(
             DisplayForm::Unit => writer.text("@__ash_s0_show_unit"),
             DisplayForm::Int => {
                 writer.ir.push_str("  %wrote = call i32 @__ash_s0_integer_write(ptr %ctx, i64 %value, ptr %stream)\n  %formatted = icmp sge i32 %wrote, 0\n  br i1 %formatted, label %check_write, label %fail\ncheck_write:\n  %accepted = icmp eq i32 %wrote, 1\n  br i1 %accepted, label %done, label %storage\ndone:\n");
+            }
+            DisplayForm::Function => writer.text("@__ash_s0_show_function"),
+            DisplayForm::Address => writer.text("@__ash_s0_show_address"),
+            DisplayForm::Bytes | DisplayForm::String => {
+                let text = i32::from(matches!(node.form, DisplayForm::String));
+                writeln!(writer.ir, "  %packed_write = call i32 @__ash_s0_packed_write(ptr %ctx, ptr %value, ptr %stream, i32 {text})\n  switch i32 %packed_write, label %storage [ i32 1, label %packed_done i32 -1, label %fail ]\npacked_done:").unwrap();
             }
             DisplayForm::Tuple {
                 layout,
@@ -75,9 +108,12 @@ pub(super) fn emit(
                 }
             }
             DisplayForm::Nominal(cases) => {
-                writer
-                    .ir
-                    .push_str("  %tag = load i8, ptr %value\n  switch i8 %tag, label %invalid [\n");
+                writeln!(
+                    writer.ir,
+                    "  %tag = load i8, ptr %{}\n  switch i8 %tag, label %invalid [",
+                    writer.record
+                )
+                .unwrap();
                 for case in cases {
                     writeln!(writer.ir, "    i8 {}, label %case{}", case.tag, case.tag).unwrap();
                 }
@@ -119,7 +155,7 @@ observe:
   br i1 %opened, label %render, label %storage
 render:
   %value = extractvalue {{ i1, {result} }} %evaluated, 1
-  %shown = call i1 @__ash_s0_show0(ptr %ctx, ptr %stream, {result} %value, i32 0)
+  %shown = call i1 @__ash_s0_show0(ptr %ctx, ptr %stream, {result} %value, ptr null, i32 0)
   %closed = call i32 @fclose(ptr %stream)
   br i1 %shown, label %ready, label %failed
 ready:
@@ -149,7 +185,9 @@ failed:
   %reason = load i8, ptr %reason_slot
   %is_work = icmp eq i8 %reason, 1
   %is_depth = icmp eq i8 %reason, 3
-  %general = select i1 %is_depth, ptr @__ash_s0_show_depth, ptr @__ash_s0_show_storage
+  %is_heap = icmp eq i8 %reason, 4
+  %backing = select i1 %is_heap, ptr @__ash_s0_show_heap, ptr @__ash_s0_show_storage
+  %general = select i1 %is_depth, ptr @__ash_s0_show_depth, ptr %backing
   %message = select i1 %is_work, ptr @__ash_s0_show_work, ptr %general
   %stderr_stream = load ptr, ptr @stderr
   call i32 @fputs(ptr %message, ptr %stderr_stream)
@@ -188,6 +226,8 @@ struct Writer<'a> {
     program: &'a Program,
     display: &'a ResultDisplay,
     block: usize,
+    record: &'static str,
+    path: &'static str,
 }
 
 impl Writer<'_> {
@@ -204,7 +244,7 @@ impl Writer<'_> {
         let stored = self.program.layouts[layout].fields[index];
         let repr = self.display.nodes[child].repr;
         let ty = register_type(self.program, repr);
-        load_field(self.ir, self.program, layout, index, "value", &value);
+        load_field(self.ir, self.program, layout, index, self.record, &value);
         let operand = if stored == ERASED && stored != repr {
             let restored = format!("restored{id}");
             recover_word(self.ir, &restored, &value, ty);
@@ -212,6 +252,6 @@ impl Writer<'_> {
         } else {
             value
         };
-        writeln!(self.ir, "  %child{id} = call i1 @__ash_s0_show{child}(ptr %ctx, ptr %stream, {ty} %{operand}, i32 %next_depth)\n  br i1 %child{id}, label %shown{id}, label %fail\nshown{id}:").unwrap();
+        writeln!(self.ir, "  %child{id} = call i1 @__ash_s0_show{child}(ptr %ctx, ptr %stream, {ty} %{operand}, ptr %{}, i32 %next_depth)\n  br i1 %child{id}, label %shown{id}, label %fail\nshown{id}:", self.path).unwrap();
     }
 }

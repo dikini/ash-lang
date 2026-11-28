@@ -26,6 +26,8 @@ pub const STORAGE: Ty = 2;
 pub const ERASED: Ty = 3;
 pub const ADDRESS: Ty = 4;
 pub const INT: Ty = 5;
+pub const BYTES: Ty = 6;
+pub const STRING: Ty = 7;
 pub const MAX_FIELD_ARGUMENTS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +38,8 @@ pub enum Repr {
     Erased,
     Address,
     Int,
+    Bytes,
+    String,
     Tuple(LayoutId),
     Nominal,
     Closure { domain: Ty, result: Ty },
@@ -59,6 +63,10 @@ pub struct Program {
     pub display: Option<ResultDisplay>,
     pub uses_integers: bool,
     pub integer_literals: Vec<IntegerLiteral>,
+    pub recursive_data: bool,
+    pub recursive_groups: Vec<Vec<LayoutId>>,
+    pub uses_packed: bool,
+    pub packed_literals: Vec<Box<[u8]>>,
 }
 
 #[derive(Debug)]
@@ -78,6 +86,10 @@ pub enum DisplayForm {
     Bool,
     Unit,
     Int,
+    Bytes,
+    String,
+    Function,
+    Address,
     Tuple {
         layout: LayoutId,
         children: Vec<usize>,
@@ -140,6 +152,22 @@ pub enum Instruction {
     Erase(Reg),
     Recover(Reg),
     Retag(Reg),
+    RecursivePart {
+        record: Reg,
+        group: usize,
+        index: usize,
+    },
+    RecursiveRef(Reg),
+    SetRecursive {
+        slot: Reg,
+        value: Reg,
+    },
+    PackedLiteral(usize),
+    PackedLength(Reg),
+    PackedByte {
+        source: Reg,
+        index: Reg,
+    },
     IsNull(Reg),
     NativeCall {
         import: usize,
@@ -195,6 +223,16 @@ pub enum Reservation {
     Ordinary,
     Nullary,
     NativePair(usize),
+    Packed,
+    RecursiveGroup,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PackedTest {
+    Utf8,
+    Equal,
+    Appendable,
+    ContainsIndex,
 }
 
 #[derive(Debug)]
@@ -206,10 +244,23 @@ pub enum Invoke {
         left: Reg,
         right: Reg,
     },
+    PackedCopy {
+        source: Reg,
+        suffix: Option<Reg>,
+    },
+    PackedTest {
+        test: PackedTest,
+        source: Reg,
+        other: Option<Reg>,
+    },
     Reserve {
         layout: LayoutId,
         work: usize,
         site: Reservation,
+    },
+    ReserveRecursive {
+        group: usize,
+        work: usize,
     },
     Call {
         callee: Callee,
@@ -325,6 +376,8 @@ impl Program {
                 | Repr::Address
                 | Repr::Nominal
                 | Repr::Int
+                | Repr::Bytes
+                | Repr::String
                 | Repr::Tuple(_)
                 | Repr::Closure { .. }
         )

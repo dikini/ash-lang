@@ -228,6 +228,24 @@ refusal. The executable probes audit the link map and shared dependencies.
 A workspace gate on the pinned parity candidate remains due before Main
 integration.
 
+The ordinary data slice lowers newtype conversions to their checked
+representations and keeps the closed source type for result display. Packed
+operations pass typed operands to native helpers. Invalid byte, index, and
+UTF-8 results take ordinary constructor branches. Managed backing refusal
+takes the terminal failure edge before publication. Each local recursive
+group prepares one managed environment for its captured closures and data
+slots. Guarded data initializes slots in source order and resolves them
+on structural use.
+Result rendering tracks the active path and prints shared acyclic values
+at each occurrence.
+
+The ordinary-data probe compares Core, the post-Core graph, and the linked
+executable on newtypes, local mutual recursion, cyclic data, and packed
+operations. It checks embedded NUL and Unicode rendering, persistent input
+aliases, invalid byte and index alternatives, and invalid UTF-8. Packed
+backing refusal and a work refusal during result rendering both leave
+stdout empty.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline

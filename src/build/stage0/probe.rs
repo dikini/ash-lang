@@ -83,10 +83,28 @@ fn link_with_work(
             .arg("-o")
             .arg(&object),
     );
+    let mut inputs = archives.to_vec();
+    if program.uses_integers || program.uses_packed {
+        let source = stem.with_extension("runtime.c");
+        let object = stem.with_extension("runtime.o");
+        fs::write(
+            &source,
+            super::native_runtime_source(program.uses_packed).as_bytes(),
+        )
+        .unwrap();
+        command(
+            Command::new("clang-21")
+                .args(["-std=gnu11", "-O2", "-c"])
+                .arg(source)
+                .arg("-o")
+                .arg(&object),
+        );
+        inputs.push(object);
+    }
     command(
         Command::new("clang-21")
             .arg(&object)
-            .args(archives)
+            .args(&inputs)
             .arg("-Xlinker")
             .arg("-Map")
             .arg("-Xlinker")
@@ -94,7 +112,7 @@ fn link_with_work(
             .arg("-o")
             .arg(&stem),
     );
-    audit(&stem, &map, &object, archives);
+    audit(&stem, &map, &object, &inputs);
     stem
 }
 
@@ -1208,6 +1226,209 @@ fn nominal_results() {
         false,
         &[],
         2,
+    );
+    let output = Command::new(refusing).env_clear().output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        format!("{}\n", super::WORK_EXHAUSTED).as_bytes()
+    );
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn ordinary_data() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-data-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("data");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    let fixtures = root.join("tests/fixtures");
+    let mut entries = vec![
+        (
+            "module-newtype",
+            fixtures.join("module-newtypes/nominal-observation.ash"),
+        ),
+        (
+            "mutual-functions",
+            fixtures.join("recursion/valid/local-mutual.ash"),
+        ),
+    ];
+    for (name, source) in [
+        (
+            "mutual-data",
+            r#"type Stream = Next(Int, Stream)
+
+main : Unit -> (Int, Stream, Stream)
+main () = {
+    let rec ones : Stream = Next(1, twos)
+    and twos : Stream = Next(2, ones)
+    let Next(value, _) = twos
+    (value, ones, ones)
+}
+"#,
+        ),
+        (
+            "mixed-recursion",
+            r#"type Data = Point(Int, Unit -> Int)
+
+main : Unit -> (Int, Data)
+main () = {
+    let expected = 42
+    let rec data : Data = Point(1, read)
+    and read : Unit -> Int = fn(unit) {
+        let Point(n, _) = data
+        n + expected
+    }
+    let Point(_, action) = data
+    (action (), data)
+}
+"#,
+        ),
+        (
+            "local-newtype",
+            r#"newtype Wrap<A> = Wrap(A)
+type Box<A> = Box(A)
+
+main : Unit -> (Box<Wrap<(Int, Bool)>>, Int)
+main () = {
+    newtype Local = Local(Int)
+    let Local(value) = Local(42)
+    (Box(Wrap((21, true))), value)
+}
+"#,
+        ),
+        (
+            "packed",
+            r#"import @builtin.bytes as B
+import @builtin.string as T
+
+main : Unit -> (String, Bytes, Int, Bool, B.ReadResult)
+main () = {
+    let text = "é héllo 世界\0\n\"'😀"
+    let decode = T.from_utf8
+    let bytes = T.to_utf8 text
+    match decode bytes {
+        T.Decoded(result) => (result, bytes, B.length bytes, T.equal (result, text), B.at (bytes, 10))
+        T.InvalidUtf8 => ("", B.empty (), 0, false, B.InvalidIndex)
+    }
+}
+"#,
+        ),
+        (
+            "invalid-packed",
+            r#"import @builtin.bytes as B
+import @builtin.string as T
+
+main : Unit -> (T.DecodeResult, B.AppendResult, B.ReadResult, B.ReadResult, Bool)
+main () = {
+    let empty = B.empty ()
+    match B.append_byte (empty, 255) {
+        B.BytesAppended(bytes) => (T.from_utf8 bytes, B.append_byte (bytes, 256), B.at (bytes, 1), B.at (bytes, 999999999999999999999999999999999), B.equal (empty, T.to_utf8 ""))
+        B.InvalidByte => (T.InvalidUtf8, B.InvalidByte, B.InvalidIndex, B.InvalidIndex, false)
+    }
+}
+"#,
+        ),
+    ] {
+        let file = directory.join(format!("{name}.ash"));
+        fs::write(&file, source).unwrap();
+        entries.push((name, file));
+    }
+
+    for (name, entry) in entries {
+        let compiled = compile(entry);
+        let expected = crate::driver::execute(&compiled).unwrap();
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let mut work = TypeWorkBudget::unbounded();
+        let mut graph =
+            lower::lower(core, &mut work).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        super::tail::lower(&mut graph, &mut work).unwrap();
+        if name == "mixed-recursion" {
+            assert_eq!(graph.recursive_groups.len(), 1);
+            assert_eq!(graph.recursive_groups[0].len(), 2);
+        }
+        let actual = if graph.display.is_some() {
+            execute::execute_display(&graph)
+        } else {
+            execute::execute_integer(&graph)
+        };
+        assert_eq!(actual, Ok(expected.value_display()), "{name}");
+        let native = publish(&compiled, directory.join(name), &[]);
+        let output = command(Command::new(native).env_clear());
+        assert_eq!(
+            output.stdout,
+            format!(
+                "{} : {}\n",
+                expected.value_display(),
+                expected.type_display()
+            )
+            .as_bytes(),
+            "{name}"
+        );
+        assert!(output.stderr.is_empty(), "{name}");
+
+        if name == "packed" {
+            let reason = (0..64)
+                .find_map(|after| {
+                    use crate::eval::{RuntimeFailure, RuntimeResource};
+                    machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(after));
+                    let result = evaluate_effect(core);
+                    machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+                    match result {
+                        Err(failure @ RuntimeFailure::Report(report))
+                            if report.primary.resource().is_some_and(|failure| {
+                                failure.resource == RuntimeResource::PackedBytes
+                            }) =>
+                        {
+                            Some(failure.reason_code())
+                        }
+                        _ => None,
+                    }
+                })
+                .expect("Core must reach a packed backing reservation");
+            let (failed, _) =
+                execute::execute_with_native(&graph, Some(ir::Reservation::Packed), None);
+            assert_eq!(failed, Err(reason));
+            let refusing = link(
+                &directory,
+                "packed-refuses",
+                &graph,
+                Some(ir::Reservation::Packed),
+                false,
+                &[],
+            );
+            let output = Command::new(refusing).env_clear().output().unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+        }
+    }
+
+    let source = directory.join("packed-observation-refusal.ash");
+    fs::write(
+        &source,
+        "main : Unit -> (String, String)\nmain () = {\n    let text = \"abcd\"\n    (text, text)\n}\n",
+    )
+    .unwrap();
+    let compiled = compile(source);
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    // Pay for the literal and tuple, visit both fields, and render the first
+    // string. The second field's byte pass must refuse without publishing.
+    let refusing = link_with_work(
+        &directory,
+        "packed-observation-refusal",
+        &graph,
+        None,
+        false,
+        &[],
+        (4 + 1) + (2 * 2 + 1) + 1 + (1 + 4) + 1,
     );
     let output = Command::new(refusing).env_clear().output().unwrap();
     assert_eq!(output.status.code(), Some(2));

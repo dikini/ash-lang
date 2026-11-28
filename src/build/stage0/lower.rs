@@ -14,16 +14,21 @@ use crate::{
         ForeignAdmissionReason, NativeArgument, NativeResult, authenticate_foreign_symbol,
     },
     resolved::{BinderId, ResolvedNominalDeclarationKind, is_builtin_address},
-    types::{ConstructorId, Kind, NominalTypeId, Type, TypeWorkBudget},
+    types::{
+        ConstructorId, Kind, NominalTypeId, Type, TypeWorkBudget, clone_type_with_budget,
+        substitute_type_variables_with,
+    },
 };
 
 use super::ir::{
-    ADDRESS, Arguments, BOOL, BlockId, Callee, ERASED, End, Failure, Function, FunctionId, INT,
-    Instruction, IntegerLiteral, Invoke, LayoutId, MAX_FIELD_ARGUMENTS, NativeImport, NativeReturn,
-    Program, Reg, Repr, Reservation, STORAGE, StageResult, Ty, UNIT,
+    ADDRESS, Arguments, BOOL, BYTES, BlockId, Callee, ERASED, End, Failure, Function, FunctionId,
+    INT, Instruction, IntegerLiteral, Invoke, LayoutId, MAX_FIELD_ARGUMENTS, NativeImport,
+    NativeReturn, Program, Reg, Repr, Reservation, STORAGE, STRING, StageResult, Ty, UNIT,
 };
 
 mod observe;
+mod packed;
+mod recursive;
 
 type Locals = HashMap<BinderId, Reg>;
 
@@ -35,6 +40,7 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
         code: Vec::new(),
         definitions: HashMap::new(),
         constructor_functions: HashMap::new(),
+        packed_functions: HashMap::new(),
         nominals: HashMap::new(),
         native: Vec::new(),
         native_scopes: Vec::new(),
@@ -46,6 +52,8 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
                 Repr::Erased,
                 Repr::Address,
                 Repr::Int,
+                Repr::Bytes,
+                Repr::String,
             ],
             layouts: Vec::new(),
             functions: Vec::new(),
@@ -53,6 +61,10 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
             display: None,
             uses_integers: false,
             integer_literals: Vec::new(),
+            recursive_data: false,
+            recursive_groups: Vec::new(),
+            uses_packed: false,
+            packed_literals: Vec::new(),
         },
     };
     let mut root = core.root();
@@ -62,16 +74,21 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
                 group,
             ))) => {
                 lower.pay(group.members().len())?;
+                if group.members().iter().any(|member| {
+                    !matches!(
+                        lower.kind(member.initializer()),
+                        Ok(
+                            PureExprKind::Value(PureValue::Function(_) | PureValue::Intrinsic(_))
+                                | PureExprKind::Computation(PureComputation::TypeAbstraction(_))
+                        )
+                    )
+                }) {
+                    break;
+                }
                 for member in group.members() {
-                    let id = member.initializer();
-                    if !matches!(
-                        lower.kind(id)?,
-                        PureExprKind::Value(PureValue::Function(_) | PureValue::Intrinsic(_))
-                            | PureExprKind::Computation(PureComputation::TypeAbstraction(_))
-                    ) {
-                        return Err("unsupported recursive initializer".into());
-                    }
-                    lower.globals.insert(member.binder().id(), id);
+                    lower
+                        .globals
+                        .insert(member.binder().id(), member.initializer());
                 }
                 root = group.body();
             }
@@ -88,7 +105,15 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
     let result_type = lower.ty(result_source)?;
     if !matches!(
         lower.program.types[result_type],
-        Repr::Bool | Repr::Int | Repr::Nominal | Repr::Tuple(_) | Repr::Unit
+        Repr::Bool
+            | Repr::Int
+            | Repr::Nominal
+            | Repr::Tuple(_)
+            | Repr::Unit
+            | Repr::Bytes
+            | Repr::String
+            | Repr::Address
+            | Repr::Closure { .. }
     ) {
         return Err("entry result outside the standalone observation profile".into());
     }
@@ -98,8 +123,19 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
     let result = lower.expr(root, &mut entry, &mut block, &Locals::new(), 0)?;
     entry.end(block, End::Return(result));
     lower.code[0] = Some(entry);
-    if !matches!(result_type, BOOL | INT) {
+    if !matches!(result_source.unqualified_shape(), Type::Bool | Type::Int) {
         lower.program.display = Some(lower.observe_result(result_source)?);
+    }
+    if lower.program.uses_packed
+        && lower
+            .program
+            .imports
+            .iter()
+            .any(|import| matches!(import.name.as_str(), "bcmp" | "memcmp" | "fputc"))
+    {
+        return Err(
+            "native symbol conflicts with a standalone packed implementation symbol".into(),
+        );
     }
     lower.program.functions = lower
         .code
@@ -116,6 +152,7 @@ struct Lowering<'a> {
     code: Vec<Option<Function>>,
     definitions: HashMap<(NodeId, Vec<NodeId>, bool), FunctionId>,
     constructor_functions: HashMap<ConstructorId, (FunctionId, Ty)>,
+    packed_functions: HashMap<NodeId, FunctionId>,
     nominals: HashMap<NominalTypeId, Ty>,
     native: Vec<&'a NativeInterpretation>,
     native_scopes: Vec<NodeId>,
@@ -170,6 +207,9 @@ impl<'a> Lowering<'a> {
             return Ok(self.intern(Repr::Closure { domain, result }));
         }
         let shape = ty.unqualified_shape();
+        if let Some(representation) = self.newtype_representation(shape)? {
+            return self.ty_at(&representation, depth + 1);
+        }
         if let Some(id) = shape.outer_nominal()
             && (is_builtin_address(id)
                 || self.core.registry().nominal(id).is_some_and(|declaration| {
@@ -188,6 +228,14 @@ impl<'a> Lowering<'a> {
         match shape {
             Type::Bool => Ok(BOOL),
             Type::Unit => Ok(UNIT),
+            Type::Bytes => {
+                self.program.uses_packed = true;
+                Ok(BYTES)
+            }
+            Type::String => {
+                self.program.uses_packed = true;
+                Ok(STRING)
+            }
             Type::Int => {
                 self.program.uses_integers = true;
                 Ok(INT)
@@ -230,6 +278,46 @@ impl<'a> Lowering<'a> {
             ty = head;
         }
         Ok(matches!(ty, Type::Variable(_)))
+    }
+
+    fn newtype_representation(&mut self, ty: &Type) -> StageResult<Option<Type>> {
+        let Some(id) = ty.outer_nominal() else {
+            return Ok(None);
+        };
+        let registry = self.core.registry();
+        let Some(declaration) = registry.nominal(id).filter(|declaration| {
+            declaration.declaration_kind == ResolvedNominalDeclarationKind::Newtype
+        }) else {
+            return Ok(None);
+        };
+        let representation = declaration
+            .representation
+            .as_ref()
+            .ok_or("newtype has no checked representation")?;
+        let mut head = ty;
+        let mut args = Vec::new();
+        while let Type::Application(function, argument) = head {
+            self.pay(1)?;
+            args.push(argument.as_ref());
+            head = function;
+        }
+        let parameters = registry.nominal_parameters(id).unwrap_or_default();
+        if parameters.len() != args.len() {
+            return Err("newtype has an incomplete representation application".into());
+        }
+        let mut replacements = HashMap::new();
+        for (parameter, argument) in parameters.iter().zip(args.into_iter().rev()) {
+            let argument =
+                clone_type_with_budget(argument, self.work).map_err(|()| Failure::Resource)?;
+            replacements.insert(parameter.id, argument);
+        }
+        substitute_type_variables_with(
+            representation,
+            &replacements,
+            |work| self.work.charge(work).map_err(|()| Failure::Resource),
+            || Failure::Resource,
+        )
+        .map(Some)
     }
 
     fn direct_scheme(&mut self, mut value: NodeId) -> StageResult<bool> {
@@ -366,7 +454,7 @@ impl<'a> Lowering<'a> {
     fn function(
         &mut self,
         id: NodeId,
-        captures: &[(BinderId, Ty, Reg)],
+        captures: &[(BinderId, Ty)],
         fields: Option<TupleParameters>,
         depth: usize,
     ) -> StageResult<FunctionId> {
@@ -393,7 +481,7 @@ impl<'a> Lowering<'a> {
             let layout = self
                 .program
                 .capture_layout(captures.iter().map(|capture| capture.1).collect());
-            for (index, &(binder, ty, _)) in captures.iter().enumerate() {
+            for (index, &(binder, ty)) in captures.iter().enumerate() {
                 let field = body.emit(
                     block,
                     ty,
@@ -453,7 +541,11 @@ impl<'a> Lowering<'a> {
             .shared()
             .tuple_parameters(source.body(), source.parameter().id())
             .filter(|plan| (1..=MAX_FIELD_ARGUMENTS).contains(&plan.arity));
-        let function = self.function(id, &captures, fields, depth)?;
+        let capture_types = captures
+            .iter()
+            .map(|&(binder, ty, _)| (binder, ty))
+            .collect::<Vec<_>>();
+        let function = self.function(id, &capture_types, fields, depth)?;
         let environment = if captures.is_empty() {
             None
         } else {
@@ -550,6 +642,22 @@ impl<'a> Lowering<'a> {
             return Ok(Self::construct(body, block, ty, layout, None));
         }
         let value = match self.kind(id)? {
+            PureExprKind::Value(PureValue::String(literal)) => {
+                let source = self.packed_literal(literal.bytes(), STRING, body, *block)?;
+                body.invoke(
+                    block,
+                    STRING,
+                    Invoke::PackedCopy {
+                        source,
+                        suffix: None,
+                    },
+                )
+            }
+            PureExprKind::Value(PureValue::Intrinsic(intrinsic))
+                if intrinsic.authentic_module() && packed::is_packed(intrinsic.operation()) =>
+            {
+                self.packed_callable(id, intrinsic.operation(), ty, body, *block)?
+            }
             PureExprKind::Value(PureValue::Boolean(value)) => {
                 body.emit(*block, BOOL, Instruction::Bool(value.value()))
             }
@@ -665,6 +773,9 @@ impl<'a> Lowering<'a> {
                                     },
                                 ))
                             }
+                            operation if packed::is_packed(operation) => {
+                                self.packed_call(operation, value, ty, body, block)
+                            }
                             _ => Err("intrinsic outside the standalone profile".into()),
                         };
                     }
@@ -736,8 +847,15 @@ impl<'a> Lowering<'a> {
                 extended.insert(binding.binder().id(), value);
                 self.expr(binding.body(), body, block, &extended, depth + 1)?
             }
+            PureExprKind::Computation(PureComputation::RecursiveBind(group)) => {
+                self.recursive(group, body, block, locals, depth)?
+            }
             PureExprKind::Computation(PureComputation::LocalNominalScope(scope)) => {
                 nested(self, scope.body(), body, block)?
+            }
+            PureExprKind::Computation(PureComputation::NewtypeConversion(conversion)) => {
+                let value = nested(self, conversion.child(), body, block)?;
+                self.coerce(value, ty, body, *block)?
             }
             PureExprKind::Computation(PureComputation::Match(matching)) => {
                 let value = nested(self, matching.scrutinee(), body, block)?;

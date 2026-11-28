@@ -1,6 +1,6 @@
 //! Reference execution of the lowered graph, without consulting Core.
 
-use super::{CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*};
+use super::{CALL_DEPTH_EXHAUSTED, HEAP_CAPACITY, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*};
 use crate::{
     core::Primitive,
     foreign::source_runtime::{NativeArgument, NativeCallError, NativeReply},
@@ -19,6 +19,9 @@ enum Value {
     Unit,
     Address(*mut core::ffi::c_void),
     Record(usize),
+    Recursive(usize),
+    PackedLiteral(usize),
+    Packed(usize),
     Closure(FunctionId, Option<usize>),
 }
 
@@ -47,6 +50,7 @@ struct Record {
 struct Invocation {
     records: Vec<Record>,
     integers: Vec<Integer>,
+    packed: Vec<Box<[u8]>>,
     remaining_work: usize,
     refuse: Option<Reservation>,
     native: Option<NativeProvider>,
@@ -82,7 +86,7 @@ pub fn execute_display(program: &Program) -> Outcome<String> {
     let display = program.display.as_ref().expect("nominal observation");
     let (invocation, value) = run(program, None, None, usize::MAX);
     let mut output = String::new();
-    invocation.display(display, 0, value?, 0, &mut output)?;
+    invocation.display(display, 0, value?, 0, &mut Vec::new(), &mut output)?;
     Ok(output)
 }
 
@@ -95,6 +99,7 @@ fn run(
     let mut invocation = Invocation {
         records: Vec::new(),
         integers: Vec::new(),
+        packed: Vec::new(),
         remaining_work: work,
         refuse,
         native,
@@ -158,21 +163,134 @@ impl Activation {
 }
 
 impl Invocation {
+    fn bytes<'a>(&'a self, program: &'a Program, value: Value) -> &'a [u8] {
+        match value {
+            Value::PackedLiteral(index) => &program.packed_literals[index],
+            Value::Packed(index) => &self.packed[index],
+            _ => unreachable!("checked packed operand"),
+        }
+    }
+
+    fn copy_bytes(
+        &mut self,
+        program: &Program,
+        source: Value,
+        suffix: Option<Value>,
+    ) -> Outcome<Value> {
+        let suffix = suffix.map(|value| {
+            u8::try_from(self.integer(value).to_i64().expect("checked byte suffix"))
+                .expect("checked byte range")
+        });
+        let length = self.bytes(program, source).len() + usize::from(suffix.is_some());
+        self.charge(length + 1)?;
+        if self.refuse == Some(Reservation::Packed) {
+            return Err(HEAP_CAPACITY);
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length).map_err(|_| HEAP_CAPACITY)?;
+        bytes.extend_from_slice(self.bytes(program, source));
+        bytes.extend(suffix);
+        self.packed.try_reserve(1).map_err(|_| HEAP_CAPACITY)?;
+        let index = self.packed.len();
+        self.packed.push(bytes.into_boxed_slice());
+        Ok(Value::Packed(index))
+    }
+
+    fn test_bytes(
+        &mut self,
+        program: &Program,
+        test: PackedTest,
+        source: Value,
+        other: Option<Value>,
+    ) -> Outcome<Value> {
+        let len = self.bytes(program, source).len();
+        let result = match test {
+            PackedTest::Utf8 => {
+                self.charge(len)?;
+                std::str::from_utf8(self.bytes(program, source)).is_ok()
+            }
+            PackedTest::Equal => {
+                let other = other.expect("checked second packed operand");
+                self.charge(len.min(self.bytes(program, other).len()))?;
+                self.bytes(program, source) == self.bytes(program, other)
+            }
+            PackedTest::Appendable | PackedTest::ContainsIndex => {
+                let integer = self.integer(other.expect("checked integer operand"));
+                let width =
+                    usize::try_from(integer.magnitude_byte_length()).map_err(|_| WORK_EXHAUSTED)?;
+                let index = integer.to_usize();
+                if matches!(test, PackedTest::ContainsIndex) {
+                    self.charge(width + 3)?;
+                    index.is_some_and(|index| index < len)
+                } else {
+                    let immediate = integer
+                        .to_i64()
+                        .is_some_and(|value| (-(1i64 << 62)..(1i64 << 62)).contains(&value));
+                    if !immediate {
+                        self.charge(width)?;
+                    }
+                    index.is_some_and(|index| u8::try_from(index).is_ok())
+                }
+            }
+        };
+        Ok(Value::Bool(result))
+    }
+    fn resolved_record(&self, value: Value) -> usize {
+        if let Value::Recursive(slot) = value {
+            // Guarded initialization publishes the constructor directly into
+            // its slot. Recursive links in its payload are resolved on demand.
+            return self.records[slot].fields[0].record();
+        }
+        value.record()
+    }
     fn display(
         &self,
         display: &ResultDisplay,
         node: usize,
         value: Value,
         depth: usize,
+        active: &mut Vec<usize>,
         output: &mut String,
     ) -> Outcome<()> {
         if depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
             return Err(CALL_DEPTH_EXHAUSTED);
         }
-        match &display.nodes[node].form {
+        let form = &display.nodes[node].form;
+        let track = matches!(
+            form,
+            DisplayForm::Nominal(_)
+                | DisplayForm::Tuple {
+                    parentheses: true,
+                    ..
+                }
+        );
+        if track {
+            let index = self.resolved_record(value);
+            if active.contains(&index) {
+                output.push_str("<cycle>");
+                return Ok(());
+            }
+            active.push(index);
+        }
+        match form {
             DisplayForm::Bool => output.push_str(if value.boolean() { "true" } else { "false" }),
             DisplayForm::Unit => output.push_str("()"),
             DisplayForm::Int => output.push_str(&self.integer(value).to_string()),
+            DisplayForm::Address => output.push_str("<address>"),
+            DisplayForm::Function => output.push_str("<function>"),
+            DisplayForm::Bytes | DisplayForm::String => {
+                use std::fmt::Write;
+                let Value::Packed(index) = value else {
+                    unreachable!("observed packed backing");
+                };
+                let bytes = &self.packed[index];
+                if matches!(form, DisplayForm::String) {
+                    let text = std::str::from_utf8(bytes).expect("checked UTF-8");
+                    write!(output, "{text:?}").unwrap();
+                } else {
+                    write!(output, "{bytes:?}").unwrap();
+                }
+            }
             DisplayForm::Tuple {
                 children,
                 parentheses,
@@ -188,14 +306,14 @@ impl Invocation {
                     if index > 0 {
                         output.push_str(", ");
                     }
-                    self.display(display, child, field, depth + 1, output)?;
+                    self.display(display, child, field, depth + 1, active, output)?;
                 }
                 if *parentheses {
                     output.push(')');
                 }
             }
             DisplayForm::Nominal(cases) => {
-                let record = &self.records[value.record()];
+                let record = &self.records[self.resolved_record(value)];
                 assert!(record.published);
                 let case = cases
                     .iter()
@@ -204,16 +322,19 @@ impl Invocation {
                 output.push_str(&case.name);
                 if let Some(child) = case.payload {
                     output.push('(');
-                    self.display(display, child, record.fields[0], depth + 1, output)?;
+                    self.display(display, child, record.fields[0], depth + 1, active, output)?;
                     output.push(')');
                 }
             }
+        }
+        if track {
+            active.pop();
         }
         Ok(())
     }
 
     fn record_view(&self, program: &Program, value: Value, layout: LayoutId) -> &Record {
-        let record = &self.records[value.record()];
+        let record = &self.records[self.resolved_record(value)];
         let backing = &program.layouts[record.layout];
         let view = &program.layouts[layout];
         // The lowering proves the semantic relation. These checks
@@ -305,6 +426,38 @@ impl Invocation {
                     Instruction::Erase(value)
                     | Instruction::Recover(value)
                     | Instruction::Retag(value) => values[*value],
+                    Instruction::RecursivePart {
+                        record,
+                        group,
+                        index,
+                    } => {
+                        let member = values[*record].record() + index;
+                        assert_eq!(
+                            self.records[member].layout,
+                            program.recursive_groups[*group][*index]
+                        );
+                        Value::Record(member)
+                    }
+                    Instruction::RecursiveRef(slot) => Value::Recursive(values[*slot].record()),
+                    Instruction::SetRecursive { slot, value } => {
+                        let record = &mut self.records[values[*slot].record()];
+                        assert!(!record.published);
+                        record.fields.push(values[*value]);
+                        record.published = true;
+                        Value::Unit
+                    }
+                    Instruction::PackedLiteral(index) => Value::PackedLiteral(*index),
+                    Instruction::PackedLength(value) => self.integer_value(Integer::from_usize(
+                        self.bytes(program, values[*value]).len(),
+                    )),
+                    Instruction::PackedByte { source, index } => {
+                        let index = self
+                            .integer(values[*index])
+                            .to_usize()
+                            .expect("checked index");
+                        let byte = self.bytes(program, values[*source])[index];
+                        self.integer_value(Integer::from_u64(byte.into()))
+                    }
                     Instruction::IsNull(value) => {
                         let Value::Address(address) = values[*value] else {
                             unreachable!("checked address")
@@ -358,7 +511,7 @@ impl Invocation {
                         index,
                     } => self.record_view(program, values[*record], *layout).fields[*index],
                     Instruction::TagIs { record, tag } => {
-                        let record = &self.records[values[*record].record()];
+                        let record = &self.records[self.resolved_record(values[*record])];
                         assert!(record.published);
                         Value::Bool(program.layouts[record.layout].tag == Some(*tag))
                     }
@@ -441,6 +594,62 @@ impl Invocation {
                     success,
                     failure: target,
                 } => match self.reserve(program, layout, work, site) {
+                    Ok(value) => active.transfer(program, success, value),
+                    Err(reason) => {
+                        failure = Some(reason);
+                        active.block = target;
+                    }
+                },
+                End::Invoke {
+                    operation: Invoke::ReserveRecursive { group, work },
+                    success,
+                    failure: target,
+                } => {
+                    let start = self.records.len();
+                    let prepared = self.charge(work).and_then(|()| {
+                        for &layout in &program.recursive_groups[group] {
+                            self.reserve(program, layout, 0, Reservation::RecursiveGroup)?;
+                        }
+                        Ok(Value::Record(start))
+                    });
+                    match prepared {
+                        Ok(value) => active.transfer(program, success, value),
+                        Err(reason) => {
+                            failure = Some(reason);
+                            active.block = target;
+                        }
+                    }
+                }
+                End::Invoke {
+                    operation: Invoke::PackedCopy { source, suffix },
+                    success,
+                    failure: target,
+                } => match self.copy_bytes(
+                    program,
+                    active.values[source],
+                    suffix.map(|reg| active.values[reg]),
+                ) {
+                    Ok(value) => active.transfer(program, success, value),
+                    Err(reason) => {
+                        failure = Some(reason);
+                        active.block = target;
+                    }
+                },
+                End::Invoke {
+                    operation:
+                        Invoke::PackedTest {
+                            test,
+                            source,
+                            other,
+                        },
+                    success,
+                    failure: target,
+                } => match self.test_bytes(
+                    program,
+                    test,
+                    active.values[source],
+                    other.map(|reg| active.values[reg]),
+                ) {
                     Ok(value) => active.transfer(program, success, value),
                     Err(reason) => {
                         failure = Some(reason);
