@@ -316,8 +316,8 @@ and specializes higher-kinded recipes with explicit captured renderers.
 The recursive cases include growing and swapped type arguments, tuple
 payloads, and a partial type constructor that captures an outer type
 argument. A per-observation identity set tracks active recursive values.
-Recursive edges that expand a higher-kinded recipe can still exhaust
-preparation work even when Core renders a finite result.
+At that checkpoint, recursive edges that expanded a higher-kinded recipe
+could exhaust preparation work before observing a finite value.
 
 Tail lowering recognizes result and failure forwarding across direct and
 indirect calls. Compatible direct calls use LLVM tail transfers. The
@@ -325,6 +325,33 @@ explicit path preserves the return destination and replaces or reuses the
 active frame. A 4 KiB control probe compares mutual, differing-signature,
 and captured calls with Core. The untransformed graph reaches its capacity
 boundary before publishing a result.
+
+## Core parity checks
+
+The parity target is the checked executable Core program on x86-64 GNU.
+Compare the result and type, terminal failure, and ordered native effects
+with the same library inputs. Verify that the final link uses the generated
+object, the required non-Rust helpers, and the declared native inputs.
+
+- Lower expressions, patterns, and layouts with explicit worklists. Compare
+  the 129-term arithmetic chain and earlier binding and callable chains.
+- Reuse one observer worker per nominal declaration. Compare expanding
+  higher-kinded arguments, erased newtypes, shared and cyclic values, and
+  results whose unused alternatives contain opaque foreign types.
+- Save registers used across explicit control steps and grow control
+  storage through checked allocation. Compare the 500,000-call non-tail
+  execution and the injected control refusal before publication.
+- Compile requests using the operations installed by checked native
+  interpretations. Compare dormant callable observation, active requests,
+  static and shared providers, and terminal native-resource failures.
+
+Run the valid corpus with `cargo test --test corpus
+standalone_matches_core_on_the_valid_corpus -- --ignored`. Run
+`build::stage0::probe` and
+`standalone_owned_search_and_native_completion_match_core_and_c` as ignored
+library tests. Use the linked native tests for providers and machine scalar
+boundaries. They supply the native inputs and compare modes under the same
+contracts.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

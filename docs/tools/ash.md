@@ -106,16 +106,17 @@ Bytes, String, tuples, and ordinary nominal data. Module and local newtypes
 use their checked representations. Results keep the original nominal type
 spelling. Function and address values render as `<function>` and `<address>`.
 The profile supports recursion, higher-order calls with captures, and guarded
-recursive data. Recursive data renderers accept renderers for first-order type
-arguments that change along a recursive edge. Observation tracks active value
-identities and renders a repeated value on that path as `<cycle>`. The build
-uses the same pinned Clang and Opt as hosted LLVM.
+recursive data. Recursive data renderers accept reusable renderer closures for
+type arguments, including partially applied type constructors. Observation
+tracks active value identities and renders a repeated value on that path as
+`<cycle>`. The build uses the same pinned Clang and Opt as hosted LLVM.
 
 Nested calls and result rendering switch to compiled steps with explicit
-frames at depth 512. Live explicit frames have a 64 MiB storage limit.
-Proven ordinary tail calls use a compatible native tail call or replace the
-current explicit frame. Scoped callable contracts retain their checked
-authority during lowering, including in programs with no native imports.
+frames at depth 512. Explicit control storage grows with checked native
+allocation. Its compiled call frames save values used across steps. Proven
+ordinary tail calls use a compatible native tail call or replace the current
+explicit frame. Scoped callable contracts retain their checked authority during
+lowering, including in programs with no native imports.
 
 The standalone Int profile supports exact addition, multiplication, equality,
 and base-256 splitting, including uses as function values. Small values travel
@@ -152,14 +153,16 @@ Native calls support opaque addresses, readonly Bytes and by-value machine
 scalar arguments, including mixed signatures. Bytes and scalar slots require
 an unscoped symbol with an empty phase contract. Scoped signatures use
 address-like slots and address, flat pointer-pair or void replies.
-The compiler selects the original
-checked declarations in their lexical interpretation, keeps byte backing
+The compiler uses the original checked declarations installed by the
+program's native interpretations, keeps byte backing
 live through the call, and reserves pointer-pair result backing before
 invoking the provider. Link archives and shared libraries with the native
 input options below. Native declarations keep the executable entry and
 internal names reserved. Checked ABI-compatible declarations can share
 the fixed signatures of C runtime functions such as `malloc` and `free`.
 References use normal native linker binding, including symbol interposition.
+A callable with a latent native request can be observed without a linked
+provider when the program never installs an interpretation for the request.
 
 Preparation lowers validated Core to typed blocks. The executable starts
 through the platform C startup, runs generated code, and prints its result
