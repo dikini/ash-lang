@@ -8,16 +8,17 @@ use crate::{
         PureValue, ValidatedEffectProgram,
     },
     resolved::BinderId,
-    types::{ConstructorId, NominalTypeId, Type},
+    types::{ConstructorId, NominalTypeId, Type, TypeWorkBudget},
 };
 
 use super::ir::*;
 
 type Locals = HashMap<BinderId, Reg>;
 
-pub fn lower(core: &ValidatedEffectProgram) -> Result<Program> {
+pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> Result<Program> {
     let mut lower = Lowering {
         core,
+        work,
         globals: HashMap::new(),
         code: Vec::new(),
         definitions: HashMap::new(),
@@ -30,6 +31,7 @@ pub fn lower(core: &ValidatedEffectProgram) -> Result<Program> {
     };
     let mut root = core.root();
     while let PureExprKind::Computation(PureComputation::RecursiveBind(group)) = lower.kind(root)? {
+        lower.pay(group.members().len())?;
         for member in group.members() {
             let id = member.initializer();
             if !matches!(
@@ -37,14 +39,14 @@ pub fn lower(core: &ValidatedEffectProgram) -> Result<Program> {
                 PureExprKind::Value(PureValue::Function(_) | PureValue::Intrinsic(_))
                     | PureExprKind::Computation(PureComputation::TypeAbstraction(_))
             ) {
-                return Err("unsupported recursive initializer");
+                return Err("unsupported recursive initializer".into());
             }
             lower.globals.insert(member.binder().id(), id);
         }
         root = group.body();
     }
     if lower.ty(&core.node(root).ok_or("missing entry")?.ty)? != BOOL {
-        return Err("expected a Bool entry result");
+        return Err("expected a Bool entry result".into());
     }
     lower.code.push(None);
     let mut entry = Function::new(UNIT, BOOL);
@@ -55,12 +57,13 @@ pub fn lower(core: &ValidatedEffectProgram) -> Result<Program> {
     lower.program.functions = lower
         .code
         .into_iter()
-        .map(|body| body.ok_or("unfinished function"))
+        .map(|body| body.ok_or_else(|| Failure::Unsupported("unfinished function")))
         .collect::<Result<_>>()?;
     Ok(lower.program)
 }
 
 struct Lowering<'a> {
+    work: &'a mut TypeWorkBudget,
     core: &'a ValidatedEffectProgram,
     globals: HashMap<BinderId, NodeId>,
     code: Vec<Option<Function>>,
@@ -70,6 +73,10 @@ struct Lowering<'a> {
 }
 
 impl<'a> Lowering<'a> {
+    fn pay(&mut self, work: usize) -> Result<()> {
+        self.work.charge(work).map_err(|()| Failure::Resource)
+    }
+
     fn kind(&self, id: NodeId) -> Result<&'a PureExprKind> {
         let node = self.core.node(id).ok_or("missing Core node")?;
         if let EffectExprKind::Pure(kind) = &node.kind
@@ -77,7 +84,7 @@ impl<'a> Lowering<'a> {
         {
             Ok(kind)
         } else {
-            Err("effectful operation outside the prototype")
+            Err("effectful operation outside the prototype".into())
         }
     }
 
@@ -96,12 +103,20 @@ impl<'a> Lowering<'a> {
     }
 
     fn ty(&mut self, ty: &Type) -> Result<Ty> {
+        self.ty_at(ty, 0)
+    }
+
+    fn ty_at(&mut self, ty: &Type, depth: usize) -> Result<Ty> {
+        self.pay(1)?;
+        if depth >= 128 {
+            return Err("type depth exceeds standalone lowering capacity".into());
+        }
         if let Some(function) = ty.function_view() {
             if function.effects().is_some() || function.authority().is_some() {
-                return Err("effectful or authority-carrying call outside the prototype");
+                return Err("effectful or authority-carrying call outside the prototype".into());
             }
-            let domain = self.ty(function.domain())?;
-            let result = self.ty(function.value())?;
+            let domain = self.ty_at(function.domain(), depth + 1)?;
+            let result = self.ty_at(function.value(), depth + 1)?;
             return Ok(self.intern(Repr::Closure { domain, result }));
         }
         match ty.unqualified_shape() {
@@ -119,12 +134,12 @@ impl<'a> Lowering<'a> {
             Type::Tuple(fields) => {
                 let fields = fields
                     .iter()
-                    .map(|field| self.ty(field))
+                    .map(|field| self.ty_at(field, depth + 1))
                     .collect::<Result<_>>()?;
                 let layout = self.program.layout(None, fields);
                 Ok(self.intern(Repr::Tuple(layout)))
             }
-            _ => Err("type outside the concrete stage-0 profile"),
+            _ => Err("type outside the concrete stage-0 profile".into()),
         }
     }
 
@@ -177,11 +192,11 @@ impl<'a> Lowering<'a> {
             return Ok(function);
         }
         let PureExprKind::Value(PureValue::Function(node)) = self.kind(id)? else {
-            return Err("called declaration is not a concrete function");
+            return Err("called declaration is not a concrete function".into());
         };
         let ty = self.ty(&self.core.node(id).ok_or("missing function node")?.ty)?;
         let Repr::Closure { domain, result } = self.program.types[ty] else {
-            return Err("function has no concrete signature");
+            return Err("function has no concrete signature".into());
         };
         let function = self.code.len();
         self.code.push(None);
@@ -208,7 +223,7 @@ impl<'a> Lowering<'a> {
         }
         let value = self.expr(node.body(), &mut body, &mut block, &locals, depth + 1)?;
         if body.registers[value] != result {
-            return Err("function result representation mismatch");
+            return Err("function result representation mismatch".into());
         }
         body.end(block, End::Return(value));
         self.code[function] = Some(body);
@@ -281,8 +296,9 @@ impl<'a> Lowering<'a> {
         depth: usize,
     ) -> Result<Reg> {
         if depth >= 128 {
-            return Err("prototype lowering depth exceeded");
+            return Err("prototype lowering depth exceeded".into());
         }
+        self.pay(32)?;
         let core_ty = &self.core.node(id).ok_or("missing expression")?.ty;
         let ty = self.ty(core_ty)?;
         let nested = |lower: &mut Self, child, body: &mut Function, block: &mut BlockId| {
@@ -312,7 +328,7 @@ impl<'a> Lowering<'a> {
             {
                 let (layout, _) = self.constructor(ctor.constructor())?;
                 if !self.program.layouts[layout].fields.is_empty() {
-                    return Err("nullary constructor has payload");
+                    return Err("nullary constructor has payload".into());
                 }
                 let record = Self::reserve(body, block, layout, 1, true);
                 body.emit(
@@ -331,7 +347,7 @@ impl<'a> Lowering<'a> {
                     let argument = nested(self, call.argument(), body, block)?;
                     let (layout, _) = self.constructor(ctor.constructor())?;
                     if self.program.layouts[layout].fields != [body.registers[argument]] {
-                        return Err("constructor payload representation mismatch");
+                        return Err("constructor payload representation mismatch".into());
                     }
                     let record = Self::reserve(body, block, layout, 1, false);
                     body.emit(
@@ -351,7 +367,7 @@ impl<'a> Lowering<'a> {
                     };
                     let callee = if let Some(definition) = direct {
                         if !self.captures(definition, body, locals)?.is_empty() {
-                            return Err("direct function needs a runtime capture");
+                            return Err("direct function needs a runtime capture".into());
                         }
                         Callee::Direct(self.function(definition, &[], depth)?)
                     } else {
@@ -366,14 +382,14 @@ impl<'a> Lowering<'a> {
                             result: ty,
                         })
                     {
-                        return Err("call representation mismatch");
+                        return Err("call representation mismatch".into());
                     }
                     body.invoke(block, ty, Invoke::Call { callee, argument })
                 }
             }
             PureExprKind::Computation(PureComputation::Tuple(tuple)) => {
                 let Repr::Tuple(layout) = self.program.types[ty] else {
-                    return Err("tuple has no layout");
+                    return Err("tuple has no layout".into());
                 };
                 // Core prepares the persistent operand slots before its first
                 // operand runs, then publishes the filled record afterward.
@@ -419,7 +435,7 @@ impl<'a> Lowering<'a> {
                     )?;
                     let result = self.expr(arm.body(), body, block, &bindings, depth + 1)?;
                     if body.registers[result] != ty {
-                        return Err("match result representation mismatch");
+                        return Err("match result representation mismatch".into());
                     }
                     body.end(
                         *block,
@@ -434,10 +450,10 @@ impl<'a> Lowering<'a> {
                 *block = join;
                 body.parameter(join)
             }
-            _ => return Err("Core expression outside the prototype"),
+            _ => return Err("Core expression outside the prototype".into()),
         };
         if body.registers[value] != ty {
-            return Err("expression representation mismatch");
+            return Err("expression representation mismatch".into());
         }
         Ok(value)
     }
@@ -456,9 +472,10 @@ impl<'a> Lowering<'a> {
         bindings: &mut Locals,
         depth: usize,
     ) -> Result<()> {
+        self.pay(16)?;
         let ty = self.ty(&pattern.ty)?;
         if depth >= 128 || body.registers[value] != ty {
-            return Err("pattern representation or depth outside the prototype");
+            return Err("pattern representation or depth outside the prototype".into());
         }
         match &pattern.kind {
             CorePatternKind::Binder(binder) => {
@@ -484,7 +501,7 @@ impl<'a> Lowering<'a> {
             }
             CorePatternKind::Tuple(fields) => {
                 let Repr::Tuple(layout) = self.program.types[ty] else {
-                    return Err("tuple pattern has no layout");
+                    return Err("tuple pattern has no layout".into());
                 };
                 for (index, field) in fields.iter().enumerate() {
                     let ty = self.program.layouts[layout].fields[index];

@@ -18,7 +18,7 @@ GNU. Foreign calls support Address/Bytes pointer arguments, Address or flat
 Address-pair results, Unit as C void, and by-value machine scalars.
 
 ```text
-ash build --output ./program [--backend evaluator|llvm] \
+ash build --output ./program [--backend evaluator|llvm|standalone] \
     [--target TARGET] [--cargo-target-dir PATH] \
     [--native-static PATH]... [--native-shared PATH]... entry.ash
 ./program
@@ -30,12 +30,13 @@ configure imports as in ordinary execution. Diagnostic options may precede
 Build options must precede the entry path; `--output` is required exactly once.
 Success prints the executable's absolute path. The resulting program prints its
 result value on one line. It can run after the original Ash source files are
-removed. The compiler validates the final Core representation before packaging.
-Startup reconstructs it with fresh identities and enters the selected backend
-using the compiler's validation.
+removed.
 
-Building requires the matching Ash checkout, Rust toolchain and cached Cargo
-dependencies. Native tools run offline with one build job. `--cargo-target-dir`
+Evaluator and hosted LLVM builds package independently checked Core. Their
+startup reconstructs it with fresh identities using the compiler's validation.
+Building either host requires the matching Ash checkout, Rust toolchain and
+cached Cargo dependencies. Native tools run offline with one build job.
+`--cargo-target-dir`
 selects a reusable build cache; otherwise the tool uses `CARGO_TARGET_DIR` or a
 cache inside the generated project. Generated Rust, its manifest and the native
 tool log remain in a fresh `.ash-build` directory beside the requested output.
@@ -96,6 +97,20 @@ fail during preparation.
 Build diagnostics and publication follow the same rules as evaluator builds.
 Rust callers can use `build::build_path` to compile a fixed handler with its
 checked linkage and lower it to LLVM in one build.
+
+### Standalone LLVM builds
+
+Select `ash build --backend standalone --output ./program entry.ash` on
+x86-64 GNU. This profile accepts closed Boolean results with Unit, tuples,
+ordinary nominal variants, recursion, and higher-order calls with captures.
+It uses the same pinned Clang and Opt as the hosted LLVM backend.
+
+Preparation lowers validated Core to typed blocks. The executable starts
+through the platform C startup, runs generated code, and prints the Boolean
+result with its type. It links with the platform C library. The build
+retains `ash-module.ll`, `ash-module.o`, the native link map, and the native
+build log in `.ash-build`. The Cargo cache option applies to hosted builds.
+Standalone build admission reports unsupported programs before linking.
 
 ### Native link inputs
 
@@ -209,7 +224,8 @@ preserve pointers including null; Unit results use actual C void. A flat
 managed fields and heap slot are prepared before C; after a successful call,
 publication is infallible. Exact symbol bindings, ABI and explicit Scope checks
 still apply. Bytes is argument-only. Mathematical `Int` slots, String inputs,
-Unit tuple slots, nested tuples, out-pointers, callbacks, variadics and structs by value are unsupported.
+Unit tuple slots, nested tuples, out-pointers, callbacks, variadics and structs
+by value are unsupported.
 
 Bytes supplies a readonly pointer whose backing is held through the synchronous
 call. No length, terminator or encoding is implicit. Empty Bytes promises no

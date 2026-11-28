@@ -13,10 +13,6 @@
 #[path = "../docs/design/block-lowering/probe.rs"]
 mod dn0071;
 
-#[cfg(test)]
-#[path = "../docs/design/stage-0/probe.rs"]
-mod dn0072;
-
 pub mod build;
 mod calibration;
 #[cfg(feature = "resource-calibration")]

@@ -1,10 +1,7 @@
-//! Test-only end-to-end entry for the DN-0072 stage-0 experiment.
+//! Differential and native link checks for the standalone profile.
 
-mod execute;
-mod ir;
-mod llvm;
-mod lower;
-
+use super::{execute, ir, llvm, lower};
+use crate::types::TypeWorkBudget;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -13,6 +10,7 @@ use std::{
 };
 
 use crate::{
+    build::{BuildBackend, BuildConfiguration, build_prepared, prepare_program},
     driver::{CompiledProgram, RunConfiguration, compile_path},
     eval::{evaluate_effect, machine_test_hooks},
 };
@@ -48,7 +46,11 @@ fn link(
     let ir = stem.with_extension("ll");
     let object = stem.with_extension("o");
     let map = stem.with_extension("map");
-    fs::write(&ir, llvm::emit(program, refuse, counts)).expect("write emitted LLVM IR");
+    fs::write(
+        &ir,
+        llvm::emit(program, refuse, counts, &mut TypeWorkBudget::unbounded()).unwrap(),
+    )
+    .expect("write emitted LLVM IR");
     command(
         Command::new("opt-21")
             .args(["-passes=verify", "-disable-output"])
@@ -71,7 +73,12 @@ fn link(
             .arg("-o")
             .arg(&stem),
     );
-    let dynamic = command(Command::new("readelf").arg("-d").arg(&stem));
+    audit(&stem, &map, &object);
+    stem
+}
+
+fn audit(executable: &Path, map: &Path, object: &Path) {
+    let dynamic = command(Command::new("readelf").arg("-d").arg(executable));
     let dynamic = String::from_utf8(dynamic.stdout).expect("readelf output");
     let libraries: Vec<_> = dynamic
         .lines()
@@ -104,7 +111,23 @@ fn link(
             );
         }
     }
-    stem
+}
+
+fn publish(compiled: &CompiledProgram, output: PathBuf) -> PathBuf {
+    let mut config = BuildConfiguration::new(output);
+    config.backend = BuildBackend::Standalone;
+    let prepared = prepare_program(compiled, config).expect("prepare standalone program");
+    assert!(prepared.generated_rust().is_empty());
+    assert!(prepared.generated_llvm().is_some());
+    let built = build_prepared(prepared).expect("publish standalone program");
+    let project = built.generated_source().parent().unwrap();
+    assert!(!project.join("Cargo.toml").exists());
+    audit(
+        built.executable(),
+        &project.join("native-link.map"),
+        &project.join("ash-module.o"),
+    );
+    built.executable().to_owned()
 }
 
 #[test]
@@ -127,13 +150,14 @@ fn boolean_map_fold() {
             .effect_build_input()
             .expect("validated Effect Core");
         let start = Instant::now();
-        let graph = lower::lower(core).expect("lower checked program");
+        let graph =
+            lower::lower(core, &mut TypeWorkBudget::unbounded()).expect("lower checked program");
         let lowering = start.elapsed();
         let observed = evaluate_effect(core).expect("evaluate Core");
         let expected = observed.value.to_string();
         let (evaluated, count) = execute::execute(&graph, false);
         assert_eq!(evaluated.unwrap().to_string(), expected);
-        let native = link(&directory, name, &graph, false, false);
+        let native = publish(&compiled, directory.join(name));
         let output = command(Command::new(&native).env_clear().current_dir(&directory));
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
@@ -172,5 +196,20 @@ fn boolean_map_fold() {
             );
         }
     }
+    let recursion = directory.join("call-depth.ash");
+    fs::write(&recursion, "repeat : Bool -> Bool\nrepeat value = repeat value\nmain : Unit -> Bool\nmain () = repeat true\n").unwrap();
+    let compiled = compile(recursion);
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    let (expected, _) = execute::execute(&graph, false);
+    assert_eq!(expected, Err(super::CALL_DEPTH_EXHAUSTED));
+    let native = publish(&compiled, directory.join("call-depth"));
+    let output = Command::new(native).env_clear().output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("{}\n", super::CALL_DEPTH_EXHAUSTED),
+    );
     eprintln!("DN-0072 artifacts: {}", directory.display());
 }

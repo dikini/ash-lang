@@ -3,7 +3,8 @@
 The probe lowers independently validated Effect Core whose admitted expressions
 are pure. It builds one typed graph with explicit branches, record accesses,
 and call and reservation success and failure edges. The reference executor and
-LLVM emitter consume that graph. The probe is compiled only for Rust tests.
+LLVM emitter consume that graph. The reference executor and qualification
+harness are compiled for Rust tests.
 
 ## Run
 
@@ -13,7 +14,8 @@ executables in the output directory.
 
 ```sh
 ASH_DN0072_OUTPUT="$PWD/target/dn0072" RUSTC_WRAPPER= \
-    cargo test --offline --lib -j 1 dn0072::boolean_map_fold -- --ignored --nocapture
+    cargo test --offline --lib -j 1 build::stage0::probe::boolean_map_fold \
+    -- --ignored --nocapture
 ```
 
 The full program returns `false` and the capturing callback program returns
@@ -32,10 +34,11 @@ The prototype keeps source tuple and constructor reservations explicit. The
 capturing callback uses two native reservations, one for its captured Boolean
 and one for its call argument tuple.
 
-## Comparison
+## Prototype comparison
 
-Measured the full 400-element fixture on Linux x86-64 GNU with Clang 21.1.8
-and the matching release Ash runtime. Whole-process figures are medians of 40
+Before adding the build option and call-depth check, we measured the full
+400-element fixture on Linux x86-64 GNU with Clang 21.1.8 and the matching
+release Ash runtime. Whole-process figures are medians of 40
 interleaved samples on one CPU. In-process figures are medians of 11 batches.
 Each batch includes list construction, traversal and teardown.
 

@@ -1,9 +1,8 @@
 //! Reference execution of the lowered graph, without consulting Core.
 
-use super::ir::*;
+use super::{CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*};
 
-pub const STORAGE_REFUSED: &str = "runtime.storage-reservation-failed";
-pub const WORK_EXHAUSTED: &str = "runtime.work-budget-exhausted";
+type Outcome<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Copy, Debug)]
 enum Value {
@@ -41,7 +40,7 @@ struct Invocation {
     refuse_nullary: bool,
 }
 
-pub fn execute(program: &Program, refuse_nullary: bool) -> (Result<bool>, usize) {
+pub fn execute(program: &Program, refuse_nullary: bool) -> (Outcome<bool>, usize) {
     let mut invocation = Invocation {
         records: Vec::new(),
         remaining_work: usize::MAX,
@@ -94,7 +93,7 @@ impl Invocation {
         layout: LayoutId,
         work: usize,
         nullary: bool,
-    ) -> Result<Value> {
+    ) -> Outcome<Value> {
         self.remaining_work = self
             .remaining_work
             .checked_sub(work)
@@ -122,7 +121,7 @@ impl Invocation {
         function: FunctionId,
         argument: Value,
         environment: Option<usize>,
-    ) -> Result<Value> {
+    ) -> Outcome<Value> {
         let mut active = Activation::new(program, function, argument, environment);
         let mut callers = Vec::<Activation>::new();
         let mut failure = None;
@@ -197,6 +196,9 @@ impl Invocation {
                     success,
                     failure,
                 } => {
+                    if callers.len() >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
+                        return Err(CALL_DEPTH_EXHAUSTED);
+                    }
                     let (function, environment) = match callee {
                         Callee::Direct(function) => (function, None),
                         Callee::Closure(reg) => match active.values[reg] {

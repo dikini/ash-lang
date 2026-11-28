@@ -6,7 +6,19 @@ pub type BlockId = usize;
 pub type FunctionId = usize;
 pub type LayoutId = usize;
 
-pub type Result<T> = std::result::Result<T, &'static str>;
+#[derive(Debug)]
+pub enum Failure {
+    Unsupported(&'static str),
+    Resource,
+}
+
+impl From<&'static str> for Failure {
+    fn from(reason: &'static str) -> Self {
+        Self::Unsupported(reason)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Failure>;
 
 pub const BOOL: Ty = 0;
 pub const UNIT: Ty = 1;

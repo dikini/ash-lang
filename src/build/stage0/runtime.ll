@@ -7,8 +7,10 @@ declare ptr @malloc(i64)
 declare void @free(ptr)
 declare i32 @puts(ptr)
 declare i32 @fputs(ptr, ptr)
+declare i32 @fflush(ptr)
 declare i32 @printf(ptr, ...)
 @stderr = external global ptr
+@stdout = external global ptr
 
 define internal ptr @reserve(ptr %ctx, i64 %bytes, i64 %work, i1 %nullary) {
 entry:
@@ -46,9 +48,15 @@ storage_failure:
   br label %failure
 failure:
   %reason = phi i8 [ 1, %work_failure ], [ 2, %storage_failure ]
+  call void @record_failure(ptr %ctx, i8 %reason)
+  ret ptr null
+}
+
+define internal void @record_failure(ptr %ctx, i8 %reason) {
+entry:
   %reason_slot = getelementptr %invocation, ptr %ctx, i32 0, i32 2
   store i8 %reason, ptr %reason_slot
-  ret ptr null
+  ret void
 }
 
 define internal void @release(ptr %ctx) {

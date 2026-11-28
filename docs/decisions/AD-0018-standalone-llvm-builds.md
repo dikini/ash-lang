@@ -1,0 +1,44 @@
+# AD-0018: Standalone LLVM builds
+
+- ID: `AD-0018`
+- Status: accepted
+- Related: [DN-0072](../design/DN-0072-stage-0-native-executable-requirements.md),
+  [AD-0013](AD-0013-generated-native-bridges-and-program-builds.md),
+  [TASK-0077](../tasks/TASK-0077-standalone-llvm-builds.md)
+
+## Decision
+
+Add an opt-in standalone LLVM build on x86-64 GNU. It lowers independently
+validated Core to typed SSA with explicit operands, managed records, and
+normal and failure edges. LLVM compiles that graph to an object. The native
+linker publishes the executable only after a successful link. The executable
+enters generated code through the platform C startup and uses its declared
+native inputs.
+
+Use the existing managed construction rules. Preserve ordered tuple preparation,
+variant publication, and backing lifetimes. Charge bounded producer work and
+check actual backing before publication. Use the existing compiled call-depth
+limit at native call boundaries. Carry failure to the invocation owner for
+reporting and teardown, with the native resource obligations of each scope
+discharged before leaving that scope.
+
+The backend admits the qualified Core profile at preparation. Expansion of
+that profile follows the gates in [TASK-0077][task]. Core remains the semantic
+oracle for both results and required order. Each post-Core transform validates
+its output. The existing evaluator and hosted LLVM remain available under
+their established build options.
+
+## Context
+
+The closed Boolean map/fold prototype establishes an executable path with
+concrete closures and managed data. The final link uses the GNU startup and
+libc. The measured prototype executes the whole workload in about 0.115 ms
+in process, with ordinary construction and teardown.
+
+## Verification
+
+Compare the qualified source through Core, post-Core execution and the real
+build path. Audit final link inputs and inspect the emitted operations. Keep
+the full map/fold workload as the timing and allocation baseline.
+
+[task]: ../tasks/TASK-0077-standalone-llvm-builds.md
