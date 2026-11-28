@@ -19,7 +19,7 @@ pub(super) fn prepare(
     work: &mut TypeWorkBudget,
 ) -> Result<String, Failure> {
     let program = lower::lower(core, work)?;
-    llvm::emit(&program, false, false, work)
+    llvm::emit(&program, None, false, work)
 }
 
 pub(super) use ir::Failure;

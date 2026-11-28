@@ -38,7 +38,7 @@ struct Pair dn0072_read(void *authority, void *borrowed_view) {
     return (struct Pair){owner, getenv("ASH_DN0072_READ_FAIL") ? NULL : &reply};
 }
 
-void dn0072_release(void *authority) {
+void release(void *authority) {
     if (phase != 2 || authority != owner) {
         abort();
     }

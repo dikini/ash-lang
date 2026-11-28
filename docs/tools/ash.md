@@ -122,7 +122,8 @@ values use their checked pointer representation. The compiler selects the
 original checked declarations within the interpretation's lexical scope.
 The generated code reserves pointer-pair result backing before calling the
 provider. Link provider archives and shared libraries with the native input
-options below.
+options below. Native declarations use a link name outside the executable's
+entry, internal symbols, and its C allocation and output functions.
 
 Preparation lowers validated Core to typed blocks. The executable starts
 through the platform C startup, runs generated code, and prints the Boolean

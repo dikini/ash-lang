@@ -1,7 +1,6 @@
 ; Invocation state is private to one run. The program passes it explicitly.
-; Head of the owned allocations, work remaining, failure reason, refusal
-; injection flag, and number of successful backing reservations.
-%invocation = type { ptr, i64, i8, i1, i64 }
+; Head of the owned allocations, work remaining, failure reason, and number of successful backing reservations.
+%invocation = type { ptr, i64, i8, i64 }
 
 declare ptr @malloc(i64)
 declare void @free(ptr)
@@ -12,7 +11,7 @@ declare i32 @printf(ptr, ...)
 @stderr = external global ptr
 @stdout = external global ptr
 
-define internal ptr @reserve(ptr %ctx, i64 %bytes, i64 %work, i1 %nullary) {
+define internal ptr @__ash_s0_reserve(ptr %ctx, i64 %bytes, i64 %work, i1 %forced) {
 entry:
   %remaining = getelementptr %invocation, ptr %ctx, i32 0, i32 1
   %available = load i64, ptr %remaining
@@ -21,9 +20,6 @@ entry:
 paid:
   %left = sub i64 %available, %work
   store i64 %left, ptr %remaining
-  %inject = getelementptr %invocation, ptr %ctx, i32 0, i32 3
-  %refuse = load i1, ptr %inject
-  %forced = and i1 %refuse, %nullary
   br i1 %forced, label %storage_failure, label %allocate
 allocate:
   ; Every admitted record aligns to at most a pointer on x86-64 GNU.
@@ -36,7 +32,7 @@ own:
   %previous_head = load ptr, ptr %ctx
   store ptr %previous_head, ptr %node
   store ptr %node, ptr %ctx
-  %count = getelementptr %invocation, ptr %ctx, i32 0, i32 4
+  %count = getelementptr %invocation, ptr %ctx, i32 0, i32 3
   %previous_count = load i64, ptr %count
   %next_count = add i64 %previous_count, 1
   store i64 %next_count, ptr %count
@@ -48,18 +44,18 @@ storage_failure:
   br label %failure
 failure:
   %reason = phi i8 [ 1, %work_failure ], [ 2, %storage_failure ]
-  call void @record_failure(ptr %ctx, i8 %reason)
+  call void @__ash_s0_record_failure(ptr %ctx, i8 %reason)
   ret ptr null
 }
 
-define internal void @record_failure(ptr %ctx, i8 %reason) {
+define internal void @__ash_s0_record_failure(ptr %ctx, i8 %reason) {
 entry:
   %reason_slot = getelementptr %invocation, ptr %ctx, i32 0, i32 2
   store i8 %reason, ptr %reason_slot
   ret void
 }
 
-define internal void @release(ptr %ctx) {
+define internal void @__ash_s0_release(ptr %ctx) {
 entry:
   %head = load ptr, ptr %ctx
   br label %loop

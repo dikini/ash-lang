@@ -18,9 +18,10 @@ native inputs.
 Use the existing managed construction rules. Preserve ordered tuple preparation,
 variant publication, and backing lifetimes. Charge bounded producer work and
 check actual backing before publication. Use the existing compiled call-depth
-limit at native call boundaries. Carry failure to the invocation owner for
-reporting and teardown, with the native resource obligations of each scope
-discharged before leaving that scope.
+limit at native call boundaries. Discharge each scope's native resource
+obligations on normal return. A terminal failure transfers to the invocation
+owner for reporting and managed teardown. Core's terminal failure rules
+govern which source calls have run at that point.
 
 The backend admits the qualified Core profile at preparation. Expansion of
 that profile follows the gates in [TASK-0077][task]. Core remains the semantic

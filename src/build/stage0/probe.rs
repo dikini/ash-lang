@@ -39,8 +39,9 @@ fn link(
     directory: &Path,
     name: &str,
     program: &ir::Program,
-    refuse: bool,
+    refuse: Option<ir::Reservation>,
     counts: bool,
+    archives: &[PathBuf],
 ) -> PathBuf {
     let stem = directory.join(name);
     let ir = stem.with_extension("ll");
@@ -66,6 +67,7 @@ fn link(
     command(
         Command::new("clang-21")
             .arg(&object)
+            .args(archives)
             .arg("-Xlinker")
             .arg("-Map")
             .arg("-Xlinker")
@@ -73,7 +75,7 @@ fn link(
             .arg("-o")
             .arg(&stem),
     );
-    audit(&stem, &map, &object, &[]);
+    audit(&stem, &map, &object, archives);
     stem
 }
 
@@ -86,7 +88,7 @@ fn audit(executable: &Path, map: &Path, object: &Path, native_inputs: &[PathBuf]
         .map(|line| line.split_once('[').unwrap().1.trim_end_matches(']'))
         .collect();
     assert_eq!(libraries, ["libc.so.6"]);
-    for line in fs::read_to_string(&map).expect("native link map").lines() {
+    for line in fs::read_to_string(map).expect("native link map").lines() {
         if let Some(input) = line.strip_prefix("LOAD ") {
             let filename = Path::new(input).file_name().unwrap().to_str().unwrap();
             assert!(
@@ -194,7 +196,14 @@ fn boolean_map_fold() {
             format!("{expected} : Bool\n")
         );
         assert!(output.stderr.is_empty());
-        let counted = link(&directory, &format!("{name}-counts"), &graph, false, true);
+        let counted = link(
+            &directory,
+            &format!("{name}-counts"),
+            &graph,
+            None,
+            true,
+            &[],
+        );
         let output = command(Command::new(counted).env_clear().current_dir(&directory));
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
@@ -212,7 +221,14 @@ fn boolean_map_fold() {
             let reason = failed.reason_code();
             let (failed, _) = execute::execute(&graph, true);
             assert_eq!(failed, Err(reason));
-            let refusing = link(&directory, "boolean-map-fold-refuses", &graph, true, false);
+            let refusing = link(
+                &directory,
+                "boolean-map-fold-refuses",
+                &graph,
+                Some(ir::Reservation::Nullary),
+                false,
+                &[],
+            );
             let output = Command::new(refusing)
                 .env_clear()
                 .current_dir(&directory)
@@ -310,7 +326,7 @@ mod scoped {
         match name {
             "dn0072_acquire" => acquire,
             "dn0072_read" => read,
-            "dn0072_release" => release,
+            "release" => release,
             _ => panic!("unexpected native link name {name}"),
         }
     }
@@ -374,6 +390,52 @@ mod scoped {
                 directory.join(fixture),
                 std::slice::from_ref(&archive),
             );
+            for (after, symbol, events) in [
+                (0, "dn0072_acquire", &[][..]),
+                (1, "dn0072_read", &["acquire"][..]),
+            ] {
+                machine_test_hooks::FAIL_NATIVE_PAIR_RESERVATION_AFTER.set(Some(after));
+                let failed = execute_with_source_native_bindings(&compiled, &mut bindings)
+                    .expect_err("Core must refuse backing before invoking the provider");
+                assert!(
+                    machine_test_hooks::FAIL_NATIVE_PAIR_RESERVATION_AFTER
+                        .get()
+                        .is_none()
+                );
+                let reason = failed.reason_code();
+                assert_eq!(reason, super::super::STORAGE_REFUSED);
+                assert_eq!(EVENTS.with(|events| events.take()), events);
+                let import = graph
+                    .imports
+                    .iter()
+                    .position(|entry| entry.name == symbol)
+                    .unwrap();
+                let refusal = Some(ir::Reservation::NativePair(import));
+                assert_eq!(
+                    execute::execute_with_native(&graph, refusal, Some(native)).0,
+                    Err(reason.as_str()),
+                );
+                assert_eq!(EVENTS.with(|events| events.take()), events);
+                let refusing = link(
+                    &directory,
+                    &format!("{fixture}-refuses-{after}"),
+                    &graph,
+                    refusal,
+                    false,
+                    std::slice::from_ref(&archive),
+                );
+                let output = Command::new(refusing).env_clear().output().unwrap();
+                assert_eq!(output.status.code(), Some(2));
+                assert!(output.stdout.is_empty());
+                let mut diagnostics = events.join("\n");
+                if !events.is_empty() {
+                    diagnostics.push('\n');
+                }
+                diagnostics.push_str(&reason);
+                diagnostics.push('\n');
+                assert_eq!(output.stderr, diagnostics.as_bytes());
+            }
+
             for fails in [false, true] {
                 FAIL.set(fails);
                 EVENTS.with_borrow_mut(Vec::clear);
@@ -383,7 +445,7 @@ mod scoped {
                 let expected = EVENTS.with(|events| events.take());
                 assert_eq!(expected, ["acquire", "read", "release"]);
                 assert_eq!(
-                    execute::execute_with_native(&graph, false, Some(native)).0,
+                    execute::execute_with_native(&graph, None, Some(native)).0,
                     Ok(!fails)
                 );
                 assert_eq!(EVENTS.with(|events| events.take()), expected);

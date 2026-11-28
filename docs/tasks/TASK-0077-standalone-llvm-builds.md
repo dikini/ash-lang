@@ -59,5 +59,15 @@ shared provider. Omitting the provider produced a link failure and left the
 existing executable byte-for-byte intact. The static executable required
 libc. The shared executable required libc and the declared provider.
 
+The reservation fault checks cut the call before the provider receives
+control. Refusal at acquisition has an empty provider trace. Refusal at
+the subsequent read leaves the completed acquisition in the trace and
+terminates before read or source release. Core, the lowered graph, and
+the executable compare both the trace and the storage refusal reason.
+
+Standalone implementation symbols use a reserved link namespace. The
+provider exports `release`, which exercises ordinary foreign names that
+previously collided with a standalone runtime symbol.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

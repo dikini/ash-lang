@@ -18,7 +18,7 @@ impl From<&'static str> for Failure {
     }
 }
 
-pub type Result<T> = std::result::Result<T, Failure>;
+pub type StageResult<T> = std::result::Result<T, Failure>;
 
 pub const BOOL: Ty = 0;
 pub const UNIT: Ty = 1;
@@ -119,12 +119,19 @@ pub enum Callee {
     Closure(Reg),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reservation {
+    Ordinary,
+    Nullary,
+    NativePair(usize),
+}
+
 #[derive(Debug)]
 pub enum Invoke {
     Reserve {
         layout: LayoutId,
         work: usize,
-        nullary: bool,
+        site: Reservation,
     },
     Call {
         callee: Callee,

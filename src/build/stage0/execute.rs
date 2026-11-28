@@ -42,23 +42,27 @@ struct Record {
 struct Invocation {
     records: Vec<Record>,
     remaining_work: usize,
-    refuse_nullary: bool,
+    refuse: Option<Reservation>,
     native: Option<NativeProvider>,
 }
 
 pub fn execute(program: &Program, refuse_nullary: bool) -> (Outcome<bool>, usize) {
-    execute_with_native(program, refuse_nullary, None)
+    execute_with_native(
+        program,
+        refuse_nullary.then_some(Reservation::Nullary),
+        None,
+    )
 }
 
 pub fn execute_with_native(
     program: &Program,
-    refuse_nullary: bool,
+    refuse: Option<Reservation>,
     native: Option<NativeProvider>,
 ) -> (Outcome<bool>, usize) {
     let mut invocation = Invocation {
         records: Vec::new(),
         remaining_work: usize::MAX,
-        refuse_nullary,
+        refuse,
         native,
     };
     let result = invocation
@@ -107,13 +111,13 @@ impl Invocation {
         program: &Program,
         layout: LayoutId,
         work: usize,
-        nullary: bool,
+        site: Reservation,
     ) -> Outcome<Value> {
         self.remaining_work = self
             .remaining_work
             .checked_sub(work)
             .ok_or(WORK_EXHAUSTED)?;
-        if self.refuse_nullary && nullary {
+        if self.refuse == Some(site) {
             return Err(STORAGE_REFUSED);
         }
         self.records.try_reserve(1).map_err(|_| STORAGE_REFUSED)?;
@@ -240,15 +244,10 @@ impl Invocation {
                 }
                 End::Jump { block, value } => active.transfer(program, block, active.values[value]),
                 End::Invoke {
-                    operation:
-                        Invoke::Reserve {
-                            layout,
-                            work,
-                            nullary,
-                        },
+                    operation: Invoke::Reserve { layout, work, site },
                     success,
                     failure: target,
-                } => match self.reserve(program, layout, work, nullary) {
+                } => match self.reserve(program, layout, work, site) {
                     Ok(value) => active.transfer(program, success, value),
                     Err(reason) => {
                         failure = Some(reason);

@@ -16,11 +16,15 @@ use crate::{
     types::{ConstructorId, Kind, NominalTypeId, Type, TypeWorkBudget},
 };
 
-use super::ir::*;
+use super::ir::{
+    ADDRESS, BOOL, BlockId, Callee, ERASED, End, Failure, Function, FunctionId, Instruction,
+    Invoke, LayoutId, NativeImport, NativeReturn, Program, Reg, Repr, Reservation, STORAGE,
+    StageResult, Ty, UNIT,
+};
 
 type Locals = HashMap<BinderId, Reg>;
 
-pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> Result<Program> {
+pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageResult<Program> {
     let mut lower = Lowering {
         core,
         work,
@@ -84,8 +88,8 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> Result
     lower.program.functions = lower
         .code
         .into_iter()
-        .map(|body| body.ok_or_else(|| Failure::Unsupported("unfinished function")))
-        .collect::<Result<_>>()?;
+        .map(|body| body.ok_or(Failure::Unsupported("unfinished function")))
+        .collect::<StageResult<_>>()?;
     Ok(lower.program)
 }
 
@@ -102,11 +106,11 @@ struct Lowering<'a> {
 }
 
 impl<'a> Lowering<'a> {
-    fn pay(&mut self, work: usize) -> Result<()> {
+    fn pay(&mut self, work: usize) -> StageResult<()> {
         self.work.charge(work).map_err(|()| Failure::Resource)
     }
 
-    fn kind(&self, id: NodeId) -> Result<&'a PureExprKind> {
+    fn kind(&self, id: NodeId) -> StageResult<&'a PureExprKind> {
         let node = self.core.node(id).ok_or("missing Core node")?;
         // Interface installations have already selected ordinary callees and
         // explicit handler arguments. Their retained row is compiler evidence.
@@ -131,11 +135,11 @@ impl<'a> Lowering<'a> {
         index
     }
 
-    fn ty(&mut self, ty: &Type) -> Result<Ty> {
+    fn ty(&mut self, ty: &Type) -> StageResult<Ty> {
         self.ty_at(ty, 0)
     }
 
-    fn ty_at(&mut self, ty: &Type, depth: usize) -> Result<Ty> {
+    fn ty_at(&mut self, ty: &Type, depth: usize) -> StageResult<Ty> {
         self.pay(1)?;
         if depth >= 128 {
             return Err("type depth exceeds standalone lowering capacity".into());
@@ -181,7 +185,7 @@ impl<'a> Lowering<'a> {
                 let fields = fields
                     .iter()
                     .map(|field| self.ty_at(field, depth + 1))
-                    .collect::<Result<_>>()?;
+                    .collect::<StageResult<_>>()?;
                 let layout = self.program.layout(None, fields);
                 Ok(self.intern(Repr::Tuple(layout)))
             }
@@ -189,7 +193,7 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn constructor(&mut self, id: ConstructorId) -> Result<(LayoutId, u8)> {
+    fn constructor(&mut self, id: ConstructorId) -> StageResult<(LayoutId, u8)> {
         let declaration = self
             .core
             .registry()
@@ -212,7 +216,7 @@ impl<'a> Lowering<'a> {
         id: NodeId,
         function: &Function,
         locals: &Locals,
-    ) -> Result<Vec<(BinderId, Ty, Reg)>> {
+    ) -> StageResult<Vec<(BinderId, Ty, Reg)>> {
         self.core
             .shared()
             .function_capture_binders(id)
@@ -233,7 +237,7 @@ impl<'a> Lowering<'a> {
         id: NodeId,
         captures: &[(BinderId, Ty, Reg)],
         depth: usize,
-    ) -> Result<FunctionId> {
+    ) -> StageResult<FunctionId> {
         self.pay(self.native_scopes.len())?;
         let key = (id, self.native_scopes.clone());
         if let Some(&function) = self.definitions.get(&key) {
@@ -286,7 +290,7 @@ impl<'a> Lowering<'a> {
         block: &mut BlockId,
         locals: &Locals,
         depth: usize,
-    ) -> Result<Reg> {
+    ) -> StageResult<Reg> {
         let captures = self.captures(id, body, locals)?;
         let function = self.function(id, &captures, depth)?;
         let environment = if captures.is_empty() {
@@ -295,7 +299,7 @@ impl<'a> Lowering<'a> {
             let layout = self
                 .program
                 .layout(None, captures.iter().map(|capture| capture.1).collect());
-            let record = Self::reserve(body, block, layout, captures.len(), false);
+            let record = Self::reserve(body, block, layout, captures.len(), Reservation::Ordinary);
             let fields = captures.into_iter().map(|capture| capture.2).collect();
             Some(body.emit(
                 *block,
@@ -322,17 +326,9 @@ impl<'a> Lowering<'a> {
         block: &mut BlockId,
         layout: LayoutId,
         work: usize,
-        nullary: bool,
+        site: Reservation,
     ) -> Reg {
-        body.invoke(
-            block,
-            STORAGE,
-            Invoke::Reserve {
-                layout,
-                work,
-                nullary,
-            },
-        )
+        body.invoke(block, STORAGE, Invoke::Reserve { layout, work, site })
     }
 
     fn expr(
@@ -342,7 +338,7 @@ impl<'a> Lowering<'a> {
         block: &mut BlockId,
         locals: &Locals,
         depth: usize,
-    ) -> Result<Reg> {
+    ) -> StageResult<Reg> {
         if depth >= 128 {
             return Err("prototype lowering depth exceeded".into());
         }
@@ -394,7 +390,7 @@ impl<'a> Lowering<'a> {
                 if !self.program.layouts[layout].fields.is_empty() {
                     return Err("nullary constructor has payload".into());
                 }
-                let record = Self::reserve(body, block, layout, 1, true);
+                let record = Self::reserve(body, block, layout, 1, Reservation::Nullary);
                 body.emit(
                     *block,
                     ty,
@@ -413,7 +409,7 @@ impl<'a> Lowering<'a> {
                     if self.program.layouts[layout].fields != [body.registers[argument]] {
                         return Err("constructor payload representation mismatch".into());
                     }
-                    let record = Self::reserve(body, block, layout, 1, false);
+                    let record = Self::reserve(body, block, layout, 1, Reservation::Ordinary);
                     body.emit(
                         *block,
                         ty,
@@ -481,8 +477,13 @@ impl<'a> Lowering<'a> {
                 };
                 // Core prepares the persistent operand slots before its first
                 // operand runs, then publishes the filled record afterward.
-                let record =
-                    Self::reserve(body, block, layout, 2 * tuple.elements().len() + 1, false);
+                let record = Self::reserve(
+                    body,
+                    block,
+                    layout,
+                    2 * tuple.elements().len() + 1,
+                    Reservation::Ordinary,
+                );
                 let mut fields = Vec::new();
                 for &field in tuple.elements() {
                     fields.push(nested(self, field, body, block)?);
@@ -554,7 +555,7 @@ impl<'a> Lowering<'a> {
         body: &mut Function,
         block: &mut BlockId,
         depth: usize,
-    ) -> Result<Reg> {
+    ) -> StageResult<Reg> {
         let PureExprKind::Variable(variable) = self.kind(application.function())? else {
             return Err("standalone type applications need a known function".into());
         };
@@ -627,7 +628,7 @@ impl<'a> Lowering<'a> {
         block: &mut BlockId,
         locals: &Locals,
         depth: usize,
-    ) -> Result<Reg> {
+    ) -> StageResult<Reg> {
         // Core has checked the exact interpreted instances and their Scope
         // obligations. Instances of the same scoped symbol share its C ABI.
         let mut matching = self.native.iter().rev().copied().filter(|entry| {
@@ -670,8 +671,22 @@ impl<'a> Lowering<'a> {
             _ => return Err("native result is outside the standalone address ABI".into()),
         };
         let name = symbol.symbol().native_name();
-        if name == "main" {
-            return Err("native symbol conflicts with the executable entry".into());
+        if matches!(
+            name,
+            "main"
+                | "stdin"
+                | "stdout"
+                | "stderr"
+                | "malloc"
+                | "free"
+                | "puts"
+                | "fputs"
+                | "fwrite"
+                | "fflush"
+                | "printf"
+        ) || name.trim_start_matches(".L").starts_with("__ash_s0_")
+        {
+            return Err("native symbol conflicts with a standalone implementation symbol".into());
         }
         self.pay(name.len())?;
         let import = NativeImport {
@@ -730,7 +745,7 @@ impl<'a> Lowering<'a> {
             let Repr::Tuple(layout) = self.program.types[ty] else {
                 unreachable!()
             };
-            let reserved = Self::reserve(body, block, layout, 5, false);
+            let reserved = Self::reserve(body, block, layout, 3, Reservation::NativePair(import));
             Some((reserved, layout))
         } else {
             None
@@ -766,7 +781,7 @@ impl<'a> Lowering<'a> {
         failure: BlockId,
         bindings: &mut Locals,
         depth: usize,
-    ) -> Result<()> {
+    ) -> StageResult<()> {
         self.pay(16)?;
         let ty = self.ty(&pattern.ty)?;
         if depth >= 128 || body.registers[value] != ty {

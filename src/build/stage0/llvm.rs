@@ -4,14 +4,20 @@ use std::fmt::Write;
 
 use crate::{eval::LLVM_NATIVE_CALL_DEPTH_LIMIT, types::TypeWorkBudget};
 
-use super::{CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*};
+use super::{
+    CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED,
+    ir::{
+        BOOL, Callee, End, Failure, Function, FunctionId, Instruction, Invoke, NativeReturn,
+        Program, Reg, Repr, Reservation, StageResult, Ty,
+    },
+};
 
 pub fn emit(
     program: &Program,
-    refuse_nullary: bool,
+    refuse: Option<Reservation>,
     report_allocations: bool,
     work: &mut TypeWorkBudget,
-) -> Result<String> {
+) -> StageResult<String> {
     let mut ir = String::from("target triple = \"x86_64-unknown-linux-gnu\"\n");
     ir.push_str(include_str!("runtime.ll"));
     for (id, layout) in program.layouts.iter().enumerate() {
@@ -34,14 +40,14 @@ pub fn emit(
         .unwrap();
     }
     for (id, function) in program.functions.iter().enumerate() {
-        emit_function(&mut ir, program, id, function);
+        emit_function(&mut ir, program, id, function, refuse);
     }
     let entry = if program.functions[0].can_fail() {
         "f0"
     } else {
         "closure0"
     };
-    emit_main(&mut ir, entry, refuse_nullary, report_allocations);
+    emit_main(&mut ir, entry, report_allocations);
     work.charge(ir.len()).map_err(|()| Failure::Resource)?;
     Ok(ir)
 }
@@ -87,7 +93,13 @@ fn storage_type(program: &Program, ty: Ty) -> &'static str {
     }
 }
 
-fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &Function) {
+fn emit_function(
+    ir: &mut String,
+    program: &Program,
+    id: FunctionId,
+    function: &Function,
+    refuse: Option<Reservation>,
+) {
     let ty = |reg: Reg| register_type(program, function.registers[reg]);
     let result = register_type(program, function.result);
     let fallible = function.can_fail();
@@ -98,7 +110,7 @@ fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &
     };
     writeln!(
         ir,
-        "\ndefine internal {native_result} @f{id}(ptr %ctx, {} %r0, ptr %r1, i32 %depth) {{",
+        "\ndefine internal {native_result} @__ash_s0_f{id}(ptr %ctx, {} %r0, ptr %r1, i32 %depth) {{",
         ty(0)
     )
     .unwrap();
@@ -235,7 +247,7 @@ fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &
                     } else {
                         "closure"
                     };
-                    writeln!(ir, "  %code{reg} = insertvalue {{ ptr, ptr }} zeroinitializer, ptr @{callable}{function}, 0\n  %r{reg} = insertvalue {{ ptr, ptr }} %code{reg}, ptr {env}, 1").unwrap();
+                    writeln!(ir, "  %code{reg} = insertvalue {{ ptr, ptr }} zeroinitializer, ptr @__ash_s0_{callable}{function}, 0\n  %r{reg} = insertvalue {{ ptr, ptr }} %code{reg}, ptr {env}, 1").unwrap();
                 }
             }
         }
@@ -258,27 +270,26 @@ fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &
                 failure,
             } => {
                 if matches!(operation, Invoke::Call { .. }) {
-                    writeln!(ir, "  %can_call{block_id} = icmp ult i32 %depth, {LLVM_NATIVE_CALL_DEPTH_LIMIT}\n  br i1 %can_call{block_id}, label %call_body{block_id}, label %stack{block_id}\nstack{block_id}:\n  call void @record_failure(ptr %ctx, i8 3)\n  br label %b{failure}\ncall_body{block_id}:\n  %depth{block_id} = add i32 %depth, 1").unwrap();
+                    writeln!(ir, "  %can_call{block_id} = icmp ult i32 %depth, {LLVM_NATIVE_CALL_DEPTH_LIMIT}\n  br i1 %can_call{block_id}, label %call_body{block_id}, label %stack{block_id}\nstack{block_id}:\n  call void @__ash_s0_record_failure(ptr %ctx, i8 3)\n  br label %b{failure}\ncall_body{block_id}:\n  %depth{block_id} = add i32 %depth, 1").unwrap();
                 }
                 match operation {
-                    Invoke::Reserve {
-                        layout,
-                        work,
-                        nullary,
-                    } => {
-                        writeln!(ir, "  %result{block_id} = call ptr @reserve(ptr %ctx, i64 ptrtoint (ptr getelementptr (%layout{layout}, ptr null, i64 1) to i64), i64 {work}, i1 {nullary})\n  %test{block_id} = icmp ne ptr %result{block_id}, null").unwrap();
+                    Invoke::Reserve { layout, work, site } => {
+                        let forced = refuse == Some(*site);
+                        writeln!(ir, "  %result{block_id} = call ptr @__ash_s0_reserve(ptr %ctx, i64 ptrtoint (ptr getelementptr (%layout{layout}, ptr null, i64 1) to i64), i64 {work}, i1 {forced})\n  %test{block_id} = icmp ne ptr %result{block_id}, null").unwrap();
                     }
                     Invoke::Call {
                         callee: Callee::Direct(target),
                         argument,
                     } if !program.functions[*target].can_fail() => {
                         let returned = ty(function.parameter(*success));
-                        writeln!(ir, "  %result{block_id} = call {returned} @f{target}(ptr %ctx, {} %r{argument}, ptr null, i32 %depth{block_id})\n  br label %b{success}", ty(*argument)).unwrap();
+                        writeln!(ir, "  %result{block_id} = call {returned} @__ash_s0_f{target}(ptr %ctx, {} %r{argument}, ptr null, i32 %depth{block_id})\n  br label %b{success}", ty(*argument)).unwrap();
                         continue;
                     }
                     Invoke::Call { callee, argument } => {
                         let (code, env) = match callee {
-                            Callee::Direct(function) => (format!("@f{function}"), "null".into()),
+                            Callee::Direct(function) => {
+                                (format!("@__ash_s0_f{function}"), "null".into())
+                            }
                             Callee::Closure(reg) => {
                                 writeln!(ir, "  %fn{block_id} = extractvalue {{ ptr, ptr }} %r{reg}, 0\n  %env{block_id} = extractvalue {{ ptr, ptr }} %r{reg}, 1").unwrap();
                                 (format!("%fn{block_id}"), format!("%env{block_id}"))
@@ -304,9 +315,9 @@ fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &
         writeln!(
             ir,
             "
-define internal {{ i1, {result} }} @closure{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth) {{
+define internal {{ i1, {result} }} @__ash_s0_closure{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth) {{
 entry:
-  %value = call {result} @f{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth)
+  %value = call {result} @__ash_s0_f{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth)
   %ok = insertvalue {{ i1, {result} }} {{ i1 true, {result} zeroinitializer }}, {result} %value, 1
   ret {{ i1, {result} }} %ok
 }}"
@@ -315,7 +326,7 @@ entry:
     }
 }
 
-fn emit_main(ir: &mut String, entry: &str, refuse_nullary: bool, report_allocations: bool) {
+fn emit_main(ir: &mut String, entry: &str, report_allocations: bool) {
     for (name, message) in [
         ("true", "true : Bool"),
         ("false", "false : Bool"),
@@ -332,13 +343,13 @@ fn emit_main(ir: &mut String, entry: &str, refuse_nullary: bool, report_allocati
         let length = message.len() + 1 + usize::from(!newline.is_empty());
         writeln!(
             ir,
-            "@{name} = private unnamed_addr constant [{length} x i8] c\"{message}{newline}\\00\""
+            "@__ash_s0_message_{name} = private unnamed_addr constant [{length} x i8] c\"{message}{newline}\\00\""
         )
         .unwrap();
     }
     let work = u64::MAX;
     if report_allocations {
-        const FORMAT: &str = "@counts = private unnamed_addr constant [26 x i8] c\"backing reservations %lu\\0A\\00\"";
+        const FORMAT: &str = "@__ash_s0_message_counts = private unnamed_addr constant [26 x i8] c\"backing reservations %lu\\0A\\00\"";
         writeln!(ir, "{FORMAT}").unwrap();
     }
     writeln!(
@@ -347,13 +358,13 @@ fn emit_main(ir: &mut String, entry: &str, refuse_nullary: bool, report_allocati
 define i32 @main() {{
 entry:
   %ctx = alloca %invocation
-  store %invocation {{ptr null, i64 {work}, i8 0, i1 {refuse_nullary}, i64 0}}, ptr %ctx
-  %evaluated = call {{ i1, i1 }} @{entry}(ptr %ctx, i8 0, ptr null, i32 0)
+  store %invocation {{ptr null, i64 {work}, i8 0, i64 0}}, ptr %ctx
+  %evaluated = call {{ i1, i1 }} @__ash_s0_{entry}(ptr %ctx, i8 0, ptr null, i32 0)
   %ok = extractvalue {{ i1, i1 }} %evaluated, 0
   br i1 %ok, label %success, label %failure
 success:
   %value = extractvalue {{ i1, i1 }} %evaluated, 1
-  %text = select i1 %value, ptr @true, ptr @false
+  %text = select i1 %value, ptr @__ash_s0_message_true, ptr @__ash_s0_message_false
   %written = call i32 @puts(ptr %text)
   %write_ok = icmp sge i32 %written, 0
   br i1 %write_ok, label %flush, label %output_failure
@@ -364,25 +375,25 @@ flush:
   br i1 %flush_ok, label %cleanup, label %output_failure
 output_failure:
   %output_errors = load ptr, ptr @stderr
-  call i32 @fputs(ptr @output_error, ptr %output_errors)
+  call i32 @fputs(ptr @__ash_s0_message_output_error, ptr %output_errors)
   br label %cleanup
 failure:
   %reason_slot = getelementptr %invocation, ptr %ctx, i32 0, i32 2
   %reason = load i8, ptr %reason_slot
   %is_work = icmp eq i8 %reason, 1
   %is_stack = icmp eq i8 %reason, 3
-  %allocation = select i1 %is_work, ptr @work, ptr @storage
-  %diagnostic = select i1 %is_stack, ptr @stack, ptr %allocation
+  %allocation = select i1 %is_work, ptr @__ash_s0_message_work, ptr @__ash_s0_message_storage
+  %diagnostic = select i1 %is_stack, ptr @__ash_s0_message_stack, ptr %allocation
   %errors = load ptr, ptr @stderr
   call i32 @fputs(ptr %diagnostic, ptr %errors)
   br label %cleanup
 cleanup:
   %status = phi i32 [ 0, %flush ], [ 2, %failure ], [ 2, %output_failure ]
-  call void @release(ptr %ctx)"
+  call void @__ash_s0_release(ptr %ctx)"
     )
     .unwrap();
     if report_allocations {
-        writeln!(ir, "  %counter = getelementptr %invocation, ptr %ctx, i32 0, i32 4\n  %count = load i64, ptr %counter\n  call i32 (ptr, ...) @printf(ptr @counts, i64 %count)").unwrap();
+        writeln!(ir, "  %counter = getelementptr %invocation, ptr %ctx, i32 0, i32 3\n  %count = load i64, ptr %counter\n  call i32 (ptr, ...) @printf(ptr @__ash_s0_message_counts, i64 %count)").unwrap();
     }
     writeln!(ir, "  ret i32 %status\n}}").unwrap();
 }

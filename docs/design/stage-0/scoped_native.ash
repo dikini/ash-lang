@@ -14,7 +14,7 @@ pub foreign library Resource {
         callable read
     }
     symbol Release<S: Scope> : Owner<S> -> Unit state {S: Live -> Closed} {
-        name "dn0072_release"
+        name "release"
         callable release
     }
 }
