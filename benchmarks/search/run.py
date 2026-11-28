@@ -57,6 +57,8 @@ def main():
     backends = parser.add_mutually_exclusive_group()
     backends.add_argument("--source-only", action="store_true")
     backends.add_argument("--llvm", action="store_true", help="also build and measure LLVM")
+    backends.add_argument("--standalone", action="store_true",
+                          help="measure hosted and standalone LLVM with Core and CPython")
     args = parser.parse_args()
     ash = args.ash.resolve()
     if sys.platform != "linux" or not timing.TIME.is_file():
@@ -84,7 +86,7 @@ def main():
         inputs.extend(compiler_root.glob("locales/*.ftl"))
         inputs.extend(path for path in (compiler_root / "src").rglob("*") if path.is_file())
     llvm_tools = {}
-    if args.llvm:
+    if args.llvm or args.standalone:
         for name in ("clang-21", "opt-21"):
             tool = shutil.which(name)
             if tool is None:
@@ -128,7 +130,11 @@ def main():
                 "python": ([python, "-I", "-B", HERE / "search.py", str(depth), str(goal)], expected),
             }
             if not args.source_only:
-                for backend in ("evaluator", "llvm") if args.llvm else ("evaluator",):
+                if args.standalone:
+                    selected = ("llvm", "standalone")
+                else:
+                    selected = ("evaluator", "llvm") if args.llvm else ("evaluator",)
+                for backend in selected:
                     host = entry.parent / backend
                     sample = timing.measure([
                         ash, "build", "--backend", backend, "--output", host,
@@ -136,7 +142,8 @@ def main():
                     ], 1200)
                     case["build"][backend] = sample
                     timing.require_success(sample)
-                    lanes[backend] = ([host], expected)
+                    result = f"{expected} : Result<Route<Vertex, Int>>" if backend == "standalone" else expected
+                    lanes[backend] = ([host], result)
             case["host_hashes"] = timing.fingerprint(
                 entry.parent / backend for backend in case["build"]
             )

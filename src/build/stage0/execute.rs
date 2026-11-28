@@ -78,6 +78,14 @@ pub fn execute_integer(program: &Program) -> Outcome<String> {
     value.map(|value| invocation.integer(value).to_string())
 }
 
+pub fn execute_display(program: &Program) -> Outcome<String> {
+    let display = program.display.as_ref().expect("nominal observation");
+    let (invocation, value) = run(program, None, None, usize::MAX);
+    let mut output = String::new();
+    invocation.display(display, 0, value?, 0, &mut output)?;
+    Ok(output)
+}
+
 fn run(
     program: &Program,
     refuse: Option<Reservation>,
@@ -150,6 +158,85 @@ impl Activation {
 }
 
 impl Invocation {
+    fn display(
+        &self,
+        display: &ResultDisplay,
+        node: usize,
+        value: Value,
+        depth: usize,
+        output: &mut String,
+    ) -> Outcome<()> {
+        if depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
+            return Err(CALL_DEPTH_EXHAUSTED);
+        }
+        match &display.nodes[node].form {
+            DisplayForm::Bool => output.push_str(if value.boolean() { "true" } else { "false" }),
+            DisplayForm::Unit => output.push_str("()"),
+            DisplayForm::Int => output.push_str(&self.integer(value).to_string()),
+            DisplayForm::Tuple {
+                children,
+                parentheses,
+                ..
+            } => {
+                let record = &self.records[value.record()];
+                assert!(record.published);
+                assert_eq!(record.fields.len(), children.len());
+                if *parentheses {
+                    output.push('(');
+                }
+                for (index, (&child, &field)) in children.iter().zip(&record.fields).enumerate() {
+                    if index > 0 {
+                        output.push_str(", ");
+                    }
+                    self.display(display, child, field, depth + 1, output)?;
+                }
+                if *parentheses {
+                    output.push(')');
+                }
+            }
+            DisplayForm::Nominal(cases) => {
+                let record = &self.records[value.record()];
+                assert!(record.published);
+                let case = cases
+                    .iter()
+                    .find(|case| case.layout == record.layout)
+                    .expect("checked constructor");
+                output.push_str(&case.name);
+                if let Some(child) = case.payload {
+                    output.push('(');
+                    self.display(display, child, record.fields[0], depth + 1, output)?;
+                    output.push(')');
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn record_view(&self, program: &Program, value: Value, layout: LayoutId) -> &Record {
+        let record = &self.records[value.record()];
+        let backing = &program.layouts[record.layout];
+        let view = &program.layouts[layout];
+        // The lowering proves the semantic relation. These checks
+        // also verify that the reference executor and native code
+        // agree on the physical field positions.
+        assert!(
+            record.published
+                && (record.layout == layout
+                    || (backing.tuple
+                        && view.tuple
+                        && backing.fields.len() == view.fields.len()
+                        && backing
+                            .fields
+                            .iter()
+                            .zip(&view.fields)
+                            .all(|(&actual, &expected)| {
+                                actual == expected
+                                    || (program.word_value(actual) && program.word_value(expected))
+                            })))
+        );
+        record
+    }
+
     fn integer(&self, value: Value) -> &Integer {
         let Value::Int(index) = value else {
             unreachable!("checked integer")
@@ -269,11 +356,7 @@ impl Invocation {
                         record,
                         layout,
                         index,
-                    } => {
-                        let record = &self.records[values[*record].record()];
-                        assert!(record.published && record.layout == *layout);
-                        record.fields[*index]
-                    }
+                    } => self.record_view(program, values[*record], *layout).fields[*index],
                     Instruction::TagIs { record, tag } => {
                         let record = &self.records[values[*record].record()];
                         assert!(record.published);
@@ -381,6 +464,19 @@ impl Invocation {
                     };
                     let mut values = [Value::Unit; MAX_FIELD_ARGUMENTS];
                     let arguments = active.read_arguments(arguments, &mut values);
+                    let target = &program.functions[function];
+                    let arguments =
+                        if matches!(callee, Callee::Closure(_)) && target.parameters != [0] {
+                            let [record] = arguments else {
+                                unreachable!("tuple closure entry")
+                            };
+                            let Repr::Tuple(layout) = program.types[target.registers[0]] else {
+                                unreachable!("field closure domain")
+                            };
+                            &self.record_view(program, *record, layout).fields
+                        } else {
+                            arguments
+                        };
                     let child = Activation::new(
                         program,
                         function,

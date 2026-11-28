@@ -624,10 +624,31 @@ fn generic_collections() {
         crate::driver::execute(&escaping).unwrap().value_display(),
         "true"
     );
-    let mut config = BuildConfiguration::new(directory.join("escaping_tuple"));
+    let (core, _) = escaping.effect_build_input().unwrap();
+    let escaped_graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    assert_eq!(execute::execute(&escaped_graph, false).0, Ok(true));
+    let escaped_native = publish(&escaping, directory.join("escaping_tuple"), &[]);
+    assert_eq!(
+        command(Command::new(escaped_native).env_clear()).stdout,
+        b"true : Bool\n"
+    );
+
+    let guarded = directory.join("guarded_tuple.ash");
+    let source = fs::read_to_string(root.join("docs/design/stage-0/escaping_tuple.ash")).unwrap();
+    let source = format!("type Phantom<F> = Phantom\n{source}").replace(
+        "main () = match box_pair (true, true) {",
+        "main () = {\n    let marker : Phantom<Bool -> Bool> = Phantom\n    match (marker, box_pair (true, true)) {",
+    ).replace("    Box(pair) =>", "        (Phantom, Box(pair)) =>") + "}\n";
+    fs::write(&guarded, source).unwrap();
+    let guarded = compile(guarded);
+    assert_eq!(
+        crate::driver::execute(&guarded).unwrap().value_display(),
+        "true"
+    );
+    let mut config = BuildConfiguration::new(directory.join("guarded-tuple"));
     config.backend = BuildBackend::Standalone;
-    let refusal = prepare_program(&escaping, config)
-        .expect_err("a tuple layout cannot escape through a word");
+    let refusal = prepare_program(&guarded, config)
+        .expect_err("mixed opaque transport must prove slot width");
     assert_eq!(refusal.reason(), "build.standalone-unsupported-program");
 
     let native = publish(&compiled, directory.join("collection"), &[]);
@@ -815,4 +836,218 @@ fn direct_arguments() {
         assert!(output.stdout.is_empty());
         assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
     }
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn binary_callbacks() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/stage-0");
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-binary-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("binary-callbacks");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    let compiled = compile(root.join("binary_callbacks.ash"));
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    assert_eq!(evaluate_effect(core).unwrap().value.to_string(), "true");
+    assert_eq!(execute::execute(&graph, false).0, Ok(true));
+    let shared = graph
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| {
+            matches!(function.parameters.as_slice(), [_, a, b]
+            if function.registers[*a] == ir::ERASED && function.registers[*b] == ir::ERASED)
+        })
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    let [shared] = shared.as_slice() else {
+        panic!("expected one generic binary invoker")
+    };
+    let call_sites = graph.functions.iter().flat_map(|function| &function.blocks).filter(|block| {
+        matches!(block.end, Some(ir::End::Invoke { operation: ir::Invoke::Call { callee: ir::Callee::Direct(target), .. }, .. }) if target == *shared)
+    }).count();
+    assert_eq!(call_sites, 3);
+    let native = publish(&compiled, directory.join("binary-callbacks"), &[]);
+    assert_eq!(
+        command(Command::new(native).env_clear()).stdout,
+        b"true : Bool\n"
+    );
+
+    machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
+    let reason = evaluate_effect(core).unwrap_err().reason_code();
+    assert!(!machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.get());
+    assert_eq!(reason, super::STORAGE_REFUSED);
+    assert_eq!(execute::execute(&graph, true).0, Err(reason));
+    let native = link(
+        &directory,
+        "binary-callbacks-refusal",
+        &graph,
+        Some(ir::Reservation::Nullary),
+        false,
+        &[],
+    );
+    let result = Command::new(native).env_clear().output().unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert_eq!(result.stderr, format!("{reason}\n").as_bytes());
+}
+
+fn backtracking_source(directory: &Path, depth: usize, goal: usize, check_route: bool) -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    fs::create_dir_all(directory).unwrap();
+    fs::copy(
+        root.join("tests/fixtures/backtracking-graph/search.ash"),
+        directory.join("search.ash"),
+    )
+    .unwrap();
+    fs::write(directory.join("size.ash"), format!("pub depth : Unit -> Int\ndepth () = {depth}\n\npub goal : Unit -> Int\ngoal () = {goal}\n")).unwrap();
+    let path = directory.join("entry.ash");
+    let source = fs::read_to_string(root.join("benchmarks/search/entry.ash")).unwrap();
+    if check_route {
+        let (body, _) = source.rsplit_once("\nmain : ").expect("benchmark entry");
+        fs::write(&path, format!("{body}\nmain : Unit -> Bool\nmain () = match S.find((equal, outgoing, Start, Step(C.goal(())))) {{\n    S.Hit(S.Route((_, S.Cons((S.Edge((label, _)), _))))) => label == 20\n    _ => false\n}}\n")).unwrap();
+    } else {
+        fs::write(&path, source).unwrap();
+    }
+    path
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn backtracking_context() {
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-backtracking-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("backtracking-context");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    for (goal, expected) in [(8, true), (9, false)] {
+        let case = directory.join(format!("goal-{goal}"));
+        let compiled = compile(backtracking_source(&case, 5, goal, true));
+        let (core, _) = compiled.effect_build_input().unwrap();
+        assert_eq!(
+            crate::driver::execute(&compiled).unwrap().value_display(),
+            expected.to_string()
+        );
+        let mut work = TypeWorkBudget::unbounded();
+        let mut graph = lower::lower(core, &mut work).unwrap();
+        assert_eq!(execute::execute(&graph, false).0, Ok(expected));
+        super::tail::lower(&mut graph, &mut work).unwrap();
+        assert_eq!(execute::execute(&graph, false).0, Ok(expected));
+        let native = publish(&compiled, case.join("search"), &[]);
+        let output = command(Command::new(native).env_clear());
+        assert_eq!(output.stdout, format!("{expected} : Bool\n").as_bytes());
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn nominal_results() {
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-nominal-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("nominal-results");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    let verify = |source, executable, expected_hit: Option<bool>| {
+        let compiled = compile(source);
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let expected = crate::driver::execute(&compiled).unwrap();
+        let observed = expected.value_display();
+        if let Some(hit) = expected_hit {
+            assert_eq!(observed.starts_with("Hit(Route(Start, Cons(Edge(20,"), hit);
+            if !hit {
+                assert_eq!(observed, "Miss");
+            }
+        }
+        let mut work = TypeWorkBudget::unbounded();
+        let mut graph = lower::lower(core, &mut work).unwrap();
+        super::tail::lower(&mut graph, &mut work).unwrap();
+        assert_eq!(execute::execute_display(&graph).unwrap(), observed);
+        assert_eq!(
+            graph.display.as_ref().unwrap().label,
+            expected.type_display()
+        );
+        let binary = publish(&compiled, executable, &[]);
+        let output = command(Command::new(binary).env_clear());
+        assert!(output.stderr.is_empty());
+        assert_eq!(
+            output.stdout,
+            format!("{observed} : {}\n", expected.type_display()).as_bytes()
+        );
+    };
+    for depth in [6, 9, 12] {
+        for goal in [8, 9] {
+            let case = directory.join(format!("depth-{depth}-goal-{goal}"));
+            verify(
+                backtracking_source(&case, depth, goal, false),
+                case.join("search"),
+                Some(goal == 8),
+            );
+        }
+    }
+    let mixed = directory.join("mixed.ash");
+    fs::write(&mixed, "type Box<A> = Box(A)\ntype Mixed = Mixed(Box<Bool>, Box<Int>)\nmain : Unit -> Mixed\nmain () = Mixed(Box(true), Box(9999999999999999999999999999999999))\n").unwrap();
+    verify(mixed, directory.join("mixed"), None);
+
+    let source = directory.join("refusal.ash");
+    fs::write(
+        &source,
+        "type Flag = Ready\nmain : Unit -> Flag\nmain () = Ready\n",
+    )
+    .unwrap();
+    let compiled = compile(source);
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
+    let reason = evaluate_effect(core).unwrap_err().reason_code();
+    assert!(!machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.get());
+    let refusing = link(
+        &directory,
+        "refusal",
+        &graph,
+        Some(ir::Reservation::Nullary),
+        false,
+        &[],
+    );
+    let output = Command::new(refusing).env_clear().output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+
+    let source = directory.join("observation-refusal.ash");
+    fs::write(
+        &source,
+        "type Flag = Ready(Bool)\nmain : Unit -> Flag\nmain () = Ready(true)\n",
+    )
+    .unwrap();
+    let compiled = compile(source);
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    let refusing = link_with_work(
+        &directory,
+        "observation-refusal",
+        &graph,
+        None,
+        false,
+        &[],
+        2,
+    );
+    let output = Command::new(refusing).env_clear().output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        format!("{}\n", super::WORK_EXHAUSTED).as_bytes()
+    );
 }

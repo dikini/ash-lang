@@ -28,7 +28,7 @@ pub const ADDRESS: Ty = 4;
 pub const INT: Ty = 5;
 pub const MAX_FIELD_ARGUMENTS: usize = 8;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repr {
     Bool,
     Unit,
@@ -43,6 +43,7 @@ pub enum Repr {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Layout {
+    pub tuple: bool,
     pub tag: Option<u8>,
     pub fields: Vec<Ty>,
 }
@@ -53,8 +54,42 @@ pub struct Program {
     pub layouts: Vec<Layout>,
     pub functions: Vec<Function>,
     pub imports: Vec<NativeImport>,
+    pub display: Option<ResultDisplay>,
     pub uses_integers: bool,
     pub integer_literals: Vec<IntegerLiteral>,
+}
+
+#[derive(Debug)]
+pub struct ResultDisplay {
+    pub label: String,
+    pub nodes: Vec<DisplayNode>,
+}
+
+#[derive(Debug)]
+pub struct DisplayNode {
+    pub repr: Ty,
+    pub form: DisplayForm,
+}
+
+#[derive(Debug)]
+pub enum DisplayForm {
+    Bool,
+    Unit,
+    Int,
+    Tuple {
+        layout: LayoutId,
+        children: Vec<usize>,
+        parentheses: bool,
+    },
+    Nominal(Vec<DisplayCase>),
+}
+
+#[derive(Debug)]
+pub struct DisplayCase {
+    pub layout: LayoutId,
+    pub tag: u8,
+    pub name: String,
+    pub payload: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -282,17 +317,22 @@ impl Program {
     pub fn word_value(&self, ty: Ty) -> bool {
         matches!(
             self.types[ty],
-            Repr::Bool | Repr::Unit | Repr::Erased | Repr::Address | Repr::Nominal | Repr::Int
+            Repr::Bool
+                | Repr::Unit
+                | Repr::Erased
+                | Repr::Address
+                | Repr::Nominal
+                | Repr::Int
+                | Repr::Tuple(_)
         )
     }
 
     pub fn word_callable(&self, domain: Ty, result: Ty) -> bool {
-        let transports_word = |ty| self.word_value(ty) || matches!(self.types[ty], Repr::Tuple(_));
-        transports_word(domain) && transports_word(result)
+        self.word_value(domain) && self.word_value(result)
     }
 
-    pub fn layout(&mut self, tag: Option<u8>, fields: Vec<Ty>) -> LayoutId {
-        let layout = Layout { tag, fields };
+    pub fn layout(&mut self, tuple: bool, tag: Option<u8>, fields: Vec<Ty>) -> LayoutId {
+        let layout = Layout { tuple, tag, fields };
         if let Some(index) = self
             .layouts
             .iter()
