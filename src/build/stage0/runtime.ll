@@ -2,7 +2,6 @@
 ; Head of the owned allocations, work remaining, failure reason, and number of successful backing reservations.
 %invocation = type { ptr, i64, i8, i64 }
 
-declare i32 @printf(ptr, ...)
 @stderr = external global ptr
 @stdout = external global ptr
 

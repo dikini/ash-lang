@@ -793,7 +793,7 @@ impl Invocation {
                 }
                 End::Jump { block, value } => active.transfer(program, block, active.values[value]),
                 End::Invoke {
-                    operation: Invoke::QuoteGuard,
+                    operation: Invoke::ForeignBindingFailure,
                     failure: target,
                     ..
                 } => {

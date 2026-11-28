@@ -43,8 +43,8 @@ impl Lowering<'_> {
                 Ok((*binder, parent.registers[reg], reg))
             })
             .collect::<StageResult<Vec<_>>>()?;
-        self.pay(captures.len() + self.native_scopes.len())?;
-        let key = (id, self.native_scopes.clone(), false);
+        self.pay(captures.len())?;
+        let key = (id, false);
         let function = if let Some(&function) = self.definitions.get(&key) {
             function
         } else {

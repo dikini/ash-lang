@@ -5,7 +5,7 @@ use std::fmt::Write;
 use crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT;
 
 use super::super::{
-    FOREIGN_BINDING, QUOTE_GUARD_FAILURE,
+    FOREIGN_BINDING, FOREIGN_BINDING_FAILURE,
     ir::{DisplayForm, LayoutId, Program, ResultDisplay},
 };
 use super::{erase_word, load_field, recover_word, register_type};
@@ -122,7 +122,7 @@ failed:
   %is_work = icmp eq i8 %reason, 1
   %is_depth = icmp eq i8 %reason, 3
   %is_heap = icmp eq i8 %reason, 4
-  %is_quote = icmp eq i8 %reason, {QUOTE_GUARD_FAILURE}
+  %is_quote = icmp eq i8 %reason, {FOREIGN_BINDING_FAILURE}
   %backing = select i1 %is_heap, ptr @__ash_s0_show_heap, ptr @__ash_s0_show_storage
   %general = select i1 %is_depth, ptr @__ash_s0_show_depth, ptr %backing
   %runtime = select i1 %is_work, ptr @__ash_s0_show_work, ptr %general

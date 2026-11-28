@@ -438,7 +438,7 @@ fn end_inputs(end: &End, inputs: &mut BTreeSet<Reg>) {
         } => call_inputs(*callee, *arguments, inputs),
         End::Failure | End::Unreachable => (),
         End::Invoke { operation, .. } => match operation {
-            Invoke::QuoteGuard
+            Invoke::ForeignBindingFailure
             | Invoke::PrepareArguments(_)
             | Invoke::IntegerLiteral(_)
             | Invoke::Reserve { .. }

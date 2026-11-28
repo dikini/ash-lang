@@ -581,3 +581,111 @@ main () = rejected({operand})
         assert!(failure.to_string().contains(expected), "{name}: {failure}");
     }
 }
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain"]
+fn standalone_observes_dormant_native_callables_without_linking_a_provider() {
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("entry.ash");
+    for (result, body, expected) in [
+        ("Bool", "{\n    let unused = make\n    true\n}", "true"),
+        ("(Unit -> F.Address ! {Make})", "make", "<function>"),
+    ] {
+        fs::write(
+            &entry,
+            format!(
+                r#"import @builtin.foreign as F
+foreign library Fixture {{
+    profile "x86_64-unknown-linux-gnu"
+    symbol Make : Unit -> F.Address {{ name "fixture_make" callable make }}
+}}
+main : Unit -> {result}
+main () = {body}
+"#
+            ),
+        )
+        .unwrap();
+        let compiled = compile_path(RunConfiguration {
+            entry: entry.clone(),
+            roots: ModuleRoots::empty(),
+        })
+        .unwrap();
+        let core = ash::driver::execute(&compiled).unwrap();
+        assert_eq!(core.value_display(), expected);
+        let mut configuration = BuildConfiguration::new(fixture.0.join("program"));
+        configuration.backend = BuildBackend::Standalone;
+        let prepared = prepare_program(&compiled, configuration).unwrap();
+        assert!(!prepared.generated_llvm().unwrap().contains("fixture_make"));
+        let executable = build_prepared(prepared).unwrap();
+        let output = Command::new(executable.executable()).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            output.stdout,
+            format!("{expected} : {}\n", core.type_display()).as_bytes()
+        );
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain"]
+fn standalone_admits_provider_names_unused_by_its_runtime() {
+    let fixture = Fixture::new();
+    let provider = fixture.0.join("provider.c");
+    let object = fixture.0.join("provider.o");
+    let archive = fixture.0.join("provider.a");
+    fs::write(
+        &provider,
+        r#"static int marker;
+void *__ash_s0_fixture_user(void) { return &marker; }
+void *provider_printf(void) __asm__("printf");
+void *provider_printf(void) { return &marker; }
+"#,
+    )
+    .unwrap();
+    checked_tool(
+        Command::new("cc")
+            .args(["-c", "-o"])
+            .arg(&object)
+            .arg(&provider),
+    );
+    checked_tool(Command::new("ar").arg("crs").arg(&archive).arg(&object));
+
+    for name in ["__ash_s0_fixture_user", "printf"] {
+        let source = format!(
+            r#"import @builtin.foreign as F
+foreign library Fixture {{
+    profile "x86_64-unknown-linux-gnu"
+    symbol Make : Unit -> F.Address {{ name "{name}" callable make }}
+}}
+main : Unit -> Bool ! {{Make}}
+main () = F.is_null(make(()))
+"#
+        );
+        let run = |backend, suffix| {
+            let executable = build_case(
+                &fixture,
+                &format!("{name}-{suffix}"),
+                &source,
+                &[],
+                NativeLinkInput::StaticArchive(archive.clone()),
+                backend,
+            );
+            Command::new(executable).output().unwrap()
+        };
+        let native = run(BuildBackend::Standalone, "standalone");
+        assert!(native.status.success(), "{name}: {native:?}");
+        assert_eq!(native.stdout, b"false : Bool\n");
+        assert!(native.stderr.is_empty(), "{name}: {native:?}");
+        // The prefixed provider can also share the evaluator process's link
+        // namespace. The evaluator host links libc's variadic printf.
+        if name == "__ash_s0_fixture_user" {
+            let core = run(BuildBackend::Evaluator, "core");
+            assert_eq!(core.status, native.status, "{name}: {core:?}");
+            assert_eq!(core.stdout, b"false\n");
+            assert_eq!(core.stderr, native.stderr, "{name}: {core:?}");
+        }
+    }
+}

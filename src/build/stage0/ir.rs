@@ -304,7 +304,7 @@ pub enum PackedTest {
 
 #[derive(Debug)]
 pub enum Invoke {
-    QuoteGuard,
+    ForeignBindingFailure,
     PrepareArguments(usize),
     Instantiate(Reg),
     IntegerLiteral(usize),

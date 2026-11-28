@@ -81,6 +81,22 @@ main () = scope<S> {
     ));
     compare(entry, &directory, "call-chain", "42");
 
+    let entry = directory.join("nested-arithmetic.ash");
+    let operands = ["1"; 129].join(" + ");
+    fs::write(
+        &entry,
+        format!("main : Unit -> Int\nmain () = {operands}\n"),
+    )
+    .unwrap();
+    let arithmetic_directory = directory.clone();
+    std::thread::Builder::new()
+        // The real source parser runs on the CLI's main stack.
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || compare(entry, &arithmetic_directory, "nested-arithmetic", "129"))
+        .unwrap()
+        .join()
+        .unwrap();
+
     let rejected = directory.join("escaped-scope.ash");
     fs::write(
         &rejected,

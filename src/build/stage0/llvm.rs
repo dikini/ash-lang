@@ -5,7 +5,7 @@ use std::fmt::Write;
 use crate::{core::Primitive, types::TypeWorkBudget};
 
 use super::{
-    CALL_DEPTH_EXHAUSTED, FOREIGN_BINDING, HEAP_CAPACITY, QUOTE_GUARD_FAILURE, STORAGE_REFUSED,
+    CALL_DEPTH_EXHAUSTED, FOREIGN_BINDING, FOREIGN_BINDING_FAILURE, HEAP_CAPACITY, STORAGE_REFUSED,
     WORK_EXHAUSTED,
     ir::{
         Arguments, BOOL, BlockId, Callee, End, Failure, Function, FunctionId, INT, Instruction,
@@ -37,6 +37,12 @@ pub(super) fn emit_with_runtime_work(
 ) -> StageResult<String> {
     let mut ir = String::from("target triple = \"x86_64-unknown-linux-gnu\"\n");
     ir.push_str(include_str!("runtime.ll"));
+    if report_allocations && program.display.is_none() {
+        if program.imports.iter().any(|import| import.name == "printf") {
+            return Err("allocation reporting conflicts with a checked printf import".into());
+        }
+        ir.push_str("declare i32 @printf(ptr, ...)\n");
+    }
     if program.recursive_data {
         ir.push_str(include_str!("recursive.ll"));
     }
@@ -132,6 +138,7 @@ pub(super) fn emit_with_runtime_work(
         );
     }
     work.charge(ir.len()).map_err(|()| Failure::Resource)?;
+    super::native_symbols::validate_generated_names(program, &ir, work)?;
     Ok(ir)
 }
 
@@ -646,11 +653,11 @@ fn emit_simple_invoke(
     refuse: Option<Reservation>,
 ) {
     match operation {
-        Invoke::QuoteGuard => {
+        Invoke::ForeignBindingFailure => {
             // The false condition leaves a typed but unreachable success edge.
             let reg = function.parameter(success);
             let ty = register_type(program, function.registers[reg]);
-            writeln!(ir, "  call void @__ash_s0_record_failure(ptr %ctx, i8 {QUOTE_GUARD_FAILURE})\n  %test{block_id} = or i1 false, false\n  %result{block_id} = freeze {ty} zeroinitializer").unwrap();
+            writeln!(ir, "  call void @__ash_s0_record_failure(ptr %ctx, i8 {FOREIGN_BINDING_FAILURE})\n  %test{block_id} = or i1 false, false\n  %result{block_id} = freeze {ty} zeroinitializer").unwrap();
         }
         Invoke::PrepareArguments(work) => {
             writeln!(ir, "  %test{block_id} = call zeroext i1 @__ash_s0_charge(ptr %ctx, i64 {work})\n  %result{block_id} = add i8 0, 0").unwrap();
@@ -854,7 +861,7 @@ failure:
   %is_work = icmp eq i8 %reason, 1
   %is_stack = icmp eq i8 %reason, 3
   %is_heap = icmp eq i8 %reason, 4
-  %is_quote = icmp eq i8 %reason, {QUOTE_GUARD_FAILURE}
+  %is_quote = icmp eq i8 %reason, {FOREIGN_BINDING_FAILURE}
   %backing = select i1 %is_heap, ptr @__ash_s0_message_heap, ptr @__ash_s0_message_storage
   %allocation = select i1 %is_work, ptr @__ash_s0_message_work, ptr %backing
   %general = select i1 %is_stack, ptr @__ash_s0_message_stack, ptr %allocation

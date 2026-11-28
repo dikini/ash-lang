@@ -1,11 +1,14 @@
 //! Link names shared with the standalone runtime on x86-64 GNU.
 
+use std::collections::HashSet;
+
 use crate::{
     foreign::checked_source::NativeArgument::{self, Address, Bytes, Scalar},
     machine_scalar::ScalarKind::{F32, F64, I32, ISize, USize},
+    types::TypeWorkBudget,
 };
 
-use super::ir::{NativeReturn as Reply, Program, StageResult};
+use super::ir::{Failure, NativeReturn as Reply, Program, StageResult};
 
 type Signature = (Reply, &'static [NativeArgument]);
 
@@ -65,15 +68,14 @@ fn runtime_signature(program: &Program, name: &str) -> Option<Signature> {
 }
 
 pub(super) fn validate_imports(program: &Program) -> StageResult<()> {
+    let compiled_helpers = program.uses_integers || program.uses_packed || program.uses_machine;
     for import in &program.imports {
         let name = import.name.as_str();
-        if matches!(name, "main" | "_start" | "stdin" | "stdout" | "stderr")
-            || name.trim_start_matches(".L").starts_with("__ash_s0_")
-        {
+        if matches!(name, "main" | "_start" | "stdin" | "stdout" | "stderr") {
             return Err("native symbol conflicts with a standalone implementation symbol".into());
         }
         // Variadic signatures and long double have no checked native ABI.
-        if matches!(name, "printf" | "fprintf")
+        if (compiled_helpers && matches!(name, "printf" | "fprintf"))
             || (program.uses_machine && matches!(name, "snprintf" | "strtold"))
         {
             return Err("native link name has an incompatible standalone runtime signature".into());
@@ -87,6 +89,42 @@ pub(super) fn validate_imports(program: &Program) -> StageResult<()> {
                     .any(|(actual, expected)| *actual == Bytes && *expected == Address))
         {
             return Err("native link name has an incompatible standalone runtime signature".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_generated_names(
+    program: &Program,
+    ir: &str,
+    work: &mut TypeWorkBudget,
+) -> StageResult<()> {
+    work.charge(program.imports.len())
+        .map_err(|_| Failure::Resource)?;
+    let mut imported = HashSet::new();
+    for import in &program.imports {
+        let name = import.name.trim_start_matches(".L");
+        if name.starts_with("__ash_s0_") {
+            imported.try_reserve(1).map_err(|_| Failure::Resource)?;
+            imported.insert(name);
+        }
+    }
+    if imported.is_empty() {
+        return Ok(());
+    }
+    work.charge(ir.len()).map_err(|_| Failure::Resource)?;
+    for line in ir.lines() {
+        let name = if let Some(global) = line.strip_prefix('@') {
+            global.split_once(' ').map(|(name, _)| name)
+        } else if line.starts_with("define ") || line.starts_with("declare ") {
+            line.split_once('@')
+                .and_then(|(_, rest)| rest.split_once('('))
+                .map(|(name, _)| name)
+        } else {
+            None
+        };
+        if name.is_some_and(|name| imported.contains(name)) {
+            return Err("native symbol conflicts with a standalone implementation symbol".into());
         }
     }
     Ok(())

@@ -2,19 +2,20 @@
 
 use crate::core::RecursiveBindingNode;
 
-use super::super::ir::{BlockId, Function, Instruction, Invoke, Repr, STORAGE, StageResult, UNIT};
-use super::{Locals, Lowering, PureComputation, PureExprKind, PureValue, Reg};
+use super::super::ir::{BlockId, Function, Instruction, Invoke, Repr, STORAGE, StageResult, Ty};
+use super::{Locals, Lowering, NodeId, PureComputation, PureExprKind, PureValue, Reg};
 use std::collections::HashMap;
 
+type PendingInitializer = (Reg, Ty, NodeId);
+
 impl Lowering<'_> {
-    pub(super) fn recursive(
+    pub(super) fn recursive_group(
         &mut self,
         group: &RecursiveBindingNode,
         body: &mut Function,
         block: &mut BlockId,
         locals: &Locals,
-        depth: usize,
-    ) -> StageResult<Reg> {
+    ) -> StageResult<(Locals, Vec<PendingInitializer>)> {
         self.pay(locals.len() + group.members().len())?;
         let mut types: HashMap<_, _> = locals
             .iter()
@@ -26,6 +27,7 @@ impl Lowering<'_> {
         let mut layouts = Vec::new();
         let mut pending = Vec::new();
         let mut functions = Vec::new();
+        let mut intrinsics = Vec::new();
         for member in group.members() {
             let binder = member.binder().id();
             let ty = types[&binder];
@@ -34,6 +36,16 @@ impl Lowering<'_> {
                 self.kind(initializer)?
             {
                 initializer = scheme.body();
+            }
+            if let PureExprKind::Value(PureValue::Intrinsic(intrinsic)) = self.kind(initializer)? {
+                if !intrinsic.authentic_module() {
+                    return Err("intrinsic authority did not authenticate".into());
+                }
+                intrinsics
+                    .try_reserve(1)
+                    .map_err(|_| super::Failure::Resource)?;
+                intrinsics.push((binder, ty, initializer, *intrinsic));
+                continue;
             }
             match self.program.types[ty] {
                 Repr::Closure { .. } => {
@@ -101,6 +113,10 @@ impl Lowering<'_> {
             )
         };
         let mut locals = locals.clone();
+        for (binder, ty, initializer, intrinsic) in intrinsics {
+            let value = self.intrinsic_callable(initializer, intrinsic, ty, body, *block)?;
+            locals.insert(binder, value);
+        }
         let pending = pending
             .into_iter()
             .map(|(binder, ty, initializer, index)| {
@@ -147,10 +163,6 @@ impl Lowering<'_> {
                 },
             );
         }
-        for (slot, ty, initializer) in pending {
-            let value = self.lower_as(initializer, ty, body, block, &locals, depth + 1)?;
-            body.emit(*block, UNIT, Instruction::SetRecursive { slot, value });
-        }
-        self.expr(group.body(), body, block, &locals, depth + 1)
+        Ok((locals, pending))
     }
 }

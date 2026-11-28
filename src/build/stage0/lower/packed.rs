@@ -87,7 +87,15 @@ impl Lowering<'_> {
             Intrinsic::IntegerSplit256 { parts, negative } => {
                 self.split_integer(argument, (parts, negative), result, body, block)
             }
-            operation => self.packed_call(operation, argument, result, body, block),
+            operation @ (Intrinsic::BytesEmpty
+            | Intrinsic::BytesAppendByte { .. }
+            | Intrinsic::BytesAt { .. }
+            | Intrinsic::BytesLength
+            | Intrinsic::BytesEqual
+            | Intrinsic::StringToUtf8
+            | Intrinsic::StringFromUtf8 { .. }
+            | Intrinsic::StringByteLength
+            | Intrinsic::StringEqual) => self.packed_call(operation, argument, result, body, block),
         }
     }
 
