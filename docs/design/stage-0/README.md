@@ -227,6 +227,53 @@ allocation counts. Raw graph, build, and allocation receipts are in
 `target/dn0072-backtracking-benchmark/`. The control receipt is
 `target/dn0072-backtracking-plan/controls.json`.
 
+### Core type substitution on the graph benchmark
+
+The profiler prepared checked Core once and timed evaluation and result
+teardown separately. The largest hit and miss spent about 96% of those two
+phases in evaluation. Allocator routines accounted for about 9% of sampled
+evaluation CPU. The interpreter loop and return dispatch accounted for about
+a quarter. Call stacks attributed 39% of sampled evaluation allocations to
+copying callable provenance, 23% to lexical binding extension, and about 21%
+to structural type substitution. Tuple assembly and publication together
+accounted for about 7%. Most frees happened during evaluation.
+
+Commit `4c85f50c` puts the temporary type-substitution stacks inline for
+shallow traversals. The same traversal charges logical work and reserves
+spill capacity fallibly for larger types. Reconstructed values keep their
+existing ownership, and tuple and row fields retain source order.
+
+On the 4,104-vertex hit, checked-Core evaluation fell from 505.9 to 481.1 ms.
+The 4,105-vertex miss fell from 509.0 to 479.3 ms. The median paired changes
+were −4.6% and −6.0%. Evaluation allocator calls fell 13.8% in each case,
+from roughly 2.99 million to 2.57 million. The evaluation CPU samples
+in allocator routines fell to 5–6%. Result teardown took about 21.3 ms
+instead of 20.4 ms for each case, with the same free counts.
+
+The fresh-process comparison used 15 paired samples per case and two
+warmups. Medians are in milliseconds. Core CLI time includes source
+checking. Each execution reproduced the exact first route or `Miss`.
+
+| Goal | Vertices | Core CLI | Hosted LLVM | Standalone LLVM | CPython |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hit | 72 | 26.1 → 24.6 | 12.0 → 11.6 | 1.5 → 1.6 | 16.2 |
+| Hit | 520 | 80.5 → 76.8 | 80.8 → 78.4 | 3.1 → 3.0 | 17.4 |
+| Hit | 4,104 | 598.2 → 576.7 | 739.5 → 719.7 | 15.8 → 16.0 | 28.9 |
+| Miss | 73 | 26.4 → 25.0 | 12.6 → 11.9 | 1.7 → 1.5 | 15.7 |
+| Miss | 521 | 81.7 → 77.6 | 82.2 → 79.7 | 3.1 → 3.0 | 17.5 |
+| Miss | 4,105 | 594.8 → 571.8 | 727.1 → 722.1 | 16.0 → 15.8 | 28.8 |
+
+The 95% paired intervals show improvement in every Core CLI case and four
+hosted LLVM cases. The remaining hosted intervals span zero. All six
+standalone binaries rebuilt byte-for-byte identically, and all six standalone
+timing intervals span zero. Callable provenance remains the largest sampled
+evaluation allocation category. The largest Core CLI cases still take
+about 20 times the CPython time.
+
+Raw timings, fixture and executable hashes, and phase profiles are in
+`target/dn0072-core-search/`. The fresh-process baseline uses the previous
+benchmark binaries from before the import-only standalone renderer repair.
+
 ## Retention
 
 Keep the measurements with [DN-0072][note] as evidence for the original

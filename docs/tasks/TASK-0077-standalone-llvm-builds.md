@@ -188,9 +188,15 @@ sizes for hits and misses. The separate paired standalone controls showed
 no clear regression. The receipt pins the executable and source inputs
 and records build time, execution time, and allocator calls separately.
 
+The complete workspace gate and all nine standalone probes passed on
+`2bdcb6de`. The local `main` merge at `f6c84460` retains that exact tree.
+The [Core follow-up][core-scratch] reran the six graph cases and reproduced
+the same standalone executable bytes.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline
 [search]: ../design/stage-0/README.md#generic-list-search
 [arguments]: ../design/stage-0/README.md#direct-tuple-arguments
 [backtracking]: ../design/stage-0/README.md#ordered-graph-backtracking
+[core-scratch]: ../design/stage-0/README.md#core-type-substitution-on-the-graph-benchmark
