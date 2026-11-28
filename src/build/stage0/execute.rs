@@ -150,6 +150,31 @@ impl Activation {
 }
 
 impl Invocation {
+    fn record_view(&self, program: &Program, value: Value, layout: LayoutId) -> &Record {
+        let record = &self.records[value.record()];
+        let backing = &program.layouts[record.layout];
+        let view = &program.layouts[layout];
+        // The lowering proves the semantic relation. These checks
+        // also verify that the reference executor and native code
+        // agree on the physical field positions.
+        assert!(
+            record.published
+                && (record.layout == layout
+                    || (backing.tuple
+                        && view.tuple
+                        && backing.fields.len() == view.fields.len()
+                        && backing
+                            .fields
+                            .iter()
+                            .zip(&view.fields)
+                            .all(|(&actual, &expected)| {
+                                actual == expected
+                                    || (program.tuple_word(actual) && program.tuple_word(expected))
+                            })))
+        );
+        record
+    }
+
     fn integer(&self, value: Value) -> &Integer {
         let Value::Int(index) = value else {
             unreachable!("checked integer")
@@ -269,11 +294,7 @@ impl Invocation {
                         record,
                         layout,
                         index,
-                    } => {
-                        let record = &self.records[values[*record].record()];
-                        assert!(record.published && record.layout == *layout);
-                        record.fields[*index]
-                    }
+                    } => self.record_view(program, values[*record], *layout).fields[*index],
                     Instruction::TagIs { record, tag } => {
                         let record = &self.records[values[*record].record()];
                         assert!(record.published);
@@ -381,6 +402,19 @@ impl Invocation {
                     };
                     let mut values = [Value::Unit; MAX_FIELD_ARGUMENTS];
                     let arguments = active.read_arguments(arguments, &mut values);
+                    let target = &program.functions[function];
+                    let arguments =
+                        if matches!(callee, Callee::Closure(_)) && target.parameters != [0] {
+                            let [record] = arguments else {
+                                unreachable!("tuple closure entry")
+                            };
+                            let Repr::Tuple(layout) = program.types[target.registers[0]] else {
+                                unreachable!("field closure domain")
+                            };
+                            &self.record_view(program, *record, layout).fields
+                        } else {
+                            arguments
+                        };
                     let child = Activation::new(
                         program,
                         function,

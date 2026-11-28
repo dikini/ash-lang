@@ -28,7 +28,7 @@ pub const ADDRESS: Ty = 4;
 pub const INT: Ty = 5;
 pub const MAX_FIELD_ARGUMENTS: usize = 8;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repr {
     Bool,
     Unit,
@@ -43,6 +43,7 @@ pub enum Repr {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Layout {
+    pub tuple: bool,
     pub tag: Option<u8>,
     pub fields: Vec<Ty>,
 }
@@ -291,8 +292,12 @@ impl Program {
         transports_word(domain) && transports_word(result)
     }
 
-    pub fn layout(&mut self, tag: Option<u8>, fields: Vec<Ty>) -> LayoutId {
-        let layout = Layout { tag, fields };
+    pub fn tuple_word(&self, ty: Ty) -> bool {
+        self.word_value(ty) || matches!(self.types[ty], Repr::Tuple(_))
+    }
+
+    pub fn layout(&mut self, tuple: bool, tag: Option<u8>, fields: Vec<Ty>) -> LayoutId {
+        let layout = Layout { tuple, tag, fields };
         if let Some(index) = self
             .layouts
             .iter()

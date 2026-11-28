@@ -45,6 +45,17 @@ depends on both interface-backed effects and scoped native lowering.
    operand effects, and work and storage refusal. Measure Fibonacci,
    factorial, Boolean map/fold, and generic list search with identical
    source and native build settings.
+9. Give binary callbacks a compatible tuple layout across the admitted word
+   instantiations. Retain the checked field entry for a destructuring callee.
+   Compare captured Boolean and nominal predicates, operand order, and
+   backing refusal against Core.
+10. Admit a tuple as an erased context under the checked word-layout
+    invariant, and admit an instantiated known rank-1 callable as a value.
+    Run the ordered graph search with a scalar route check and compare the
+    first hit and exhaustion against Core.
+11. Emit the closed nominal result from the native entry. Compare the
+    unchanged ordered route and `Miss` at 72, 520, and 4,104 vertices against
+    Core. Audit the native link and measure the four execution lanes.
 
 ## Progress
 
@@ -141,6 +152,18 @@ injected work and storage refusals. The lowered search retains its checked
 tail transfer with field operands. All six standalone probes passed.
 The [paired measurements][arguments] record the timing and allocation
 changes, along with the separate admission gaps in the backtracking fixture.
+
+The complete workspace gate passed on `6c72bc98`. The merge at `3113af34`
+retains the same tree and supplies the baseline for the backtracking slices.
+
+The binary callback gate passed all seven standalone probes. Ordinary
+tuple records store word values in canonical word slots. Captures and
+variant records keep their own layouts. A closure crosses compatible
+tuple views field by field, and the adapter for a proven destructuring
+callee loads the fields into its typed entry at the existing logical depth.
+One generic caller handled captured Boolean and nominal predicates. The
+native binary and graph matched Core on ordered arguments and injected
+backing refusal.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

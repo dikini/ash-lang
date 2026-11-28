@@ -203,7 +203,7 @@ impl<'a> Lowering<'a> {
                     .iter()
                     .map(|field| self.ty_at(field, depth + 1))
                     .collect::<StageResult<_>>()?;
-                let layout = self.program.layout(None, fields);
+                let layout = self.program.layout(true, None, fields);
                 Ok(self.intern(Repr::Tuple(layout)))
             }
             _ => Err("type outside the standalone profile".into()),
@@ -251,7 +251,8 @@ impl<'a> Lowering<'a> {
             .map(|ty| self.ty(ty))
             .transpose()?;
         Ok((
-            self.program.layout(Some(tag), fields.into_iter().collect()),
+            self.program
+                .layout(false, Some(tag), fields.into_iter().collect()),
             tag,
         ))
     }
@@ -304,9 +305,11 @@ impl<'a> Lowering<'a> {
         let mut block = 0;
         let mut locals = Locals::from([(node.parameter().id(), 0)]);
         if !captures.is_empty() {
-            let layout = self
-                .program
-                .layout(None, captures.iter().map(|capture| capture.1).collect());
+            let layout = self.program.layout(
+                false,
+                None,
+                captures.iter().map(|capture| capture.1).collect(),
+            );
             for (index, &(binder, ty, _)) in captures.iter().enumerate() {
                 let field = body.emit(
                     block,
@@ -359,13 +362,23 @@ impl<'a> Lowering<'a> {
         depth: usize,
     ) -> StageResult<Reg> {
         let captures = self.captures(id, body, locals)?;
-        let function = self.function(id, &captures, None, depth)?;
+        let PureExprKind::Value(PureValue::Function(source)) = self.kind(id)? else {
+            return Err("closure requires a checked function".into());
+        };
+        let fields = self
+            .core
+            .shared()
+            .tuple_parameters(source.body(), source.parameter().id())
+            .filter(|plan| (1..=MAX_FIELD_ARGUMENTS).contains(&plan.arity));
+        let function = self.function(id, &captures, fields, depth)?;
         let environment = if captures.is_empty() {
             None
         } else {
-            let layout = self
-                .program
-                .layout(None, captures.iter().map(|capture| capture.1).collect());
+            let layout = self.program.layout(
+                false,
+                None,
+                captures.iter().map(|capture| capture.1).collect(),
+            );
             let record = Self::reserve(body, block, layout, captures.len(), Reservation::Ordinary);
             let fields = captures.into_iter().map(|capture| capture.2).collect();
             Some(body.emit(
@@ -922,7 +935,7 @@ impl<'a> Lowering<'a> {
     }
 
     fn coerce(
-        &self,
+        &mut self,
         value: Reg,
         expected: Ty,
         body: &mut Function,
@@ -945,11 +958,11 @@ impl<'a> Lowering<'a> {
                 domain: x,
                 result: y,
             },
-        ) = (&self.program.types[actual], &self.program.types[expected])
-            && self.program.word_callable(*a, *b)
-            && self.program.word_callable(*x, *y)
-            && self.may_retag_word(*a, *x)
-            && self.may_retag_word(*b, *y)
+        ) = (self.program.types[actual], self.program.types[expected])
+            && self.program.word_callable(a, b)
+            && self.program.word_callable(x, y)
+            && self.may_retag_word(a, x)?
+            && self.may_retag_word(b, y)?
         {
             Instruction::CoerceClosure(value)
         } else {
@@ -958,10 +971,37 @@ impl<'a> Lowering<'a> {
         Ok(body.emit(block, expected, instruction))
     }
 
-    fn may_retag_word(&self, from: Ty, to: Ty) -> bool {
-        from == to
-            || (from == ERASED && self.program.word_value(to))
-            || (to == ERASED && self.program.word_value(from))
+    fn may_retag_word(&mut self, from: Ty, to: Ty) -> StageResult<bool> {
+        fn compatible(
+            program: &Program,
+            from: Ty,
+            to: Ty,
+            work: &mut TypeWorkBudget,
+        ) -> StageResult<bool> {
+            work.charge(1).map_err(|()| Failure::Resource)?;
+            if from == to
+                || (from == ERASED && program.word_value(to))
+                || (to == ERASED && program.word_value(from))
+            {
+                return Ok(true);
+            }
+            let (Repr::Tuple(from), Repr::Tuple(to)) = (&program.types[from], &program.types[to])
+            else {
+                return Ok(false);
+            };
+            let from = &program.layouts[*from];
+            let to = &program.layouts[*to];
+            if !from.tuple || !to.tuple || from.fields.len() != to.fields.len() {
+                return Ok(false);
+            }
+            for (&from, &to) in from.fields.iter().zip(&to.fields) {
+                if !compatible(program, from, to, work)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        compatible(&self.program, from, to, self.work)
     }
 
     fn native_request(

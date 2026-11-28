@@ -816,3 +816,62 @@ fn direct_arguments() {
         assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
     }
 }
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn binary_callbacks() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/stage-0");
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-binary-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("binary-callbacks");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    let compiled = compile(root.join("binary_callbacks.ash"));
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    assert_eq!(evaluate_effect(core).unwrap().value.to_string(), "true");
+    assert_eq!(execute::execute(&graph, false).0, Ok(true));
+    let shared = graph
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| {
+            matches!(function.parameters.as_slice(), [_, a, b]
+            if function.registers[*a] == ir::ERASED && function.registers[*b] == ir::ERASED)
+        })
+        .map(|(id, _)| id)
+        .collect::<Vec<_>>();
+    let [shared] = shared.as_slice() else {
+        panic!("expected one generic binary invoker")
+    };
+    let call_sites = graph.functions.iter().flat_map(|function| &function.blocks).filter(|block| {
+        matches!(block.end, Some(ir::End::Invoke { operation: ir::Invoke::Call { callee: ir::Callee::Direct(target), .. }, .. }) if target == *shared)
+    }).count();
+    assert_eq!(call_sites, 3);
+    let native = publish(&compiled, directory.join("binary-callbacks"), &[]);
+    assert_eq!(
+        command(Command::new(native).env_clear()).stdout,
+        b"true : Bool\n"
+    );
+
+    machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
+    let reason = evaluate_effect(core).unwrap_err().reason_code();
+    assert!(!machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.get());
+    assert_eq!(reason, super::STORAGE_REFUSED);
+    assert_eq!(execute::execute(&graph, true).0, Err(reason));
+    let native = link(
+        &directory,
+        "binary-callbacks-refusal",
+        &graph,
+        Some(ir::Reservation::Nullary),
+        false,
+        &[],
+    );
+    let result = Command::new(native).env_clear().output().unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert_eq!(result.stderr, format!("{reason}\n").as_bytes());
+}

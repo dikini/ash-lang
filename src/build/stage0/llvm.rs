@@ -8,7 +8,7 @@ use super::{
     CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED,
     ir::{
         Arguments, BOOL, BlockId, Callee, End, Failure, Function, FunctionId, INT, Instruction,
-        Invoke, NativeReturn, Program, Reg, Repr, Reservation, StageResult, Ty,
+        Invoke, LayoutId, NativeReturn, Program, Reg, Repr, Reservation, StageResult, Ty,
     },
 };
 
@@ -53,7 +53,12 @@ pub(super) fn emit_with_runtime_work(
             .tag
             .iter()
             .map(|_| "i8")
-            .chain(layout.fields.iter().map(|&ty| storage_type(program, ty)))
+            .chain(
+                layout
+                    .fields
+                    .iter()
+                    .map(|&ty| storage_type(program, layout.tuple, ty)),
+            )
             .collect();
         writeln!(ir, "%layout{id} = type {{ {} }}", fields.join(", ")).unwrap();
     }
@@ -67,8 +72,19 @@ pub(super) fn emit_with_runtime_work(
         )
         .unwrap();
     }
+    let mut callable = vec![false; program.functions.len()];
+    for (_, instruction) in program
+        .functions
+        .iter()
+        .flat_map(|function| &function.blocks)
+        .flat_map(|block| &block.instructions)
+    {
+        if let Instruction::Closure { function, .. } = instruction {
+            callable[*function] = true;
+        }
+    }
     for (id, function) in program.functions.iter().enumerate() {
-        emit_function(&mut ir, program, id, function, refuse);
+        emit_function(&mut ir, program, id, function, callable[id], refuse);
     }
     let entry = if program.functions[0].can_fail() {
         "f0"
@@ -119,11 +135,43 @@ fn link_name(name: &str) -> String {
     escaped
 }
 
-fn storage_type(program: &Program, ty: Ty) -> &'static str {
-    if ty == BOOL {
+fn storage_type(program: &Program, tuple: bool, ty: Ty) -> &'static str {
+    if tuple && program.tuple_word(ty) {
+        "i64"
+    } else if ty == BOOL {
         "i8"
     } else {
         register_type(program, ty)
+    }
+}
+
+fn load_field(
+    ir: &mut String,
+    program: &Program,
+    layout: LayoutId,
+    index: usize,
+    base: &str,
+    dest: &str,
+) {
+    let info = &program.layouts[layout];
+    let ty = info.fields[index];
+    let offset = index + usize::from(info.tag.is_some());
+    let register = register_type(program, ty);
+    let stored = storage_type(program, info.tuple, ty);
+    writeln!(
+        ir,
+        "  %addr_{dest} = getelementptr %layout{layout}, ptr %{base}, i32 0, i32 {offset}"
+    )
+    .unwrap();
+    if register == stored {
+        writeln!(ir, "  %{dest} = load {stored}, ptr %addr_{dest}").unwrap();
+    } else {
+        writeln!(ir, "  %stored_{dest} = load {stored}, ptr %addr_{dest}").unwrap();
+        if stored == "i64" {
+            recover_word(ir, dest, &format!("stored_{dest}"), register);
+        } else {
+            writeln!(ir, "  %{dest} = trunc i8 %stored_{dest} to i1").unwrap();
+        }
     }
 }
 
@@ -136,6 +184,7 @@ fn emit_function(
     program: &Program,
     id: FunctionId,
     function: &Function,
+    callable: bool,
     refuse: Option<Reservation>,
 ) {
     let ty = |reg: Reg| register_type(program, function.registers[reg]);
@@ -239,7 +288,7 @@ fn emit_function(
                             writeln!(ir, "  %reply{reg} = call {{ ptr, ptr }} {name}({operands})")
                                 .unwrap();
                             for index in 0..2 {
-                                writeln!(ir, "  %native_field{reg}_{index} = extractvalue {{ ptr, ptr }} %reply{reg}, {index}\n  %native_addr{reg}_{index} = getelementptr %layout{layout}, ptr %r{record}, i32 0, i32 {index}\n  store ptr %native_field{reg}_{index}, ptr %native_addr{reg}_{index}").unwrap();
+                                writeln!(ir, "  %native_field{reg}_{index} = extractvalue {{ ptr, ptr }} %reply{reg}, {index}\n  %native_word{reg}_{index} = ptrtoint ptr %native_field{reg}_{index} to i64\n  %native_addr{reg}_{index} = getelementptr %layout{layout}, ptr %r{record}, i32 0, i32 {index}\n  store i64 %native_word{reg}_{index}, ptr %native_addr{reg}_{index}").unwrap();
                             }
                             writeln!(ir, "  %r{reg} = getelementptr i8, ptr %r{record}, i64 0")
                                 .unwrap();
@@ -251,13 +300,18 @@ fn emit_function(
                     layout,
                     index,
                 } => {
-                    let index = index + usize::from(program.layouts[*layout].tag.is_some());
-                    writeln!(ir, "  %addr{reg} = getelementptr %layout{layout}, ptr %r{record}, i32 0, i32 {index}").unwrap();
-                    if function.registers[*reg] == BOOL {
-                        writeln!(ir, "  %byte{reg} = load i8, ptr %addr{reg}\n  %r{reg} = trunc i8 %byte{reg} to i1").unwrap();
-                    } else {
-                        writeln!(ir, "  %r{reg} = load {}, ptr %addr{reg}", ty(*reg)).unwrap();
-                    }
+                    assert_eq!(
+                        program.layouts[*layout].fields[*index],
+                        function.registers[*reg]
+                    );
+                    load_field(
+                        ir,
+                        program,
+                        *layout,
+                        *index,
+                        &format!("r{record}"),
+                        &format!("r{reg}"),
+                    );
                 }
                 Instruction::TagIs { record, tag } => {
                     writeln!(ir, "  %tag{reg} = load i8, ptr %r{record}\n  %r{reg} = icmp eq i8 %tag{reg}, {tag}").unwrap();
@@ -276,7 +330,12 @@ fn emit_function(
                         let offset = index + usize::from(layout_info.tag.is_some());
                         let address = format!("%field{reg}_{index}");
                         writeln!(ir, "  {address} = getelementptr %layout{layout}, ptr %r{record}, i32 0, i32 {offset}").unwrap();
-                        if field_ty == BOOL {
+                        if layout_info.tuple && program.tuple_word(field_ty) && ty(*field) != "i64"
+                        {
+                            let stored = format!("stored{reg}_{index}");
+                            erase_word(ir, &stored, &format!("r{field}"), ty(*field));
+                            writeln!(ir, "  store i64 %{stored}, ptr {address}").unwrap();
+                        } else if field_ty == BOOL {
                             writeln!(ir, "  %stored{reg}_{index} = zext i1 %r{field} to i8\n  store i8 %stored{reg}_{index}, ptr {address}").unwrap();
                         } else {
                             writeln!(ir, "  store {} %r{field}, ptr {address}", ty(*field))
@@ -291,8 +350,8 @@ fn emit_function(
                 } => {
                     let env = environment.map_or_else(|| "null".into(), |reg| format!("%r{reg}"));
                     let target = &program.functions[*function];
-                    assert_eq!(target.parameters, [0], "first-class callable entry");
-                    let callable = if !target.can_fail()
+                    let callable = if target.parameters != [0]
+                        || !target.can_fail()
                         || program.word_callable(target.registers[0], target.result)
                     {
                         "closure"
@@ -413,26 +472,12 @@ fn emit_function(
         }
     }
     writeln!(ir, "}}").unwrap();
-    if function.parameters != [0] {
+    if !callable && function.parameters != [0] {
         return;
     }
-    if id != 0 && program.word_callable(function.registers[0], function.result) {
-        emit_word_callable(ir, id, ty(0), result, fallible);
-    } else if !fallible {
-        // A first-class callable uses the status ABI unless lowering knows
-        // its exact callee. The adapter leaves the worker's return scalar.
-        let argument = ty(0);
-        writeln!(
-            ir,
-            "
-define internal {{ i1, {result} }} @__ash_s0_closure{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth) {{
-entry:
-  %value = call {result} @__ash_s0_f{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth)
-  %ok = insertvalue {{ i1, {result} }} {{ i1 true, {result} zeroinitializer }}, {result} %value, 1
-  ret {{ i1, {result} }} %ok
-}}"
-        )
-        .unwrap();
+    let word = id != 0 && program.word_callable(function.registers[0], function.result);
+    if word || !fallible || function.parameters != [0] {
+        emit_callable(ir, program, function, id, word);
     }
 }
 
@@ -452,34 +497,65 @@ fn recover_word(ir: &mut String, dest: &str, value: &str, target: &str) {
     }
 }
 
-fn emit_word_callable(
+fn emit_callable(
     ir: &mut String,
+    program: &Program,
+    function: &Function,
     id: FunctionId,
-    argument: &str,
-    result: &str,
-    fallible: bool,
+    word: bool,
 ) {
-    writeln!(ir, "
-define internal {{ i1, i64 }} @__ash_s0_closure{id}(ptr %ctx, i64 %word, ptr %environment, i32 %depth) {{
-entry:").unwrap();
-    recover_word(ir, "argument", "word", argument);
-    if fallible {
-        writeln!(ir, "  %returned = call {{ i1, {result} }} @__ash_s0_f{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth)
-  %status = extractvalue {{ i1, {result} }} %returned, 0
-  %value = extractvalue {{ i1, {result} }} %returned, 1").unwrap();
+    let domain = function.registers[0];
+    let argument = register_type(program, domain);
+    let result = register_type(program, function.result);
+    let returned = if word { "i64" } else { result };
+    let (incoming, name) = if word {
+        ("i64", "word")
     } else {
-        writeln!(ir, "  %value = call {result} @__ash_s0_f{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth)
-  %status = or i1 true, false").unwrap();
+        (argument, "argument")
+    };
+    writeln!(ir, "\ndefine internal {{ i1, {returned} }} @__ash_s0_closure{id}(ptr %ctx, {incoming} %{name}, ptr %environment, i32 %depth) {{\nentry:").unwrap();
+    if word {
+        recover_word(ir, "argument", "word", argument);
     }
-    erase_word(ir, "result", "value", result);
-    writeln!(
-        ir,
-        "  %header = insertvalue {{ i1, i64 }} zeroinitializer, i1 %status, 0
-  %reply = insertvalue {{ i1, i64 }} %header, i64 %result, 1
-  ret {{ i1, i64 }} %reply
-}}"
-    )
-    .unwrap();
+    let arguments = if function.parameters == [0] {
+        format!("{argument} %argument")
+    } else {
+        let Repr::Tuple(layout) = program.types[domain] else {
+            unreachable!("field entry requires a tuple")
+        };
+        let mut operands = Vec::new();
+        for (index, &reg) in function.parameters.iter().enumerate() {
+            let dest = format!("argument_{index}");
+            load_field(ir, program, layout, index, "argument", &dest);
+            operands.push(format!(
+                "{} %{dest}",
+                register_type(program, function.registers[reg])
+            ));
+        }
+        operands.join(", ")
+    };
+    let target = format!("@__ash_s0_f{id}(ptr %ctx, {arguments}, ptr %environment, i32 %depth)");
+    if function.can_fail() {
+        writeln!(ir, "  %returned = call {{ i1, {result} }} {target}").unwrap();
+        if !word {
+            writeln!(ir, "  ret {{ i1, {result} }} %returned\n}}").unwrap();
+            return;
+        }
+        writeln!(ir, "  %status = extractvalue {{ i1, {result} }} %returned, 0\n  %value = extractvalue {{ i1, {result} }} %returned, 1").unwrap();
+    } else {
+        writeln!(
+            ir,
+            "  %value = call {result} {target}\n  %status = or i1 true, false"
+        )
+        .unwrap();
+    }
+    let value = if word {
+        erase_word(ir, "result", "value", result);
+        "result"
+    } else {
+        "value"
+    };
+    writeln!(ir, "  %header = insertvalue {{ i1, {returned} }} zeroinitializer, i1 %status, 0\n  %reply = insertvalue {{ i1, {returned} }} %header, {returned} %{value}, 1\n  ret {{ i1, {returned} }} %reply\n}}").unwrap();
 }
 
 fn emit_main(ir: &mut String, entry: &str, integer: bool, report_allocations: bool, work: u64) {
