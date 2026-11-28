@@ -4151,6 +4151,56 @@ fn substitute_authority_metadata<E, R: Borrow<Type>>(
     })
 }
 
+// Keep the common shallow substitution in local scratch. Deep and wide types
+// use the same fallible heap growth and retain the same traversal order.
+struct SubstitutionStack<T, const N: usize> {
+    inline: [Option<T>; N],
+    used: usize,
+    spill: Vec<T>,
+}
+
+impl<T, const N: usize> SubstitutionStack<T, N> {
+    fn new() -> Self {
+        Self {
+            inline: [const { None }; N],
+            used: 0,
+            spill: Vec::new(),
+        }
+    }
+
+    fn try_reserve(&mut self, additional: usize) -> Result<(), std::collections::TryReserveError> {
+        self.spill
+            .try_reserve(additional.saturating_sub(N - self.used))
+    }
+
+    fn push(&mut self, value: T) {
+        if self.used < N {
+            self.inline[self.used] = Some(value);
+            self.used += 1;
+        } else {
+            debug_assert!(self.spill.len() < self.spill.capacity());
+            self.spill.push(value);
+        }
+    }
+
+    fn pop(&mut self) -> Option<T> {
+        self.spill.pop().or_else(|| {
+            self.used = self.used.checked_sub(1)?;
+            self.inline[self.used].take()
+        })
+    }
+
+    fn drain_suffix(&mut self, count: usize) -> impl Iterator<Item = T> + '_ {
+        let spilled = self.spill.len().min(count);
+        let length = self.used;
+        self.used -= count - spilled;
+        self.inline[self.used..length]
+            .iter_mut()
+            .map(|slot| slot.take().expect("live substitution value"))
+            .chain(self.spill.drain(self.spill.len() - spilled..))
+    }
+}
+
 #[allow(
     clippy::type_complexity,
     reason = "the local traversal shape mirrors substitution state without a module-level alias"
@@ -4205,15 +4255,14 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
             })
     };
     let mut active_shadows = HashMap::new();
-    let mut work = Vec::new();
+    let mut work = SubstitutionStack::<_, 8>::new();
     charge(1)?;
-    work.try_reserve_exact(1).map_err(|_| allocation_error())?;
     work.push(match root {
         SubstitutionRoot::Row(row) => Task::VisitRow(row, true),
         SubstitutionRoot::Type(ty) => Task::Visit(ty, true),
         SubstitutionRoot::Argument(argument) => Task::VisitArgument(argument, true),
     });
-    let mut rebuilt: Vec<StructuralValue> = Vec::new();
+    let mut rebuilt = SubstitutionStack::<StructuralValue, 4>::new();
     while let Some(task) = work.pop() {
         work.try_reserve(4).map_err(|_| allocation_error())?;
         rebuilt.try_reserve(1).map_err(|_| allocation_error())?;
@@ -4607,7 +4656,7 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
                 elements
                     .try_reserve_exact(count)
                     .map_err(|_| allocation_error())?;
-                for value in rebuilt.drain(rebuilt.len() - count..) {
+                for value in rebuilt.drain_suffix(count) {
                     elements.push(value.into_inner());
                 }
                 rebuilt.push(StructuralValue::type_value(Type::Tuple(
@@ -4681,7 +4730,7 @@ fn substitute_structural_type_and_row_variables<E, R: Borrow<Type>>(
                 suffix
                     .try_reserve_exact(shape.argument_count)
                     .map_err(|_| allocation_error())?;
-                suffix.extend(rebuilt.drain(rebuilt.len() - shape.argument_count..));
+                suffix.extend(rebuilt.drain_suffix(shape.argument_count));
                 let mut arguments = suffix.into_iter();
                 fn rebuild_instances<E>(
                     shapes: Box<[(EffectId, usize)]>,
