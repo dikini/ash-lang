@@ -1,8 +1,16 @@
 //! Build executable display workers from the checked, closed result type.
 
-use super::super::ir::{DisplayCase, DisplayForm, DisplayNode, ResultDisplay};
-use super::*;
-use crate::types::{clone_type_with_budget, substitute_type_variables_with};
+use std::collections::HashMap;
+
+use crate::{
+    resolved::ResolvedNominalDeclarationKind,
+    types::{Type, clone_type_with_budget, substitute_type_variables_with},
+};
+
+use super::super::ir::{
+    DisplayCase, DisplayForm, DisplayNode, Failure, Repr, ResultDisplay, StageResult,
+};
+use super::Lowering;
 
 impl Lowering<'_> {
     pub(super) fn observe_result(&mut self, ty: &Type) -> StageResult<ResultDisplay> {

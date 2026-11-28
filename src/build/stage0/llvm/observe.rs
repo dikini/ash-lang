@@ -1,7 +1,11 @@
 //! Emit typed result traversal and publish the completed display once.
 
-use super::super::ir::{DisplayForm, ResultDisplay};
-use super::*;
+use std::fmt::Write;
+
+use crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT;
+
+use super::super::ir::{DisplayForm, ERASED, LayoutId, Program, ResultDisplay};
+use super::{load_field, recover_word, register_type};
 
 pub(super) fn emit(
     ir: &mut String,
