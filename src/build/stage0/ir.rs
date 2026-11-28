@@ -1,5 +1,8 @@
 //! Executable representations and typed SSA for the concrete stage-0 profile.
 
+use crate::foreign::checked_source::NativeArgument;
+use crate::machine_scalar::{MachineOperation, ScalarKind};
+
 pub type Ty = usize;
 pub type Reg = usize;
 pub type BlockId = usize;
@@ -26,6 +29,8 @@ pub const STORAGE: Ty = 2;
 pub const ERASED: Ty = 3;
 pub const ADDRESS: Ty = 4;
 pub const INT: Ty = 5;
+pub const BYTES: Ty = 6;
+pub const STRING: Ty = 7;
 pub const MAX_FIELD_ARGUMENTS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +41,10 @@ pub enum Repr {
     Erased,
     Address,
     Int,
+    Bytes,
+    String,
+    Machine(ScalarKind),
+    MachineResult,
     Tuple(LayoutId),
     Nominal,
     Closure { domain: Ty, result: Ty },
@@ -45,6 +54,8 @@ pub enum Repr {
 pub struct Layout {
     pub tuple: bool,
     pub tag: Option<u8>,
+    // A capture record starts with the indirect call entry, then its fields.
+    pub captures: bool,
     pub fields: Vec<Ty>,
 }
 
@@ -57,6 +68,12 @@ pub struct Program {
     pub display: Option<ResultDisplay>,
     pub uses_integers: bool,
     pub integer_literals: Vec<IntegerLiteral>,
+    pub recursive_data: bool,
+    pub recursive_groups: Vec<Vec<LayoutId>>,
+    pub uses_packed: bool,
+    pub uses_machine: bool,
+    pub uses_deferred: bool,
+    pub packed_literals: Vec<Box<[u8]>>,
 }
 
 #[derive(Debug)]
@@ -76,6 +93,11 @@ pub enum DisplayForm {
     Bool,
     Unit,
     Int,
+    Bytes,
+    String,
+    Function,
+    Address,
+    Machine(ScalarKind),
     Tuple {
         layout: LayoutId,
         children: Vec<usize>,
@@ -103,13 +125,41 @@ pub enum NativeReturn {
     Void,
     Address,
     PointerPair,
+    Scalar(ScalarKind),
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct NativeImport {
     pub name: String,
-    pub arguments: usize,
+    pub arguments: Vec<NativeArgument>,
     pub result: NativeReturn,
+}
+
+impl NativeImport {
+    pub fn same_abi(&self, other: &Self) -> bool {
+        fn same_scalar(a: ScalarKind, b: ScalarKind) -> bool {
+            a.width() == b.width()
+                && a.float() == b.float()
+                && (a.width() >= 32 || a.signed() == b.signed())
+        }
+        fn pointers(argument: NativeArgument) -> bool {
+            matches!(argument, NativeArgument::Address | NativeArgument::Bytes)
+        }
+        let result = match (self.result, other.result) {
+            (NativeReturn::Scalar(a), NativeReturn::Scalar(b)) => same_scalar(a, b),
+            (a, b) => a == b,
+        };
+        result
+            && self.arguments.len() == other.arguments.len()
+            && self
+                .arguments
+                .iter()
+                .zip(&other.arguments)
+                .all(|(&a, &b)| match (a, b) {
+                    (NativeArgument::Scalar(a), NativeArgument::Scalar(b)) => same_scalar(a, b),
+                    _ => pointers(a) && pointers(b),
+                })
+    }
 }
 
 #[derive(Debug)]
@@ -135,10 +185,45 @@ pub enum Instruction {
     Bool(bool),
     Unit,
     SmallInt(i64),
+    MachineBits(u64),
+    MachineConstruct {
+        kind: ScalarKind,
+        value: Reg,
+    },
+    MachineBinary {
+        kind: ScalarKind,
+        operation: MachineOperation,
+        left: Reg,
+        right: Reg,
+    },
+    MachineTagged {
+        value: Reg,
+        tag: u8,
+    },
+    MachinePayload(Reg),
     Erase(Reg),
     Recover(Reg),
-    CoerceClosure(Reg),
+    Retag(Reg),
+    Deferred(Reg),
+    RecursivePart {
+        record: Reg,
+        group: usize,
+        index: usize,
+    },
+    RecursiveRef(Reg),
+    SetRecursive {
+        slot: Reg,
+        value: Reg,
+    },
+    PackedLiteral(usize),
+    PackedLength(Reg),
+    PackedByte {
+        source: Reg,
+        index: Reg,
+    },
     IsNull(Reg),
+    NullAddress,
+    AddressEqual(Reg, Reg),
     NativeCall {
         import: usize,
         arguments: Vec<Reg>,
@@ -168,6 +253,7 @@ pub enum Instruction {
 pub enum Callee {
     Direct(FunctionId),
     Closure(Reg),
+    CheckedHandler(Reg),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,21 +279,51 @@ pub enum Reservation {
     Ordinary,
     Nullary,
     NativePair(usize),
+    Packed,
+    RecursiveGroup,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PackedTest {
+    Utf8,
+    Equal,
+    Appendable,
+    ContainsIndex,
 }
 
 #[derive(Debug)]
 pub enum Invoke {
+    QuoteGuard,
     PrepareArguments(usize),
+    Instantiate(Reg),
     IntegerLiteral(usize),
+    MachineInspect {
+        kind: ScalarKind,
+        value: Reg,
+    },
+    DemandI32(Reg),
     Integer {
         primitive: crate::core::Primitive,
         left: Reg,
         right: Reg,
     },
+    PackedCopy {
+        source: Reg,
+        suffix: Option<Reg>,
+    },
+    PackedTest {
+        test: PackedTest,
+        source: Reg,
+        other: Option<Reg>,
+    },
     Reserve {
         layout: LayoutId,
         work: usize,
         site: Reservation,
+    },
+    ReserveRecursive {
+        group: usize,
+        work: usize,
     },
     Call {
         callee: Callee,
@@ -323,16 +439,33 @@ impl Program {
                 | Repr::Address
                 | Repr::Nominal
                 | Repr::Int
+                | Repr::Bytes
+                | Repr::String
+                | Repr::Machine(_)
                 | Repr::Tuple(_)
+                | Repr::Closure { .. }
         )
     }
 
-    pub fn word_callable(&self, domain: Ty, result: Ty) -> bool {
-        self.word_value(domain) && self.word_value(result)
+    pub fn layout(&mut self, tuple: bool, tag: Option<u8>, fields: Vec<Ty>) -> LayoutId {
+        self.intern_layout(Layout {
+            tuple,
+            tag,
+            captures: false,
+            fields,
+        })
     }
 
-    pub fn layout(&mut self, tuple: bool, tag: Option<u8>, fields: Vec<Ty>) -> LayoutId {
-        let layout = Layout { tuple, tag, fields };
+    pub fn capture_layout(&mut self, fields: Vec<Ty>) -> LayoutId {
+        self.intern_layout(Layout {
+            tuple: false,
+            tag: None,
+            captures: true,
+            fields,
+        })
+    }
+
+    fn intern_layout(&mut self, layout: Layout) -> LayoutId {
         if let Some(index) = self
             .layouts
             .iter()

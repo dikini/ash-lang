@@ -1,16 +1,21 @@
 //! Reference execution of the lowered graph, without consulting Core.
 
-use super::{CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*};
+use super::{
+    CALL_DEPTH_EXHAUSTED, FOREIGN_BINDING, HEAP_CAPACITY, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*,
+};
 use crate::{
     core::Primitive,
     foreign::source_runtime::{NativeArgument, NativeCallError, NativeReply},
     integer::Integer,
+    machine_scalar::{MachineOperation as Op, Scalar, ScalarKind, integer_operation},
 };
 
 pub type NativeProvider =
     fn(&NativeImport, &[NativeArgument]) -> std::result::Result<NativeReply, NativeCallError>;
 
 type Outcome<T> = std::result::Result<T, &'static str>;
+const I32_ZERO: &str = "checked I32 zero divisor";
+const I32_RANGE: &str = "checked I32 unrepresentable result";
 
 #[derive(Clone, Copy, Debug)]
 enum Value {
@@ -19,10 +24,46 @@ enum Value {
     Unit,
     Address(*mut core::ffi::c_void),
     Record(usize),
+    Recursive(usize),
+    PackedLiteral(usize),
+    Packed(usize),
+    Machine(u64),
+    MachineResult(u64, u8),
     Closure(FunctionId, Option<usize>),
+    Deferred(FunctionId, Option<usize>),
 }
 
 impl Value {
+    fn address(self) -> *mut core::ffi::c_void {
+        let Self::Address(address) = self else {
+            unreachable!("checked address")
+        };
+        address
+    }
+    fn machine_bits(self) -> u64 {
+        let Self::Machine(bits) = self else {
+            unreachable!("checked machine operand")
+        };
+        bits
+    }
+
+    fn scalar(self, kind: ScalarKind) -> Scalar {
+        let bits = self.machine_bits();
+        let number = if kind.signed() {
+            i128::from(bits as i64)
+        } else {
+            i128::from(bits)
+        };
+        Scalar::from_int(kind, number).expect("checked scalar representation")
+    }
+
+    fn machine_result(self) -> (u64, u8) {
+        let Self::MachineResult(bits, tag) = self else {
+            unreachable!("checked scalar outcome")
+        };
+        (bits, tag)
+    }
+
     fn record(self) -> usize {
         let Self::Record(index) = self else {
             unreachable!("record operand")
@@ -47,6 +88,7 @@ struct Record {
 struct Invocation {
     records: Vec<Record>,
     integers: Vec<Integer>,
+    packed: Vec<Box<[u8]>>,
     remaining_work: usize,
     refuse: Option<Reservation>,
     native: Option<NativeProvider>,
@@ -82,7 +124,7 @@ pub fn execute_display(program: &Program) -> Outcome<String> {
     let display = program.display.as_ref().expect("nominal observation");
     let (invocation, value) = run(program, None, None, usize::MAX);
     let mut output = String::new();
-    invocation.display(display, 0, value?, 0, &mut output)?;
+    invocation.display(display, 0, value?, 0, &mut Vec::new(), &mut output)?;
     Ok(output)
 }
 
@@ -95,6 +137,7 @@ fn run(
     let mut invocation = Invocation {
         records: Vec::new(),
         integers: Vec::new(),
+        packed: Vec::new(),
         remaining_work: work,
         refuse,
         native,
@@ -108,7 +151,7 @@ struct Activation {
     block: BlockId,
     depth: usize,
     values: Vec<Value>,
-    returning_to: Option<(BlockId, BlockId)>,
+    returning_to: Option<(BlockId, BlockId, bool)>,
 }
 
 impl Activation {
@@ -158,21 +201,135 @@ impl Activation {
 }
 
 impl Invocation {
+    fn bytes<'a>(&'a self, program: &'a Program, value: Value) -> &'a [u8] {
+        match value {
+            Value::PackedLiteral(index) => &program.packed_literals[index],
+            Value::Packed(index) => &self.packed[index],
+            _ => unreachable!("checked packed operand"),
+        }
+    }
+
+    fn copy_bytes(
+        &mut self,
+        program: &Program,
+        source: Value,
+        suffix: Option<Value>,
+    ) -> Outcome<Value> {
+        let suffix = suffix.map(|value| {
+            u8::try_from(self.integer(value).to_i64().expect("checked byte suffix"))
+                .expect("checked byte range")
+        });
+        let length = self.bytes(program, source).len() + usize::from(suffix.is_some());
+        self.charge(length + 1)?;
+        if self.refuse == Some(Reservation::Packed) {
+            return Err(HEAP_CAPACITY);
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length).map_err(|_| HEAP_CAPACITY)?;
+        bytes.extend_from_slice(self.bytes(program, source));
+        bytes.extend(suffix);
+        self.packed.try_reserve(1).map_err(|_| HEAP_CAPACITY)?;
+        let index = self.packed.len();
+        self.packed.push(bytes.into_boxed_slice());
+        Ok(Value::Packed(index))
+    }
+
+    fn test_bytes(
+        &mut self,
+        program: &Program,
+        test: PackedTest,
+        source: Value,
+        other: Option<Value>,
+    ) -> Outcome<Value> {
+        let len = self.bytes(program, source).len();
+        let result = match test {
+            PackedTest::Utf8 => {
+                self.charge(len)?;
+                std::str::from_utf8(self.bytes(program, source)).is_ok()
+            }
+            PackedTest::Equal => {
+                let other = other.expect("checked second packed operand");
+                self.charge(len.min(self.bytes(program, other).len()))?;
+                self.bytes(program, source) == self.bytes(program, other)
+            }
+            PackedTest::Appendable | PackedTest::ContainsIndex => {
+                let integer = self.integer(other.expect("checked integer operand"));
+                let width =
+                    usize::try_from(integer.magnitude_byte_length()).map_err(|_| WORK_EXHAUSTED)?;
+                let index = integer.to_usize();
+                if matches!(test, PackedTest::ContainsIndex) {
+                    self.charge(width + 3)?;
+                    index.is_some_and(|index| index < len)
+                } else {
+                    let immediate = integer
+                        .to_i64()
+                        .is_some_and(|value| (-(1i64 << 62)..(1i64 << 62)).contains(&value));
+                    if !immediate {
+                        self.charge(width)?;
+                    }
+                    index.is_some_and(|index| u8::try_from(index).is_ok())
+                }
+            }
+        };
+        Ok(Value::Bool(result))
+    }
+    fn resolved_record(&self, value: Value) -> usize {
+        if let Value::Recursive(slot) = value {
+            // Guarded initialization publishes the constructor directly into
+            // its slot. Recursive links in its payload are resolved on demand.
+            return self.records[slot].fields[0].record();
+        }
+        value.record()
+    }
     fn display(
         &self,
         display: &ResultDisplay,
         node: usize,
         value: Value,
         depth: usize,
+        active: &mut Vec<usize>,
         output: &mut String,
     ) -> Outcome<()> {
         if depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
             return Err(CALL_DEPTH_EXHAUSTED);
         }
-        match &display.nodes[node].form {
+        let form = &display.nodes[node].form;
+        let track = matches!(
+            form,
+            DisplayForm::Nominal(_)
+                | DisplayForm::Tuple {
+                    parentheses: true,
+                    ..
+                }
+        );
+        if track {
+            let index = self.resolved_record(value);
+            if active.contains(&index) {
+                output.push_str("<cycle>");
+                return Ok(());
+            }
+            active.push(index);
+        }
+        match form {
             DisplayForm::Bool => output.push_str(if value.boolean() { "true" } else { "false" }),
             DisplayForm::Unit => output.push_str("()"),
             DisplayForm::Int => output.push_str(&self.integer(value).to_string()),
+            DisplayForm::Address => output.push_str("<address>"),
+            DisplayForm::Function => output.push_str("<function>"),
+            DisplayForm::Machine(kind) => output.push_str(&value.scalar(*kind).to_string()),
+            DisplayForm::Bytes | DisplayForm::String => {
+                use std::fmt::Write;
+                let Value::Packed(index) = value else {
+                    unreachable!("observed packed backing");
+                };
+                let bytes = &self.packed[index];
+                if matches!(form, DisplayForm::String) {
+                    let text = std::str::from_utf8(bytes).expect("checked UTF-8");
+                    write!(output, "{text:?}").unwrap();
+                } else {
+                    write!(output, "{bytes:?}").unwrap();
+                }
+            }
             DisplayForm::Tuple {
                 children,
                 parentheses,
@@ -188,14 +345,14 @@ impl Invocation {
                     if index > 0 {
                         output.push_str(", ");
                     }
-                    self.display(display, child, field, depth + 1, output)?;
+                    self.display(display, child, field, depth + 1, active, output)?;
                 }
                 if *parentheses {
                     output.push(')');
                 }
             }
             DisplayForm::Nominal(cases) => {
-                let record = &self.records[value.record()];
+                let record = &self.records[self.resolved_record(value)];
                 assert!(record.published);
                 let case = cases
                     .iter()
@@ -204,16 +361,19 @@ impl Invocation {
                 output.push_str(&case.name);
                 if let Some(child) = case.payload {
                     output.push('(');
-                    self.display(display, child, record.fields[0], depth + 1, output)?;
+                    self.display(display, child, record.fields[0], depth + 1, active, output)?;
                     output.push(')');
                 }
             }
+        }
+        if track {
+            active.pop();
         }
         Ok(())
     }
 
     fn record_view(&self, program: &Program, value: Value, layout: LayoutId) -> &Record {
-        let record = &self.records[value.record()];
+        let record = &self.records[self.resolved_record(value)];
         let backing = &program.layouts[record.layout];
         let view = &program.layouts[layout];
         // The lowering proves the semantic relation. These checks
@@ -301,15 +461,97 @@ impl Invocation {
                     Instruction::Bool(value) => Value::Bool(*value),
                     Instruction::Unit => Value::Unit,
                     Instruction::SmallInt(number) => self.integer_value(Integer::from_i64(*number)),
+                    Instruction::MachineBits(bits) => Value::Machine(*bits),
+                    Instruction::MachineConstruct { kind, value } => {
+                        match self
+                            .integer(values[*value])
+                            .to_i128()
+                            .and_then(|value| Scalar::from_int(*kind, value))
+                        {
+                            Some(scalar) => Value::MachineResult(scalar.to_int() as u64, 0),
+                            None => Value::MachineResult(0, 1),
+                        }
+                    }
+                    Instruction::MachineBinary {
+                        kind,
+                        operation,
+                        left,
+                        right,
+                    } => {
+                        let left = values[*left].scalar(*kind);
+                        let right = values[*right].scalar(*kind);
+                        if operation.checked() {
+                            let (tag, scalar) = integer_operation(*operation, left, right);
+                            Value::MachineResult(
+                                scalar.map_or(0, |value| value.to_int() as u64),
+                                tag as u8,
+                            )
+                        } else {
+                            let a = left.to_int();
+                            let b = right.to_int();
+                            Value::Machine(u64::from(match operation {
+                                Op::Eq => a == b,
+                                Op::Ne => a != b,
+                                Op::Lt => a < b,
+                                Op::Le => a <= b,
+                                Op::Gt => a > b,
+                                Op::Ge => a >= b,
+                                _ => unreachable!("checked scalar comparison"),
+                            }))
+                        }
+                    }
+                    Instruction::MachineTagged { value, tag } => {
+                        Value::Bool(values[*value].machine_result().1 == *tag)
+                    }
+                    Instruction::MachinePayload(value) => {
+                        Value::Machine(values[*value].machine_result().0)
+                    }
                     // The reference executor keeps the semantic payload.
                     Instruction::Erase(value)
                     | Instruction::Recover(value)
-                    | Instruction::CoerceClosure(value) => values[*value],
-                    Instruction::IsNull(value) => {
-                        let Value::Address(address) = values[*value] else {
-                            unreachable!("checked address")
+                    | Instruction::Retag(value) => values[*value],
+                    Instruction::Deferred(value) => {
+                        let Value::Closure(function, environment) = values[*value] else {
+                            unreachable!("checked deferred recipe");
                         };
-                        Value::Bool(address.is_null())
+                        Value::Deferred(function, environment)
+                    }
+                    Instruction::RecursivePart {
+                        record,
+                        group,
+                        index,
+                    } => {
+                        let member = values[*record].record() + index;
+                        assert_eq!(
+                            self.records[member].layout,
+                            program.recursive_groups[*group][*index]
+                        );
+                        Value::Record(member)
+                    }
+                    Instruction::RecursiveRef(slot) => Value::Recursive(values[*slot].record()),
+                    Instruction::SetRecursive { slot, value } => {
+                        let record = &mut self.records[values[*slot].record()];
+                        assert!(!record.published);
+                        record.fields.push(values[*value]);
+                        record.published = true;
+                        Value::Unit
+                    }
+                    Instruction::PackedLiteral(index) => Value::PackedLiteral(*index),
+                    Instruction::PackedLength(value) => self.integer_value(Integer::from_usize(
+                        self.bytes(program, values[*value]).len(),
+                    )),
+                    Instruction::PackedByte { source, index } => {
+                        let index = self
+                            .integer(values[*index])
+                            .to_usize()
+                            .expect("checked index");
+                        let byte = self.bytes(program, values[*source])[index];
+                        self.integer_value(Integer::from_u64(byte.into()))
+                    }
+                    Instruction::IsNull(value) => Value::Bool(values[*value].address().is_null()),
+                    Instruction::NullAddress => Value::Address(core::ptr::null_mut()),
+                    Instruction::AddressEqual(left, right) => {
+                        Value::Bool(values[*left].address() == values[*right].address())
                     }
                     Instruction::NativeCall {
                         import,
@@ -319,11 +561,18 @@ impl Invocation {
                         let import = &program.imports[*import];
                         let arguments: Vec<_> = arguments
                             .iter()
-                            .map(|reg| {
-                                let Value::Address(address) = values[*reg] else {
-                                    unreachable!("checked address")
-                                };
-                                NativeArgument::Pointer(address)
+                            .zip(&import.arguments)
+                            .map(|(&reg, argument)| {
+                                use crate::foreign::checked_source::NativeArgument as Kind;
+                                match argument {
+                                    Kind::Address => NativeArgument::Pointer(values[reg].address()),
+                                    Kind::Bytes => NativeArgument::Pointer(
+                                        self.bytes(program, values[reg]).as_ptr().cast_mut().cast(),
+                                    ),
+                                    Kind::Scalar(kind) => {
+                                        NativeArgument::Scalar(values[reg].scalar(*kind))
+                                    }
+                                }
                             })
                             .collect();
                         let native = self.native.expect("native test provider");
@@ -333,6 +582,11 @@ impl Invocation {
                                 if import.result == NativeReturn::Address =>
                             {
                                 Value::Address(address)
+                            }
+                            NativeReply::Scalar(scalar)
+                                if import.result == NativeReturn::Scalar(scalar.kind()) =>
+                            {
+                                Value::Machine(scalar.to_int() as u64)
                             }
                             NativeReply::PointerPair(pair)
                                 if import.result == NativeReturn::PointerPair =>
@@ -358,7 +612,7 @@ impl Invocation {
                         index,
                     } => self.record_view(program, values[*record], *layout).fields[*index],
                     Instruction::TagIs { record, tag } => {
-                        let record = &self.records[values[*record].record()];
+                        let record = &self.records[self.resolved_record(values[*record])];
                         assert!(record.published);
                         Value::Bool(program.layouts[record.layout].tag == Some(*tag))
                     }
@@ -391,6 +645,62 @@ impl Invocation {
                     };
                 }
                 End::Jump { block, value } => active.transfer(program, block, active.values[value]),
+                End::Invoke {
+                    operation: Invoke::QuoteGuard,
+                    failure: target,
+                    ..
+                } => {
+                    failure = Some(FOREIGN_BINDING);
+                    active.block = target;
+                }
+                End::Invoke {
+                    operation: Invoke::MachineInspect { kind, value },
+                    success,
+                    ..
+                } => {
+                    let value = self.integer_value(Integer::from_i128(
+                        active.values[value].scalar(kind).to_int(),
+                    ));
+                    active.transfer(program, success, value);
+                }
+                End::Invoke {
+                    operation: Invoke::DemandI32(value),
+                    success,
+                    failure: target,
+                } => {
+                    let (bits, tag) = active.values[value].machine_result();
+                    if tag == 0 {
+                        active.transfer(program, success, Value::Machine(bits));
+                    } else {
+                        failure = Some(if tag == 1 { I32_ZERO } else { I32_RANGE });
+                        active.block = target;
+                    }
+                }
+                End::Invoke {
+                    operation: Invoke::Instantiate(value),
+                    success,
+                    failure: target,
+                } => {
+                    let value = active.values[value];
+                    if let Value::Deferred(function, environment) = value {
+                        if active.depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
+                            failure = Some(CALL_DEPTH_EXHAUSTED);
+                            active.block = target;
+                            continue;
+                        }
+                        let child = Activation::new(
+                            program,
+                            function,
+                            &[Value::Unit],
+                            environment,
+                            active.depth + 1,
+                        );
+                        active.returning_to = Some((success, target, false));
+                        callers.push(std::mem::replace(&mut active, child));
+                    } else {
+                        active.transfer(program, success, value);
+                    }
+                }
                 End::Invoke {
                     operation: Invoke::PrepareArguments(work),
                     success,
@@ -448,6 +758,62 @@ impl Invocation {
                     }
                 },
                 End::Invoke {
+                    operation: Invoke::ReserveRecursive { group, work },
+                    success,
+                    failure: target,
+                } => {
+                    let start = self.records.len();
+                    let prepared = self.charge(work).and_then(|()| {
+                        for &layout in &program.recursive_groups[group] {
+                            self.reserve(program, layout, 0, Reservation::RecursiveGroup)?;
+                        }
+                        Ok(Value::Record(start))
+                    });
+                    match prepared {
+                        Ok(value) => active.transfer(program, success, value),
+                        Err(reason) => {
+                            failure = Some(reason);
+                            active.block = target;
+                        }
+                    }
+                }
+                End::Invoke {
+                    operation: Invoke::PackedCopy { source, suffix },
+                    success,
+                    failure: target,
+                } => match self.copy_bytes(
+                    program,
+                    active.values[source],
+                    suffix.map(|reg| active.values[reg]),
+                ) {
+                    Ok(value) => active.transfer(program, success, value),
+                    Err(reason) => {
+                        failure = Some(reason);
+                        active.block = target;
+                    }
+                },
+                End::Invoke {
+                    operation:
+                        Invoke::PackedTest {
+                            test,
+                            source,
+                            other,
+                        },
+                    success,
+                    failure: target,
+                } => match self.test_bytes(
+                    program,
+                    test,
+                    active.values[source],
+                    other.map(|reg| active.values[reg]),
+                ) {
+                    Ok(value) => active.transfer(program, success, value),
+                    Err(reason) => {
+                        failure = Some(reason);
+                        active.block = target;
+                    }
+                },
+                End::Invoke {
                     operation: Invoke::Call { callee, arguments },
                     success,
                     failure,
@@ -457,16 +823,18 @@ impl Invocation {
                     }
                     let (function, environment) = match callee {
                         Callee::Direct(function) => (function, None),
-                        Callee::Closure(reg) => match active.values[reg] {
-                            Value::Closure(function, environment) => (function, environment),
-                            _ => unreachable!("callable operand"),
-                        },
+                        Callee::Closure(reg) | Callee::CheckedHandler(reg) => {
+                            match active.values[reg] {
+                                Value::Closure(function, environment) => (function, environment),
+                                _ => unreachable!("callable operand"),
+                            }
+                        }
                     };
                     let mut values = [Value::Unit; MAX_FIELD_ARGUMENTS];
                     let arguments = active.read_arguments(arguments, &mut values);
                     let target = &program.functions[function];
                     let arguments =
-                        if matches!(callee, Callee::Closure(_)) && target.parameters != [0] {
+                        if !matches!(callee, Callee::Direct(_)) && target.parameters != [0] {
                             let [record] = arguments else {
                                 unreachable!("tuple closure entry")
                             };
@@ -484,7 +852,11 @@ impl Invocation {
                         environment,
                         active.depth + 1,
                     );
-                    active.returning_to = Some((success, failure));
+                    active.returning_to = Some((
+                        success,
+                        failure,
+                        matches!(callee, Callee::CheckedHandler(_)),
+                    ));
                     callers.push(std::mem::replace(&mut active, child));
                 }
                 End::TailSelf {
@@ -512,16 +884,33 @@ impl Invocation {
                     let Some(mut caller) = callers.pop() else {
                         return Ok(result);
                     };
-                    let (target, _) = caller.returning_to.take().expect("suspended caller");
-                    caller.transfer(program, target, result);
+                    let (target, _, handle) = caller.returning_to.take().expect("suspended caller");
+                    let value = if handle {
+                        Value::MachineResult(result.machine_bits(), 0)
+                    } else {
+                        result
+                    };
+                    caller.transfer(program, target, value);
                     active = caller;
                 }
                 End::Failure => {
                     let Some(mut caller) = callers.pop() else {
                         return Err(failure.expect("originating failure reason"));
                     };
-                    let (_, target) = caller.returning_to.take().expect("suspended caller");
-                    caller.block = target;
+                    let (success, target, handle) =
+                        caller.returning_to.take().expect("suspended caller");
+                    if handle
+                        && let Some(tag) = match failure {
+                            Some(I32_ZERO) => Some(1),
+                            Some(I32_RANGE) => Some(2),
+                            _ => None,
+                        }
+                    {
+                        failure = None;
+                        caller.transfer(program, success, Value::MachineResult(0, tag));
+                    } else {
+                        caller.block = target;
+                    }
                     active = caller;
                 }
                 End::Unreachable => unreachable!("checked exhaustive match"),

@@ -104,7 +104,12 @@ fn build_case(
     for (file, text) in std::iter::once(("entry.ash", source)).chain(modules.iter().copied()) {
         fs::write(directory.join(file), text).unwrap();
     }
-    if backend == BuildBackend::Llvm {
+    if matches!(backend, BuildBackend::Llvm | BuildBackend::Standalone) {
+        let backend_option = if backend == BuildBackend::Llvm {
+            "llvm"
+        } else {
+            "standalone"
+        };
         let (option, library) = match &native {
             NativeLinkInput::StaticArchive(path) => ("--native-static", path),
             NativeLinkInput::SharedLibrary(path) => ("--native-shared", path),
@@ -115,7 +120,7 @@ fn build_case(
         let output = directory.join("program");
         checked_tool(
             Command::new(env!("CARGO_BIN_EXE_ash"))
-                .args(["build", "--backend", "llvm", option])
+                .args(["build", "--backend", backend_option, option])
                 .arg(library)
                 .arg("--cargo-target-dir")
                 .arg(cache.join("ffi-native-hosts"))
@@ -268,10 +273,12 @@ fn check_pointer_hosts(backend: BuildBackend) {
         for _ in 0..2 {
             let (output, calls) = run_host(&executable, &fixture, true);
             assert!(output.status.success(), "{linkage}: {output:?}");
-            assert_eq!(
-                output.stdout,
+            let expected: &[u8] = if backend == BuildBackend::Standalone {
+                b"(true, true, true, true, true, true, true, (), true) : (Bool, Bool, Bool, Bool, Bool, Bool, Bool, Unit, Bool)\n"
+            } else {
                 b"(true, true, true, true, true, true, true, (), true)\n"
-            );
+            };
+            assert_eq!(output.stdout, expected);
             assert!(output.stderr.is_empty(), "{linkage}: {output:?}");
             assert_eq!(calls, b"mepbbrf", "{linkage}: native call count/order");
         }
@@ -299,10 +306,12 @@ fn check_binding_hosts(backend: BuildBackend) {
         );
         let (output, calls) = run_host(&executable, &fixture, true);
         assert!(output.status.success(), "{linkage}: {output:?}");
-        assert_eq!(
-            output.stdout,
+        let expected: &[u8] = if backend == BuildBackend::Standalone {
+            b"(true, true, (true, true, true, true, true, true, true)) : (Bool, Bool, (Bool, Bool, Bool, Bool, Bool, Bool, Bool))\n"
+        } else {
             b"(true, true, (true, true, true, true, true, true, true))\n"
-        );
+        };
+        assert_eq!(output.stdout, expected);
         assert!(output.stderr.is_empty(), "{linkage}: {output:?}");
         assert_eq!(calls, b"merfbebb", "{linkage}: native call count/order");
     }
@@ -315,6 +324,13 @@ fn llvm_pointer_and_binding_hosts_match_core_with_both_linkages() {
         check_pointer_hosts(backend);
         check_binding_hosts(backend);
     }
+}
+
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain"]
+fn standalone_pointer_and_binding_hosts_match_core_with_both_linkages() {
+    check_pointer_hosts(BuildBackend::Standalone);
+    check_binding_hosts(BuildBackend::Standalone);
 }
 
 #[test]
@@ -392,4 +408,38 @@ fn verify_build_refusals(
     );
     assert!(log.parent().unwrap().join("src/main.rs").is_file());
     assert_eq!(fs::read(&output).unwrap(), previous);
+}
+
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain"]
+fn standalone_one_c_symbol_accepts_distinct_pointer_operands() {
+    let fixture = Fixture::new();
+    let [archive, _] = fixture.native_inputs();
+    let native = NATIVE.replace(
+        "    symbol Release",
+        "    symbol RawBytes : Bytes -> F.Address { name \"fixture_echo\" callable echo_raw_bytes }\n    symbol Release",
+    );
+    let entry = r#"import @builtin.foreign as F
+import @builtin.string as T
+import native as Raw
+
+main : Unit -> Bool ! {Raw.RawBytes, Raw.Echo}
+main () = {
+    let bytes = T.to_utf8 "abc"
+    let address = Raw.echo_raw_bytes bytes
+    F.equal(address, Raw.echo address)
+}
+"#;
+    let output = build_case(
+        &fixture,
+        "pointer-views",
+        entry,
+        &[("native.ash", &native)],
+        archive,
+        BuildBackend::Standalone,
+    );
+    let (output, calls) = run_host(&output, &fixture, true);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"true : Bool\n");
+    assert_eq!(calls, b"ee");
 }

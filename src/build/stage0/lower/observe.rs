@@ -45,6 +45,9 @@ impl Lowering<'_> {
         if depth >= 128 {
             return Err("nominal result has expanding type recursion".into());
         }
+        if let Some(representation) = self.newtype_representation(ty.unqualified_shape())? {
+            return self.display_node(&representation, parentheses, depth + 1, keys, nodes);
+        }
         let index = keys.len();
         keys.push((
             clone_type_with_budget(ty, self.work).map_err(|()| Failure::Resource)?,
@@ -56,6 +59,11 @@ impl Lowering<'_> {
             Repr::Bool => DisplayForm::Bool,
             Repr::Unit => DisplayForm::Unit,
             Repr::Int => DisplayForm::Int,
+            Repr::Bytes => DisplayForm::Bytes,
+            Repr::String => DisplayForm::String,
+            Repr::Machine(kind) => DisplayForm::Machine(kind),
+            Repr::Address => DisplayForm::Address,
+            Repr::Closure { .. } => DisplayForm::Function,
             Repr::Tuple(layout) => {
                 let Type::Tuple(fields) = ty.unqualified_shape() else {
                     return Err("nominal result tuple has no checked field types".into());
@@ -113,8 +121,8 @@ impl Lowering<'_> {
                             |n| self.work.charge(n).map_err(|()| Failure::Resource),
                             || Failure::Resource,
                         )?;
-                        let parentheses = !matches!(ty.unqualified_shape(), Type::Tuple(_));
                         let concrete = self.ty(&ty)?;
+                        let parentheses = !matches!(self.program.types[concrete], Repr::Tuple(_));
                         let stored = self.program.layouts[layout].fields[0];
                         if !self.may_retag_word(stored, concrete)? {
                             return Err(

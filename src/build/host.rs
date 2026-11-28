@@ -101,6 +101,8 @@ pub struct PreparedProgramBuild {
     native_payloads: Option<emit::NativePayloads>,
     llvm: Option<String>,
     integer_runtime: bool,
+    packed_runtime: bool,
+    machine_runtime: bool,
     preparation_work: usize,
     compilation_work: CompilationWork,
 }
@@ -406,28 +408,28 @@ fn prepare_program_with_linkage(
         validate_native_input(input, index)?;
     }
     if configuration.backend == BuildBackend::Standalone {
-        let unsupported = |reason| {
-            BuildFailure(Failure::Standalone(super::stage0::Failure::Unsupported(
-                reason,
-            )))
-        };
-        let (core, _) = program
-            .effect_build_input()
-            .ok_or_else(|| unsupported("expected retained checked Effect Core"))?;
-        if program
-            .effect_build_quote_guards()
-            .is_none_or(|guards| !guards.is_empty())
-        {
-            return Err(unsupported("compiler quote guards require the evaluator"));
+        let code = if let Some((core, _)) = program.effect_build_input() {
+            let guards = program
+                .effect_build_quote_guards()
+                .ok_or(BuildFailure(Failure::UnsupportedProgram))?;
+            super::stage0::prepare_effect(core, guards, &mut work)
+        } else if let Some((core, _)) = program.pure_build_input() {
+            if !configuration.native_inputs.is_empty() {
+                return Err(BuildFailure(Failure::UnsupportedProgram));
+            }
+            super::stage0::prepare_pure(core, &mut work)
+        } else {
+            return Err(BuildFailure(Failure::UnsupportedProgram));
         }
-        let code = super::stage0::prepare(core, &mut work)
-            .map_err(|error| BuildFailure(Failure::Standalone(error)))?;
+        .map_err(|error| BuildFailure(Failure::Standalone(error)))?;
         return Ok(PreparedProgramBuild {
             configuration,
             generated_rust: String::new(),
             native_payloads: None,
             llvm: Some(code.llvm),
             integer_runtime: code.integer_runtime,
+            packed_runtime: code.packed_runtime,
+            machine_runtime: code.machine_runtime,
             preparation_work: work.used(),
             compilation_work: *program.compilation_work(),
         });
@@ -495,6 +497,8 @@ fn prepare_program_with_linkage(
         native_payloads,
         llvm,
         integer_runtime: false,
+        packed_runtime: false,
+        machine_runtime: false,
         preparation_work: work.used(),
         compilation_work: *program.compilation_work(),
     })
@@ -730,7 +734,11 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     let integer_object = if prepared.integer_runtime {
         let source = project.join("integer-runtime.c");
         let object = project.join("integer-runtime.o");
-        fs::write(&source, include_str!("stage0/integer.c"))?;
+        fs::write(
+            &source,
+            super::stage0::native_runtime_source(prepared.packed_runtime, prepared.machine_runtime)
+                .as_bytes(),
+        )?;
         let status = Command::new("clang-21")
             .arg(format!("--target={NATIVE_TARGET}"))
             .args([

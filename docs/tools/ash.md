@@ -102,8 +102,12 @@ checked linkage and lower it to LLVM in one build.
 
 Select `ash build --backend standalone --output ./program entry.ash` on
 x86-64 GNU. This profile accepts closed results made from Boolean, Int, Unit,
-tuples, and ordinary nominal data. It supports recursion and higher-order
-calls with captures and uses the same pinned Clang and Opt as hosted LLVM.
+Bytes, String, tuples, and ordinary nominal data. Module and local newtypes
+use their checked representations. Results keep the original nominal type
+spelling. Function and address values render as `<function>` and `<address>`.
+The profile supports recursion, higher-order calls with captures, and guarded
+recursive data. Rendering marks a repeated value on the active path as
+`<cycle>`. The build uses the same pinned Clang and Opt as hosted LLVM.
 
 The standalone Int profile supports exact addition, multiplication, and
 equality. Small values travel in one machine word. Larger results use
@@ -111,28 +115,40 @@ invocation-owned digit storage. Both paths pay the operand-magnitude
 arithmetic charge. The build compiles the integer support through Clang
 when the lowered graph uses Int.
 
+Canonical Bytes and String operations preserve byte length, exact equality,
+checked byte indexing and append, and UTF-8 validation. Copies use managed
+backing owned by the invocation. The compiler builds their native support
+alongside the integer helpers when the lowered program uses packed values.
+
+Machine scalars retain their exact widths and bits. The build lowers
+checked integer arithmetic, comparisons, conversions, and the sealed
+`i32_handle` boundary. Floating-point literals and bit conversions preserve
+the original IEEE payload.
+
 Known rank-1 functions can share one body across value instantiations.
-Type-parameter fields hold one machine word. Boolean and Unit use their
-bits, Int uses its tagged representation, and a managed nominal value
-carries its record address. Compatible callbacks share a word ABI with
-explicit captures and checked tuple views. A known consumer can use the
-fields of a freshly constructed tuple directly. An opaque tuple can travel
-by address when the compiler establishes stable field widths across its
-type applications. A statically selected rank-1 instantiation can travel
-as a callable value.
+Type-parameter fields and tuple slots hold one machine word. Boolean and
+Unit use their bits, Int uses its tagged representation, and records and
+callables use addresses. A captured callable stores its call entry and
+captures in one managed record. Capture-free callables, including payload
+constructors, use static records. Local schemes and imported method
+evidence can share the same word ABI. A known consumer can use the fields
+of a freshly constructed tuple directly. Deferred polymorphic adapters
+retain their captures and run prerequisite applications at instantiation.
 
 The standalone profile also accepts checked interface-backed installations
 whose handlers and continuations lower to admitted ordinary calls. Handler
 selection is explicit in the generated code.
 
-Scoped native calls support Address arguments and zero-argument signatures,
-with Address, flat pointer-pair, or void replies. Scope-indexed foreign
-values use their checked pointer representation. The compiler selects the
-original checked declarations within the interpretation's lexical scope.
-The generated code reserves pointer-pair result backing before calling the
-provider. Link provider archives and shared libraries with the native input
-options below. Native declarations use a link name outside the executable's
-entry, internal symbols, and its C allocation and output functions.
+Native calls support opaque addresses, readonly Bytes and by-value machine
+scalar arguments, including mixed signatures. Bytes and scalar slots require
+an unscoped symbol with an empty phase contract. Scoped signatures use
+address-like slots and address, flat pointer-pair or void replies.
+The compiler selects the original
+checked declarations in their lexical interpretation, keeps byte backing
+live through the call, and reserves pointer-pair result backing before
+invoking the provider. Link archives and shared libraries with the native
+input options below. Native declarations use link names distinct from the
+executable's entry, internal symbols, and C runtime helper dependencies.
 
 Preparation lowers validated Core to typed blocks. The executable starts
 through the platform C startup, runs generated code, and prints its result
@@ -142,6 +158,10 @@ It links with the platform C library and each declared native input. The
 build retains `ash-module.ll`, `ash-module.o`, the native link map, and the
 native build log in `.ash-build`. The Cargo cache option applies to hosted
 builds.
+
+Preparation accepts retained checked Pure Core and Effect Core. A retained
+compiler quotation guard reports `runtime.foreign-binding` if execution
+reaches it. A path that skips the guard runs normally.
 Standalone build admission reports unsupported programs before linking.
 
 ### Native link inputs

@@ -10,25 +10,63 @@ mod probe;
 mod tail;
 
 const STORAGE_REFUSED: &str = "runtime.storage-reservation-failed";
+const HEAP_CAPACITY: &str = "runtime.heap-capacity";
 const WORK_EXHAUSTED: &str = "runtime.work-budget-exhausted";
 const CALL_DEPTH_EXHAUSTED: &str = "runtime.capacity-exhausted";
+const FOREIGN_BINDING: &str = "runtime.foreign-binding";
+const QUOTE_GUARD_FAILURE: u8 = 7;
 
-use crate::{core::ValidatedEffectProgram, types::TypeWorkBudget};
+use std::borrow::Cow;
+
+use crate::{
+    core::{NodeId, ValidatedEffectProgram, ValidatedProgram},
+    types::TypeWorkBudget,
+};
+
+pub(super) fn native_runtime_source(packed: bool, machine: bool) -> Cow<'static, str> {
+    let integer = include_str!("integer.c");
+    if !packed && !machine {
+        return Cow::Borrowed(integer);
+    }
+    let mut source = integer.to_owned();
+    if packed {
+        source.push_str(include_str!("packed.c"));
+    }
+    if machine {
+        source.push_str(include_str!("machine.c"));
+    }
+    Cow::Owned(source)
+}
 
 pub(super) struct PreparedCode {
     pub llvm: String,
     pub integer_runtime: bool,
+    pub packed_runtime: bool,
+    pub machine_runtime: bool,
 }
 
-pub(super) fn prepare(
+pub(super) fn prepare_effect(
     core: &ValidatedEffectProgram,
+    quote_guards: &[NodeId],
     work: &mut TypeWorkBudget,
 ) -> Result<PreparedCode, Failure> {
-    let mut program = lower::lower(core, work)?;
+    prepare(lower::lower_effect(core, quote_guards, work)?, work)
+}
+
+pub(super) fn prepare_pure(
+    core: &ValidatedProgram,
+    work: &mut TypeWorkBudget,
+) -> Result<PreparedCode, Failure> {
+    prepare(lower::lower_pure(core, work)?, work)
+}
+
+fn prepare(mut program: ir::Program, work: &mut TypeWorkBudget) -> Result<PreparedCode, Failure> {
     tail::lower(&mut program, work)?;
     Ok(PreparedCode {
         llvm: llvm::emit(&program, None, false, work)?,
-        integer_runtime: program.uses_integers,
+        integer_runtime: program.uses_integers || program.uses_packed || program.uses_machine,
+        packed_runtime: program.uses_packed,
+        machine_runtime: program.uses_machine,
     })
 }
 

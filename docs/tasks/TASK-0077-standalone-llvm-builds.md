@@ -171,8 +171,8 @@ The entry checks that the selected route starts with edge 20, ahead of the
 later shortcut, and returns false for an exhausted search. Core and the
 lowered graph agree on both cases. The canonical layout also permits the
 former erased tuple counterexample to recover the correct second field.
-Preparation refuses opaque tuple transport when a reachable type
-application supplies a bare callable type argument.
+That checkpoint refused opaque tuple transport when a reachable type
+application supplied a bare callable type argument.
 
 The nominal result gate passed all nine standalone probes. At each of the
 three graph sizes, the unchanged benchmark's first ordered route and
@@ -208,6 +208,79 @@ seven inputs and reproduced all standalone executables byte-for-byte.
 The grouped match branch passed the complete workspace gate on
 `57dcfade`. Local `main` retains that exact tree at `e47a4c0e`.
 [DN-0076][core-resumption] records the next evaluator experiment.
+
+The callable parity slice uses one-word references for ordinary closures
+and constructor functions. Generic tuple and nominal fields can carry those
+references through erasure. Direct calls retain typed entries and the
+checked field-argument path. Type applications of direct or forwarding
+schemes use checked representation views, including local captured schemes
+and imported polymorphic methods. At that checkpoint, the term work of
+deferred prerequisite adapters still required a separate lowering.
+
+The standalone probes compare results across Core, post-Core execution,
+and native executables for opaque callable tuples, stored constructor
+functions, a local captured scheme, the imported method product, Memory,
+exceptions and outward forwarding, standard search, and pure Ticket. A
+checked prerequisite adapter exercised that preparation refusal.
+The existing scoped native and argument probes compare call order and
+refusal. The executable probes audit the link map and shared dependencies.
+A workspace gate on the pinned parity candidate remains due before Main
+integration.
+
+The ordinary data slice lowers newtype conversions to their checked
+representations and keeps the closed source type for result display. Packed
+operations pass typed operands to native helpers. Invalid byte, index, and
+UTF-8 results take ordinary constructor branches. Managed backing refusal
+takes the terminal failure edge before publication. Each local recursive
+group prepares one managed environment for its captured closures and data
+slots. Guarded data initializes slots in source order and resolves them
+on structural use.
+Result rendering tracks the active path and prints shared acyclic values
+at each occurrence.
+
+The ordinary-data probe compares Core, the post-Core graph, and the linked
+executable on newtypes, local mutual recursion, cyclic data, and packed
+operations. It checks embedded NUL and Unicode rendering, persistent input
+aliases, invalid byte and index alternatives, and invalid UTF-8. Packed
+backing refusal and a work refusal during result rendering both leave
+stdout empty.
+
+The machine-scalar slice lowers signed and unsigned arithmetic and checks
+division operands before the native operation. Checked I32 failure transfers
+through ordinary calls to the nearest arithmetic boundary. Numeric probes
+compare Core, post-Core execution, and linked binaries on operand order,
+nested handlers, wraparound, zero divisors, and exact IEEE bit transport.
+
+The interface-effects slice lowers deferred method adapters as captured
+callables that run prerequisite applications at instantiation. Direct
+schemes continue to use their checked representation views. The probes
+compare imported equal-key handler slots and distinguish their behavior
+when the slot arguments differ. They also compare swapped payload order,
+outward forwarding, standard search exhaustion and results, and retained
+Ticket completion against Core. The restricted equal-key fixture still
+fails source checking.
+
+The native ABI slice lowers authenticated scalar and readonly byte operands
+through target C signatures. Signed and unsigned narrow lanes use the
+target's extension rules. Floating-point lanes carry the checked IEEE bits.
+The combined gate verifies scope-indexed continuations, their ordered C
+observations, and explicit ticket and arena completion. The two C-oracle
+mutations refuse a missing close and a close before the saved action.
+
+The scalar and float-status fixtures compare the native result against Core
+and C. Static and shared pointer and byte fixtures compare result values,
+null and alias observations, call counts, and order. The shared-loader
+refusal occurs before the provider runs.
+
+The admission slice lowers retained checked Pure and Effect Core through the
+same typed graph. Pure type operations enter their retained terms. Effect
+Core quotation guards become terminal failure edges before the guarded
+constructor and its operands. Paths that skip a guard continue normally.
+
+The admission checks compare Core, post-Core execution, and linked binaries
+for Pure Boolean map/fold, a captured Pure scheme used at Bool and Int, and
+reached and skipped quotation guards. They run the linked executables after
+removing the source and build scratch files.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

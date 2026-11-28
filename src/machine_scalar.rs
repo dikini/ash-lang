@@ -145,6 +145,28 @@ impl fmt::Display for Scalar {
 }
 
 impl ScalarKind {
+    pub(crate) const fn width(self) -> u32 {
+        match self {
+            Self::I8 | Self::U8 | Self::CChar => 8,
+            Self::I16 | Self::U16 => 16,
+            Self::I32 | Self::U32 | Self::F32 => 32,
+            _ => 64,
+        }
+    }
+
+    pub(crate) const fn signed(self) -> bool {
+        matches!(
+            self,
+            Self::I8
+                | Self::I16
+                | Self::I32
+                | Self::I64
+                | Self::ISize
+                | Self::CChar
+                | Self::CLongLong
+        )
+    }
+
     const ARITHMETIC: &'static [Self] = &[
         Self::I32,
         Self::U32,

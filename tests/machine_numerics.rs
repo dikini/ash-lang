@@ -1,6 +1,7 @@
 //! Product-path checks for machine scalars and their C mappings.
 
 use ash::{
+    build::BuildBackend,
     driver::{PipelineFailure, RunConfiguration, compile_path, run_path},
     module::ModuleRoots,
 };
@@ -128,19 +129,19 @@ main () = match (M.u32_from_int 4294967295, M.u32_from_int 2) {
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
 #[test]
 fn linked_scalar_calls_and_libm_match_the_c_reference() {
-    check_linked_scalar_calls_and_libm(false);
+    check_linked_scalar_calls_and_libm(BuildBackend::Evaluator);
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
 #[test]
 #[ignore = "requires the qualified LLVM toolchain and native build cache"]
 fn llvm_scalar_calls_and_libm_match_core_and_c() {
-    check_linked_scalar_calls_and_libm(false);
-    check_linked_scalar_calls_and_libm(true);
+    check_linked_scalar_calls_and_libm(BuildBackend::Evaluator);
+    check_linked_scalar_calls_and_libm(BuildBackend::Llvm);
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
-fn check_linked_scalar_calls_and_libm(llvm: bool) {
+fn check_linked_scalar_calls_and_libm(backend: BuildBackend) {
     use ash::build::{BuildConfiguration, NativeLinkInput, build_prepared, prepare_program};
     use std::process::Command;
 
@@ -167,7 +168,7 @@ fn check_linked_scalar_calls_and_libm(llvm: bool) {
             .arg(&reference),
     );
     let golden = succeeds(&mut Command::new(&reference));
-    if llvm {
+    if backend == BuildBackend::Llvm {
         let output = fixture.0.join("program");
         succeeds(
             Command::new(env!("CARGO_BIN_EXE_ash"))
@@ -196,17 +197,23 @@ fn check_linked_scalar_calls_and_libm(llvm: bool) {
         ModuleRoots::new([("cabi", project_root().join("libraries/cabi/linux-x64"))]).unwrap();
     let compiled = compile_path(config).unwrap();
     let mut config = BuildConfiguration::new(fixture.0.join("program"));
+    config.backend = backend;
     config.native_inputs = vec![
         NativeLinkInput::StaticArchive(archive),
         NativeLinkInput::SharedLibrary(system_libm()),
     ];
     config.cargo_target_directory = Some(native_host_cache());
     let prepared = prepare_program(&compiled, config).unwrap();
-    assert!(
-        prepared
-            .generated_rust()
-            .contains("fn native(a0: i32, a1: f64, a2: f32) -> i32;")
-    );
+    if backend == BuildBackend::Standalone {
+        assert!(prepared.generated_rust().is_empty());
+        assert!(prepared.generated_llvm().is_some());
+    } else {
+        assert!(
+            prepared
+                .generated_rust()
+                .contains("fn native(a0: i32, a1: f64, a2: f32) -> i32;")
+        );
+    }
     let built = build_prepared(prepared).unwrap_or_else(|error| {
         let log = error
             .build_log()
@@ -214,7 +221,33 @@ fn check_linked_scalar_calls_and_libm(llvm: bool) {
         panic!("{error}: {log:?}");
     });
     fs::remove_file(fixture.0.join("entry.ash")).unwrap();
-    assert_eq!(succeeds(&mut Command::new(built.executable())), golden);
+    let output = succeeds(&mut Command::new(built.executable()));
+    if backend == BuildBackend::Standalone {
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(
+            output.split_once(" : ").unwrap().0,
+            String::from_utf8_lossy(&golden).trim_end()
+        );
+        let dynamic = succeeds(Command::new("readelf").arg("-d").arg(built.executable()));
+        let dynamic = String::from_utf8(dynamic).unwrap();
+        let libraries: Vec<_> = dynamic
+            .lines()
+            .filter(|line| line.contains("(NEEDED)"))
+            .map(|line| line.split_once('[').unwrap().1.trim_end_matches(']'))
+            .collect();
+        assert!(
+            libraries.contains(&"libc.so.6") && libraries.contains(&"libm.so.6"),
+            "{libraries:?}"
+        );
+        assert!(
+            libraries
+                .iter()
+                .all(|library| matches!(*library, "libc.so.6" | "libm.so.6")),
+            "{libraries:?}"
+        );
+    } else {
+        assert_eq!(output, golden);
+    }
 }
 
 #[test]
@@ -259,6 +292,7 @@ fn float_status_reports_each_operation_and_restores_the_c_environment() {
     let output = run_float_status_fixture(
         include_str!("fixtures/machine-numerics/float_status.ash"),
         Some(&environment),
+        BuildBackend::Evaluator,
     );
     assert_eq!(
         output.trim(),
@@ -278,6 +312,7 @@ fn restored_float_literal_division_uses_each_expected_width() {
     let output = run_float_status_fixture(
         include_str!("fixtures/machine-numerics/float_literals.ash"),
         None,
+        BuildBackend::Evaluator,
     );
     assert_eq!(
         output.trim(),
@@ -286,7 +321,33 @@ fn restored_float_literal_division_uses_each_expected_width() {
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
-fn run_float_status_fixture(source: &str, extra_source: Option<&std::path::Path>) -> String {
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain and native build cache"]
+fn standalone_scalar_and_float_status_match_core_and_c() {
+    check_linked_scalar_calls_and_libm(BuildBackend::Standalone);
+    let environment = project_root().join("tests/fixtures/machine-numerics/float_environment.c");
+    for (source, provider) in [
+        (
+            include_str!("fixtures/machine-numerics/float_status.ash"),
+            Some(environment.as_path()),
+        ),
+        (
+            include_str!("fixtures/machine-numerics/float_literals.ash"),
+            None,
+        ),
+    ] {
+        let core = run_float_status_fixture(source, provider, BuildBackend::Evaluator);
+        let native = run_float_status_fixture(source, provider, BuildBackend::Standalone);
+        assert_eq!(native.trim(), core.trim());
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+fn run_float_status_fixture(
+    source: &str,
+    extra_source: Option<&std::path::Path>,
+    backend: BuildBackend,
+) -> String {
     use ash::build::{BuildConfiguration, NativeLinkInput, build_prepared, prepare_program};
     use std::process::Command;
 
@@ -314,6 +375,7 @@ fn run_float_status_fixture(source: &str, extra_source: Option<&std::path::Path>
     config.roots = ModuleRoots::new([("cabi", root)]).unwrap();
     let compiled = compile_path(config).unwrap();
     let mut config = BuildConfiguration::new(fixture.0.join("program"));
+    config.backend = backend;
     config.native_inputs = vec![
         NativeLinkInput::StaticArchive(archive),
         NativeLinkInput::SharedLibrary(system_libm()),
@@ -326,7 +388,12 @@ fn run_float_status_fixture(source: &str, extra_source: Option<&std::path::Path>
             .and_then(|path| fs::read_to_string(path).ok());
         panic!("{error}: {log:?}");
     });
-    String::from_utf8(succeeds(&mut Command::new(built.executable()))).unwrap()
+    let output = String::from_utf8(succeeds(&mut Command::new(built.executable()))).unwrap();
+    if backend == BuildBackend::Standalone {
+        output.split_once(" : ").unwrap().0.to_owned()
+    } else {
+        output
+    }
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
@@ -469,6 +536,7 @@ fn division_notation_uses_div_and_returns_the_float_status() {
     let output = run_float_status_fixture(
         include_str!("fixtures/machine-numerics/float_division_notation.ash"),
         None,
+        BuildBackend::Evaluator,
     );
     assert_eq!(
         output.trim(),
