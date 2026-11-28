@@ -37,6 +37,14 @@ depends on both interface-backed effects and scoped native lowering.
    original lowered graph, and the real standalone build. Check empty input,
    early and late hits, a miss, and a storage refusal before a later hit.
    Preserve the compiled depth refusal and inspect the native backedge.
+8. Use the checked Core tuple-parameter proof for known calls with fresh
+   arguments. Pass the proven fields to a typed entry, charge preparation
+   before the first operand, and check depth after the last. Keep managed
+   records for ordinary and escaping tuple uses. Compare the graph and
+   executable against Core for mixed and polymorphic fields, captures,
+   operand effects, and work and storage refusal. Measure Fibonacci,
+   factorial, Boolean map/fold, and generic list search with identical
+   source and native build settings.
 
 ## Progress
 
@@ -121,7 +129,21 @@ after a hit. The transformed recursion still reaches the existing compiled
 depth limit. The [search measurements][search] record the native loop and
 the larger backtracking fixture's current admission boundaries.
 
+The complete workspace gate passed on `eddfbdda`. The merge at `ed4a2f0e`
+retains the same tree and supplies the direct-argument baseline.
+
+The direct-argument slice uses Core's certified tuple-parameter plan at
+known fresh-argument calls. The fixtures pass mixed fields and captured
+callables, share the rank-1 field entry at Boolean and nominal types, and
+exercise existing tuples and whole-tuple capture through managed entries.
+Core, the lowered graph, and native code agree on operand order and the
+injected work and storage refusals. The lowered search retains its checked
+tail transfer with field operands. All six standalone probes passed.
+The [paired measurements][arguments] record the timing and allocation
+changes, along with the separate admission gaps in the backtracking fixture.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline
 [search]: ../design/stage-0/README.md#generic-list-search
+[arguments]: ../design/stage-0/README.md#direct-tuple-arguments

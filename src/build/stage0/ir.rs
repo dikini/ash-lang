@@ -26,6 +26,7 @@ pub const STORAGE: Ty = 2;
 pub const ERASED: Ty = 3;
 pub const ADDRESS: Ty = 4;
 pub const INT: Ty = 5;
+pub const MAX_FIELD_ARGUMENTS: usize = 8;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Repr {
@@ -80,7 +81,9 @@ pub struct NativeImport {
 pub struct Function {
     pub result: Ty,
     pub has_captures: bool,
-    // Argument and environment are registers 0 and 1.
+    // Register 0 describes the source domain. Register 1 is the environment.
+    // A field entry receives its arguments in registers after those two.
+    pub parameters: Vec<Reg>,
     pub registers: Vec<Ty>,
     pub blocks: Vec<Block>,
 }
@@ -133,6 +136,24 @@ pub enum Callee {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arguments {
+    Value(Reg),
+    Fields {
+        registers: [Reg; MAX_FIELD_ARGUMENTS],
+        arity: usize,
+    },
+}
+
+impl Arguments {
+    pub fn registers(&self) -> &[Reg] {
+        match self {
+            Self::Value(reg) => std::slice::from_ref(reg),
+            Self::Fields { registers, arity } => &registers[..*arity],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reservation {
     Ordinary,
     Nullary,
@@ -141,6 +162,7 @@ pub enum Reservation {
 
 #[derive(Debug)]
 pub enum Invoke {
+    PrepareArguments(usize),
     IntegerLiteral(usize),
     Integer {
         primitive: crate::core::Primitive,
@@ -154,7 +176,7 @@ pub enum Invoke {
     },
     Call {
         callee: Callee,
-        argument: Reg,
+        arguments: Arguments,
     },
 }
 
@@ -175,7 +197,7 @@ pub enum End {
         failure: BlockId,
     },
     TailSelf {
-        argument: Reg,
+        arguments: Arguments,
         failure: BlockId,
     },
     Return(Reg),
@@ -188,6 +210,7 @@ impl Function {
         Self {
             result,
             has_captures: false,
+            parameters: vec![0],
             registers: vec![domain, STORAGE],
             blocks: vec![
                 Block::default(),
@@ -197,6 +220,10 @@ impl Function {
                 },
             ],
         }
+    }
+
+    pub fn bind_field_parameters(&mut self, fields: &[Ty]) {
+        self.parameters = fields.iter().map(|&ty| self.register(ty)).collect();
     }
 
     pub fn block(&mut self, ty: Option<Ty>) -> BlockId {

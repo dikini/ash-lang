@@ -43,13 +43,32 @@ fn link(
     counts: bool,
     archives: &[PathBuf],
 ) -> PathBuf {
+    link_with_work(directory, name, program, refuse, counts, archives, u64::MAX)
+}
+
+fn link_with_work(
+    directory: &Path,
+    name: &str,
+    program: &ir::Program,
+    refuse: Option<ir::Reservation>,
+    counts: bool,
+    archives: &[PathBuf],
+    runtime_work: u64,
+) -> PathBuf {
     let stem = directory.join(name);
     let ir = stem.with_extension("ll");
     let object = stem.with_extension("o");
     let map = stem.with_extension("map");
     fs::write(
         &ir,
-        llvm::emit(program, refuse, counts, &mut TypeWorkBudget::unbounded()).unwrap(),
+        llvm::emit_with_runtime_work(
+            program,
+            refuse,
+            counts,
+            runtime_work,
+            &mut TypeWorkBudget::unbounded(),
+        )
+        .unwrap(),
     )
     .expect("write emitted LLVM IR");
     command(
@@ -376,7 +395,7 @@ mod scoped {
         let archive = directory.join("libscoped_provider.a");
         command(Command::new("ar").arg("crs").arg(&archive).arg(&object));
 
-        for fixture in ["scoped_call", "scoped_effects"] {
+        for fixture in ["scoped_call", "scoped_effects", "argument_order"] {
             let compiled = compile(root.join(format!("{fixture}.ash")));
             let (core, _) = compiled.effect_build_input().unwrap();
             let graph =
@@ -405,11 +424,32 @@ mod scoped {
                 directory.join(fixture),
                 std::slice::from_ref(&archive),
             );
-            for (after, symbol, events) in [
-                (0, "dn0072_acquire", &[][..]),
-                (1, "dn0072_read", &["acquire"][..]),
-            ] {
-                machine_test_hooks::FAIL_NATIVE_PAIR_RESERVATION_AFTER.set(Some(after));
+            let mut refusals = vec![
+                (Some((0, "dn0072_acquire")), &[][..]),
+                (Some((1, "dn0072_read")), &["acquire"][..]),
+            ];
+            if fixture == "argument_order" {
+                assert!(
+                    graph
+                        .functions
+                        .iter()
+                        .any(|function| function.parameters.len() == 2)
+                );
+                refusals.push((None, &["acquire", "read", "release"]));
+            }
+            for (index, (pair, events)) in refusals.into_iter().enumerate() {
+                let refusal = if let Some((after, symbol)) = pair {
+                    machine_test_hooks::FAIL_NATIVE_PAIR_RESERVATION_AFTER.set(Some(after));
+                    let import = graph
+                        .imports
+                        .iter()
+                        .position(|entry| entry.name == symbol)
+                        .unwrap();
+                    Some(ir::Reservation::NativePair(import))
+                } else {
+                    machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
+                    Some(ir::Reservation::Nullary)
+                };
                 let failed = execute_with_source_native_bindings(&compiled, &mut bindings)
                     .expect_err("Core must refuse backing before invoking the provider");
                 assert!(
@@ -420,12 +460,7 @@ mod scoped {
                 let reason = failed.reason_code();
                 assert_eq!(reason, super::super::STORAGE_REFUSED);
                 assert_eq!(EVENTS.with(|events| events.take()), events);
-                let import = graph
-                    .imports
-                    .iter()
-                    .position(|entry| entry.name == symbol)
-                    .unwrap();
-                let refusal = Some(ir::Reservation::NativePair(import));
+                assert!(!machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.get());
                 assert_eq!(
                     execute::execute_with_native(&graph, refusal, Some(native)).0,
                     Err(reason.as_str()),
@@ -433,7 +468,7 @@ mod scoped {
                 assert_eq!(EVENTS.with(|events| events.take()), events);
                 let refusing = link(
                     &directory,
-                    &format!("{fixture}-refuses-{after}"),
+                    &format!("{fixture}-refuses-{index}"),
                     &graph,
                     refusal,
                     false,
@@ -502,6 +537,34 @@ fn ordinary_integers() {
         let expected = crate::driver::execute(&compiled).unwrap().value_display();
         let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
         assert_eq!(execute::execute_integer(&graph).unwrap(), expected);
+        if name == "fibonacci" {
+            assert!(
+                graph
+                    .functions
+                    .iter()
+                    .any(|function| function.parameters.len() == 2)
+            );
+            assert!(
+                graph
+                    .functions
+                    .iter()
+                    .flat_map(|function| &function.blocks)
+                    .all(|block| {
+                        !matches!(
+                            block.end,
+                            Some(ir::End::Invoke {
+                                operation: ir::Invoke::Reserve {
+                                    site: ir::Reservation::Ordinary,
+                                    ..
+                                },
+                                ..
+                            })
+                        )
+                    }),
+                "Fibonacci prepares fields without reserving a tuple"
+            );
+        }
+
         let native = publish(&compiled, directory.join(name), &[]);
         let output = command(Command::new(native).env_clear());
         assert!(output.stderr.is_empty());
@@ -612,7 +675,13 @@ fn generic_list_search() {
                 .functions
                 .iter()
                 .flat_map(|function| &function.blocks)
-                .filter(|block| matches!(block.end, Some(ir::End::TailSelf { .. })))
+                .filter(|block| matches!(
+                    block.end,
+                    Some(ir::End::TailSelf {
+                        arguments: ir::Arguments::Fields { .. },
+                        ..
+                    })
+                ))
                 .count(),
             1,
             "the same contains body receives both element types"
@@ -654,5 +723,96 @@ fn generic_list_search() {
             assert_eq!(native.stdout, b"true : Bool\n");
             assert!(native.stderr.is_empty());
         }
+    }
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn direct_arguments() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/stage-0");
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-arguments-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("arguments");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    let compiled = compile(root.join("direct_arguments.ash"));
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let observed = evaluate_effect(core).unwrap();
+    assert_eq!(observed.value.to_string(), "true");
+    let mut graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    let (expected, _) = execute::execute(&graph, false);
+    assert_eq!(expected, Ok(true));
+    let mut generic = graph.functions.iter().enumerate().filter(|(_, function)| {
+        function.parameters.len() == 2 && function.registers[function.parameters[1]] == ir::ERASED
+    });
+    let (worker, _) = generic.next().expect("generic field entry");
+    assert!(generic.next().is_none(), "one body for both type arguments");
+    let calls = graph.functions.iter().flat_map(|function| &function.blocks).filter(|block| {
+        matches!(block.end, Some(ir::End::Invoke { operation: ir::Invoke::Call { callee: ir::Callee::Direct(target), arguments: ir::Arguments::Fields { .. } }, .. }) if target == worker)
+    }).count();
+    assert_eq!(calls, 2);
+    assert!(
+        graph.functions.iter().any(|function| {
+            function.parameters == [0]
+                && matches!(graph.types[function.result], ir::Repr::Closure { .. })
+                && matches!(graph.types[function.registers[0]], ir::Repr::Tuple(layout)
+                if graph.layouts[layout].fields == [ir::BOOL, ir::BOOL])
+        }),
+        "whole tuple capture uses the managed argument entry"
+    );
+    assert!(
+        observed.retained_heap_cells() > 0,
+        "whole tuple capture retains backing"
+    );
+    super::tail::lower(&mut graph, &mut TypeWorkBudget::unbounded()).unwrap();
+    assert_eq!(execute::execute(&graph, false).0, expected);
+    let path = publish(&compiled, directory.join("mixed-and-captured"), &[]);
+    assert_eq!(
+        command(Command::new(path).env_clear()).stdout,
+        b"true : Bool\n"
+    );
+
+    let entry = directory.join("work-order.ash");
+    fs::write(&entry, "type Marker = Visit\nboth : (Bool, Bool) -> Bool\nboth (first, second) = match first {\n    true => second\n    false => false\n}\nmain : Unit -> Bool\nmain () = both (match Visit {\n    Visit => true\n}, false)\n").unwrap();
+    let compiled = compile(entry);
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    for (budget, work_refuses) in [(4, true), (6, false)] {
+        machine_test_hooks::TUPLE_PREPARATION_WORK.set(Some(budget));
+        machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
+        let reason = evaluate_effect(core).unwrap_err().reason_code();
+        assert!(machine_test_hooks::TUPLE_PREPARATION_WORK.get().is_none());
+        assert_eq!(
+            machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.replace(false),
+            work_refuses
+        );
+        assert_eq!(
+            reason,
+            if work_refuses {
+                super::WORK_EXHAUSTED
+            } else {
+                super::STORAGE_REFUSED
+            }
+        );
+        assert_eq!(
+            execute::execute_with_work(&graph, ir::Reservation::Nullary, budget),
+            Err(reason)
+        );
+        let native = link_with_work(
+            &directory,
+            &format!("work-{budget}"),
+            &graph,
+            Some(ir::Reservation::Nullary),
+            false,
+            &[],
+            budget as u64,
+        );
+        let output = Command::new(native).env_clear().output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
     }
 }

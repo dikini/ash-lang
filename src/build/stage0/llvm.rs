@@ -7,8 +7,8 @@ use crate::{core::Primitive, eval::LLVM_NATIVE_CALL_DEPTH_LIMIT, types::TypeWork
 use super::{
     CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED,
     ir::{
-        BOOL, BlockId, Callee, End, Failure, Function, FunctionId, INT, Instruction, Invoke,
-        NativeReturn, Program, Reg, Repr, Reservation, StageResult, Ty,
+        Arguments, BOOL, BlockId, Callee, End, Failure, Function, FunctionId, INT, Instruction,
+        Invoke, NativeReturn, Program, Reg, Repr, Reservation, StageResult, Ty,
     },
 };
 
@@ -16,6 +16,16 @@ pub fn emit(
     program: &Program,
     refuse: Option<Reservation>,
     report_allocations: bool,
+    work: &mut TypeWorkBudget,
+) -> StageResult<String> {
+    emit_with_runtime_work(program, refuse, report_allocations, u64::MAX, work)
+}
+
+pub(super) fn emit_with_runtime_work(
+    program: &Program,
+    refuse: Option<Reservation>,
+    report_allocations: bool,
+    runtime_work: u64,
     work: &mut TypeWorkBudget,
 ) -> StageResult<String> {
     let mut ir = String::from("target triple = \"x86_64-unknown-linux-gnu\"\n");
@@ -70,6 +80,7 @@ pub fn emit(
         entry,
         program.functions[0].result == INT,
         report_allocations,
+        runtime_work,
     );
     work.charge(ir.len()).map_err(|()| Failure::Resource)?;
     Ok(ir)
@@ -128,6 +139,13 @@ fn emit_function(
     refuse: Option<Reservation>,
 ) {
     let ty = |reg: Reg| register_type(program, function.registers[reg]);
+    let operands = |registers: &[Reg]| {
+        registers
+            .iter()
+            .map(|&reg| format!("{} %r{reg}", ty(reg)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let result = register_type(program, function.result);
     let fallible = function.can_fail();
     let native_result = if fallible {
@@ -137,8 +155,8 @@ fn emit_function(
     };
     writeln!(
         ir,
-        "\ndefine internal {native_result} @__ash_s0_f{id}(ptr %ctx, {} %r0, ptr %r1, i32 %depth) {{",
-        ty(0)
+        "\ndefine internal {native_result} @__ash_s0_f{id}(ptr %ctx, {}, ptr %r1, i32 %depth) {{",
+        operands(&function.parameters)
     )
     .unwrap();
     let mut incoming = vec![Vec::<(String, String)>::new(); function.blocks.len()];
@@ -273,6 +291,7 @@ fn emit_function(
                 } => {
                     let env = environment.map_or_else(|| "null".into(), |reg| format!("%r{reg}"));
                     let target = &program.functions[*function];
+                    assert_eq!(target.parameters, [0], "first-class callable entry");
                     let callable = if !target.can_fail()
                         || program.word_callable(target.registers[0], target.result)
                     {
@@ -289,9 +308,9 @@ fn emit_function(
                 writeln!(ir, "  br i1 %r{test}, label %b{yes}, label %b{no}").unwrap()
             }
             End::Jump { block, .. } => writeln!(ir, "  br label %b{block}").unwrap(),
-            End::TailSelf { argument, failure } => {
+            End::TailSelf { arguments, failure } => {
                 emit_checked_call(ir, block_id, *failure);
-                writeln!(ir, "  %call{block_id} = musttail call {native_result} @__ash_s0_f{id}(ptr %ctx, {} %r{argument}, ptr null, i32 %depth{block_id})\n  ret {native_result} %call{block_id}", ty(*argument)).unwrap();
+                writeln!(ir, "  %call{block_id} = musttail call {native_result} @__ash_s0_f{id}(ptr %ctx, {}, ptr null, i32 %depth{block_id})\n  ret {native_result} %call{block_id}", operands(arguments.registers())).unwrap();
             }
             End::Return(reg) if fallible => {
                 writeln!(ir, "  %ok{block_id} = insertvalue {{ i1, {result} }} {{ i1 true, {result} zeroinitializer }}, {result} %r{reg}, 1\n  ret {{ i1, {result} }} %ok{block_id}").unwrap();
@@ -310,6 +329,9 @@ fn emit_function(
                     emit_checked_call(ir, block_id, *failure);
                 }
                 match operation {
+                    Invoke::PrepareArguments(work) => {
+                        writeln!(ir, "  %test{block_id} = call zeroext i1 @__ash_s0_charge(ptr %ctx, i64 {work})\n  %result{block_id} = add i8 0, 0").unwrap();
+                    }
                     Invoke::IntegerLiteral(index) => {
                         let literal = &program.integer_literals[*index];
                         let length = literal.digits.len();
@@ -339,15 +361,15 @@ fn emit_function(
                     }
                     Invoke::Call {
                         callee: Callee::Direct(target),
-                        argument,
+                        arguments,
                     } if !program.functions[*target].can_fail() => {
                         let returned = ty(function.parameter(*success));
-                        writeln!(ir, "  %result{block_id} = call {returned} @__ash_s0_f{target}(ptr %ctx, {} %r{argument}, ptr null, i32 %depth{block_id})\n  br label %b{success}", ty(*argument)).unwrap();
+                        writeln!(ir, "  %result{block_id} = call {returned} @__ash_s0_f{target}(ptr %ctx, {}, ptr null, i32 %depth{block_id})\n  br label %b{success}", operands(arguments.registers())).unwrap();
                         continue;
                     }
                     Invoke::Call {
                         callee: Callee::Closure(reg),
-                        argument,
+                        arguments: Arguments::Value(argument),
                     } if program.word_callable(
                         function.registers[*argument],
                         function.registers[function.parameter(*success)],
@@ -368,7 +390,7 @@ fn emit_function(
                             ty(function.parameter(*success)),
                         );
                     }
-                    Invoke::Call { callee, argument } => {
+                    Invoke::Call { callee, arguments } => {
                         let (code, env) = match callee {
                             Callee::Direct(function) => {
                                 (format!("@__ash_s0_f{function}"), "null".into())
@@ -379,7 +401,7 @@ fn emit_function(
                             }
                         };
                         let returned = ty(function.parameter(*success));
-                        writeln!(ir, "  %call{block_id} = call {{ i1, {returned} }} {code}(ptr %ctx, {} %r{argument}, ptr {env}, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 0\n  %result{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 1", ty(*argument)).unwrap();
+                        writeln!(ir, "  %call{block_id} = call {{ i1, {returned} }} {code}(ptr %ctx, {}, ptr {env}, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 0\n  %result{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 1", operands(arguments.registers())).unwrap();
                     }
                 }
                 writeln!(
@@ -391,6 +413,9 @@ fn emit_function(
         }
     }
     writeln!(ir, "}}").unwrap();
+    if function.parameters != [0] {
+        return;
+    }
     if id != 0 && program.word_callable(function.registers[0], function.result) {
         emit_word_callable(ir, id, ty(0), result, fallible);
     } else if !fallible {
@@ -457,7 +482,7 @@ entry:").unwrap();
     .unwrap();
 }
 
-fn emit_main(ir: &mut String, entry: &str, integer: bool, report_allocations: bool) {
+fn emit_main(ir: &mut String, entry: &str, integer: bool, report_allocations: bool, work: u64) {
     for (name, message) in [
         ("true", "true : Bool"),
         ("false", "false : Bool"),
@@ -490,7 +515,6 @@ integer_output:
   %written = call i32 @puts(ptr %text)
   %write_ok = icmp sge i32 %written, 0"
     };
-    let work = u64::MAX;
     if report_allocations {
         const FORMAT: &str = "@__ash_s0_message_counts = private unnamed_addr constant [26 x i8] c\"backing reservations %lu\\0A\\00\"";
         writeln!(ir, "{FORMAT}").unwrap();

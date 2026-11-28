@@ -150,6 +150,48 @@ on the ordered route. At 4,104 vertices their fresh-process medians were
 905.8 ms and 50.5 ms, respectively. No standalone time was available for
 that graph workload.
 
+### Direct tuple arguments
+
+The standalone compiler can use Core's checked tuple-parameter plan for a
+known call with a fresh tuple. The native entry receives the fields as typed
+operands. It shares one entry across admitted rank-1 instantiations. An
+existing tuple, an indirect call, or a callee that captures the whole tuple
+uses the managed representation. Each fresh argument preparation pays
+`2 * arity + 1` work before the first operand. The compiled depth check
+follows the last operand.
+
+The [mixed fixture](direct_arguments.ash) covers captured callable fields,
+shared Boolean and nominal instantiations, and both direct and boxed calls.
+Its work refusal probe distinguishes argument preparation from the first
+operand's allocation. The [order fixture](argument_order.ash) completes the
+left operand's native acquire, read, and release before a forced storage
+refusal in the right operand. Core, the graph, and the linked executable
+agree. The generic search test exercises the split signature on its verified
+tail transfer.
+
+Median standalone process times are from 60 interleaved paired samples.
+Both lanes use the pinned `-O2` build. Allocation counts come from separate
+interposed runs. The before lane is the integrated search checkpoint.
+
+| Workload | Before (ms) | After (ms) | Allocations before | Allocations after |
+| --- | ---: | ---: | ---: | ---: |
+| Fibonacci 22 | 7.48 | 4.01 | 57,314 | 1 |
+| Factorial 400 | 1.53 | 1.48 | 1,185 | 784 |
+| Boolean map/fold | 1.46 | 1.35 | 3,932 | 2,483 |
+| Long generic search | 4.72 | 2.92 | 49,598 | 25,149 |
+
+The Fibonacci LLVM worker receives two `i64` operands. Its 57,313 managed
+argument-tuple reservations are gone. Raw timings, allocation and free
+counts, and executable hashes are in
+`target/dn0072-arguments-plan/comparison.json`.
+
+Rechecking the larger backtracking fixture reached the same two refusals.
+Its native entry would need to observe a nominal route. The Boolean wrapper
+reaches the typed layout boundary at the binary equality callback. Further
+down `walk`, `choose_with` also needs to carry a nested tuple as a generic
+context and receive an instantiated `walk_edge` callable. The direct call
+entry applies where both the producer and the callee are already known.
+
 ## Retention
 
 Keep the measurements with [DN-0072][note] as evidence for the original
