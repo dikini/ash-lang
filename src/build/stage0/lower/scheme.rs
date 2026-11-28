@@ -31,7 +31,7 @@ impl Lowering<'_> {
             return Err("deferred evidence must produce a callable".into());
         }
         self.program.uses_deferred = true;
-        let shared = self.core.shared();
+        let shared = self.core;
         let captures = shared
             .type_abstraction_capture_binders(id)
             .ok_or("missing checked deferred capture layout")?

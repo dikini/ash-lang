@@ -4,7 +4,10 @@ use std::fmt::Write;
 
 use crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT;
 
-use super::super::ir::{DisplayForm, ERASED, LayoutId, Program, ResultDisplay};
+use super::super::{
+    FOREIGN_BINDING, QUOTE_GUARD_FAILURE,
+    ir::{DisplayForm, ERASED, LayoutId, Program, ResultDisplay},
+};
 use super::{load_field, recover_word, register_type};
 
 pub(super) fn emit(
@@ -33,6 +36,7 @@ pub(super) fn emit(
     ] {
         string(ir, name, text);
     }
+    string(ir, "foreign_binding", &format!("{FOREIGN_BINDING}\n"));
     string(ir, "suffix", &format!(" : {}\n", display.label));
     for (id, node) in display.nodes.iter().enumerate() {
         if let DisplayForm::Nominal(cases) = &node.form {
@@ -189,9 +193,11 @@ failed:
   %is_work = icmp eq i8 %reason, 1
   %is_depth = icmp eq i8 %reason, 3
   %is_heap = icmp eq i8 %reason, 4
+  %is_quote = icmp eq i8 %reason, {QUOTE_GUARD_FAILURE}
   %backing = select i1 %is_heap, ptr @__ash_s0_show_heap, ptr @__ash_s0_show_storage
   %general = select i1 %is_depth, ptr @__ash_s0_show_depth, ptr %backing
-  %message = select i1 %is_work, ptr @__ash_s0_show_work, ptr %general
+  %runtime = select i1 %is_work, ptr @__ash_s0_show_work, ptr %general
+  %message = select i1 %is_quote, ptr @__ash_s0_show_foreign_binding, ptr %runtime
   %stderr_stream = load ptr, ptr @stderr
   call i32 @fputs(ptr %message, ptr %stderr_stream)
   br label %cleanup

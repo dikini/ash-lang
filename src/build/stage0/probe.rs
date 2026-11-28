@@ -15,6 +15,16 @@ use crate::{
     eval::{evaluate_effect, machine_test_hooks},
 };
 
+const CAPTURED_SCHEME: &str = r#"main : Unit -> ((Bool, Int), (Int, Int))
+main () = {
+    let captured = 42
+    let pair = fn(value) {
+        (value, captured)
+    }
+    (pair false, pair 21)
+}
+"#;
+
 fn command(command: &mut Command) -> Output {
     let output = command
         .output()
@@ -179,6 +189,123 @@ fn publish(compiled: &CompiledProgram, output: PathBuf, archives: &[PathBuf]) ->
         &inputs,
     );
     built.executable().to_owned()
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn checked_core_admission() {
+    use crate::driver::{PipelineFailure, compile_path_to_pure_for_test};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-admission-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("admission");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    let entry = directory.join("entry.ash");
+    let map_fold = fs::read_to_string(root.join("benchmarks/pure/boolean_map_fold.ash")).unwrap();
+    for (name, source, expected) in [
+        ("pure-map-fold", map_fold.as_str(), "false"),
+        (
+            "pure-captured-scheme",
+            CAPTURED_SCHEME,
+            "((false, 42), (21, 42))",
+        ),
+    ] {
+        fs::write(&entry, source).unwrap();
+        let compiled = compile_path_to_pure_for_test(RunConfiguration {
+            entry: entry.clone(),
+            roots: Default::default(),
+        })
+        .unwrap();
+        let (core, _) = compiled.pure_build_input().unwrap();
+        let observed = crate::driver::execute(&compiled).unwrap();
+        assert_eq!(observed.value_display(), expected);
+        let mut work = TypeWorkBudget::unbounded();
+        let mut graph = lower::lower_pure(core, &mut work).unwrap();
+        super::tail::lower(&mut graph, &mut work).unwrap();
+        assert!(!graph.uses_deferred);
+        if graph.display.is_some() {
+            assert_eq!(execute::execute_display(&graph).unwrap(), expected);
+        } else {
+            assert_eq!(execute::execute(&graph, false).0, Ok(false));
+        }
+        let native = publish(&compiled, directory.join(name), &[]);
+        fs::remove_file(&entry).unwrap();
+        fs::remove_dir_all(directory.join(".ash-build")).unwrap();
+        let output = command(Command::new(native).env_clear());
+        assert_eq!(
+            output.stdout,
+            format!("{expected} : {}\n", observed.type_display()).as_bytes()
+        );
+        assert!(output.stderr.is_empty());
+    }
+
+    let quotes = root.join("tests/fixtures/surface-macros/quote-no-host");
+    let reached = fs::read_to_string(quotes.join("reached-main.ash")).unwrap();
+    let helper = fs::read_to_string(quotes.join("reached-helper.ash")).unwrap();
+    let conditional = r#"import @builtin.compiler.syntax as Syntax
+
+use_fragment : Syntax.ExpressionFragment -> Int
+use_fragment fragment = 99
+
+choose : Bool -> Int
+choose choice = match choice {
+    true => use_fragment(syntax { 1 })
+    false => 42
+}
+
+main : Unit -> Int
+main () = choose(false)
+"#;
+    let taken = conditional.replace("choose(false)", "choose(true)");
+    for (name, source, fails) in [
+        ("reached", reached.as_str(), true),
+        ("helper", helper.as_str(), true),
+        ("taken", taken.as_str(), true),
+        ("skipped", conditional, false),
+    ] {
+        fs::write(&entry, source).unwrap();
+        let compiled = compile(entry.clone());
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let guards = compiled.effect_build_quote_guards().unwrap();
+        assert!(!guards.is_empty(), "{name} must retain a checked guard");
+        let core_result = crate::driver::execute(&compiled);
+        let mut work = TypeWorkBudget::unbounded();
+        let mut graph = lower::lower_effect(core, guards, &mut work).unwrap();
+        super::tail::lower(&mut graph, &mut work).unwrap();
+        let result = if graph.display.is_some() {
+            execute::execute_display(&graph)
+        } else {
+            execute::execute_integer(&graph)
+        };
+        let native = publish(&compiled, directory.join(name), &[]);
+        fs::remove_file(&entry).unwrap();
+        fs::remove_dir_all(directory.join(".ash-build")).unwrap();
+        let output = Command::new(native).env_clear().output().unwrap();
+        if fails {
+            let failure = core_result.unwrap_err();
+            let Some(PipelineFailure::Runtime(error)) = failure.pipeline_failure() else {
+                panic!("expected a Core runtime failure: {failure:?}");
+            };
+            let reason = error.reason_code();
+            assert_eq!(reason, super::FOREIGN_BINDING);
+            assert_eq!(result, Err(reason));
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(output.stdout.is_empty());
+            assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+        } else {
+            let expected = core_result.unwrap().value_display();
+            assert_eq!(expected, "42");
+            assert_eq!(result, Ok(expected.clone()));
+            assert!(output.status.success(), "{output:?}");
+            assert!(output.stderr.is_empty());
+            assert_eq!(output.stdout, format!("{expected} : Int\n").as_bytes());
+        }
+    }
 }
 
 #[test]
@@ -729,19 +856,7 @@ fn shared_callables() {
         fs::copy(method_product.join(source), directory.join(destination)).unwrap();
     }
     let local = directory.join("local.ash");
-    fs::write(
-        &local,
-        r#"main : Unit -> ((Bool, Int), (Int, Int))
-main () = {
-    let captured = 42
-    let pair = fn(value) {
-        (value, captured)
-    }
-    (pair false, pair 21)
-}
-"#,
-    )
-    .unwrap();
+    fs::write(&local, CAPTURED_SCHEME).unwrap();
     let roots = crate::module::ModuleRoots::new([("std", root.join("libraries/std"))]).unwrap();
     let effects = fixtures.join("interface-effects");
     fs::copy(

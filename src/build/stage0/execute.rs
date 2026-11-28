@@ -1,6 +1,8 @@
 //! Reference execution of the lowered graph, without consulting Core.
 
-use super::{CALL_DEPTH_EXHAUSTED, HEAP_CAPACITY, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*};
+use super::{
+    CALL_DEPTH_EXHAUSTED, FOREIGN_BINDING, HEAP_CAPACITY, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*,
+};
 use crate::{
     core::Primitive,
     foreign::source_runtime::{NativeArgument, NativeCallError, NativeReply},
@@ -643,6 +645,14 @@ impl Invocation {
                     };
                 }
                 End::Jump { block, value } => active.transfer(program, block, active.values[value]),
+                End::Invoke {
+                    operation: Invoke::QuoteGuard,
+                    failure: target,
+                    ..
+                } => {
+                    failure = Some(FOREIGN_BINDING);
+                    active.block = target;
+                }
                 End::Invoke {
                     operation: Invoke::MachineInspect { kind, value },
                     success,

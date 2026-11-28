@@ -1,11 +1,11 @@
 //! Select operands, layouts, and branches from independently checked Core.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     core::{
-        CorePattern, CorePatternKind, EffectExprKind, EffectOperation, LoweredCall, NodeId,
-        PureComputation, PureExprKind, PureValue, TupleParameters, ValidatedEffectProgram,
+        CorePattern, CorePatternKind, EffectOperation, LoweredCall, NodeId, PureComputation,
+        PureExprKind, PureValue, TupleParameters, ValidatedEffectProgram, ValidatedProgram,
         effect::{NativeInterpretation, RequestNode},
         packed::Intrinsic,
         primitive::PrimitiveNode,
@@ -27,17 +27,48 @@ use super::ir::{
     NativeReturn, Program, Reg, Repr, Reservation, STORAGE, STRING, StageResult, Ty, UNIT,
 };
 
+mod checked_core;
 mod machine;
 mod observe;
 mod packed;
 mod recursive;
 mod scheme;
 
+use checked_core::{CheckedCore, NodeKind};
+
 type Locals = HashMap<BinderId, Reg>;
 
+#[cfg(test)]
 pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageResult<Program> {
+    lower_effect(core, &[], work)
+}
+
+pub fn lower_effect(
+    core: &ValidatedEffectProgram,
+    quote_guards: &[NodeId],
+    work: &mut TypeWorkBudget,
+) -> StageResult<Program> {
+    lower_checked(CheckedCore::Effect(&core.shared()), quote_guards, work)
+}
+
+pub fn lower_pure(core: &ValidatedProgram, work: &mut TypeWorkBudget) -> StageResult<Program> {
+    lower_checked(CheckedCore::Pure(&core.shared()), &[], work)
+}
+
+fn lower_checked(
+    core: CheckedCore<'_>,
+    guards: &[NodeId],
+    work: &mut TypeWorkBudget,
+) -> StageResult<Program> {
+    work.charge(guards.len()).map_err(|()| Failure::Resource)?;
+    let mut quote_guards = HashSet::new();
+    quote_guards
+        .try_reserve(guards.len())
+        .map_err(|_| Failure::Resource)?;
+    quote_guards.extend(guards.iter().copied());
     let mut lower = Lowering {
         core,
+        quote_guards,
         work,
         globals: HashMap::new(),
         code: Vec::new(),
@@ -74,10 +105,8 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
     };
     let mut root = core.root();
     loop {
-        match &core.node(root).ok_or("missing entry")?.kind {
-            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
-                group,
-            ))) => {
+        match core.node(root).ok_or("missing entry")?.kind {
+            NodeKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(group))) => {
                 lower.pay(group.members().len())?;
                 if group.members().iter().any(|member| {
                     !matches!(
@@ -97,7 +126,7 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
                 }
                 root = group.body();
             }
-            EffectExprKind::Operation(EffectOperation::NativeInterpret(interpret)) => {
+            NodeKind::Operation(EffectOperation::NativeInterpret(interpret)) => {
                 lower.pay(interpret.interpretations().len())?;
                 lower.native.extend(interpret.interpretations());
                 lower.native_scopes.push(root);
@@ -106,7 +135,7 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
             _ => break,
         }
     }
-    let result_source = &core.node(root).ok_or("missing entry")?.ty;
+    let result_source = core.node(root).ok_or("missing entry")?.ty;
     let result_type = lower.ty(result_source)?;
     if !matches!(
         lower.program.types[result_type],
@@ -191,7 +220,8 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
 
 struct Lowering<'a> {
     work: &'a mut TypeWorkBudget,
-    core: &'a ValidatedEffectProgram,
+    core: CheckedCore<'a>,
+    quote_guards: HashSet<NodeId>,
     globals: HashMap<BinderId, NodeId>,
     code: Vec<Option<Function>>,
     definitions: HashMap<(NodeId, Vec<NodeId>, bool), FunctionId>,
@@ -212,7 +242,7 @@ impl<'a> Lowering<'a> {
         let node = self.core.node(id).ok_or("missing Core node")?;
         // Interface installations have already selected ordinary callees and
         // explicit handler arguments. Their retained row is compiler evidence.
-        if let EffectExprKind::Pure(kind) = &node.kind {
+        if let NodeKind::Pure(kind) = node.kind {
             Ok(kind)
         } else {
             Err("operation has no standalone lowering".into())
@@ -370,7 +400,7 @@ impl<'a> Lowering<'a> {
                     return Ok(Some(value));
                 }
                 PureExprKind::Value(PureValue::Constructor(_)) => {
-                    let ty = &self.core.node(value).ok_or("missing constructor")?.ty;
+                    let ty = self.core.node(value).ok_or("missing constructor")?.ty;
                     return Ok(ty.function_view().is_some().then_some(value));
                 }
                 PureExprKind::Computation(PureComputation::TypeApplication(application)) => {
@@ -479,7 +509,6 @@ impl<'a> Lowering<'a> {
         locals: &Locals,
     ) -> StageResult<Vec<(BinderId, Ty, Reg)>> {
         self.core
-            .shared()
             .function_capture_binders(id)
             .ok_or("missing checked capture layout")?
             .iter()
@@ -508,7 +537,7 @@ impl<'a> Lowering<'a> {
         let PureExprKind::Value(PureValue::Function(node)) = self.kind(id)? else {
             return Err("called declaration is not a concrete function".into());
         };
-        let ty = self.ty(&self.core.node(id).ok_or("missing function node")?.ty)?;
+        let ty = self.ty(self.core.node(id).ok_or("missing function node")?.ty)?;
         let Repr::Closure { domain, result } = self.program.types[ty] else {
             return Err("function has no concrete signature".into());
         };
@@ -580,7 +609,6 @@ impl<'a> Lowering<'a> {
         };
         let fields = self
             .core
-            .shared()
             .tuple_parameters(source.body(), source.parameter().id())
             .filter(|plan| (1..=MAX_FIELD_ARGUMENTS).contains(&plan.arity));
         let capture_types = captures
@@ -649,16 +677,20 @@ impl<'a> Lowering<'a> {
             return Err("prototype lowering depth exceeded".into());
         }
         self.pay(32)?;
-        let core_ty = &self.core.node(id).ok_or("missing expression")?.ty;
-        let ty = self.ty(core_ty)?;
+        let node = self.core.node(id).ok_or("missing expression")?;
+        let ty = self.ty(node.ty)?;
+        // The retained guard identifies the whole application, before operand evaluation.
+        if self.quote_guards.contains(&id) {
+            return Ok(body.invoke(block, ty, Invoke::QuoteGuard));
+        }
         let nested = |lower: &mut Self, child, body: &mut Function, block: &mut BlockId| {
             lower.expr(child, body, block, locals, depth + 1)
         };
-        match &self.core.node(id).ok_or("missing expression")?.kind {
-            EffectExprKind::Operation(EffectOperation::Request(request)) => {
+        match node.kind {
+            NodeKind::Operation(EffectOperation::Request(request)) => {
                 return self.native_request(request, ty, body, block, locals, depth);
             }
-            EffectExprKind::Operation(EffectOperation::NativeInterpret(interpret)) => {
+            NodeKind::Operation(EffectOperation::NativeInterpret(interpret)) => {
                 self.pay(interpret.interpretations().len())?;
                 let previous = self.native.len();
                 self.native.extend(interpret.interpretations());
@@ -668,9 +700,9 @@ impl<'a> Lowering<'a> {
                 self.native.truncate(previous);
                 return value;
             }
-            EffectExprKind::Pure(_) => {}
+            NodeKind::Pure(_) => {}
         }
-        match self.core.shared().lowered_integer_call(id) {
+        match self.core.lowered_integer_call(id) {
             Some(LoweredCall::Integer(operation)) => {
                 return self.integer(operation, ty, body, block, locals, depth);
             }
@@ -772,7 +804,9 @@ impl<'a> Lowering<'a> {
                 self.closure(id, ty, body, block, locals, depth)?
             }
             PureExprKind::Computation(PureComputation::TypeAbstraction(scheme)) => {
-                if let Some(value) = self.direct_scheme(scheme.body())? {
+                if matches!(self.core, CheckedCore::Pure(_)) {
+                    nested(self, scheme.body(), body, block)?
+                } else if let Some(value) = self.direct_scheme(scheme.body())? {
                     let value = nested(self, value, body, block)?;
                     self.coerce(value, ty, body, *block)?
                 } else {
@@ -870,7 +904,7 @@ impl<'a> Lowering<'a> {
                         };
                     }
                     let signature =
-                        self.ty(&self.core.node(fun).ok_or("missing call target")?.ty)?;
+                        self.ty(self.core.node(fun).ok_or("missing call target")?.ty)?;
                     let Repr::Closure { domain, result } = self.program.types[signature] else {
                         return Err("call requires executable function type".into());
                     };
@@ -1066,7 +1100,7 @@ impl<'a> Lowering<'a> {
         depth: usize,
     ) -> StageResult<Reg> {
         let function = application.function();
-        let generic = self.ty(&self.core.node(function).ok_or("missing scheme")?.ty)?;
+        let generic = self.ty(self.core.node(function).ok_or("missing scheme")?.ty)?;
         let Repr::Closure {
             domain,
             result: returned,
@@ -1103,7 +1137,6 @@ impl<'a> Lowering<'a> {
         let definition = scheme.body();
         Ok(self
             .core
-            .shared()
             .function_capture_binders(definition)
             .filter(|binders| {
                 binders
@@ -1140,7 +1173,7 @@ impl<'a> Lowering<'a> {
             return Err("known call signature does not match the target".into());
         }
         let argument_node = self.core.node(argument).ok_or("missing call argument")?;
-        if !coerce_fields && self.ty(&argument_node.ty)? != domain {
+        if !coerce_fields && self.ty(argument_node.ty)? != domain {
             return Err("call argument representation mismatch".into());
         }
         let lower_operand =
@@ -1155,12 +1188,11 @@ impl<'a> Lowering<'a> {
                 Ok(value)
             };
         if let Repr::Tuple(layout) = self.program.types[domain]
-            && let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) =
-                &argument_node.kind
+            && let NodeKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) =
+                argument_node.kind
             && let PureExprKind::Value(PureValue::Function(function)) = self.kind(definition)?
             && let Some(plan) = self
                 .core
-                .shared()
                 .tuple_parameters(function.body(), function.parameter().id())
             && plan.arity == tuple.elements().len()
             && (1..=MAX_FIELD_ARGUMENTS).contains(&plan.arity)
@@ -1202,11 +1234,11 @@ impl<'a> Lowering<'a> {
         if depth >= 128 {
             return Err("tuple conversion exceeds standalone lowering depth".into());
         }
-        let actual = self.ty(&self.core.node(id).ok_or("missing argument")?.ty)?;
+        let actual = self.ty(self.core.node(id).ok_or("missing argument")?.ty)?;
         if actual != expected
             && let Some(node) = self.core.node(id)
-            && let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) =
-                &node.kind
+            && let NodeKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) =
+                node.kind
             && let Repr::Tuple(layout) = self.program.types[expected]
         {
             // The known consumer fixes the storage representation for this

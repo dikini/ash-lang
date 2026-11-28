@@ -158,6 +158,10 @@ It links with the platform C library and each declared native input. The
 build retains `ash-module.ll`, `ash-module.o`, the native link map, and the
 native build log in `.ash-build`. The Cargo cache option applies to hosted
 builds.
+
+Preparation accepts retained checked Pure Core and Effect Core. A retained
+compiler quotation guard reports `runtime.foreign-binding` if execution
+reaches it. A path that skips the guard runs normally.
 Standalone build admission reports unsupported programs before linking.
 
 ### Native link inputs

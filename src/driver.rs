@@ -959,6 +959,20 @@ pub fn compile_path(configuration: RunConfiguration) -> Result<CompiledProgram, 
     )
 }
 
+#[cfg(test)]
+pub(crate) fn compile_path_to_pure_for_test(
+    configuration: RunConfiguration,
+) -> Result<CompiledProgram, FileFailure> {
+    compile_path_with_consumers_internal(
+        configuration,
+        &mut InterfaceConstraintBudget::default(),
+        validate_interface_evidence_with_budget,
+        validate_modular_effect_core,
+        false,
+        ProvenanceRetention::Retain,
+    )
+}
+
 pub(crate) fn compile_path_with_linkage<T>(
     configuration: RunConfiguration,
     inspect: impl FnOnce(&ValidatedInterfaceProgram) -> T,

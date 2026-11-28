@@ -250,8 +250,6 @@ division operands before the native operation. Checked I32 failure transfers
 through ordinary calls to the nearest arithmetic boundary. Numeric probes
 compare Core, post-Core execution, and linked binaries on operand order,
 nested handlers, wraparound, zero divisors, and exact IEEE bit transport.
-The floating-point status checks remain due with the native scalar ABI
-provider fixtures.
 
 The interface-effects slice lowers deferred method adapters as captured
 callables that run prerequisite applications at instantiation. Direct
@@ -273,6 +271,16 @@ The scalar and float-status fixtures compare the native result against Core
 and C. Static and shared pointer and byte fixtures compare result values,
 null and alias observations, call counts, and order. The shared-loader
 refusal occurs before the provider runs.
+
+The admission slice lowers retained checked Pure and Effect Core through the
+same typed graph. Pure type operations enter their retained terms. Effect
+Core quotation guards become terminal failure edges before the guarded
+constructor and its operands. Paths that skip a guard continue normally.
+
+The admission checks compare Core, post-Core execution, and linked binaries
+for Pure Boolean map/fold, a captured Pure scheme used at Bool and Int, and
+reached and skipped quotation guards. They run the linked executables after
+removing the source and build scratch files.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

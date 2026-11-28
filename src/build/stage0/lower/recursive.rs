@@ -37,7 +37,7 @@ impl Lowering<'_> {
             }
             match self.program.types[ty] {
                 Repr::Closure { .. } => {
-                    let shared = self.core.shared();
+                    let shared = self.core;
                     let captures = shared
                         .function_capture_binders(initializer)
                         .ok_or("recursive initializer has no function capture layout")?
@@ -117,7 +117,6 @@ impl Lowering<'_> {
             };
             let fields = self
                 .core
-                .shared()
                 .tuple_parameters(source.body(), source.parameter().id())
                 .filter(|plan| (1..=super::MAX_FIELD_ARGUMENTS).contains(&plan.arity));
             let function = self.function(initializer, &captures, fields, depth)?;

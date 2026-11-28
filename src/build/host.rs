@@ -408,22 +408,20 @@ fn prepare_program_with_linkage(
         validate_native_input(input, index)?;
     }
     if configuration.backend == BuildBackend::Standalone {
-        let unsupported = |reason| {
-            BuildFailure(Failure::Standalone(super::stage0::Failure::Unsupported(
-                reason,
-            )))
-        };
-        let (core, _) = program
-            .effect_build_input()
-            .ok_or_else(|| unsupported("expected retained checked Effect Core"))?;
-        if program
-            .effect_build_quote_guards()
-            .is_none_or(|guards| !guards.is_empty())
-        {
-            return Err(unsupported("compiler quote guards require the evaluator"));
+        let code = if let Some((core, _)) = program.effect_build_input() {
+            let guards = program
+                .effect_build_quote_guards()
+                .ok_or(BuildFailure(Failure::UnsupportedProgram))?;
+            super::stage0::prepare_effect(core, guards, &mut work)
+        } else if let Some((core, _)) = program.pure_build_input() {
+            if !configuration.native_inputs.is_empty() {
+                return Err(BuildFailure(Failure::UnsupportedProgram));
+            }
+            super::stage0::prepare_pure(core, &mut work)
+        } else {
+            return Err(BuildFailure(Failure::UnsupportedProgram));
         }
-        let code = super::stage0::prepare(core, &mut work)
-            .map_err(|error| BuildFailure(Failure::Standalone(error)))?;
+        .map_err(|error| BuildFailure(Failure::Standalone(error)))?;
         return Ok(PreparedProgramBuild {
             configuration,
             generated_rust: String::new(),

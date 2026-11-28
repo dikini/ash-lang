@@ -5,7 +5,8 @@ use std::{collections::HashSet, fmt::Write};
 use crate::{core::Primitive, eval::LLVM_NATIVE_CALL_DEPTH_LIMIT, types::TypeWorkBudget};
 
 use super::{
-    CALL_DEPTH_EXHAUSTED, HEAP_CAPACITY, STORAGE_REFUSED, WORK_EXHAUSTED,
+    CALL_DEPTH_EXHAUSTED, FOREIGN_BINDING, HEAP_CAPACITY, QUOTE_GUARD_FAILURE, STORAGE_REFUSED,
+    WORK_EXHAUSTED,
     ir::{
         Arguments, BOOL, BlockId, Callee, End, Failure, Function, FunctionId, INT, Instruction,
         Invoke, LayoutId, Program, Reg, Repr, Reservation, StageResult, Ty,
@@ -464,6 +465,12 @@ fn emit_function(
                     emit_checked_call(ir, block_id, *failure);
                 }
                 match operation {
+                    Invoke::QuoteGuard => {
+                        // The false condition leaves a typed but unreachable success edge.
+                        let reg = function.parameter(*success);
+                        let ty = register_type(program, function.registers[reg]);
+                        writeln!(ir, "  call void @__ash_s0_record_failure(ptr %ctx, i8 {QUOTE_GUARD_FAILURE})\n  %test{block_id} = or i1 false, false\n  %result{block_id} = freeze {ty} zeroinitializer").unwrap();
+                    }
                     Invoke::PrepareArguments(work) => {
                         writeln!(ir, "  %test{block_id} = call zeroext i1 @__ash_s0_charge(ptr %ctx, i64 {work})\n  %result{block_id} = add i8 0, 0").unwrap();
                     }
@@ -668,6 +675,7 @@ fn emit_main(ir: &mut String, entry: &str, integer: bool, report_allocations: bo
         ("storage", STORAGE_REFUSED),
         ("heap", HEAP_CAPACITY),
         ("stack", CALL_DEPTH_EXHAUSTED),
+        ("foreign_binding", FOREIGN_BINDING),
         ("output_error", "internal.output-write"),
     ] {
         let newline = if matches!(name, "true" | "false") {
@@ -727,9 +735,11 @@ failure:
   %is_work = icmp eq i8 %reason, 1
   %is_stack = icmp eq i8 %reason, 3
   %is_heap = icmp eq i8 %reason, 4
+  %is_quote = icmp eq i8 %reason, {QUOTE_GUARD_FAILURE}
   %backing = select i1 %is_heap, ptr @__ash_s0_message_heap, ptr @__ash_s0_message_storage
   %allocation = select i1 %is_work, ptr @__ash_s0_message_work, ptr %backing
-  %diagnostic = select i1 %is_stack, ptr @__ash_s0_message_stack, ptr %allocation
+  %general = select i1 %is_stack, ptr @__ash_s0_message_stack, ptr %allocation
+  %diagnostic = select i1 %is_quote, ptr @__ash_s0_message_foreign_binding, ptr %general
   %errors = load ptr, ptr @stderr
   call i32 @fputs(ptr %diagnostic, ptr %errors)
   br label %cleanup
