@@ -42,6 +42,7 @@ std::thread_local! {
     pub(crate) static FAIL_ADVANCE_TRANSFER: Cell<bool> = const { Cell::new(false) };
     pub(crate) static ADVANCE_GUARD_DROPS: Cell<usize> = const { Cell::new(0) };
     pub(crate) static FAIL_DISPOSAL_GROWTH: Cell<bool> = const { Cell::new(false) };
+    pub(crate) static FAIL_NULLARY_CONSTRUCTION: Cell<bool> = const { Cell::new(false) };
     pub(crate) static FAIL_RUNTIME_RESERVATION_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
     pub(crate) static FAIL_OBSERVATION_OWNER: Cell<bool> = const { Cell::new(false) };
     pub(crate) static FAIL_CONTROL_RESERVATION: Cell<Option<crate::eval::ResourceFailureCause>> = const { Cell::new(None) };
@@ -62,6 +63,7 @@ std::thread_local! {
 
 pub(crate) fn reset() {
     FAIL_OBSERVATION_OWNER.set(false);
+    FAIL_NULLARY_CONSTRUCTION.set(false);
     FAIL_RUNTIME_RESERVATION_AFTER.set(None);
     TRANSFORMER_EVALUATION_OBSERVER.set(None);
     IDENTIFIER_CAPTURE_OBSERVER.set(None);

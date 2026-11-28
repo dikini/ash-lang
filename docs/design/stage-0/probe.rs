@@ -1,0 +1,176 @@
+//! Test-only end-to-end entry for the DN-0072 stage-0 experiment.
+
+mod execute;
+mod ir;
+mod llvm;
+mod lower;
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    time::Instant,
+};
+
+use crate::{
+    driver::{CompiledProgram, RunConfiguration, compile_path},
+    eval::{evaluate_effect, machine_test_hooks},
+};
+
+fn command(command: &mut Command) -> Output {
+    let output = command
+        .output()
+        .unwrap_or_else(|error| panic!("{command:?}: {error}"));
+    assert!(
+        output.status.success(),
+        "{command:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn compile(entry: PathBuf) -> CompiledProgram {
+    compile_path(RunConfiguration {
+        entry,
+        roots: Default::default(),
+    })
+    .expect("compile validated Core")
+}
+
+fn link(
+    directory: &Path,
+    name: &str,
+    program: &ir::Program,
+    refuse: bool,
+    counts: bool,
+) -> PathBuf {
+    let stem = directory.join(name);
+    let ir = stem.with_extension("ll");
+    let object = stem.with_extension("o");
+    let map = stem.with_extension("map");
+    fs::write(&ir, llvm::emit(program, refuse, counts)).expect("write emitted LLVM IR");
+    command(
+        Command::new("opt-21")
+            .args(["-passes=verify", "-disable-output"])
+            .arg(&ir),
+    );
+    command(
+        Command::new("clang-21")
+            .args(["-O3", "-c"])
+            .arg(&ir)
+            .arg("-o")
+            .arg(&object),
+    );
+    command(
+        Command::new("clang-21")
+            .arg(&object)
+            .arg("-Xlinker")
+            .arg("-Map")
+            .arg("-Xlinker")
+            .arg(&map)
+            .arg("-o")
+            .arg(&stem),
+    );
+    let dynamic = command(Command::new("readelf").arg("-d").arg(&stem));
+    let dynamic = String::from_utf8(dynamic.stdout).expect("readelf output");
+    let libraries: Vec<_> = dynamic
+        .lines()
+        .filter(|line| line.contains("(NEEDED)"))
+        .map(|line| line.split_once('[').unwrap().1.trim_end_matches(']'))
+        .collect();
+    assert_eq!(libraries, ["libc.so.6"]);
+    for line in fs::read_to_string(&map).expect("native link map").lines() {
+        if let Some(input) = line.strip_prefix("LOAD ") {
+            let filename = Path::new(input).file_name().unwrap().to_str().unwrap();
+            assert!(
+                Path::new(input) == object
+                    || matches!(
+                        filename,
+                        "Scrt1.o"
+                            | "crt1.o"
+                            | "crti.o"
+                            | "crtn.o"
+                            | "crtbeginS.o"
+                            | "crtendS.o"
+                            | "libgcc.a"
+                            | "libgcc_s.so"
+                            | "libgcc_s.so.1"
+                            | "libc.so"
+                            | "libc.so.6"
+                            | "libc_nonshared.a"
+                            | "ld-linux-x86-64.so.2"
+                    ),
+                "unexpected link input {input}"
+            );
+        }
+    }
+    stem
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn boolean_map_fold() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = env::var_os("ASH_DN0072_OUTPUT").map_or_else(
+        || env::temp_dir().join(format!("ash-dn0072-{}", std::process::id())),
+        PathBuf::from,
+    );
+    fs::create_dir_all(&directory).expect("native output directory");
+    let directory = directory.canonicalize().unwrap();
+
+    for (name, entry) in [
+        ("boolean-map-fold", "benchmarks/pure/boolean_map_fold.ash"),
+        ("capturing", "docs/design/stage-0/capturing.ash"),
+    ] {
+        let compiled = compile(root.join(entry));
+        let (core, _) = compiled
+            .effect_build_input()
+            .expect("validated Effect Core");
+        let start = Instant::now();
+        let graph = lower::lower(core).expect("lower checked program");
+        let lowering = start.elapsed();
+        let observed = evaluate_effect(core).expect("evaluate Core");
+        let expected = observed.value.to_string();
+        let (evaluated, count) = execute::execute(&graph, false);
+        assert_eq!(evaluated.unwrap().to_string(), expected);
+        let native = link(&directory, name, &graph, false, false);
+        let output = command(Command::new(&native).env_clear().current_dir(&directory));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{expected} : Bool\n")
+        );
+        assert!(output.stderr.is_empty());
+        let counted = link(&directory, &format!("{name}-counts"), &graph, false, true);
+        let output = command(Command::new(counted).env_clear().current_dir(&directory));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{expected} : Bool\nbacking reservations {count}\n")
+        );
+        eprintln!(
+            "{name}: Core result {expected}, {} retained Core heap cells, {count} native reservations, {lowering:?} lowering",
+            observed.retained_heap_cells()
+        );
+
+        if name == "boolean-map-fold" {
+            machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
+            let failed = evaluate_effect(core).expect_err("Core must refuse a nullary constructor");
+            assert!(!machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.get());
+            let reason = failed.reason_code();
+            let (failed, _) = execute::execute(&graph, true);
+            assert_eq!(failed, Err(reason));
+            let refusing = link(&directory, "boolean-map-fold-refuses", &graph, true, false);
+            let output = Command::new(refusing)
+                .env_clear()
+                .current_dir(&directory)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!("{reason}\n")
+            );
+        }
+    }
+    eprintln!("DN-0072 artifacts: {}", directory.display());
+}

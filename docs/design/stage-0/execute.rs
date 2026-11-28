@@ -1,0 +1,233 @@
+//! Reference execution of the lowered graph, without consulting Core.
+
+use super::ir::*;
+
+pub const STORAGE_REFUSED: &str = "runtime.storage-reservation-failed";
+pub const WORK_EXHAUSTED: &str = "runtime.work-budget-exhausted";
+
+#[derive(Clone, Copy, Debug)]
+enum Value {
+    Bool(bool),
+    Unit,
+    Record(usize),
+    Closure(FunctionId, Option<usize>),
+}
+
+impl Value {
+    fn record(self) -> usize {
+        let Self::Record(index) = self else {
+            unreachable!("record operand")
+        };
+        index
+    }
+
+    fn boolean(self) -> bool {
+        let Self::Bool(value) = self else {
+            unreachable!("Boolean operand")
+        };
+        value
+    }
+}
+
+struct Record {
+    layout: LayoutId,
+    fields: Vec<Value>,
+    published: bool,
+}
+
+struct Invocation {
+    records: Vec<Record>,
+    remaining_work: usize,
+    refuse_nullary: bool,
+}
+
+pub fn execute(program: &Program, refuse_nullary: bool) -> (Result<bool>, usize) {
+    let mut invocation = Invocation {
+        records: Vec::new(),
+        remaining_work: usize::MAX,
+        refuse_nullary,
+    };
+    let result = invocation
+        .call(program, 0, Value::Unit, None)
+        .map(Value::boolean);
+    (result, invocation.records.len())
+}
+
+struct Activation {
+    function: FunctionId,
+    block: BlockId,
+    values: Vec<Value>,
+    returning_to: Option<(BlockId, BlockId)>,
+}
+
+impl Activation {
+    fn new(
+        program: &Program,
+        function: FunctionId,
+        argument: Value,
+        environment: Option<usize>,
+    ) -> Self {
+        let mut values = vec![Value::Unit; program.functions[function].registers.len()];
+        values[0] = argument;
+        if let Some(index) = environment {
+            values[1] = Value::Record(index);
+        }
+        Self {
+            function,
+            block: 0,
+            values,
+            returning_to: None,
+        }
+    }
+
+    fn transfer(&mut self, program: &Program, block: BlockId, value: Value) {
+        let parameter = program.functions[self.function].parameter(block);
+        self.values[parameter] = value;
+        self.block = block;
+    }
+}
+
+impl Invocation {
+    fn reserve(
+        &mut self,
+        program: &Program,
+        layout: LayoutId,
+        work: usize,
+        nullary: bool,
+    ) -> Result<Value> {
+        self.remaining_work = self
+            .remaining_work
+            .checked_sub(work)
+            .ok_or(WORK_EXHAUSTED)?;
+        if self.refuse_nullary && nullary {
+            return Err(STORAGE_REFUSED);
+        }
+        self.records.try_reserve(1).map_err(|_| STORAGE_REFUSED)?;
+        let mut fields = Vec::new();
+        fields
+            .try_reserve_exact(program.layouts[layout].fields.len())
+            .map_err(|_| STORAGE_REFUSED)?;
+        let reference = Value::Record(self.records.len());
+        self.records.push(Record {
+            layout,
+            fields,
+            published: false,
+        });
+        Ok(reference)
+    }
+
+    fn call(
+        &mut self,
+        program: &Program,
+        function: FunctionId,
+        argument: Value,
+        environment: Option<usize>,
+    ) -> Result<Value> {
+        let mut active = Activation::new(program, function, argument, environment);
+        let mut callers = Vec::<Activation>::new();
+        let mut failure = None;
+        loop {
+            let block = &program.functions[active.function].blocks[active.block];
+            for (result, instruction) in &block.instructions {
+                let values = &active.values;
+                active.values[*result] = match instruction {
+                    Instruction::Bool(value) => Value::Bool(*value),
+                    Instruction::Unit => Value::Unit,
+                    Instruction::Field {
+                        record,
+                        layout,
+                        index,
+                    } => {
+                        let record = &self.records[values[*record].record()];
+                        assert!(record.published && record.layout == *layout);
+                        record.fields[*index]
+                    }
+                    Instruction::TagIs { record, tag } => {
+                        let record = &self.records[values[*record].record()];
+                        assert!(record.published);
+                        Value::Bool(program.layouts[record.layout].tag == Some(*tag))
+                    }
+                    Instruction::Initialize {
+                        record,
+                        layout,
+                        fields,
+                    } => {
+                        let value = values[*record];
+                        let record = &mut self.records[value.record()];
+                        assert!(!record.published && record.layout == *layout);
+                        record
+                            .fields
+                            .extend(fields.iter().map(|field| values[*field]));
+                        record.published = true;
+                        value
+                    }
+                    Instruction::Closure {
+                        function,
+                        environment,
+                    } => Value::Closure(*function, environment.map(|reg| values[reg].record())),
+                };
+            }
+            match *block.end.as_ref().expect("sealed block") {
+                End::Branch { test, yes, no } => {
+                    active.block = if active.values[test].boolean() {
+                        yes
+                    } else {
+                        no
+                    };
+                }
+                End::Jump { block, value } => active.transfer(program, block, active.values[value]),
+                End::Invoke {
+                    operation:
+                        Invoke::Reserve {
+                            layout,
+                            work,
+                            nullary,
+                        },
+                    success,
+                    failure: target,
+                } => match self.reserve(program, layout, work, nullary) {
+                    Ok(value) => active.transfer(program, success, value),
+                    Err(reason) => {
+                        failure = Some(reason);
+                        active.block = target;
+                    }
+                },
+                End::Invoke {
+                    operation: Invoke::Call { callee, argument },
+                    success,
+                    failure,
+                } => {
+                    let (function, environment) = match callee {
+                        Callee::Direct(function) => (function, None),
+                        Callee::Closure(reg) => match active.values[reg] {
+                            Value::Closure(function, environment) => (function, environment),
+                            _ => unreachable!("callable operand"),
+                        },
+                    };
+                    let child =
+                        Activation::new(program, function, active.values[argument], environment);
+                    active.returning_to = Some((success, failure));
+                    callers.push(std::mem::replace(&mut active, child));
+                }
+                End::Return(reg) => {
+                    let result = active.values[reg];
+                    let Some(mut caller) = callers.pop() else {
+                        return Ok(result);
+                    };
+                    let (target, _) = caller.returning_to.take().expect("suspended caller");
+                    caller.transfer(program, target, result);
+                    active = caller;
+                }
+                End::Failure => {
+                    let Some(mut caller) = callers.pop() else {
+                        return Err(failure.expect("originating failure reason"));
+                    };
+                    let (_, target) = caller.returning_to.take().expect("suspended caller");
+                    caller.block = target;
+                    active = caller;
+                }
+                End::Unreachable => unreachable!("checked exhaustive match"),
+            }
+        }
+    }
+}

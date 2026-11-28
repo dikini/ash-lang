@@ -2657,6 +2657,16 @@ fn enter_constructor(
             Value::ConstructorFunction(constructor.constructor()),
         )))
     } else {
+        #[cfg(test)]
+        if machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.replace(false) {
+            return Err(resource_failure(
+                ResourceFailureCause::StorageReservationFailed,
+                RuntimePhase::Evaluation,
+                RuntimeResource::HeapCells,
+                Some(1),
+                None,
+            ));
+        }
         let location = allocate_heap(heap, HeapCell::Constructor(constructor.constructor(), None))?;
         Ok(Transition::direct(Control::Return(Value::Location(
             location,

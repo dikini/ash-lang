@@ -1,0 +1,198 @@
+//! Executable representations and typed SSA for the concrete stage-0 profile.
+
+pub type Ty = usize;
+pub type Reg = usize;
+pub type BlockId = usize;
+pub type FunctionId = usize;
+pub type LayoutId = usize;
+
+pub type Result<T> = std::result::Result<T, &'static str>;
+
+pub const BOOL: Ty = 0;
+pub const UNIT: Ty = 1;
+pub const STORAGE: Ty = 2;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Repr {
+    Bool,
+    Unit,
+    Storage,
+    Tuple(LayoutId),
+    Nominal,
+    Closure { domain: Ty, result: Ty },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub tag: Option<u8>,
+    pub fields: Vec<Ty>,
+}
+
+#[derive(Debug)]
+pub struct Program {
+    pub types: Vec<Repr>,
+    pub layouts: Vec<Layout>,
+    pub functions: Vec<Function>,
+}
+
+#[derive(Debug)]
+pub struct Function {
+    pub result: Ty,
+    // Argument and environment are registers 0 and 1.
+    pub registers: Vec<Ty>,
+    pub blocks: Vec<Block>,
+}
+
+#[derive(Debug, Default)]
+pub struct Block {
+    pub parameter: Option<Reg>,
+    pub instructions: Vec<(Reg, Instruction)>,
+    pub end: Option<End>,
+}
+
+#[derive(Debug)]
+pub enum Instruction {
+    Bool(bool),
+    Unit,
+    Field {
+        record: Reg,
+        layout: LayoutId,
+        index: usize,
+    },
+    TagIs {
+        record: Reg,
+        tag: u8,
+    },
+    Initialize {
+        record: Reg,
+        layout: LayoutId,
+        fields: Vec<Reg>,
+    },
+    Closure {
+        function: FunctionId,
+        environment: Option<Reg>,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Callee {
+    Direct(FunctionId),
+    Closure(Reg),
+}
+
+#[derive(Debug)]
+pub enum Invoke {
+    Reserve {
+        layout: LayoutId,
+        work: usize,
+        nullary: bool,
+    },
+    Call {
+        callee: Callee,
+        argument: Reg,
+    },
+}
+
+#[derive(Debug)]
+pub enum End {
+    Branch {
+        test: Reg,
+        yes: BlockId,
+        no: BlockId,
+    },
+    Jump {
+        block: BlockId,
+        value: Reg,
+    },
+    Invoke {
+        operation: Invoke,
+        success: BlockId,
+        failure: BlockId,
+    },
+    Return(Reg),
+    Failure,
+    Unreachable,
+}
+
+impl Function {
+    pub fn new(domain: Ty, result: Ty) -> Self {
+        Self {
+            result,
+            registers: vec![domain, STORAGE],
+            blocks: vec![
+                Block::default(),
+                Block {
+                    end: Some(End::Failure),
+                    ..Block::default()
+                },
+            ],
+        }
+    }
+
+    pub fn block(&mut self, ty: Option<Ty>) -> BlockId {
+        let parameter = ty.map(|ty| self.register(ty));
+        let index = self.blocks.len();
+        self.blocks.push(Block {
+            parameter,
+            ..Block::default()
+        });
+        index
+    }
+
+    fn register(&mut self, ty: Ty) -> Reg {
+        let reg = self.registers.len();
+        self.registers.push(ty);
+        reg
+    }
+
+    pub fn emit(&mut self, block: BlockId, ty: Ty, instruction: Instruction) -> Reg {
+        assert!(self.blocks[block].end.is_none());
+        let reg = self.register(ty);
+        self.blocks[block].instructions.push((reg, instruction));
+        reg
+    }
+
+    pub fn end(&mut self, block: BlockId, end: End) {
+        assert!(self.blocks[block].end.replace(end).is_none());
+    }
+
+    pub fn invoke(&mut self, block: &mut BlockId, ty: Ty, operation: Invoke) -> Reg {
+        let success = self.block(Some(ty));
+        self.end(
+            *block,
+            End::Invoke {
+                operation,
+                success,
+                failure: 1,
+            },
+        );
+        *block = success;
+        self.parameter(success)
+    }
+
+    pub fn parameter(&self, block: BlockId) -> Reg {
+        self.blocks[block].parameter.expect("block has a parameter")
+    }
+
+    pub fn can_fail(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| matches!(block.end, Some(End::Invoke { .. })))
+    }
+}
+
+impl Program {
+    pub fn layout(&mut self, tag: Option<u8>, fields: Vec<Ty>) -> LayoutId {
+        let layout = Layout { tag, fields };
+        if let Some(index) = self
+            .layouts
+            .iter()
+            .position(|candidate| *candidate == layout)
+        {
+            return index;
+        }
+        let index = self.layouts.len();
+        self.layouts.push(layout);
+        index
+    }
+}

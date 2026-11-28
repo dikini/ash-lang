@@ -255,6 +255,9 @@ two different types.
   emitted object with the platform C startup and C library for allocation,
   deallocation, and output.
 
+The [test-only prototype and qualification results](stage-0/README.md)
+exercise this slice on the GNU x86-64 target.
+
 ## Native bindings and deployment
 
 An FFI module supplies the checked declaration for each native binding.
