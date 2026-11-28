@@ -153,6 +153,9 @@ and exclusions remain at their linked owners.
 
 ### Compiler transformations and backends
 
+- [DN-0076: Core continuation resumption](DN-0076-core-continuation-resumption.md)
+  sets the profiling and retention criteria for a bounded evaluator experiment
+  on ordinary match resumption.
 - [DN-0072: Stage-0 native executable requirements][stage-0]
   defines the Rust-free link boundary, post-Core lowering, and qualification.
 - [DN-0071: Block lowering for calls, failures, and continuations](DN-0071-block-lowering-experiment.md)
