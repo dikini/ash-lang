@@ -224,8 +224,6 @@ exceptions and outward forwarding, standard search, and pure Ticket. A
 checked prerequisite adapter exercised that preparation refusal.
 The existing scoped native and argument probes compare call order and
 refusal. The executable probes audit the link map and shared dependencies.
-A workspace gate on the pinned parity candidate remains due before Main
-integration.
 
 The ordinary data slice lowers newtype conversions to their checked
 representations and keeps the closed source type for result display. Packed
@@ -281,6 +279,10 @@ The admission checks compare Core, post-Core execution, and linked binaries
 for Pure Boolean map/fold, a captured Pure scheme used at Bool and Int, and
 reached and skipped quotation guards. They run the linked executables after
 removing the source and build scratch files.
+
+The full workspace gate and three native provider checks passed on
+`4a51f369`. Local `main` merged its exact tree at `226b657f`. The checked
+Core admission probe passed again on the merge.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
