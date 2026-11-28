@@ -72,8 +72,10 @@ previously collided with a standalone runtime symbol.
 The workspace gate on `e81956e0` passed formatting, metadata, type checking,
 build, and Clippy. Its test stage reported one failure. The 20,000-binding
 evaluator stress test reaches its default Core validation work limit.
-The same test fails with the release runtime built before the standalone
-backend changes. Integration awaits a resolution of that workspace gate.
+The original fixture reaches the same limit with the release runtime built
+before the standalone backend changes. The fixture now shares its closed
+literal in the Core graph and checks that all 20,000 bindings still evaluate
+it on the same 256 KiB stack. The default validation budget still applies.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
