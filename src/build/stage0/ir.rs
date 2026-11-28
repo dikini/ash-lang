@@ -53,7 +53,7 @@ pub enum Repr {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Layout {
     pub tuple: bool,
-    pub tag: Option<u8>,
+    pub tag: Option<u32>,
     // A capture record starts with the indirect call entry, then its fields.
     pub captures: bool,
     pub fields: Vec<Ty>,
@@ -109,7 +109,7 @@ pub enum DisplayForm {
 #[derive(Debug)]
 pub struct DisplayCase {
     pub layout: LayoutId,
-    pub tag: u8,
+    pub tag: u32,
     pub name: String,
     pub payload: Option<usize>,
 }
@@ -137,6 +137,10 @@ pub struct NativeImport {
 
 impl NativeImport {
     pub fn same_abi(&self, other: &Self) -> bool {
+        self.matches_abi(other.result, &other.arguments)
+    }
+
+    pub fn matches_abi(&self, result: NativeReturn, arguments: &[NativeArgument]) -> bool {
         fn same_scalar(a: ScalarKind, b: ScalarKind) -> bool {
             a.width() == b.width()
                 && a.float() == b.float()
@@ -145,16 +149,16 @@ impl NativeImport {
         fn pointers(argument: NativeArgument) -> bool {
             matches!(argument, NativeArgument::Address | NativeArgument::Bytes)
         }
-        let result = match (self.result, other.result) {
+        let result = match (self.result, result) {
             (NativeReturn::Scalar(a), NativeReturn::Scalar(b)) => same_scalar(a, b),
             (a, b) => a == b,
         };
         result
-            && self.arguments.len() == other.arguments.len()
+            && self.arguments.len() == arguments.len()
             && self
                 .arguments
                 .iter()
-                .zip(&other.arguments)
+                .zip(arguments)
                 .all(|(&a, &b)| match (a, b) {
                     (NativeArgument::Scalar(a), NativeArgument::Scalar(b)) => same_scalar(a, b),
                     _ => pointers(a) && pointers(b),
@@ -185,6 +189,8 @@ pub enum Instruction {
     Bool(bool),
     Unit,
     SmallInt(i64),
+    IntegerSplitNegative(Reg),
+    IntegerLowByte(Reg),
     MachineBits(u64),
     MachineConstruct {
         kind: ScalarKind,
@@ -236,7 +242,7 @@ pub enum Instruction {
     },
     TagIs {
         record: Reg,
-        tag: u8,
+        tag: u32,
     },
     Initialize {
         record: Reg,
@@ -297,6 +303,7 @@ pub enum Invoke {
     PrepareArguments(usize),
     Instantiate(Reg),
     IntegerLiteral(usize),
+    IntegerSplit256(Reg),
     MachineInspect {
         kind: ScalarKind,
         value: Reg,
@@ -427,6 +434,18 @@ impl Function {
             .iter()
             .any(|block| matches!(block.end, Some(End::Invoke { .. } | End::TailSelf { .. })))
     }
+
+    pub fn has_calls(&self) -> bool {
+        self.blocks.iter().any(|block| {
+            matches!(
+                block.end,
+                Some(End::Invoke {
+                    operation: Invoke::Call { .. } | Invoke::Instantiate(_),
+                    ..
+                })
+            )
+        })
+    }
 }
 
 impl Program {
@@ -447,7 +466,7 @@ impl Program {
         )
     }
 
-    pub fn layout(&mut self, tuple: bool, tag: Option<u8>, fields: Vec<Ty>) -> LayoutId {
+    pub fn layout(&mut self, tuple: bool, tag: Option<u32>, fields: Vec<Ty>) -> LayoutId {
         self.intern_layout(Layout {
             tuple,
             tag,

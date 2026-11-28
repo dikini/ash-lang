@@ -2,6 +2,8 @@ declare i64 @__ash_s0_integer_literal(ptr, ptr, i64, i32)
 declare i64 @__ash_s0_integer_add(ptr, i64, i64)
 declare i64 @__ash_s0_integer_multiply(ptr, i64, i64)
 declare i32 @__ash_s0_integer_equal(ptr, i64, i64)
+declare i64 @__ash_s0_integer_split256(ptr, i64)
+declare i64 @__ash_s0_integer_low_byte(i64)
 declare i32 @__ash_s0_integer_print(ptr, i64)
 declare i32 @__ash_s0_integer_write(ptr, i64, ptr)
 

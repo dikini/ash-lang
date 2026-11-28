@@ -99,7 +99,8 @@ static bool charge_binary(void *invocation, Word left, Word right, char op) {
     return __ash_s0_charge(invocation, work == SIZE_MAX ? work : work + 1);
 }
 
-static Word publish(void *invocation, const uint32_t *digits, size_t count, bool negative) {
+static Word publish(void *invocation, const uint32_t *digits, size_t count, bool negative,
+                    size_t header_work) {
     while (count != 0 && digits[count - 1] == 0) {
         --count;
     }
@@ -121,7 +122,7 @@ static Word publish(void *invocation, const uint32_t *digits, size_t count, bool
         return 0;
     }
     size_t magnitude = (count - 1) * sizeof(uint32_t) + byte_width(digits[count - 1]);
-    if (!__ash_s0_charge(invocation, magnitude)) {
+    if (!__ash_s0_charge(invocation, magnitude + header_work)) {
         return 0;
     }
     struct Integer *integer = __ash_s0_integer_reserve(invocation, bytes);
@@ -138,7 +139,7 @@ Word __ash_s0_integer_literal(void *invocation, const uint32_t *digits, size_t c
     if (!__ash_s0_charge(invocation, count)) {
         return 0;
     }
-    return publish(invocation, digits, count, negative != 0);
+    return publish(invocation, digits, count, negative != 0, 0);
 }
 
 static int compare_magnitude(const struct Digits *left, const struct Digits *right) {
@@ -220,7 +221,7 @@ Word __ash_s0_integer_add(void *invocation, Word left, Word right) {
             borrow = minuend < subtrahend;
         }
     }
-    Word result = publish(invocation, output, length, negative);
+    Word result = publish(invocation, output, length, negative, 0);
     if (output != inline_output) {
         free(output);
     }
@@ -264,7 +265,7 @@ Word __ash_s0_integer_multiply(void *invocation, Word left, Word right) {
         }
         output[i + b.count] = (uint32_t)carry;
     }
-    Word result = publish(invocation, output, capacity, a.negative != b.negative);
+    Word result = publish(invocation, output, capacity, a.negative != b.negative, 0);
     if (output != inline_output) {
         free(output);
     }
@@ -288,6 +289,47 @@ int __ash_s0_integer_equal(void *invocation, Word left, Word right) {
         return 0;
     }
     return compare_magnitude(&a, &b) == 0;
+}
+
+/* A tagged -1 denotes a negative operand. Zero denotes runtime refusal. */
+Word __ash_s0_integer_split256(void *invocation, Word value) {
+    size_t width = magnitude_bytes(value);
+    size_t work = width > (SIZE_MAX - 1) / 2 ? SIZE_MAX : 2 * width + 1;
+    if (!__ash_s0_charge(invocation, work)) {
+        return 0;
+    }
+    if (small(value)) {
+        int64_t number = unpack_small(value);
+        return pack_small(number < 0 ? -1 : number >> 8);
+    }
+    struct Digits digits;
+    borrow_digits(value, &digits);
+    if (digits.negative) {
+        return pack_small(-1);
+    }
+
+    uint32_t inline_output[2];
+    uint32_t *output = digits.count <= 2 ? inline_output : scratch(invocation, digits.count);
+    if (!output) {
+        return 0;
+    }
+    for (size_t index = 0; index < digits.count; ++index) {
+        uint32_t next = (uint32_t)limb(&digits, index + 1);
+        output[index] = (digits.data[index] >> 8) | (next << 24);
+    }
+    Word quotient = publish(invocation, output, digits.count, false, 1);
+    if (output != inline_output) {
+        free(output);
+    }
+    return quotient;
+}
+
+Word __ash_s0_integer_low_byte(Word value) {
+    if (small(value)) {
+        return pack_small(unpack_small(value) & UINT8_MAX);
+    }
+    const struct Integer *integer = (const void *)(uintptr_t)value;
+    return pack_small(integer->digits[0] & UINT8_MAX);
 }
 
 /* Positive means written, zero means output failure, negative means refusal. */

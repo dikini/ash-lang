@@ -15,6 +15,9 @@ use crate::{
     eval::{evaluate_effect, machine_test_hooks},
 };
 
+mod deep_execution;
+mod remaining_data;
+
 const CAPTURED_SCHEME: &str = r#"main : Unit -> ((Bool, Int), (Int, Int))
 main () = {
     let captured = 42
@@ -411,31 +414,6 @@ fn boolean_map_fold() {
             );
         }
     }
-    let recursion = directory.join("call-depth.ash");
-    fs::write(&recursion, "repeat : Bool -> Bool\nrepeat value = repeat value\nmain : Unit -> Bool\nmain () = repeat true\n").unwrap();
-    let compiled = compile(recursion);
-    let (core, _) = compiled.effect_build_input().unwrap();
-    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
-    let (expected, _) = execute::execute(&graph, false);
-    assert_eq!(expected, Err(super::CALL_DEPTH_EXHAUSTED));
-    let mut graph = graph;
-    super::tail::lower(&mut graph, &mut TypeWorkBudget::unbounded()).unwrap();
-    assert!(
-        graph
-            .functions
-            .iter()
-            .flat_map(|function| &function.blocks)
-            .any(|block| { matches!(block.end, Some(ir::End::TailSelf { .. })) })
-    );
-    assert_eq!(execute::execute(&graph, false).0, expected);
-    let native = publish(&compiled, directory.join("call-depth"), &[]);
-    let output = Command::new(native).env_clear().output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        format!("{}\n", super::CALL_DEPTH_EXHAUSTED),
-    );
     eprintln!("DN-0072 artifacts: {}", directory.display());
 }
 

@@ -31,7 +31,7 @@ Word __ash_s0_scalar_inspect(void *invocation, Word bits, int is_signed) {
     bool negative = is_signed && (bits >> 63) != 0;
     Word magnitude = negative ? -bits : bits;
     uint32_t digits[2] = {(uint32_t)magnitude, (uint32_t)(magnitude >> 32)};
-    return publish(invocation, digits, 2, negative);
+    return publish(invocation, digits, 2, negative, 0);
 }
 
 /* Rust's shortest display chooses the upper decimal on an exact midpoint.

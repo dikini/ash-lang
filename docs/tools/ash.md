@@ -109,8 +109,13 @@ The profile supports recursion, higher-order calls with captures, and guarded
 recursive data. Rendering marks a repeated value on the active path as
 `<cycle>`. The build uses the same pinned Clang and Opt as hosted LLVM.
 
-The standalone Int profile supports exact addition, multiplication, and
-equality. Small values travel in one machine word. Larger results use
+Nested calls and result rendering switch to compiled steps with explicit
+frames at depth 512. Live explicit frames have a 64 MiB storage limit.
+Proven direct self-tail calls reuse their activation.
+
+The standalone Int profile supports exact addition, multiplication, equality,
+and base-256 splitting, including uses as function values. Small values travel
+in one machine word. Larger results use
 invocation-owned digit storage. Both paths pay the operand-magnitude
 arithmetic charge. The build compiles the integer support through Clang
 when the lowered graph uses Int.
@@ -147,8 +152,10 @@ The compiler selects the original
 checked declarations in their lexical interpretation, keeps byte backing
 live through the call, and reserves pointer-pair result backing before
 invoking the provider. Link archives and shared libraries with the native
-input options below. Native declarations use link names distinct from the
-executable's entry, internal symbols, and C runtime helper dependencies.
+input options below. Native declarations keep the executable entry and
+internal names reserved. Checked ABI-compatible declarations can share
+the fixed signatures of C runtime functions such as `malloc` and `free`.
+References use normal native linker binding, including symbol interposition.
 
 Preparation lowers validated Core to typed blocks. The executable starts
 through the platform C startup, runs generated code, and prints its result

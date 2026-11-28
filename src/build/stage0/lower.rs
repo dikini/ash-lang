@@ -28,6 +28,7 @@ use super::ir::{
 };
 
 mod checked_core;
+mod integer;
 mod machine;
 mod observe;
 mod packed;
@@ -161,38 +162,7 @@ fn lower_checked(
     if !matches!(result_source.unqualified_shape(), Type::Bool | Type::Int) {
         lower.program.display = Some(lower.observe_result(result_source)?);
     }
-    if lower.program.uses_packed
-        && lower
-            .program
-            .imports
-            .iter()
-            .any(|import| matches!(import.name.as_str(), "bcmp" | "memcmp" | "fputc"))
-    {
-        return Err(
-            "native symbol conflicts with a standalone packed implementation symbol".into(),
-        );
-    }
-    if lower.program.uses_machine
-        && lower.program.imports.iter().any(|import| {
-            matches!(
-                import.name.as_str(),
-                "snprintf"
-                    | "strchr"
-                    | "strtof"
-                    | "strtod"
-                    | "strtold"
-                    | "strtol"
-                    | "fputc"
-                    | "newlocale"
-                    | "uselocale"
-                    | "freelocale"
-            )
-        })
-    {
-        return Err(
-            "native symbol conflicts with a standalone scalar implementation symbol".into(),
-        );
-    }
+    super::native_symbols::validate_imports(&lower.program)?;
     lower.program.functions = lower
         .code
         .into_iter()
@@ -439,13 +409,13 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn constructor(&mut self, id: ConstructorId) -> StageResult<(LayoutId, u8)> {
+    fn constructor(&mut self, id: ConstructorId) -> StageResult<(LayoutId, u32)> {
         let declaration = self
             .core
             .registry()
             .constructor(id)
             .ok_or("missing constructor declaration")?;
-        let tag = u8::try_from(id.constructor()).map_err(|_| "constructor tag exceeds one byte")?;
+        let tag = id.constructor();
         let fields = declaration
             .payload
             .as_ref()
@@ -763,15 +733,7 @@ impl<'a> Lowering<'a> {
                 )
             }
             PureExprKind::Value(PureValue::Intrinsic(intrinsic))
-                if intrinsic.authentic_module()
-                    && (packed::is_packed(intrinsic.operation())
-                        || matches!(
-                            intrinsic.operation(),
-                            Intrinsic::Machine(..)
-                                | Intrinsic::AddressNull
-                                | Intrinsic::AddressIsNull
-                                | Intrinsic::AddressEqual
-                        )) =>
+                if intrinsic.authentic_module() =>
             {
                 self.intrinsic_callable(id, *intrinsic, ty, body, *block)?
             }
@@ -847,61 +809,7 @@ impl<'a> Lowering<'a> {
                             return Err("intrinsic outside the standalone profile".into());
                         }
                         let value = nested(self, call.argument(), body, block)?;
-                        return match intrinsic.operation() {
-                            operation @ (Intrinsic::AddressNull
-                            | Intrinsic::AddressIsNull
-                            | Intrinsic::AddressEqual) => {
-                                self.address_call(operation, value, ty, body, *block)
-                            }
-                            Intrinsic::IntegerArithmetic(primitive) => {
-                                let Repr::Tuple(layout) = self.program.types[body.registers[value]]
-                                else {
-                                    return Err(
-                                        "integer intrinsic requires its argument pair".into()
-                                    );
-                                };
-                                if self.program.layouts[layout].fields != [INT, INT] {
-                                    return Err(
-                                        "integer intrinsic has an incompatible argument pair"
-                                            .into(),
-                                    );
-                                }
-                                let left = body.emit(
-                                    *block,
-                                    INT,
-                                    Instruction::Field {
-                                        record: value,
-                                        layout,
-                                        index: 0,
-                                    },
-                                );
-                                let right = body.emit(
-                                    *block,
-                                    INT,
-                                    Instruction::Field {
-                                        record: value,
-                                        layout,
-                                        index: 1,
-                                    },
-                                );
-                                Ok(body.invoke(
-                                    block,
-                                    ty,
-                                    Invoke::Integer {
-                                        primitive,
-                                        left,
-                                        right,
-                                    },
-                                ))
-                            }
-                            operation if packed::is_packed(operation) => {
-                                self.packed_call(operation, value, ty, body, block)
-                            }
-                            Intrinsic::Machine(..) => {
-                                self.machine_call(*intrinsic, value, ty, body, block)
-                            }
-                            _ => Err("intrinsic outside the standalone profile".into()),
-                        };
+                        return self.intrinsic_call(*intrinsic, value, ty, body, block);
                     }
                     let signature =
                         self.ty(self.core.node(fun).ok_or("missing call target")?.ty)?;
@@ -966,10 +874,24 @@ impl<'a> Lowering<'a> {
                 )
             }
             PureExprKind::Computation(PureComputation::Bind(binding)) => {
-                let value = nested(self, binding.initializer(), body, block)?;
                 let mut extended = locals.clone();
-                extended.insert(binding.binder().id(), value);
-                self.expr(binding.body(), body, block, &extended, depth + 1)?
+                let mut binding = binding;
+                loop {
+                    let value =
+                        self.expr(binding.initializer(), body, block, &extended, depth + 1)?;
+                    extended.insert(binding.binder().id(), value);
+                    let remainder = binding.body();
+                    if let Some(node) = self.core.node(remainder)
+                        && let NodeKind::Pure(PureExprKind::Computation(PureComputation::Bind(
+                            next,
+                        ))) = node.kind
+                    {
+                        self.pay(32)?;
+                        binding = next;
+                    } else {
+                        break self.expr(remainder, body, block, &extended, depth + 1)?;
+                    }
+                }
             }
             PureExprKind::Computation(PureComputation::RecursiveBind(group)) => {
                 self.recursive(group, body, block, locals, depth)?
@@ -1411,28 +1333,6 @@ impl<'a> Lowering<'a> {
             _ => return Err("native result does not match the checked ABI".into()),
         };
         let name = symbol.symbol().native_name();
-        if matches!(
-            name,
-            "main"
-                | "stdin"
-                | "stdout"
-                | "stderr"
-                | "memcpy"
-                | "memset"
-                | "malloc"
-                | "free"
-                | "puts"
-                | "fputs"
-                | "fwrite"
-                | "fflush"
-                | "fclose"
-                | "fprintf"
-                | "open_memstream"
-                | "printf"
-        ) || name.trim_start_matches(".L").starts_with("__ash_s0_")
-        {
-            return Err("native symbol conflicts with a standalone implementation symbol".into());
-        }
         self.pay(name.len())?;
         let import = NativeImport {
             name: name.to_owned(),

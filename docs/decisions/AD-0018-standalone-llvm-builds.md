@@ -17,8 +17,10 @@ native inputs.
 
 Use the existing managed construction rules. Preserve ordered tuple preparation,
 variant publication, and backing lifetimes. Charge bounded producer work and
-check actual backing before publication. Use the existing compiled call-depth
-limit at native call boundaries. Discharge each scope's native resource
+check actual backing before publication. Use the existing compiled depth
+limit for machine-stack frames, then continue through compiled steps with
+bounded explicit activation storage. A proven self-tail transfer reuses
+its activation. Discharge each scope's native resource
 obligations on normal return. A terminal failure transfers to the invocation
 owner for reporting and managed teardown. Core's terminal failure rules
 govern which source calls have run at that point.

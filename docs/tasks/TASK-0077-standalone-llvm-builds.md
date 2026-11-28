@@ -284,6 +284,28 @@ The full workspace gate and three native provider checks passed on
 `4a51f369`. Local `main` merged its exact tree at `226b657f`. The checked
 Core admission probe passed again on the merge.
 
+The follow-on integer lowering shares one path for direct and first-class
+intrinsics. The probes compare base-256 parts and the negative alternative
+against Core and check exact Work and Ack encodings from the network codec.
+Standalone layouts use the full checked constructor ordinal. A 258-case
+data type checks construction, matching, and rendering across the old
+one-byte boundary. A 160-binding sequence verifies that lowering walks
+straight-line bindings in one activation.
+
+Beyond the shallow native call threshold, generated steps suspend and resume
+in bounded explicit frames. The linked probes match Core for 520 direct and
+captured calls, checked I32 failure handling at that depth, and observation of
+a 700-link chain ending in a cycle. They also verify that explicit frame
+exhaustion publishes no result. The renderer checks recursive identity by
+scanning the active path, so cycle-aware rendering can take quadratic time
+on deep chains.
+
+The native import probe verifies shared libc declarations for `malloc` and
+`free`, including a source `free(NULL)` call retained through LLVM optimization.
+Incompatible signatures and reserved implementation names fail preparation.
+The combined owned-search C oracle also passes when acquisition, replay,
+ticket close, and arena release run beyond the shallow call threshold.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline

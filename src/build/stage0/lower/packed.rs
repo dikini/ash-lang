@@ -1,26 +1,11 @@
 //! Lower immutable packed values through the ordinary managed result path.
 
-use crate::types::ConstructorId;
+use crate::{core::packed::IntrinsicNode, types::ConstructorId};
 
 use super::super::ir::{
     BOOL, BYTES, End, INT, Invoke, PackedTest, Reservation, STRING, StageResult, Ty,
 };
 use super::{BlockId, Function, Instruction, Intrinsic, Lowering, NodeId, Reg, Repr};
-
-pub(super) fn is_packed(operation: Intrinsic) -> bool {
-    matches!(
-        operation,
-        Intrinsic::BytesEmpty
-            | Intrinsic::BytesLength
-            | Intrinsic::BytesEqual
-            | Intrinsic::BytesAppendByte { .. }
-            | Intrinsic::BytesAt { .. }
-            | Intrinsic::StringToUtf8
-            | Intrinsic::StringFromUtf8 { .. }
-            | Intrinsic::StringByteLength
-            | Intrinsic::StringEqual
-    )
-}
 
 impl Lowering<'_> {
     pub(super) fn packed_literal(
@@ -39,7 +24,7 @@ impl Lowering<'_> {
     pub(super) fn intrinsic_callable(
         &mut self,
         id: NodeId,
-        intrinsic: crate::core::packed::IntrinsicNode,
+        intrinsic: IntrinsicNode,
         ty: Ty,
         body: &mut Function,
         block: BlockId,
@@ -52,17 +37,7 @@ impl Lowering<'_> {
             };
             let mut body = Function::new(domain, result);
             let mut block = 0;
-            let value = match intrinsic.operation() {
-                Intrinsic::Machine(..) => {
-                    self.machine_call(intrinsic, 0, result, &mut body, &mut block)?
-                }
-                operation @ (Intrinsic::AddressNull
-                | Intrinsic::AddressIsNull
-                | Intrinsic::AddressEqual) => {
-                    self.address_call(operation, 0, result, &mut body, block)?
-                }
-                operation => self.packed_call(operation, 0, result, &mut body, &mut block)?,
-            };
+            let value = self.intrinsic_call(intrinsic, 0, result, &mut body, &mut block)?;
             body.end(block, End::Return(value));
             let function = self.code.len();
             self.code.push(Some(body));
@@ -79,7 +54,44 @@ impl Lowering<'_> {
         ))
     }
 
-    pub(super) fn packed_call(
+    pub(super) fn intrinsic_call(
+        &mut self,
+        intrinsic: IntrinsicNode,
+        argument: Reg,
+        result: Ty,
+        body: &mut Function,
+        block: &mut BlockId,
+    ) -> StageResult<Reg> {
+        match intrinsic.operation() {
+            Intrinsic::Machine(..) => self.machine_call(intrinsic, argument, result, body, block),
+            operation @ (Intrinsic::AddressNull
+            | Intrinsic::AddressIsNull
+            | Intrinsic::AddressEqual) => {
+                self.address_call(operation, argument, result, body, *block)
+            }
+            Intrinsic::IntegerArithmetic(primitive) => {
+                let [left, right] = self.pair_fields(argument, body, *block)?;
+                if body.registers[left] != INT || body.registers[right] != INT {
+                    return Err("integer intrinsic has an incompatible argument pair".into());
+                }
+                Ok(body.invoke(
+                    block,
+                    result,
+                    Invoke::Integer {
+                        primitive,
+                        left,
+                        right,
+                    },
+                ))
+            }
+            Intrinsic::IntegerSplit256 { parts, negative } => {
+                self.split_integer(argument, (parts, negative), result, body, block)
+            }
+            operation => self.packed_call(operation, argument, result, body, block),
+        }
+    }
+
+    fn packed_call(
         &mut self,
         operation: Intrinsic,
         argument: Reg,

@@ -443,3 +443,141 @@ main () = {
     assert_eq!(output.stdout, b"true : Bool\n");
     assert_eq!(calls, b"ee");
 }
+
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain and native build cache"]
+fn standalone_reuses_libc_prototypes_without_folding_source_calls() {
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("entry.ash");
+    fs::write(
+        &entry,
+        r#"import @builtin.foreign as F
+import @builtin.machine as M
+
+foreign library Runtime {
+    profile "x86_64-unknown-linux-gnu"
+    symbol Allocate : M.USize -> F.Address { name "malloc" callable allocate }
+    symbol Release : F.Address -> Unit { name "free" callable release }
+}
+
+main : Unit -> (Bool, Unit) ! {Allocate, Release}
+main () = match M.usize_from_int 16 {
+    M.USizeConverted(size) => {
+        let address = allocate(size)
+        let allocated = match F.is_null(address) {
+            true => false
+            false => true
+        }
+        let () = release(address)
+        (allocated, release(F.null(())))
+    }
+    M.USizeOutOfRange => (false, ())
+}
+"#,
+    )
+    .unwrap();
+    let compile = || {
+        compile_path(RunConfiguration {
+            entry: entry.clone(),
+            roots: ModuleRoots::empty(),
+        })
+        .unwrap()
+    };
+    let compiled = compile();
+    fs::remove_file(&entry).unwrap();
+    let cache = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
+    for (name, backend, expected) in [
+        ("evaluator", BuildBackend::Evaluator, "(true, ())\n"),
+        (
+            "standalone",
+            BuildBackend::Standalone,
+            "(true, ()) : (Bool, Unit)\n",
+        ),
+    ] {
+        let mut configuration = BuildConfiguration::new(fixture.0.join(name));
+        configuration.backend = backend;
+        configuration.cargo_target_directory = Some(cache.join("ffi-native-hosts"));
+        let prepared = prepare_program(&compiled, configuration).unwrap();
+        if let Some(ir) = prepared.generated_llvm() {
+            assert_eq!(ir.matches("declare void @free(").count(), 1);
+            assert_eq!(ir.matches("declare ptr @malloc(").count(), 1);
+            assert!(ir.contains("declare void @free(ptr) nobuiltin"));
+            assert!(ir.contains("declare ptr @malloc(i64) nobuiltin"));
+        }
+        let built = build_prepared(prepared).unwrap();
+        if backend == BuildBackend::Standalone {
+            let optimized = Command::new("opt-21")
+                .args(["-S", "-passes=default<O3>", "-o", "-"])
+                .arg(built.generated_source())
+                .output()
+                .unwrap();
+            assert!(optimized.status.success(), "{optimized:?}");
+            let ir = String::from_utf8(optimized.stdout).unwrap();
+            assert!(
+                ir.lines()
+                    .any(|line| line.contains("call void @free(") && line.contains(" null)")),
+                "{ir}"
+            );
+        }
+        let output = Command::new(built.executable()).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+
+    for (name, domain, operand, expected) in [
+        (
+            "free",
+            "Unit",
+            "()",
+            "incompatible standalone runtime signature",
+        ),
+        (
+            "free",
+            "Bytes",
+            "B.empty(())",
+            "incompatible standalone runtime signature",
+        ),
+        (
+            "main",
+            "F.Address",
+            "F.null(())",
+            "standalone implementation symbol",
+        ),
+        (
+            "stdout",
+            "F.Address",
+            "F.null(())",
+            "standalone implementation symbol",
+        ),
+        (
+            "__ash_s0_release",
+            "F.Address",
+            "F.null(())",
+            "standalone implementation symbol",
+        ),
+    ] {
+        fs::write(
+            &entry,
+            format!(
+                r#"import @builtin.foreign as F
+import @builtin.bytes as B
+foreign library Runtime {{
+    profile "x86_64-unknown-linux-gnu"
+    symbol Rejected : {domain} -> Unit {{ name "{name}" callable rejected }}
+}}
+main : Unit -> Unit ! {{Rejected}}
+main () = rejected({operand})
+"#
+            ),
+        )
+        .unwrap();
+        let mut configuration = BuildConfiguration::new(fixture.0.join("rejected"));
+        configuration.backend = BuildBackend::Standalone;
+        let failure = prepare_program(&compile(), configuration).unwrap_err();
+        assert_eq!(failure.reason(), "build.standalone-unsupported-program");
+        assert!(failure.to_string().contains(expected), "{name}: {failure}");
+    }
+}

@@ -1,10 +1,13 @@
 //! Map checked imports to the x86-64 SysV calling convention.
 
-use std::fmt::Write;
+use std::{collections::HashSet, fmt::Write};
 
 use crate::{foreign::checked_source::NativeArgument, machine_scalar::ScalarKind};
 
-use super::super::ir::{LayoutId, NativeImport, NativeReturn, Reg};
+use super::super::{
+    ir::{LayoutId, NativeImport, NativeReturn, Program, Reg},
+    native_symbols::{LLVM_RUNTIME_DECLARATIONS, shares_llvm_declaration},
+};
 use super::link_name;
 
 fn scalar_lane(kind: ScalarKind) -> &'static str {
@@ -63,21 +66,47 @@ fn operand_type(argument: NativeArgument) -> String {
     }
 }
 
-pub(super) fn declare(ir: &mut String, import: &NativeImport) {
-    let operands = import
-        .arguments
+fn declare(
+    ir: &mut String,
+    name: &str,
+    result: NativeReturn,
+    arguments: &[NativeArgument],
+    source_import: bool,
+) {
+    let operands = arguments
         .iter()
         .copied()
         .map(operand_type)
         .collect::<Vec<_>>();
+    // A source call has the checked provider contract. LLVM's assumptions
+    // for C library functions can otherwise erase a call such as free(NULL).
+    let attributes = if source_import { " nobuiltin" } else { "" };
     writeln!(
         ir,
-        "declare {} {}({})",
-        return_type(import.result),
-        link_name(&import.name),
+        "declare {} {name}({}){attributes}",
+        return_type(result),
         operands.join(", ")
     )
     .unwrap();
+}
+
+pub(super) fn declare_imports(ir: &mut String, program: &Program) {
+    for &(name, (result, arguments)) in LLVM_RUNTIME_DECLARATIONS {
+        let source_import = program.imports.iter().any(|import| import.name == name);
+        declare(ir, &format!("@{name}"), result, arguments, source_import);
+    }
+    let mut declared = HashSet::new();
+    for import in &program.imports {
+        if !shares_llvm_declaration(&import.name) && declared.insert(&import.name) {
+            declare(
+                ir,
+                &link_name(&import.name),
+                import.result,
+                &import.arguments,
+                true,
+            );
+        }
+    }
 }
 
 fn operand(ir: &mut String, argument: NativeArgument, value: Reg, name: &str) -> String {
@@ -116,7 +145,11 @@ pub(super) fn emit_call(
     arguments: &[Reg],
     backing: Option<(Reg, LayoutId)>,
 ) {
-    let name = link_name(&import.name);
+    let name = if shares_llvm_declaration(&import.name) {
+        format!("@{}", import.name)
+    } else {
+        link_name(&import.name)
+    };
     let mut operands = Vec::with_capacity(arguments.len());
     for (index, (&value, &argument)) in arguments.iter().zip(&import.arguments).enumerate() {
         operands.push(operand(
