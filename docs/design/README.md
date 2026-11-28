@@ -302,6 +302,14 @@ and exclusions remain at their linked owners.
 
 ### Downstream type-system and resource exploration
 
+- [DN-0075: Resource Guarantees from Use Cases][resource-guarantees]
+  — memory, file, network, and UI cases that test compiler guarantees
+  and the boundary with libraries and hosts.
+- [DN-0074: Algebraic Indices, Laws, and Program Calculation][algebraic-indices]
+  — bounded index theories, checked laws, contextual holes, and
+  semantics-preserving rewrites.
+- [DN-0073: Refinement Types and Local Entailment][local-entailment]
+  — limited value predicates, per-query hypotheses, and optimizer reuse.
 - [DN-0047: ECS and Open Heterogeneous Stores](DN-0047-ecs-and-open-heterogeneous-stores.md)
   — ECS as a stress case for typed immutable worlds, generic queries, static
   heterogeneous schemas, authenticated type-key composition, checked lookup
@@ -354,3 +362,6 @@ and exclusions remain at their linked owners.
   extensions remain exploratory.
 
 [stage-0]: DN-0072-stage-0-native-executable-requirements.md
+[resource-guarantees]: DN-0075-resource-guarantees-from-use-cases.md
+[algebraic-indices]: DN-0074-algebraic-indices-laws-and-program-calculation.md
+[local-entailment]: DN-0073-refinement-types-and-local-entailment.md
