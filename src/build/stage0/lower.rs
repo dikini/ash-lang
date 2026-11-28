@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::{
     core::{
         CorePattern, CorePatternKind, EffectExprKind, EffectOperation, LoweredCall, NodeId,
-        PureComputation, PureExprKind, PureValue, ValidatedEffectProgram,
+        PureComputation, PureExprKind, PureValue, TupleParameters, ValidatedEffectProgram,
         effect::{NativeInterpretation, RequestNode},
         packed::Intrinsic,
         primitive::PrimitiveNode,
@@ -18,9 +18,9 @@ use crate::{
 };
 
 use super::ir::{
-    ADDRESS, BOOL, BlockId, Callee, ERASED, End, Failure, Function, FunctionId, INT, Instruction,
-    IntegerLiteral, Invoke, LayoutId, NativeImport, NativeReturn, Program, Reg, Repr, Reservation,
-    STORAGE, StageResult, Ty, UNIT,
+    ADDRESS, Arguments, BOOL, BlockId, Callee, ERASED, End, Failure, Function, FunctionId, INT,
+    Instruction, IntegerLiteral, Invoke, LayoutId, MAX_FIELD_ARGUMENTS, NativeImport, NativeReturn,
+    Program, Reg, Repr, Reservation, STORAGE, StageResult, Ty, UNIT,
 };
 
 type Locals = HashMap<BinderId, Reg>;
@@ -103,7 +103,7 @@ struct Lowering<'a> {
     core: &'a ValidatedEffectProgram,
     globals: HashMap<BinderId, NodeId>,
     code: Vec<Option<Function>>,
-    definitions: HashMap<(NodeId, Vec<NodeId>), FunctionId>,
+    definitions: HashMap<(NodeId, Vec<NodeId>, bool), FunctionId>,
     nominals: HashMap<NominalTypeId, Ty>,
     native: Vec<&'a NativeInterpretation>,
     native_scopes: Vec<NodeId>,
@@ -281,10 +281,11 @@ impl<'a> Lowering<'a> {
         &mut self,
         id: NodeId,
         captures: &[(BinderId, Ty, Reg)],
+        fields: Option<TupleParameters>,
         depth: usize,
     ) -> StageResult<FunctionId> {
         self.pay(self.native_scopes.len())?;
-        let key = (id, self.native_scopes.clone());
+        let key = (id, self.native_scopes.clone(), fields.is_some());
         if let Some(&function) = self.definitions.get(&key) {
             return Ok(function);
         }
@@ -319,7 +320,27 @@ impl<'a> Lowering<'a> {
                 locals.insert(binder, field);
             }
         }
-        let value = self.expr(node.body(), &mut body, &mut block, &locals, depth + 1)?;
+        let source = if let Some(plan) = fields {
+            let Repr::Tuple(layout) = self.program.types[domain] else {
+                return Err("field entry requires a checked tuple domain".into());
+            };
+            let types = &self.program.layouts[layout].fields;
+            if types.len() != plan.arity {
+                return Err("field entry does not match the checked tuple arity".into());
+            }
+            body.bind_field_parameters(types);
+            locals.remove(&node.parameter().id());
+            locals.extend(
+                plan.binders()
+                    .iter()
+                    .copied()
+                    .zip(body.parameters.iter().copied()),
+            );
+            plan.arm
+        } else {
+            node.body()
+        };
+        let value = self.expr(source, &mut body, &mut block, &locals, depth + 1)?;
         if body.registers[value] != result {
             return Err("function result representation mismatch".into());
         }
@@ -338,7 +359,7 @@ impl<'a> Lowering<'a> {
         depth: usize,
     ) -> StageResult<Reg> {
         let captures = self.captures(id, body, locals)?;
-        let function = self.function(id, &captures, depth)?;
+        let function = self.function(id, &captures, None, depth)?;
         let environment = if captures.is_empty() {
             None
         } else {
@@ -544,26 +565,37 @@ impl<'a> Lowering<'a> {
                             _ => Err("intrinsic outside the standalone profile".into()),
                         };
                     }
-                    let callee = if let Some(definition) = direct {
+                    let signature =
+                        self.ty(&self.core.node(fun).ok_or("missing call target")?.ty)?;
+                    let Repr::Closure { domain, result } = self.program.types[signature] else {
+                        return Err("call requires executable function type".into());
+                    };
+                    if result != ty {
+                        return Err("call result representation mismatch".into());
+                    }
+                    let (callee, arguments) = if let Some(definition) = direct {
                         if !self.captures(definition, body, locals)?.is_empty() {
                             return Err("direct function needs a runtime capture".into());
                         }
-                        Callee::Direct(self.function(definition, &[], depth)?)
+                        self.known_call(
+                            definition,
+                            call.argument(),
+                            signature,
+                            false,
+                            body,
+                            block,
+                            locals,
+                            depth,
+                        )?
                     } else {
-                        Callee::Closure(nested(self, fun, body, block)?)
+                        let callee = Callee::Closure(nested(self, fun, body, block)?);
+                        let argument = nested(self, call.argument(), body, block)?;
+                        if body.registers[argument] != domain {
+                            return Err("call argument representation mismatch".into());
+                        }
+                        (callee, Arguments::Value(argument))
                     };
-                    let argument = nested(self, call.argument(), body, block)?;
-                    let signature =
-                        self.ty(&self.core.node(fun).ok_or("missing call target")?.ty)?;
-                    if self.program.types[signature]
-                        != (Repr::Closure {
-                            domain: body.registers[argument],
-                            result: ty,
-                        })
-                    {
-                        return Err("call representation mismatch".into());
-                    }
-                    body.invoke(block, ty, Invoke::Call { callee, argument })
+                    body.invoke(block, ty, Invoke::Call { callee, arguments })
                 }
             }
             PureExprKind::Computation(PureComputation::Tuple(tuple)) => {
@@ -749,23 +781,93 @@ impl<'a> Lowering<'a> {
             .ok_or("missing generic function")?
             .ty)?;
         let Repr::Closure {
-            domain,
-            result: returned,
+            result: returned, ..
         } = self.program.types[generic]
         else {
             return Err("generic value is not a concrete callable".into());
         };
-        let argument = self.lower_as(argument, domain, body, block, locals, depth + 1)?;
-        let function = self.function(definition, &[], depth)?;
-        let value = body.invoke(
-            block,
-            returned,
-            Invoke::Call {
-                callee: Callee::Direct(function),
-                argument,
-            },
-        );
+        let (callee, arguments) = self.known_call(
+            definition, argument, generic, true, body, block, locals, depth,
+        )?;
+        let value = body.invoke(block, returned, Invoke::Call { callee, arguments });
         self.coerce(value, result, body, *block)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "known call preparation runs in the caller's lexical context"
+    )]
+    fn known_call(
+        &mut self,
+        definition: NodeId,
+        argument: NodeId,
+        signature: Ty,
+        coerce_fields: bool,
+        body: &mut Function,
+        block: &mut BlockId,
+        locals: &Locals,
+        depth: usize,
+    ) -> StageResult<(Callee, Arguments)> {
+        let Repr::Closure { domain, .. } = self.program.types[signature] else {
+            return Err("known call has no checked signature".into());
+        };
+        let callee_type = &self
+            .core
+            .node(definition)
+            .ok_or("missing call definition")?
+            .ty;
+        if self.ty(callee_type)? != signature {
+            return Err("known call signature does not match the target".into());
+        }
+        let argument_node = self.core.node(argument).ok_or("missing call argument")?;
+        if !coerce_fields && self.ty(&argument_node.ty)? != domain {
+            return Err("call argument representation mismatch".into());
+        }
+        let lower_operand =
+            |lower: &mut Self, operand, expected, body: &mut Function, block: &mut BlockId| {
+                if coerce_fields {
+                    return lower.lower_as(operand, expected, body, block, locals, depth + 1);
+                }
+                let value = lower.expr(operand, body, block, locals, depth + 1)?;
+                if body.registers[value] != expected {
+                    return Err("call argument representation mismatch".into());
+                }
+                Ok(value)
+            };
+        if let Repr::Tuple(layout) = self.program.types[domain]
+            && let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) =
+                &argument_node.kind
+            && let PureExprKind::Value(PureValue::Function(function)) = self.kind(definition)?
+            && let Some(plan) = self
+                .core
+                .shared()
+                .tuple_parameters(function.body(), function.parameter().id())
+            && plan.arity == tuple.elements().len()
+            && (1..=MAX_FIELD_ARGUMENTS).contains(&plan.arity)
+        {
+            let callee = Callee::Direct(self.function(definition, &[], Some(plan), depth)?);
+            let fields = self.program.layouts[layout].fields.clone();
+            if fields.len() != plan.arity {
+                return Err("split call has an incompatible tuple layout".into());
+            }
+            // Pay for ordered preparation before any operand. The certified
+            // destructuring entry consumes the fields in SSA without a record.
+            body.invoke(block, UNIT, Invoke::PrepareArguments(2 * plan.arity + 1));
+            let mut registers = [0; MAX_FIELD_ARGUMENTS];
+            for ((slot, &operand), ty) in registers.iter_mut().zip(tuple.elements()).zip(fields) {
+                *slot = lower_operand(self, operand, ty, body, block)?;
+            }
+            return Ok((
+                callee,
+                Arguments::Fields {
+                    registers,
+                    arity: plan.arity,
+                },
+            ));
+        }
+        let callee = Callee::Direct(self.function(definition, &[], None, depth)?);
+        let argument = lower_operand(self, argument, domain, body, block)?;
+        Ok((callee, Arguments::Value(argument)))
     }
 
     fn lower_as(

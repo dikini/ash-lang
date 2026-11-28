@@ -11,6 +11,21 @@ declare i32 @printf(ptr, ...)
 @stderr = external global ptr
 @stdout = external global ptr
 
+define hidden zeroext i1 @__ash_s0_charge(ptr %ctx, i64 %work) {
+entry:
+  %slot = getelementptr %invocation, ptr %ctx, i32 0, i32 1
+  %available = load i64, ptr %slot
+  %enough = icmp uge i64 %available, %work
+  br i1 %enough, label %pay, label %failure
+pay:
+  %left = sub i64 %available, %work
+  store i64 %left, ptr %slot
+  ret i1 true
+failure:
+  call void @__ash_s0_record_failure(ptr %ctx, i8 1)
+  ret i1 false
+}
+
 define internal ptr @__ash_s0_reserve(ptr %ctx, i64 %bytes, i64 %work, i1 %forced) {
 entry:
   %remaining = getelementptr %invocation, ptr %ctx, i32 0, i32 1

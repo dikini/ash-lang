@@ -65,12 +65,16 @@ pub fn execute_with_native(
     refuse: Option<Reservation>,
     native: Option<NativeProvider>,
 ) -> (Outcome<bool>, usize) {
-    let (invocation, result) = run(program, refuse, native);
+    let (invocation, result) = run(program, refuse, native, usize::MAX);
     (result.map(Value::boolean), invocation.records.len())
 }
 
+pub fn execute_with_work(program: &Program, refuse: Reservation, work: usize) -> Outcome<bool> {
+    run(program, Some(refuse), None, work).1.map(Value::boolean)
+}
+
 pub fn execute_integer(program: &Program) -> Outcome<String> {
-    let (invocation, value) = run(program, None, None);
+    let (invocation, value) = run(program, None, None, usize::MAX);
     value.map(|value| invocation.integer(value).to_string())
 }
 
@@ -78,11 +82,12 @@ fn run(
     program: &Program,
     refuse: Option<Reservation>,
     native: Option<NativeProvider>,
+    work: usize,
 ) -> (Invocation, Outcome<Value>) {
     let mut invocation = Invocation {
         records: Vec::new(),
         integers: Vec::new(),
-        remaining_work: usize::MAX,
+        remaining_work: work,
         refuse,
         native,
     };
@@ -102,12 +107,16 @@ impl Activation {
     fn new(
         program: &Program,
         function: FunctionId,
-        argument: Value,
+        arguments: &[Value],
         environment: Option<usize>,
         depth: usize,
     ) -> Self {
-        let mut values = vec![Value::Unit; program.functions[function].registers.len()];
-        values[0] = argument;
+        let body = &program.functions[function];
+        let mut values = vec![Value::Unit; body.registers.len()];
+        assert_eq!(body.parameters.len(), arguments.len());
+        for (&reg, &value) in body.parameters.iter().zip(arguments) {
+            values[reg] = value;
+        }
         if let Some(index) = environment {
             values[1] = Value::Record(index);
         }
@@ -118,6 +127,19 @@ impl Activation {
             values,
             returning_to: None,
         }
+    }
+
+    fn read_arguments<'a>(
+        &self,
+        arguments: Arguments,
+        values: &'a mut [Value; MAX_FIELD_ARGUMENTS],
+    ) -> &'a [Value] {
+        let registers = arguments.registers();
+        let fields = &mut values[..registers.len()];
+        for (field, &reg) in fields.iter_mut().zip(registers) {
+            *field = self.values[reg];
+        }
+        fields
     }
 
     fn transfer(&mut self, program: &Program, block: BlockId, value: Value) {
@@ -141,6 +163,14 @@ impl Invocation {
         value
     }
 
+    fn charge(&mut self, work: usize) -> Outcome<()> {
+        self.remaining_work = self
+            .remaining_work
+            .checked_sub(work)
+            .ok_or(WORK_EXHAUSTED)?;
+        Ok(())
+    }
+
     fn reserve(
         &mut self,
         program: &Program,
@@ -148,10 +178,7 @@ impl Invocation {
         work: usize,
         site: Reservation,
     ) -> Outcome<Value> {
-        self.remaining_work = self
-            .remaining_work
-            .checked_sub(work)
-            .ok_or(WORK_EXHAUSTED)?;
+        self.charge(work)?;
         if self.refuse == Some(site) {
             return Err(STORAGE_REFUSED);
         }
@@ -176,7 +203,7 @@ impl Invocation {
         argument: Value,
         environment: Option<usize>,
     ) -> Outcome<Value> {
-        let mut active = Activation::new(program, function, argument, environment, 0);
+        let mut active = Activation::new(program, function, &[argument], environment, 0);
         let mut callers = Vec::<Activation>::new();
         let mut failure = None;
         loop {
@@ -282,6 +309,17 @@ impl Invocation {
                 }
                 End::Jump { block, value } => active.transfer(program, block, active.values[value]),
                 End::Invoke {
+                    operation: Invoke::PrepareArguments(work),
+                    success,
+                    failure: target,
+                } => match self.charge(work) {
+                    Ok(()) => active.transfer(program, success, Value::Unit),
+                    Err(reason) => {
+                        failure = Some(reason);
+                        active.block = target;
+                    }
+                },
+                End::Invoke {
                     operation: Invoke::IntegerLiteral(index),
                     success,
                     ..
@@ -327,7 +365,7 @@ impl Invocation {
                     }
                 },
                 End::Invoke {
-                    operation: Invoke::Call { callee, argument },
+                    operation: Invoke::Call { callee, arguments },
                     success,
                     failure,
                 } => {
@@ -341,10 +379,12 @@ impl Invocation {
                             _ => unreachable!("callable operand"),
                         },
                     };
+                    let mut values = [Value::Unit; MAX_FIELD_ARGUMENTS];
+                    let arguments = active.read_arguments(arguments, &mut values);
                     let child = Activation::new(
                         program,
                         function,
-                        active.values[argument],
+                        arguments,
                         environment,
                         active.depth + 1,
                     );
@@ -352,14 +392,20 @@ impl Invocation {
                     callers.push(std::mem::replace(&mut active, child));
                 }
                 End::TailSelf {
-                    argument,
+                    arguments,
                     failure: target,
                 } => {
                     if active.depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
                         failure = Some(CALL_DEPTH_EXHAUSTED);
                         active.block = target;
                     } else {
-                        active.values[0] = active.values[argument];
+                        let mut values = [Value::Unit; MAX_FIELD_ARGUMENTS];
+                        let values = active.read_arguments(arguments, &mut values);
+                        let parameters = &program.functions[active.function].parameters;
+                        assert_eq!(values.len(), parameters.len());
+                        for (&reg, &value) in parameters.iter().zip(values) {
+                            active.values[reg] = value;
+                        }
                         active.values[1] = Value::Unit;
                         active.depth += 1;
                         active.block = 0;

@@ -2727,11 +2727,16 @@ fn prepare_tuple_values(
 ) -> Result<(), RuntimeFailure> {
     // Pay for the ordered operand visits and prepare every value slot before
     // entering the first operand.
-    charge_runtime_work(
-        work,
-        count.saturating_mul(2).saturating_add(1),
-        RuntimePhase::Evaluation,
-    )?;
+    let requested = count.saturating_mul(2).saturating_add(1);
+    #[cfg(test)]
+    if let Some(available) = machine_test_hooks::TUPLE_PREPARATION_WORK.take() {
+        charge_runtime_work(
+            &mut TypeWorkBudget::with_limit(available),
+            requested,
+            RuntimePhase::Evaluation,
+        )?;
+    }
+    charge_runtime_work(work, requested, RuntimePhase::Evaluation)?;
     reserve_managed(values, count, RuntimeResource::HeapCells, true)
 }
 

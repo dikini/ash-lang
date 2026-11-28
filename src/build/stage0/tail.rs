@@ -17,7 +17,7 @@ pub fn lower(program: &mut Program, work: &mut TypeWorkBudget) -> StageResult<()
                 operation:
                     Invoke::Call {
                         callee: Callee::Direct(target),
-                        argument,
+                        arguments,
                     },
                 success,
                 failure,
@@ -25,15 +25,15 @@ pub fn lower(program: &mut Program, work: &mut TypeWorkBudget) -> StageResult<()
                 && target == id
                 && forwards_return(function, success, work)?
             {
-                sites.push((site, argument, success, failure));
+                sites.push((site, arguments, success, failure));
             }
         }
         if sites.is_empty() {
             continue;
         }
         let mut incoming = incoming_edges(function);
-        for (site, argument, success, failure) in sites {
-            function.blocks[site].end = Some(End::TailSelf { argument, failure });
+        for (site, arguments, success, failure) in sites {
+            function.blocks[site].end = Some(End::TailSelf { arguments, failure });
             discard_dead_returns(function, success, &mut incoming);
         }
         validate(function, &incoming)?;
@@ -109,12 +109,19 @@ fn validate(function: &Function, incoming: &[usize]) -> StageResult<()> {
         if edges == 0 && block.parameter.is_some() {
             return Err("tail transfer left a block parameter without inputs".into());
         }
-        let Some(End::TailSelf { argument, failure }) = block.end else {
+        let Some(End::TailSelf { arguments, failure }) = block.end else {
             continue;
         };
         let failure = &function.blocks[failure];
         if function.has_captures
-            || function.registers[argument] != function.registers[0]
+            || !arguments
+                .registers()
+                .iter()
+                .map(|&reg| function.registers[reg])
+                .eq(function
+                    .parameters
+                    .iter()
+                    .map(|&reg| function.registers[reg]))
             || failure.parameter.is_some()
             || !failure.instructions.is_empty()
             || !matches!(failure.end, Some(End::Failure))
