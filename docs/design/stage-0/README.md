@@ -325,6 +325,53 @@ The largest Core CLI cases still take 17–18 times the CPython time.
 Raw timings, input hashes, diagnostic comparisons, and profiles are in
 `target/dn0072-callable-origin/`.
 
+### Grouped match bindings
+
+The largest graph hit entered match binding 161,902 times in the debugger
+run. In 77,860 matches, four binders held one captured environment. In 6,151
+matches, five binders held two. The polymorphic map/fold control produced
+25,600 compact pairs and 97 matches with zero bindings.
+
+Commit `2d1d9175` groups three to eight bindings when they carry at most
+one captured environment. One lexical entry owns a buffer reserved for the
+full group. An eligible four-binder match uses two binding allocations
+where it previously used four. The containing entry stays at 128 bytes
+in the x86-64 debug layout. Lexical lookup retains old slot addresses and
+charges each logical binder visit. The group supplies at most one captured
+root to the existing iterative teardown, alongside its lexical parent.
+
+The largest hit made 155,720 fewer evaluation allocator calls
+(`1,405,916 → 1,250,196`), matching the prediction from the debugger count.
+The largest miss saved 155,740 calls. Both reductions round to 11.1%.
+The Core CLI, prepared evaluation, and teardown intervals span zero on
+both largest inputs. Teardown free counts stayed at 207,013 for hit and
+207,047 for miss. A nested match that returned a capturing closure produced
+`42 : Int` on both revisions. Focused tests checked addresses and work
+refusals, fallible group reservation, and teardown on a 256 KiB stack.
+
+Fresh-process medians are in milliseconds. Each case used 15 pairs and two
+warmups. Core CLI includes source checking. All lanes reproduced the full
+route, `Miss`, or map/fold result.
+
+| Case | Core CLI | Hosted LLVM | Standalone LLVM | CPython |
+| --- | ---: | ---: | ---: | ---: |
+| Hit, 72 vertices | 23.7 → 24.8 | 9.8 → 9.5 | 1.6 → 1.6 | 16.1 |
+| Hit, 520 vertices | 69.1 → 70.2 | 57.7 → 54.4 | 2.8 → 3.0 | 17.4 |
+| Hit, 4,104 vertices | 496.3 → 500.3 | 500.7 → 474.2 | 15.7 → 15.7 | 28.4 |
+| Miss, 73 vertices | 25.5 → 25.1 | 9.9 → 10.3 | 1.5 → 1.6 | 16.4 |
+| Miss, 521 vertices | 69.2 → 69.1 | 57.0 → 54.6 | 2.9 → 3.0 | 17.3 |
+| Miss, 4,105 vertices | 495.3 → 494.2 | 496.4 → 476.5 | 15.7 → 16.1 | 28.3 |
+| Polymorphic map/fold | 129.7 → 127.8 | 138.3 → 138.9 | 5.9 → 5.8 | 25.5 |
+
+Hosted LLVM improved on the medium and large graphs. Its median paired
+changes on the largest hit and miss were −4.8% and −3.7%. Both map/fold
+intervals span zero for Core CLI and hosted LLVM. The initial small-hit Core
+CLI slowdown reversed in a separate 60-pair repeat. All seven standalone
+executables rebuilt byte-for-byte identically.
+
+Raw timings, the small-hit recheck, debugger counts, and allocation and CPU
+profiles are in `target/dn0072-match-bindings/`.
+
 ## Retention
 
 Keep the measurements with [DN-0072][note] as evidence for the original
