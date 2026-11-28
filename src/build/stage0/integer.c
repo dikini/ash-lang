@@ -291,9 +291,11 @@ int __ash_s0_integer_equal(void *invocation, Word left, Word right) {
 }
 
 /* Positive means written, zero means output failure, negative means refusal. */
-int __ash_s0_integer_print(void *invocation, Word value) {
+static int write_integer(void *invocation, Word value, FILE *stream, bool typed) {
     if (small(value)) {
-        return printf("%" PRId64 " : Int\n", unpack_small(value)) >= 0;
+        int written = typed ? printf("%" PRId64 " : Int\n", unpack_small(value))
+                            : fprintf(stream, "%" PRId64, unpack_small(value));
+        return written >= 0;
     }
 
     struct Digits view;
@@ -337,8 +339,16 @@ int __ash_s0_integer_print(void *invocation, Word value) {
     if (view.negative) {
         *--end = '-';
     }
-    int written = fputs(end, stdout) >= 0 && fputs(" : Int\n", stdout) >= 0;
+    int written = fputs(end, stream) >= 0 && (!typed || fputs(" : Int\n", stream) >= 0);
     free(text);
     free(digits);
     return written;
+}
+
+int __ash_s0_integer_print(void *invocation, Word value) {
+    return write_integer(invocation, value, stdout, true);
+}
+
+int __ash_s0_integer_write(void *invocation, Word value, FILE *stream) {
+    return write_integer(invocation, value, stream, false);
 }

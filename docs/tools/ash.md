@@ -101,9 +101,9 @@ checked linkage and lower it to LLVM in one build.
 ### Standalone LLVM builds
 
 Select `ash build --backend standalone --output ./program entry.ash` on
-x86-64 GNU. This profile accepts closed Boolean and Int results with Unit, tuples,
-ordinary nominal variants, recursion, and higher-order calls with captures.
-It uses the same pinned Clang and Opt as the hosted LLVM backend.
+x86-64 GNU. This profile accepts closed results made from Boolean, Int, Unit,
+tuples, and ordinary nominal data. It supports recursion and higher-order
+calls with captures and uses the same pinned Clang and Opt as hosted LLVM.
 
 The standalone Int profile supports exact addition, multiplication, and
 equality. Small values travel in one machine word. Larger results use
@@ -136,10 +136,12 @@ entry, internal symbols, and its C allocation and output functions.
 
 Preparation lowers validated Core to typed blocks. The executable starts
 through the platform C startup, runs generated code, and prints its result
-with its type. It links with the platform C library and each declared native
-input. The build retains `ash-module.ll`, `ash-module.o`, the native link map,
-and the native build log in `.ash-build`. The Cargo cache option applies to
-hosted builds.
+with its type. Compound results use renderers generated for the checked
+type. The executable finishes rendering before writing the result to stdout.
+It links with the platform C library and each declared native input. The
+build retains `ash-module.ll`, `ash-module.o`, the native link map, and the
+native build log in `.ash-build`. The Cargo cache option applies to hosted
+builds.
 Standalone build admission reports unsupported programs before linking.
 
 ### Native link inputs

@@ -23,6 +23,8 @@ use super::ir::{
     Program, Reg, Repr, Reservation, STORAGE, StageResult, Ty, UNIT,
 };
 
+mod observe;
+
 type Locals = HashMap<BinderId, Reg>;
 
 pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageResult<Program> {
@@ -49,6 +51,7 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
             layouts: Vec::new(),
             functions: Vec::new(),
             imports: Vec::new(),
+            display: None,
             uses_integers: false,
             integer_literals: Vec::new(),
         },
@@ -82,9 +85,13 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
             _ => break,
         }
     }
-    let result_type = lower.ty(&core.node(root).ok_or("missing entry")?.ty)?;
-    if !matches!(result_type, BOOL | INT) {
-        return Err("expected a Bool or Int entry result".into());
+    let result_source = &core.node(root).ok_or("missing entry")?.ty;
+    let result_type = lower.ty(result_source)?;
+    if !matches!(
+        lower.program.types[result_type],
+        Repr::Bool | Repr::Int | Repr::Nominal | Repr::Tuple(_) | Repr::Unit
+    ) {
+        return Err("entry result outside the standalone observation profile".into());
     }
     lower.code.push(None);
     let mut entry = Function::new(UNIT, result_type);
@@ -92,6 +99,9 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
     let result = lower.expr(root, &mut entry, &mut block, &Locals::new(), 0)?;
     entry.end(block, End::Return(result));
     lower.code[0] = Some(entry);
+    if !matches!(result_type, BOOL | INT) {
+        lower.program.display = Some(lower.observe_result(result_source)?);
+    }
     if lower.tuple_word_transport && lower.callable_type_argument {
         return Err("opaque tuple transport requires word-sized type arguments".into());
     }
@@ -1141,6 +1151,9 @@ impl<'a> Lowering<'a> {
                 | "fputs"
                 | "fwrite"
                 | "fflush"
+                | "fclose"
+                | "fprintf"
+                | "open_memstream"
                 | "printf"
         ) || name.trim_start_matches(".L").starts_with("__ash_s0_")
         {

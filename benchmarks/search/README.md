@@ -23,7 +23,9 @@ RUSTC_WRAPPER= python3 -B benchmarks/search/run.py
 ```
 
 Use `--depth` repeatedly to select sizes, `--source-only` to measure a frozen
-interpreter without building hosts, or `--llvm` to add a built LLVM lane. Use
+interpreter without building hosts, or `--llvm` to add a hosted LLVM lane.
+Use `--standalone` to measure Core, hosted LLVM, standalone LLVM, and
+CPython in one run. Use
 `--ash` when the release compiler is in a target-specific directory. For a
 compiler built in a different checkout, pass that checkout with
 `--compiler-source-root` to fingerprint its runtime sources.

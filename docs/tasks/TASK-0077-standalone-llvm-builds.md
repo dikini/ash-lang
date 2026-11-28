@@ -172,7 +172,16 @@ later shortcut, and returns false for an exhausted search. Core and the
 lowered graph agree on both cases. The canonical layout also permits the
 former erased tuple counterexample to recover the correct second field.
 Preparation refuses opaque tuple transport when a reachable type
-application needs a callable-sized value in an erased slot.
+application supplies a bare callable type argument.
+
+The nominal result gate passed all nine standalone probes. At each of the
+three graph sizes, the unchanged benchmark's first ordered route and
+`Miss` matched Core and the graph executor. Observation uses the closed
+instantiated type to generate typed renderers. A mixed nominal value checks
+two instantiations of one data family and a backed `Int` field. Resource
+refusal during observation leaves stdout empty even after a constructor
+prefix has been buffered. The link maps and required shared libraries pass
+the standalone audit.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

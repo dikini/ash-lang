@@ -947,3 +947,107 @@ fn backtracking_context() {
         assert!(output.stderr.is_empty());
     }
 }
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn nominal_results() {
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-nominal-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("nominal-results");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    let verify = |source, executable, expected_hit: Option<bool>| {
+        let compiled = compile(source);
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let expected = crate::driver::execute(&compiled).unwrap();
+        let observed = expected.value_display();
+        if let Some(hit) = expected_hit {
+            assert_eq!(observed.starts_with("Hit(Route(Start, Cons(Edge(20,"), hit);
+            if !hit {
+                assert_eq!(observed, "Miss");
+            }
+        }
+        let mut work = TypeWorkBudget::unbounded();
+        let mut graph = lower::lower(core, &mut work).unwrap();
+        super::tail::lower(&mut graph, &mut work).unwrap();
+        assert_eq!(execute::execute_display(&graph).unwrap(), observed);
+        assert_eq!(
+            graph.display.as_ref().unwrap().label,
+            expected.type_display()
+        );
+        let binary = publish(&compiled, executable, &[]);
+        let output = command(Command::new(binary).env_clear());
+        assert!(output.stderr.is_empty());
+        assert_eq!(
+            output.stdout,
+            format!("{observed} : {}\n", expected.type_display()).as_bytes()
+        );
+    };
+    for depth in [6, 9, 12] {
+        for goal in [8, 9] {
+            let case = directory.join(format!("depth-{depth}-goal-{goal}"));
+            verify(
+                backtracking_source(&case, depth, goal, false),
+                case.join("search"),
+                Some(goal == 8),
+            );
+        }
+    }
+    let mixed = directory.join("mixed.ash");
+    fs::write(&mixed, "type Box<A> = Box(A)\ntype Mixed = Mixed(Box<Bool>, Box<Int>)\nmain : Unit -> Mixed\nmain () = Mixed(Box(true), Box(9999999999999999999999999999999999))\n").unwrap();
+    verify(mixed, directory.join("mixed"), None);
+
+    let source = directory.join("refusal.ash");
+    fs::write(
+        &source,
+        "type Flag = Ready\nmain : Unit -> Flag\nmain () = Ready\n",
+    )
+    .unwrap();
+    let compiled = compile(source);
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
+    let reason = evaluate_effect(core).unwrap_err().reason_code();
+    assert!(!machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.get());
+    let refusing = link(
+        &directory,
+        "refusal",
+        &graph,
+        Some(ir::Reservation::Nullary),
+        false,
+        &[],
+    );
+    let output = Command::new(refusing).env_clear().output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+
+    let source = directory.join("observation-refusal.ash");
+    fs::write(
+        &source,
+        "type Flag = Ready(Bool)\nmain : Unit -> Flag\nmain () = Ready(true)\n",
+    )
+    .unwrap();
+    let compiled = compile(source);
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    let refusing = link_with_work(
+        &directory,
+        "observation-refusal",
+        &graph,
+        None,
+        false,
+        &[],
+        2,
+    );
+    let output = Command::new(refusing).env_clear().output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        format!("{}\n", super::WORK_EXHAUSTED).as_bytes()
+    );
+}

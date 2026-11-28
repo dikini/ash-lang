@@ -78,6 +78,14 @@ pub fn execute_integer(program: &Program) -> Outcome<String> {
     value.map(|value| invocation.integer(value).to_string())
 }
 
+pub fn execute_display(program: &Program) -> Outcome<String> {
+    let display = program.display.as_ref().expect("nominal observation");
+    let (invocation, value) = run(program, None, None, usize::MAX);
+    let mut output = String::new();
+    invocation.display(display, 0, value?, 0, &mut output)?;
+    Ok(output)
+}
+
 fn run(
     program: &Program,
     refuse: Option<Reservation>,
@@ -150,6 +158,60 @@ impl Activation {
 }
 
 impl Invocation {
+    fn display(
+        &self,
+        display: &ResultDisplay,
+        node: usize,
+        value: Value,
+        depth: usize,
+        output: &mut String,
+    ) -> Outcome<()> {
+        if depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
+            return Err(CALL_DEPTH_EXHAUSTED);
+        }
+        match &display.nodes[node].form {
+            DisplayForm::Bool => output.push_str(if value.boolean() { "true" } else { "false" }),
+            DisplayForm::Unit => output.push_str("()"),
+            DisplayForm::Int => output.push_str(&self.integer(value).to_string()),
+            DisplayForm::Tuple {
+                children,
+                parentheses,
+                ..
+            } => {
+                let record = &self.records[value.record()];
+                assert!(record.published);
+                assert_eq!(record.fields.len(), children.len());
+                if *parentheses {
+                    output.push('(');
+                }
+                for (index, (&child, &field)) in children.iter().zip(&record.fields).enumerate() {
+                    if index > 0 {
+                        output.push_str(", ");
+                    }
+                    self.display(display, child, field, depth + 1, output)?;
+                }
+                if *parentheses {
+                    output.push(')');
+                }
+            }
+            DisplayForm::Nominal(cases) => {
+                let record = &self.records[value.record()];
+                assert!(record.published);
+                let case = cases
+                    .iter()
+                    .find(|case| case.layout == record.layout)
+                    .expect("checked constructor");
+                output.push_str(&case.name);
+                if let Some(child) = case.payload {
+                    output.push('(');
+                    self.display(display, child, record.fields[0], depth + 1, output)?;
+                    output.push(')');
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn record_view(&self, program: &Program, value: Value, layout: LayoutId) -> &Record {
         let record = &self.records[value.record()];
         let backing = &program.layouts[record.layout];

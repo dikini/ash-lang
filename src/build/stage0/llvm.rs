@@ -7,10 +7,13 @@ use crate::{core::Primitive, eval::LLVM_NATIVE_CALL_DEPTH_LIMIT, types::TypeWork
 use super::{
     CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED,
     ir::{
-        Arguments, BOOL, BlockId, Callee, End, Failure, Function, FunctionId, INT, Instruction,
-        Invoke, LayoutId, NativeReturn, Program, Reg, Repr, Reservation, StageResult, Ty,
+        Arguments, BOOL, BlockId, Callee, ERASED, End, Failure, Function, FunctionId, INT,
+        Instruction, Invoke, LayoutId, NativeReturn, Program, Reg, Repr, Reservation, StageResult,
+        Ty,
     },
 };
+
+mod observe;
 
 pub fn emit(
     program: &Program,
@@ -91,13 +94,17 @@ pub(super) fn emit_with_runtime_work(
     } else {
         "closure0"
     };
-    emit_main(
-        &mut ir,
-        entry,
-        program.functions[0].result == INT,
-        report_allocations,
-        runtime_work,
-    );
+    if let Some(display) = &program.display {
+        observe::emit(&mut ir, program, display, entry, runtime_work);
+    } else {
+        emit_main(
+            &mut ir,
+            entry,
+            program.functions[0].result == INT,
+            report_allocations,
+            runtime_work,
+        );
+    }
     work.charge(ir.len()).map_err(|()| Failure::Resource)?;
     Ok(ir)
 }

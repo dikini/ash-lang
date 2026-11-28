@@ -54,8 +54,42 @@ pub struct Program {
     pub layouts: Vec<Layout>,
     pub functions: Vec<Function>,
     pub imports: Vec<NativeImport>,
+    pub display: Option<ResultDisplay>,
     pub uses_integers: bool,
     pub integer_literals: Vec<IntegerLiteral>,
+}
+
+#[derive(Debug)]
+pub struct ResultDisplay {
+    pub label: String,
+    pub nodes: Vec<DisplayNode>,
+}
+
+#[derive(Debug)]
+pub struct DisplayNode {
+    pub repr: Ty,
+    pub form: DisplayForm,
+}
+
+#[derive(Debug)]
+pub enum DisplayForm {
+    Bool,
+    Unit,
+    Int,
+    Tuple {
+        layout: LayoutId,
+        children: Vec<usize>,
+        parentheses: bool,
+    },
+    Nominal(Vec<DisplayCase>),
+}
+
+#[derive(Debug)]
+pub struct DisplayCase {
+    pub layout: LayoutId,
+    pub tag: u8,
+    pub name: String,
+    pub payload: Option<usize>,
 }
 
 #[derive(Debug)]
