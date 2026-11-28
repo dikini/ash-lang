@@ -11,6 +11,7 @@ mod gas;
 mod host;
 mod image;
 mod llvm;
+mod stage0;
 
 pub(crate) use image::AdmittedImageEffectProgram;
 

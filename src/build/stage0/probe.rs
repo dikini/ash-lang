@@ -1,0 +1,466 @@
+//! Differential and native link checks for the standalone profile.
+
+use super::{execute, ir, llvm, lower};
+use crate::types::TypeWorkBudget;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    time::Instant,
+};
+
+use crate::{
+    build::{BuildBackend, BuildConfiguration, NativeLinkInput, build_prepared, prepare_program},
+    driver::{CompiledProgram, RunConfiguration, compile_path},
+    eval::{evaluate_effect, machine_test_hooks},
+};
+
+fn command(command: &mut Command) -> Output {
+    let output = command
+        .output()
+        .unwrap_or_else(|error| panic!("{command:?}: {error}"));
+    assert!(
+        output.status.success(),
+        "{command:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn compile(entry: PathBuf) -> CompiledProgram {
+    compile_path(RunConfiguration {
+        entry,
+        roots: Default::default(),
+    })
+    .expect("compile validated Core")
+}
+
+fn link(
+    directory: &Path,
+    name: &str,
+    program: &ir::Program,
+    refuse: Option<ir::Reservation>,
+    counts: bool,
+    archives: &[PathBuf],
+) -> PathBuf {
+    let stem = directory.join(name);
+    let ir = stem.with_extension("ll");
+    let object = stem.with_extension("o");
+    let map = stem.with_extension("map");
+    fs::write(
+        &ir,
+        llvm::emit(program, refuse, counts, &mut TypeWorkBudget::unbounded()).unwrap(),
+    )
+    .expect("write emitted LLVM IR");
+    command(
+        Command::new("opt-21")
+            .args(["-passes=verify", "-disable-output"])
+            .arg(&ir),
+    );
+    command(
+        Command::new("clang-21")
+            .args(["-O3", "-c"])
+            .arg(&ir)
+            .arg("-o")
+            .arg(&object),
+    );
+    command(
+        Command::new("clang-21")
+            .arg(&object)
+            .args(archives)
+            .arg("-Xlinker")
+            .arg("-Map")
+            .arg("-Xlinker")
+            .arg(&map)
+            .arg("-o")
+            .arg(&stem),
+    );
+    audit(&stem, &map, &object, archives);
+    stem
+}
+
+fn audit(executable: &Path, map: &Path, object: &Path, native_inputs: &[PathBuf]) {
+    let dynamic = command(Command::new("readelf").arg("-d").arg(executable));
+    let dynamic = String::from_utf8(dynamic.stdout).expect("readelf output");
+    let libraries: Vec<_> = dynamic
+        .lines()
+        .filter(|line| line.contains("(NEEDED)"))
+        .map(|line| line.split_once('[').unwrap().1.trim_end_matches(']'))
+        .collect();
+    assert_eq!(libraries, ["libc.so.6"]);
+    for line in fs::read_to_string(map).expect("native link map").lines() {
+        if let Some(input) = line.strip_prefix("LOAD ") {
+            let filename = Path::new(input).file_name().unwrap().to_str().unwrap();
+            assert!(
+                Path::new(input) == object
+                    || native_inputs.iter().any(|path| path == Path::new(input))
+                    || matches!(
+                        filename,
+                        "Scrt1.o"
+                            | "crt1.o"
+                            | "crti.o"
+                            | "crtn.o"
+                            | "crtbeginS.o"
+                            | "crtendS.o"
+                            | "libgcc.a"
+                            | "libgcc_s.so"
+                            | "libgcc_s.so.1"
+                            | "libc.so"
+                            | "libc.so.6"
+                            | "libc_nonshared.a"
+                            | "ld-linux-x86-64.so.2"
+                    ),
+                "unexpected link input {input}"
+            );
+        }
+    }
+}
+
+fn publish(compiled: &CompiledProgram, output: PathBuf, archives: &[PathBuf]) -> PathBuf {
+    let mut config = BuildConfiguration::new(output);
+    config.backend = BuildBackend::Standalone;
+    config.native_inputs = archives
+        .iter()
+        .cloned()
+        .map(NativeLinkInput::StaticArchive)
+        .collect();
+    let prepared = prepare_program(compiled, config).expect("prepare standalone program");
+    assert!(prepared.generated_rust().is_empty());
+    assert!(prepared.generated_llvm().is_some());
+    let built = build_prepared(prepared).expect("publish standalone program");
+    let project = built.generated_source().parent().unwrap();
+    assert!(!project.join("Cargo.toml").exists());
+    audit(
+        built.executable(),
+        &project.join("native-link.map"),
+        &project.join("ash-module.o"),
+        archives,
+    );
+    built.executable().to_owned()
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn boolean_map_fold() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = env::var_os("ASH_DN0072_OUTPUT").map_or_else(
+        || env::temp_dir().join(format!("ash-dn0072-{}", std::process::id())),
+        PathBuf::from,
+    );
+    fs::create_dir_all(&directory).expect("native output directory");
+    let directory = directory.canonicalize().unwrap();
+
+    for (name, entry) in [
+        ("boolean-map-fold", "benchmarks/pure/boolean_map_fold.ash"),
+        ("capturing", "docs/design/stage-0/capturing.ash"),
+        ("polymorphic", "docs/design/stage-0/polymorphic.ash"),
+        (
+            "interface-effects",
+            "docs/design/stage-0/interface_effects.ash",
+        ),
+    ] {
+        let compiled = compile(root.join(entry));
+        let (core, _) = compiled
+            .effect_build_input()
+            .expect("validated Effect Core");
+        let start = Instant::now();
+        let graph =
+            lower::lower(core, &mut TypeWorkBudget::unbounded()).expect("lower checked program");
+        let lowering = start.elapsed();
+        let observed = evaluate_effect(core).expect("evaluate Core");
+        let expected = observed.value.to_string();
+        if name == "interface-effects" {
+            assert_eq!(expected, "true", "resumed, declined and forwarded cases");
+        }
+        let (evaluated, count) = execute::execute(&graph, false);
+        assert_eq!(evaluated.unwrap().to_string(), expected);
+        let native = publish(&compiled, directory.join(name), &[]);
+        if name == "polymorphic" {
+            let mut config = BuildConfiguration::new(directory.join("polymorphic-inspection"));
+            config.backend = BuildBackend::Standalone;
+            let prepared = prepare_program(&compiled, config).unwrap();
+            let ir = prepared.generated_llvm().unwrap();
+            let definitions: Vec<_> = ir
+                .lines()
+                .filter_map(|line| line.strip_prefix("define internal i64 "))
+                .collect();
+            assert_eq!(definitions.len(), 1);
+            let (shared, _) = definitions[0].split_once('(').unwrap();
+            assert_eq!(ir.matches(&format!("call i64 {shared}(")).count(), 3);
+            assert!(ir.contains("ptrtoint ptr"));
+            assert!(ir.contains("inttoptr i64"));
+        }
+        let output = command(Command::new(&native).env_clear().current_dir(&directory));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{expected} : Bool\n")
+        );
+        assert!(output.stderr.is_empty());
+        let counted = link(
+            &directory,
+            &format!("{name}-counts"),
+            &graph,
+            None,
+            true,
+            &[],
+        );
+        let output = command(Command::new(counted).env_clear().current_dir(&directory));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{expected} : Bool\nbacking reservations {count}\n")
+        );
+        eprintln!(
+            "{name}: Core result {expected}, {} retained Core heap cells, {count} native reservations, {lowering:?} lowering",
+            observed.retained_heap_cells()
+        );
+
+        if name == "boolean-map-fold" {
+            machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
+            let failed = evaluate_effect(core).expect_err("Core must refuse a nullary constructor");
+            assert!(!machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.get());
+            let reason = failed.reason_code();
+            let (failed, _) = execute::execute(&graph, true);
+            assert_eq!(failed, Err(reason));
+            let refusing = link(
+                &directory,
+                "boolean-map-fold-refuses",
+                &graph,
+                Some(ir::Reservation::Nullary),
+                false,
+                &[],
+            );
+            let output = Command::new(refusing)
+                .env_clear()
+                .current_dir(&directory)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                format!("{reason}\n")
+            );
+        }
+    }
+    let recursion = directory.join("call-depth.ash");
+    fs::write(&recursion, "repeat : Bool -> Bool\nrepeat value = repeat value\nmain : Unit -> Bool\nmain () = repeat true\n").unwrap();
+    let compiled = compile(recursion);
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    let (expected, _) = execute::execute(&graph, false);
+    assert_eq!(expected, Err(super::CALL_DEPTH_EXHAUSTED));
+    let native = publish(&compiled, directory.join("call-depth"), &[]);
+    let output = Command::new(native).env_clear().output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("{}\n", super::CALL_DEPTH_EXHAUSTED),
+    );
+    eprintln!("DN-0072 artifacts: {}", directory.display());
+}
+
+mod scoped {
+    use super::*;
+    use crate::{
+        core::{EffectExprKind, EffectOperation},
+        driver::execute_with_source_native_bindings,
+        foreign::source_runtime::{
+            NativeArgument, NativeCallError, NativeCallback, NativePointerPair, NativeReply,
+            SourceNativeBindings,
+        },
+    };
+    use std::{
+        cell::{Cell, RefCell},
+        sync::Arc,
+    };
+
+    thread_local! {
+        static FAIL: Cell<bool> = const { Cell::new(false) };
+        static EVENTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    static OWNER: u8 = 1;
+    static VIEW: u8 = 2;
+    static REPLY: u8 = 3;
+
+    fn pointer(value: &'static u8) -> *mut core::ffi::c_void {
+        std::ptr::from_ref(value).cast_mut().cast()
+    }
+
+    fn acquire(arguments: &[NativeArgument]) -> Result<NativeReply, NativeCallError> {
+        assert!(arguments.is_empty());
+        EVENTS.with_borrow_mut(|events| events.push("acquire"));
+        Ok(NativeReply::PointerPair(NativePointerPair {
+            first: pointer(&OWNER),
+            second: pointer(&VIEW),
+        }))
+    }
+
+    fn read(arguments: &[NativeArgument]) -> Result<NativeReply, NativeCallError> {
+        assert_eq!(
+            arguments,
+            [
+                NativeArgument::Pointer(pointer(&OWNER)),
+                NativeArgument::Pointer(pointer(&VIEW))
+            ]
+        );
+        EVENTS.with_borrow_mut(|events| events.push("read"));
+        Ok(NativeReply::PointerPair(NativePointerPair {
+            first: pointer(&OWNER),
+            second: if FAIL.get() {
+                std::ptr::null_mut()
+            } else {
+                pointer(&REPLY)
+            },
+        }))
+    }
+
+    fn release(arguments: &[NativeArgument]) -> Result<NativeReply, NativeCallError> {
+        assert_eq!(arguments, [NativeArgument::Pointer(pointer(&OWNER))]);
+        EVENTS.with_borrow_mut(|events| events.push("release"));
+        Ok(NativeReply::Void)
+    }
+
+    fn callback(name: &str) -> NativeCallback {
+        match name {
+            "dn0072_acquire" => acquire,
+            "dn0072_read" => read,
+            "release" => release,
+            _ => panic!("unexpected native link name {name}"),
+        }
+    }
+
+    fn native(
+        import: &ir::NativeImport,
+        arguments: &[NativeArgument],
+    ) -> Result<NativeReply, NativeCallError> {
+        callback(&import.name)(arguments)
+    }
+
+    #[test]
+    #[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+    fn native_resources() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/stage-0");
+        let directory = env::var_os("ASH_DN0072_OUTPUT")
+            .map_or_else(
+                || env::temp_dir().join(format!("ash-dn0072-resources-{}", std::process::id())),
+                PathBuf::from,
+            )
+            .join("resources");
+        fs::create_dir_all(&directory).unwrap();
+        let directory = directory.canonicalize().unwrap();
+        let object = directory.join("scoped_provider.o");
+        command(
+            Command::new("clang-21")
+                .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-c"])
+                .arg(root.join("scoped_provider.c"))
+                .arg("-o")
+                .arg(&object),
+        );
+        let archive = directory.join("libscoped_provider.a");
+        command(Command::new("ar").arg("crs").arg(&archive).arg(&object));
+
+        for fixture in ["scoped_call", "scoped_effects"] {
+            let compiled = compile(root.join(format!("{fixture}.ash")));
+            let (core, _) = compiled.effect_build_input().unwrap();
+            let graph =
+                lower::lower(core, &mut TypeWorkBudget::unbounded()).expect("lower scoped program");
+            let mut bindings = SourceNativeBindings::default();
+            for node in core.nodes() {
+                if let EffectExprKind::Operation(EffectOperation::NativeInterpret(interpret)) =
+                    &node.kind
+                {
+                    for entry in interpret.interpretations() {
+                        let symbol = entry.symbol();
+                        if !bindings.contains_checked_symbol(symbol) {
+                            bindings
+                                .insert(
+                                    Arc::clone(symbol),
+                                    callback(symbol.symbol().native_name()),
+                                    &mut TypeWorkBudget::unbounded(),
+                                )
+                                .unwrap();
+                        }
+                    }
+                }
+            }
+            let executable = publish(
+                &compiled,
+                directory.join(fixture),
+                std::slice::from_ref(&archive),
+            );
+            for (after, symbol, events) in [
+                (0, "dn0072_acquire", &[][..]),
+                (1, "dn0072_read", &["acquire"][..]),
+            ] {
+                machine_test_hooks::FAIL_NATIVE_PAIR_RESERVATION_AFTER.set(Some(after));
+                let failed = execute_with_source_native_bindings(&compiled, &mut bindings)
+                    .expect_err("Core must refuse backing before invoking the provider");
+                assert!(
+                    machine_test_hooks::FAIL_NATIVE_PAIR_RESERVATION_AFTER
+                        .get()
+                        .is_none()
+                );
+                let reason = failed.reason_code();
+                assert_eq!(reason, super::super::STORAGE_REFUSED);
+                assert_eq!(EVENTS.with(|events| events.take()), events);
+                let import = graph
+                    .imports
+                    .iter()
+                    .position(|entry| entry.name == symbol)
+                    .unwrap();
+                let refusal = Some(ir::Reservation::NativePair(import));
+                assert_eq!(
+                    execute::execute_with_native(&graph, refusal, Some(native)).0,
+                    Err(reason.as_str()),
+                );
+                assert_eq!(EVENTS.with(|events| events.take()), events);
+                let refusing = link(
+                    &directory,
+                    &format!("{fixture}-refuses-{after}"),
+                    &graph,
+                    refusal,
+                    false,
+                    std::slice::from_ref(&archive),
+                );
+                let output = Command::new(refusing).env_clear().output().unwrap();
+                assert_eq!(output.status.code(), Some(2));
+                assert!(output.stdout.is_empty());
+                let mut diagnostics = events.join("\n");
+                if !events.is_empty() {
+                    diagnostics.push('\n');
+                }
+                diagnostics.push_str(&reason);
+                diagnostics.push('\n');
+                assert_eq!(output.stderr, diagnostics.as_bytes());
+            }
+
+            for fails in [false, true] {
+                FAIL.set(fails);
+                EVENTS.with_borrow_mut(Vec::clear);
+                let observed =
+                    execute_with_source_native_bindings(&compiled, &mut bindings).unwrap();
+                assert_eq!(observed.value_display(), (!fails).to_string());
+                let expected = EVENTS.with(|events| events.take());
+                assert_eq!(expected, ["acquire", "read", "release"]);
+                assert_eq!(
+                    execute::execute_with_native(&graph, None, Some(native)).0,
+                    Ok(!fails)
+                );
+                assert_eq!(EVENTS.with(|events| events.take()), expected);
+                let mut run = Command::new(&executable);
+                run.env_clear().current_dir(&directory);
+                if fails {
+                    run.env("ASH_DN0072_READ_FAIL", "1");
+                }
+                let output = command(&mut run);
+                assert_eq!(output.stdout, format!("{} : Bool\n", !fails).as_bytes());
+                assert_eq!(
+                    output.stderr,
+                    format!("{}\n", expected.join("\n")).as_bytes()
+                );
+            }
+        }
+    }
+}

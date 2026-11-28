@@ -2,12 +2,22 @@
 
 use std::fmt::Write;
 
+use crate::{eval::LLVM_NATIVE_CALL_DEPTH_LIMIT, types::TypeWorkBudget};
+
 use super::{
-    execute::{STORAGE_REFUSED, WORK_EXHAUSTED},
-    ir::*,
+    CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED,
+    ir::{
+        BOOL, Callee, End, Failure, Function, FunctionId, Instruction, Invoke, NativeReturn,
+        Program, Reg, Repr, Reservation, StageResult, Ty,
+    },
 };
 
-pub fn emit(program: &Program, refuse_nullary: bool, report_allocations: bool) -> String {
+pub fn emit(
+    program: &Program,
+    refuse: Option<Reservation>,
+    report_allocations: bool,
+    work: &mut TypeWorkBudget,
+) -> StageResult<String> {
     let mut ir = String::from("target triple = \"x86_64-unknown-linux-gnu\"\n");
     ir.push_str(include_str!("runtime.ll"));
     for (id, layout) in program.layouts.iter().enumerate() {
@@ -19,25 +29,60 @@ pub fn emit(program: &Program, refuse_nullary: bool, report_allocations: bool) -
             .collect();
         writeln!(ir, "%layout{id} = type {{ {} }}", fields.join(", ")).unwrap();
     }
+    for import in &program.imports {
+        writeln!(
+            ir,
+            "declare {} {}({})",
+            native_return(import.result),
+            link_name(&import.name),
+            vec!["ptr"; import.arguments].join(", ")
+        )
+        .unwrap();
+    }
     for (id, function) in program.functions.iter().enumerate() {
-        emit_function(&mut ir, program, id, function);
+        emit_function(&mut ir, program, id, function, refuse);
     }
     let entry = if program.functions[0].can_fail() {
         "f0"
     } else {
         "closure0"
     };
-    emit_main(&mut ir, entry, refuse_nullary, report_allocations);
-    ir
+    emit_main(&mut ir, entry, report_allocations);
+    work.charge(ir.len()).map_err(|()| Failure::Resource)?;
+    Ok(ir)
 }
 
 fn register_type(program: &Program, ty: Ty) -> &'static str {
     match program.types[ty] {
         Repr::Bool => "i1",
         Repr::Unit => "i8",
+        Repr::Erased => "i64",
         Repr::Closure { .. } => "{ ptr, ptr }",
-        Repr::Storage | Repr::Tuple(_) | Repr::Nominal => "ptr",
+        Repr::Storage | Repr::Tuple(_) | Repr::Nominal | Repr::Address => "ptr",
     }
+}
+
+fn native_return(result: NativeReturn) -> &'static str {
+    match result {
+        NativeReturn::Void => "void",
+        NativeReturn::Address => "ptr",
+        NativeReturn::PointerPair => "{ ptr, ptr }",
+    }
+}
+
+fn link_name(name: &str) -> String {
+    // The leading LLVM escape gives the declaration the exact linker name.
+    // It also keeps it distinct from internal LLVM identifiers.
+    let mut escaped = String::from("@\"\\01");
+    for byte in name.bytes() {
+        if byte.is_ascii_graphic() && !matches!(byte, b'\\' | b'"') {
+            escaped.push(char::from(byte));
+        } else {
+            write!(escaped, "\\{byte:02X}").unwrap();
+        }
+    }
+    escaped.push('"');
+    escaped
 }
 
 fn storage_type(program: &Program, ty: Ty) -> &'static str {
@@ -48,7 +93,13 @@ fn storage_type(program: &Program, ty: Ty) -> &'static str {
     }
 }
 
-fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &Function) {
+fn emit_function(
+    ir: &mut String,
+    program: &Program,
+    id: FunctionId,
+    function: &Function,
+    refuse: Option<Reservation>,
+) {
     let ty = |reg: Reg| register_type(program, function.registers[reg]);
     let result = register_type(program, function.result);
     let fallible = function.can_fail();
@@ -59,18 +110,28 @@ fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &
     };
     writeln!(
         ir,
-        "\ndefine internal {native_result} @f{id}(ptr %ctx, {} %r0, ptr %r1) {{",
+        "\ndefine internal {native_result} @__ash_s0_f{id}(ptr %ctx, {} %r0, ptr %r1, i32 %depth) {{",
         ty(0)
     )
     .unwrap();
-    let mut incoming = vec![Vec::<(String, BlockId)>::new(); function.blocks.len()];
+    let mut incoming = vec![Vec::<(String, String)>::new(); function.blocks.len()];
     for (predecessor, block) in function.blocks.iter().enumerate() {
         match block.end.as_ref().expect("sealed block") {
             End::Jump { block, value } => {
-                incoming[*block].push((format!("%r{value}"), predecessor))
+                incoming[*block].push((format!("%r{value}"), format!("b{predecessor}")))
             }
-            End::Invoke { success, .. } => {
-                incoming[*success].push((format!("%result{predecessor}"), predecessor))
+            End::Invoke {
+                operation, success, ..
+            } => {
+                let label = if matches!(operation, Invoke::Call { .. }) {
+                    "call_body"
+                } else {
+                    "b"
+                };
+                incoming[*success].push((
+                    format!("%result{predecessor}"),
+                    format!("{label}{predecessor}"),
+                ));
             }
             _ => {}
         }
@@ -80,7 +141,7 @@ fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &
         if let Some(reg) = block.parameter {
             let incoming: Vec<_> = incoming[block_id]
                 .iter()
-                .map(|(value, from)| format!("[ {value}, %b{from} ]"))
+                .map(|(value, from)| format!("[ {value}, %{from} ]"))
                 .collect();
             writeln!(ir, "  %r{reg} = phi {} {}", ty(reg), incoming.join(", ")).unwrap();
         }
@@ -90,6 +151,53 @@ fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &
                     writeln!(ir, "  %r{reg} = or i1 false, {value}").unwrap()
                 }
                 Instruction::Unit => writeln!(ir, "  %r{reg} = add i8 0, 0").unwrap(),
+                Instruction::Erase(value) => {
+                    let source = ty(*value);
+                    let operation = if source == "ptr" { "ptrtoint" } else { "zext" };
+                    writeln!(ir, "  %r{reg} = {operation} {source} %r{value} to i64").unwrap();
+                }
+                Instruction::Recover(value) => {
+                    let target = ty(*reg);
+                    let operation = if target == "ptr" { "inttoptr" } else { "trunc" };
+                    writeln!(ir, "  %r{reg} = {operation} i64 %r{value} to {target}").unwrap();
+                }
+                Instruction::IsNull(value) => {
+                    writeln!(ir, "  %r{reg} = icmp eq ptr %r{value}, null").unwrap();
+                }
+                Instruction::NativeCall {
+                    import,
+                    arguments,
+                    backing,
+                } => {
+                    let import = &program.imports[*import];
+                    let name = link_name(&import.name);
+                    let operands: Vec<_> =
+                        arguments.iter().map(|reg| format!("ptr %r{reg}")).collect();
+                    let operands = operands.join(", ");
+                    match import.result {
+                        NativeReturn::Void => {
+                            writeln!(
+                                ir,
+                                "  call void {name}({operands})\n  %r{reg} = add i8 0, 0"
+                            )
+                            .unwrap();
+                        }
+                        NativeReturn::Address => {
+                            writeln!(ir, "  %r{reg} = call ptr {name}({operands})").unwrap();
+                        }
+                        NativeReturn::PointerPair => {
+                            let (record, layout) =
+                                backing.expect("result backing prepared before C");
+                            writeln!(ir, "  %reply{reg} = call {{ ptr, ptr }} {name}({operands})")
+                                .unwrap();
+                            for index in 0..2 {
+                                writeln!(ir, "  %native_field{reg}_{index} = extractvalue {{ ptr, ptr }} %reply{reg}, {index}\n  %native_addr{reg}_{index} = getelementptr %layout{layout}, ptr %r{record}, i32 0, i32 {index}\n  store ptr %native_field{reg}_{index}, ptr %native_addr{reg}_{index}").unwrap();
+                            }
+                            writeln!(ir, "  %r{reg} = getelementptr i8, ptr %r{record}, i64 0")
+                                .unwrap();
+                        }
+                    }
+                }
                 Instruction::Field {
                     record,
                     layout,
@@ -139,7 +247,7 @@ fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &
                     } else {
                         "closure"
                     };
-                    writeln!(ir, "  %code{reg} = insertvalue {{ ptr, ptr }} zeroinitializer, ptr @{callable}{function}, 0\n  %r{reg} = insertvalue {{ ptr, ptr }} %code{reg}, ptr {env}, 1").unwrap();
+                    writeln!(ir, "  %code{reg} = insertvalue {{ ptr, ptr }} zeroinitializer, ptr @__ash_s0_{callable}{function}, 0\n  %r{reg} = insertvalue {{ ptr, ptr }} %code{reg}, ptr {env}, 1").unwrap();
                 }
             }
         }
@@ -161,32 +269,34 @@ fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &
                 success,
                 failure,
             } => {
+                if matches!(operation, Invoke::Call { .. }) {
+                    writeln!(ir, "  %can_call{block_id} = icmp ult i32 %depth, {LLVM_NATIVE_CALL_DEPTH_LIMIT}\n  br i1 %can_call{block_id}, label %call_body{block_id}, label %stack{block_id}\nstack{block_id}:\n  call void @__ash_s0_record_failure(ptr %ctx, i8 3)\n  br label %b{failure}\ncall_body{block_id}:\n  %depth{block_id} = add i32 %depth, 1").unwrap();
+                }
                 match operation {
-                    Invoke::Reserve {
-                        layout,
-                        work,
-                        nullary,
-                    } => {
-                        writeln!(ir, "  %result{block_id} = call ptr @reserve(ptr %ctx, i64 ptrtoint (ptr getelementptr (%layout{layout}, ptr null, i64 1) to i64), i64 {work}, i1 {nullary})\n  %test{block_id} = icmp ne ptr %result{block_id}, null").unwrap();
+                    Invoke::Reserve { layout, work, site } => {
+                        let forced = refuse == Some(*site);
+                        writeln!(ir, "  %result{block_id} = call ptr @__ash_s0_reserve(ptr %ctx, i64 ptrtoint (ptr getelementptr (%layout{layout}, ptr null, i64 1) to i64), i64 {work}, i1 {forced})\n  %test{block_id} = icmp ne ptr %result{block_id}, null").unwrap();
                     }
                     Invoke::Call {
                         callee: Callee::Direct(target),
                         argument,
                     } if !program.functions[*target].can_fail() => {
                         let returned = ty(function.parameter(*success));
-                        writeln!(ir, "  %result{block_id} = call {returned} @f{target}(ptr %ctx, {} %r{argument}, ptr null)\n  br label %b{success}", ty(*argument)).unwrap();
+                        writeln!(ir, "  %result{block_id} = call {returned} @__ash_s0_f{target}(ptr %ctx, {} %r{argument}, ptr null, i32 %depth{block_id})\n  br label %b{success}", ty(*argument)).unwrap();
                         continue;
                     }
                     Invoke::Call { callee, argument } => {
                         let (code, env) = match callee {
-                            Callee::Direct(function) => (format!("@f{function}"), "null".into()),
+                            Callee::Direct(function) => {
+                                (format!("@__ash_s0_f{function}"), "null".into())
+                            }
                             Callee::Closure(reg) => {
                                 writeln!(ir, "  %fn{block_id} = extractvalue {{ ptr, ptr }} %r{reg}, 0\n  %env{block_id} = extractvalue {{ ptr, ptr }} %r{reg}, 1").unwrap();
                                 (format!("%fn{block_id}"), format!("%env{block_id}"))
                             }
                         };
                         let returned = ty(function.parameter(*success));
-                        writeln!(ir, "  %call{block_id} = call {{ i1, {returned} }} {code}(ptr %ctx, {} %r{argument}, ptr {env})\n  %test{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 0\n  %result{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 1", ty(*argument)).unwrap();
+                        writeln!(ir, "  %call{block_id} = call {{ i1, {returned} }} {code}(ptr %ctx, {} %r{argument}, ptr {env}, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 0\n  %result{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 1", ty(*argument)).unwrap();
                     }
                 }
                 writeln!(
@@ -205,9 +315,9 @@ fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &
         writeln!(
             ir,
             "
-define internal {{ i1, {result} }} @closure{id}(ptr %ctx, {argument} %argument, ptr %environment) {{
+define internal {{ i1, {result} }} @__ash_s0_closure{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth) {{
 entry:
-  %value = call {result} @f{id}(ptr %ctx, {argument} %argument, ptr %environment)
+  %value = call {result} @__ash_s0_f{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth)
   %ok = insertvalue {{ i1, {result} }} {{ i1 true, {result} zeroinitializer }}, {result} %value, 1
   ret {{ i1, {result} }} %ok
 }}"
@@ -216,12 +326,14 @@ entry:
     }
 }
 
-fn emit_main(ir: &mut String, entry: &str, refuse_nullary: bool, report_allocations: bool) {
+fn emit_main(ir: &mut String, entry: &str, report_allocations: bool) {
     for (name, message) in [
         ("true", "true : Bool"),
         ("false", "false : Bool"),
         ("work", WORK_EXHAUSTED),
         ("storage", STORAGE_REFUSED),
+        ("stack", CALL_DEPTH_EXHAUSTED),
+        ("output_error", "internal.output-write"),
     ] {
         let newline = if matches!(name, "true" | "false") {
             ""
@@ -231,13 +343,13 @@ fn emit_main(ir: &mut String, entry: &str, refuse_nullary: bool, report_allocati
         let length = message.len() + 1 + usize::from(!newline.is_empty());
         writeln!(
             ir,
-            "@{name} = private unnamed_addr constant [{length} x i8] c\"{message}{newline}\\00\""
+            "@__ash_s0_message_{name} = private unnamed_addr constant [{length} x i8] c\"{message}{newline}\\00\""
         )
         .unwrap();
     }
     let work = u64::MAX;
     if report_allocations {
-        const FORMAT: &str = "@counts = private unnamed_addr constant [26 x i8] c\"backing reservations %lu\\0A\\00\"";
+        const FORMAT: &str = "@__ash_s0_message_counts = private unnamed_addr constant [26 x i8] c\"backing reservations %lu\\0A\\00\"";
         writeln!(ir, "{FORMAT}").unwrap();
     }
     writeln!(
@@ -246,30 +358,42 @@ fn emit_main(ir: &mut String, entry: &str, refuse_nullary: bool, report_allocati
 define i32 @main() {{
 entry:
   %ctx = alloca %invocation
-  store %invocation {{ptr null, i64 {work}, i8 0, i1 {refuse_nullary}, i64 0}}, ptr %ctx
-  %evaluated = call {{ i1, i1 }} @{entry}(ptr %ctx, i8 0, ptr null)
+  store %invocation {{ptr null, i64 {work}, i8 0, i64 0}}, ptr %ctx
+  %evaluated = call {{ i1, i1 }} @__ash_s0_{entry}(ptr %ctx, i8 0, ptr null, i32 0)
   %ok = extractvalue {{ i1, i1 }} %evaluated, 0
   br i1 %ok, label %success, label %failure
 success:
   %value = extractvalue {{ i1, i1 }} %evaluated, 1
-  %text = select i1 %value, ptr @true, ptr @false
-  call i32 @puts(ptr %text)
+  %text = select i1 %value, ptr @__ash_s0_message_true, ptr @__ash_s0_message_false
+  %written = call i32 @puts(ptr %text)
+  %write_ok = icmp sge i32 %written, 0
+  br i1 %write_ok, label %flush, label %output_failure
+flush:
+  %stream = load ptr, ptr @stdout
+  %flushed = call i32 @fflush(ptr %stream)
+  %flush_ok = icmp eq i32 %flushed, 0
+  br i1 %flush_ok, label %cleanup, label %output_failure
+output_failure:
+  %output_errors = load ptr, ptr @stderr
+  call i32 @fputs(ptr @__ash_s0_message_output_error, ptr %output_errors)
   br label %cleanup
 failure:
   %reason_slot = getelementptr %invocation, ptr %ctx, i32 0, i32 2
   %reason = load i8, ptr %reason_slot
   %is_work = icmp eq i8 %reason, 1
-  %diagnostic = select i1 %is_work, ptr @work, ptr @storage
+  %is_stack = icmp eq i8 %reason, 3
+  %allocation = select i1 %is_work, ptr @__ash_s0_message_work, ptr @__ash_s0_message_storage
+  %diagnostic = select i1 %is_stack, ptr @__ash_s0_message_stack, ptr %allocation
   %errors = load ptr, ptr @stderr
   call i32 @fputs(ptr %diagnostic, ptr %errors)
   br label %cleanup
 cleanup:
-  %status = phi i32 [ 0, %success ], [ 2, %failure ]
-  call void @release(ptr %ctx)"
+  %status = phi i32 [ 0, %flush ], [ 2, %failure ], [ 2, %output_failure ]
+  call void @__ash_s0_release(ptr %ctx)"
     )
     .unwrap();
     if report_allocations {
-        writeln!(ir, "  %counter = getelementptr %invocation, ptr %ctx, i32 0, i32 4\n  %count = load i64, ptr %counter\n  call i32 (ptr, ...) @printf(ptr @counts, i64 %count)").unwrap();
+        writeln!(ir, "  %counter = getelementptr %invocation, ptr %ctx, i32 0, i32 3\n  %count = load i64, ptr %counter\n  call i32 (ptr, ...) @printf(ptr @__ash_s0_message_counts, i64 %count)").unwrap();
     }
     writeln!(ir, "  ret i32 %status\n}}").unwrap();
 }

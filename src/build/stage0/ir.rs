@@ -6,17 +6,33 @@ pub type BlockId = usize;
 pub type FunctionId = usize;
 pub type LayoutId = usize;
 
-pub type Result<T> = std::result::Result<T, &'static str>;
+#[derive(Debug)]
+pub enum Failure {
+    Unsupported(&'static str),
+    Resource,
+}
+
+impl From<&'static str> for Failure {
+    fn from(reason: &'static str) -> Self {
+        Self::Unsupported(reason)
+    }
+}
+
+pub type StageResult<T> = std::result::Result<T, Failure>;
 
 pub const BOOL: Ty = 0;
 pub const UNIT: Ty = 1;
 pub const STORAGE: Ty = 2;
+pub const ERASED: Ty = 3;
+pub const ADDRESS: Ty = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Repr {
     Bool,
     Unit,
     Storage,
+    Erased,
+    Address,
     Tuple(LayoutId),
     Nominal,
     Closure { domain: Ty, result: Ty },
@@ -33,6 +49,21 @@ pub struct Program {
     pub types: Vec<Repr>,
     pub layouts: Vec<Layout>,
     pub functions: Vec<Function>,
+    pub imports: Vec<NativeImport>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeReturn {
+    Void,
+    Address,
+    PointerPair,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct NativeImport {
+    pub name: String,
+    pub arguments: usize,
+    pub result: NativeReturn,
 }
 
 #[derive(Debug)]
@@ -54,6 +85,14 @@ pub struct Block {
 pub enum Instruction {
     Bool(bool),
     Unit,
+    Erase(Reg),
+    Recover(Reg),
+    IsNull(Reg),
+    NativeCall {
+        import: usize,
+        arguments: Vec<Reg>,
+        backing: Option<(Reg, LayoutId)>,
+    },
     Field {
         record: Reg,
         layout: LayoutId,
@@ -80,12 +119,19 @@ pub enum Callee {
     Closure(Reg),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reservation {
+    Ordinary,
+    Nullary,
+    NativePair(usize),
+}
+
 #[derive(Debug)]
 pub enum Invoke {
     Reserve {
         layout: LayoutId,
         work: usize,
-        nullary: bool,
+        site: Reservation,
     },
     Call {
         callee: Callee,

@@ -442,14 +442,16 @@ fn long_flat_binding_machine_shares_extensions_and_drops_on_a_small_stack() {
             );
             let one = Integer::parse_decimal("1").expect("valid integer");
             let mut builder = CoreBuilder::new();
+            // Share the closed literal so the fixture spends its validation
+            // budget on the deep bind chain. Every bind still evaluates it.
+            let initializer = builder
+                .integer(one.clone(), Type::Int, origin.clone())
+                .expect("initializer should fit");
             let mut bindings = Vec::with_capacity(BINDINGS);
             for _ in 0..BINDINGS {
                 let binder = builder
                     .binder(Type::Int, origin.clone())
                     .expect("binder should fit");
-                let initializer = builder
-                    .integer(one.clone(), Type::Int, origin.clone())
-                    .expect("initializer should fit");
                 bindings.push((binder, initializer));
             }
             let last = bindings.last().expect("at least one binder").0.id();
@@ -472,6 +474,14 @@ fn long_flat_binding_machine_shares_extensions_and_drops_on_a_small_stack() {
             };
             assert_eq!(value.to_string(), one.to_string());
             assert_eq!(evaluation.trace.len(), BINDINGS * 2 + 1);
+            assert_eq!(
+                evaluation
+                    .trace
+                    .iter()
+                    .filter(|event| matches!(event, TraceEvent::Enter(id) if *id == initializer))
+                    .count(),
+                BINDINGS,
+            );
             drop(evaluation);
             drop(validated);
         })

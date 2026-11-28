@@ -31,6 +31,8 @@ pub enum BuildBackend {
     Evaluator,
     /// Lower the admitted program to LLVM.
     Llvm,
+    /// Link generated LLVM code with the platform startup and native inputs.
+    Standalone,
 }
 
 /// Explicit native output and tool-cache selection.
@@ -103,10 +105,16 @@ pub struct PreparedProgramBuild {
 }
 
 impl PreparedProgramBuild {
-    /// Borrows the exact generated host source that will be compiled.
+    /// Borrows generated Rust for hosted builds. Standalone builds return an empty string.
     #[must_use]
     pub fn generated_rust(&self) -> &str {
         &self.generated_rust
+    }
+
+    /// Borrows the generated LLVM IR for a build that uses LLVM.
+    #[must_use]
+    pub fn generated_llvm(&self) -> Option<&str> {
+        self.llvm.as_deref()
     }
 
     /// Returns cumulative preparation charges, including encoding and emission.
@@ -133,7 +141,7 @@ impl BuiltProgram {
         &self.executable
     }
 
-    /// Returns the retained generated Rust host source.
+    /// Returns the generated host source or standalone LLVM IR.
     #[must_use]
     pub fn generated_source(&self) -> &Path {
         &self.generated_source
@@ -170,6 +178,7 @@ enum Failure {
     UnsupportedProgram,
     UnsupportedLlvm,
     Llvm(super::llvm::Failure),
+    Standalone(super::stage0::Failure),
     InvalidOutput,
     InvalidNativeInput(usize),
     PreparationResource,
@@ -194,6 +203,10 @@ impl BuildFailure {
             Failure::Llvm(super::llvm::Failure::Unsupported) => "build.llvm-unsupported-program",
             Failure::Llvm(super::llvm::Failure::Resource) => "build.preparation-resource",
             Failure::Llvm(super::llvm::Failure::Invalid) => "build.llvm-validation",
+            Failure::Standalone(super::stage0::Failure::Unsupported(_)) => {
+                "build.standalone-unsupported-program"
+            }
+            Failure::Standalone(super::stage0::Failure::Resource) => "build.preparation-resource",
             Failure::InvalidOutput => "build.invalid-output",
             Failure::InvalidNativeInput(_) => "build.native-input",
             Failure::PreparationResource => "build.preparation-resource",
@@ -214,12 +227,16 @@ impl BuildFailure {
             | Failure::UnsupportedProgram
             | Failure::UnsupportedLlvm
             | Failure::Llvm(super::llvm::Failure::Unsupported)
+            | Failure::Standalone(super::stage0::Failure::Unsupported(_))
             | Failure::InvalidOutput => "invocation",
             Failure::InvalidNativeInput(_) => "input",
             Failure::PreparationResource | Failure::Bridge(_) => "compiler",
             Failure::Io(_) | Failure::NativeTool(_) => "input",
             Failure::Source(_) => "source",
-            Failure::Image(_) | Failure::Emission(_) | Failure::Llvm(_) => "compiler",
+            Failure::Image(_)
+            | Failure::Emission(_)
+            | Failure::Llvm(_)
+            | Failure::Standalone(_) => "compiler",
         }
     }
 
@@ -267,6 +284,15 @@ impl fmt::Display for BuildFailure {
             }
             Failure::Llvm(super::llvm::Failure::Invalid) => {
                 formatter.write_str("independent LLVM block validation failed")
+            }
+            Failure::Standalone(super::stage0::Failure::Unsupported(reason)) => {
+                write!(
+                    formatter,
+                    "program is outside the standalone LLVM profile: {reason}"
+                )
+            }
+            Failure::Standalone(super::stage0::Failure::Resource) => {
+                formatter.write_str("standalone LLVM preparation work exhausted")
             }
             Failure::InvalidOutput => {
                 formatter.write_str("native program output must name an executable file")
@@ -347,7 +373,9 @@ fn prepare_program_with_linkage(
     if configuration.output.file_name().is_none() {
         return Err(BuildFailure(Failure::InvalidOutput));
     }
-    compiler_profile()?;
+    if configuration.backend != BuildBackend::Standalone {
+        compiler_profile()?;
+    }
     let mut configuration = configuration;
     let mut work = if let Some((core, provenance)) = program.effect_build_input() {
         super::gas::preparation(provenance, core.node_count())
@@ -375,6 +403,32 @@ fn prepare_program_with_linkage(
             .map_err(|()| BuildFailure(Failure::PreparationResource))?;
         input.replace_path(path);
         validate_native_input(input, index)?;
+    }
+    if configuration.backend == BuildBackend::Standalone {
+        let unsupported = |reason| {
+            BuildFailure(Failure::Standalone(super::stage0::Failure::Unsupported(
+                reason,
+            )))
+        };
+        let (core, _) = program
+            .effect_build_input()
+            .ok_or_else(|| unsupported("expected retained checked Effect Core"))?;
+        if program
+            .effect_build_quote_guards()
+            .is_none_or(|guards| !guards.is_empty())
+        {
+            return Err(unsupported("compiler quote guards require the evaluator"));
+        }
+        let llvm = super::stage0::prepare(core, &mut work)
+            .map_err(|error| BuildFailure(Failure::Standalone(error)))?;
+        return Ok(PreparedProgramBuild {
+            configuration,
+            generated_rust: String::new(),
+            native_payloads: None,
+            llvm: Some(llvm),
+            preparation_work: work.used(),
+            compilation_work: *program.compilation_work(),
+        });
     }
     let (generated_rust, native_payloads) =
         if let Some((core, provenance)) = program.pure_build_input() {
@@ -514,6 +568,9 @@ fn fresh_project(parent: &Path) -> Result<PathBuf, BuildFailure> {
 /// existing destination executable and retains generated inputs and diagnostics,
 /// while retiring partial Cargo root artifacts. Cleanup failure prevents publication.
 pub fn build_prepared(prepared: PreparedProgramBuild) -> Result<BuiltProgram, BuildFailure> {
+    if prepared.configuration.backend == BuildBackend::Standalone {
+        return build_standalone(prepared);
+    }
     let native_host = prepared.native_payloads.is_some();
     let output = std::path::absolute(&prepared.configuration.output)?;
     let parent = output
@@ -649,6 +706,59 @@ pub fn build_prepared(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Bu
     Ok(BuiltProgram {
         executable: output,
         generated_source,
+        build_log,
+        preparation_work: prepared.preparation_work,
+        compilation_work: prepared.compilation_work,
+    })
+}
+
+fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, BuildFailure> {
+    let output = std::path::absolute(&prepared.configuration.output)?;
+    let parent = output
+        .parent()
+        .ok_or(BuildFailure(Failure::InvalidOutput))?;
+    let project = fresh_project(&parent.join(".ash-build"))?;
+    let build_log = project.join("native-build.log");
+    let log = fs::File::create(&build_log)?;
+    let ir = prepared
+        .llvm
+        .expect("standalone preparation produces LLVM IR");
+    let object = compile_llvm(&project, &build_log, &log, &ir)?;
+    let staging = project.join("linked-program");
+    for (index, input) in prepared.configuration.native_inputs.iter().enumerate() {
+        validate_native_input(input, index)?;
+    }
+    let status = Command::new("clang-21")
+        .arg(format!("--target={NATIVE_TARGET}"))
+        .arg(object)
+        .args(
+            prepared
+                .configuration
+                .native_inputs
+                .iter()
+                .map(NativeLinkInput::path),
+        )
+        .arg("-Xlinker")
+        .arg("-Map")
+        .arg("-Xlinker")
+        .arg(project.join("native-link.map"))
+        .arg("-o")
+        .arg(&staging)
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log))
+        .status();
+    let result = if status.is_ok_and(|status| status.success()) {
+        fs::rename(&staging, &output).map_err(BuildFailure::from)
+    } else {
+        Err(BuildFailure(Failure::NativeTool(build_log.clone())))
+    };
+    if result.is_err() && staging.exists() {
+        fs::remove_file(staging)?;
+    }
+    result?;
+    Ok(BuiltProgram {
+        executable: output,
+        generated_source: project.join("ash-module.ll"),
         build_log,
         preparation_work: prepared.preparation_work,
         compilation_work: prepared.compilation_work,

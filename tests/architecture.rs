@@ -736,6 +736,8 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/build/image.rs::NativeBridgeEmission.plan", FieldBuildNativeFactsShared),
     kind_site!("src/build/image.rs::NativeBuildImage.bridges", FieldBuildNativeFactsShared),
     kind_site!("src/build/llvm.rs::Lowering.core", FieldBuildCoreBorrow),
+    kind_site!("src/build/stage0/lower.rs::Lowering.core", FieldBuildCoreBorrow),
+    kind_site!("src/build/stage0/lower.rs::Lowering.native", FieldBuildCoreBorrow),
     kind_site!("src/build/image.rs::Encoder.original_native_symbols", FieldBuildNativeFactsShared),
     kind_site!("src/build/image.rs::RestoredEffectImage.symbols", FieldBuildNativeFactsShared),
     kind_site!("src/build/image.rs::RestoredNativeRegistry.symbols", FieldBuildNativeFactsShared),

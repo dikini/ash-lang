@@ -1,0 +1,81 @@
+# TASK-0077: Standalone LLVM builds
+
+- ID: `TASK-0077`
+- Status: active
+- Related: [AD-0018][decision],
+  [DN-0072](../design/DN-0072-stage-0-native-executable-requirements.md)
+
+## Dependencies
+
+Use validated Core, the typed block lowering demonstrated in DN-0072, the
+platform GNU ABI, and the existing LLVM toolchain. The native resource gate
+depends on both interface-backed effects and scoped native lowering.
+
+## Work
+
+1. Expose the closed Boolean profile through `ash build --backend standalone`.
+   Compare ordinary construction, a captured callable, and controlled refusal
+   against Core. Verify bounded native call depth and audit the final link.
+2. Admit one shared rank-1 erased-value ABI. Compare two instantiations of the
+   same function at Boolean and managed nominal types against Core. Inspect
+   the emitted shared body and the representation conversions at its boundary.
+3. Admit interface-backed effect callables. Compare resume, decline, and
+   forwarding against Core through the same standalone build path.
+4. Admit a scoped native call and verify the combined effect and resource gate.
+   Compare results and acquisition, calls and release in order against Core.
+   Include normal and failing executions and audit native link inputs.
+
+## Progress
+
+The test-only Boolean prototype and baseline were retained in `ce819b20`.
+The standalone Boolean path now uses the ordinary prepare and publish phases.
+The [differential check][verification] passes for map/fold, a capturing
+callback, and controlled `Nil` refusal. A recursive program reaches the
+compiled call-depth limit and exits with the corresponding failure in both
+the reference graph and the executable. The native link audit found the
+emitted object and the platform startup and library inputs.
+
+The polymorphic fixture calls one identity at `Bool` and at a managed
+nominal type. The reference graph and executable agree with Core.
+The emitted module contains one shared body, with a Boolean conversion and
+a managed address round trip at its use sites. The Boolean construction,
+capture, refusal, and depth checks still pass.
+
+The standalone interface fixture resumes a request and runs its suffix,
+declines the request and skips its suffix, and forwards a request through a
+nested installation to its enclosing handler. The Core evaluator, graph,
+and native executable agree on all three cases.
+
+The scoped native and combined fixtures compare a checked Core invocation,
+execution of the lowered graph, and an executable linked with the C provider.
+All three observe acquire, read, and release once in that order on both the
+successful read and the null-reply path. The combined fixture runs an
+interface-backed handler while the owner is live and declines the request
+on the null-reply path. The provider validates the borrowed view and frees
+its resource on release.
+
+The CLI completed both combined cases with a static archive and with a
+shared provider. Omitting the provider produced a link failure and left the
+existing executable byte-for-byte intact. The static executable required
+libc. The shared executable required libc and the declared provider.
+
+The reservation fault checks cut the call before the provider receives
+control. Refusal at acquisition has an empty provider trace. Refusal at
+the subsequent read leaves the completed acquisition in the trace and
+terminates before read or source release. Core, the lowered graph, and
+the executable compare both the trace and the storage refusal reason.
+
+Standalone implementation symbols use a reserved link namespace. The
+provider exports `release`, which exercises ordinary foreign names that
+previously collided with a standalone runtime symbol.
+
+The workspace gate on `e81956e0` passed formatting, metadata, type checking,
+build, and Clippy. Its test stage reported one failure. The 20,000-binding
+evaluator stress test reaches its default Core validation work limit.
+The original fixture reaches the same limit with the release runtime built
+before the standalone backend changes. The fixture now shares its closed
+literal in the Core graph and checks that all 20,000 bindings still evaluate
+it on the same 256 KiB stack. The default validation budget still applies.
+
+[decision]: ../decisions/AD-0018-standalone-llvm-builds.md
+[verification]: ../design/stage-0/README.md#run

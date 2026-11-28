@@ -2206,6 +2206,19 @@ fn prepare_native_pair_reply(
     work: &mut TypeWorkBudget,
 ) -> Result<NativePairReply, RuntimeFailure> {
     charge_effect_work(work, 3, RuntimePhase::Access)?;
+    #[cfg(test)]
+    if let Some(remaining) = machine_test_hooks::FAIL_NATIVE_PAIR_RESERVATION_AFTER.get() {
+        machine_test_hooks::FAIL_NATIVE_PAIR_RESERVATION_AFTER.set(remaining.checked_sub(1));
+        if remaining == 0 {
+            return Err(resource_failure(
+                ResourceFailureCause::StorageReservationFailed,
+                RuntimePhase::Access,
+                RuntimeResource::ResultHeapCells,
+                Some(2),
+                None,
+            ));
+        }
+    }
     let mut fields = Vec::new();
     reserve_runtime_storage(
         &mut fields,

@@ -20,7 +20,7 @@ static TEMP_IDS: AtomicU64 = AtomicU64::new(0);
 const USAGE_DIAGNOSTIC: &[u8] = concat!(
     "Expected: ash [--message-format human|short|json] [--locale NAME] ",
     "[--root name=path]... <entry-file>, or ash build --output FILE ",
-    "[--backend llvm|evaluator] ",
+    "[--backend llvm|evaluator|standalone] ",
     "[--target TARGET] [--cargo-target-dir PATH] [--native-static PATH]... ",
     "[--native-shared PATH]... [--root name=path]... <entry-file>. ",
     "Options must precede the entry file and may be supplied only once, except roots and native inputs.\n",

@@ -265,6 +265,7 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
                 let value = match value.to_str() {
                     Some("llvm") => BuildBackend::Llvm,
                     Some("evaluator") => BuildBackend::Evaluator,
+                    Some("standalone") => BuildBackend::Standalone,
                     _ => return Err(ConfigurationFailure::Usage),
                 };
                 if backend.replace(value).is_some() {

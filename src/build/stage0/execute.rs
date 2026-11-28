@@ -1,14 +1,18 @@
 //! Reference execution of the lowered graph, without consulting Core.
 
-use super::ir::*;
+use super::{CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*};
+use crate::foreign::source_runtime::{NativeArgument, NativeCallError, NativeReply};
 
-pub const STORAGE_REFUSED: &str = "runtime.storage-reservation-failed";
-pub const WORK_EXHAUSTED: &str = "runtime.work-budget-exhausted";
+pub type NativeProvider =
+    fn(&NativeImport, &[NativeArgument]) -> std::result::Result<NativeReply, NativeCallError>;
+
+type Outcome<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, Copy, Debug)]
 enum Value {
     Bool(bool),
     Unit,
+    Address(*mut core::ffi::c_void),
     Record(usize),
     Closure(FunctionId, Option<usize>),
 }
@@ -38,14 +42,28 @@ struct Record {
 struct Invocation {
     records: Vec<Record>,
     remaining_work: usize,
-    refuse_nullary: bool,
+    refuse: Option<Reservation>,
+    native: Option<NativeProvider>,
 }
 
-pub fn execute(program: &Program, refuse_nullary: bool) -> (Result<bool>, usize) {
+pub fn execute(program: &Program, refuse_nullary: bool) -> (Outcome<bool>, usize) {
+    execute_with_native(
+        program,
+        refuse_nullary.then_some(Reservation::Nullary),
+        None,
+    )
+}
+
+pub fn execute_with_native(
+    program: &Program,
+    refuse: Option<Reservation>,
+    native: Option<NativeProvider>,
+) -> (Outcome<bool>, usize) {
     let mut invocation = Invocation {
         records: Vec::new(),
         remaining_work: usize::MAX,
-        refuse_nullary,
+        refuse,
+        native,
     };
     let result = invocation
         .call(program, 0, Value::Unit, None)
@@ -93,13 +111,13 @@ impl Invocation {
         program: &Program,
         layout: LayoutId,
         work: usize,
-        nullary: bool,
-    ) -> Result<Value> {
+        site: Reservation,
+    ) -> Outcome<Value> {
         self.remaining_work = self
             .remaining_work
             .checked_sub(work)
             .ok_or(WORK_EXHAUSTED)?;
-        if self.refuse_nullary && nullary {
+        if self.refuse == Some(site) {
             return Err(STORAGE_REFUSED);
         }
         self.records.try_reserve(1).map_err(|_| STORAGE_REFUSED)?;
@@ -122,7 +140,7 @@ impl Invocation {
         function: FunctionId,
         argument: Value,
         environment: Option<usize>,
-    ) -> Result<Value> {
+    ) -> Outcome<Value> {
         let mut active = Activation::new(program, function, argument, environment);
         let mut callers = Vec::<Activation>::new();
         let mut failure = None;
@@ -133,6 +151,55 @@ impl Invocation {
                 active.values[*result] = match instruction {
                     Instruction::Bool(value) => Value::Bool(*value),
                     Instruction::Unit => Value::Unit,
+                    // The reference executor keeps the semantic payload.
+                    Instruction::Erase(value) | Instruction::Recover(value) => values[*value],
+                    Instruction::IsNull(value) => {
+                        let Value::Address(address) = values[*value] else {
+                            unreachable!("checked address")
+                        };
+                        Value::Bool(address.is_null())
+                    }
+                    Instruction::NativeCall {
+                        import,
+                        arguments,
+                        backing,
+                    } => {
+                        let import = &program.imports[*import];
+                        let arguments: Vec<_> = arguments
+                            .iter()
+                            .map(|reg| {
+                                let Value::Address(address) = values[*reg] else {
+                                    unreachable!("checked address")
+                                };
+                                NativeArgument::Pointer(address)
+                            })
+                            .collect();
+                        let native = self.native.expect("native test provider");
+                        match native(import, &arguments).expect("checked provider ABI") {
+                            NativeReply::Void if import.result == NativeReturn::Void => Value::Unit,
+                            NativeReply::Address(address)
+                                if import.result == NativeReturn::Address =>
+                            {
+                                Value::Address(address)
+                            }
+                            NativeReply::PointerPair(pair)
+                                if import.result == NativeReturn::PointerPair =>
+                            {
+                                let (reg, layout) = backing.expect("prepared native result record");
+                                let value = values[reg];
+                                let record = &mut self.records[value.record()];
+                                assert_eq!(record.layout, layout);
+                                assert!(!record.published);
+                                record.fields.extend([
+                                    Value::Address(pair.first),
+                                    Value::Address(pair.second),
+                                ]);
+                                record.published = true;
+                                value
+                            }
+                            _ => unreachable!("native provider matches admitted ABI"),
+                        }
+                    }
                     Instruction::Field {
                         record,
                         layout,
@@ -177,15 +244,10 @@ impl Invocation {
                 }
                 End::Jump { block, value } => active.transfer(program, block, active.values[value]),
                 End::Invoke {
-                    operation:
-                        Invoke::Reserve {
-                            layout,
-                            work,
-                            nullary,
-                        },
+                    operation: Invoke::Reserve { layout, work, site },
                     success,
                     failure: target,
-                } => match self.reserve(program, layout, work, nullary) {
+                } => match self.reserve(program, layout, work, site) {
                     Ok(value) => active.transfer(program, success, value),
                     Err(reason) => {
                         failure = Some(reason);
@@ -197,6 +259,9 @@ impl Invocation {
                     success,
                     failure,
                 } => {
+                    if callers.len() >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
+                        return Err(CALL_DEPTH_EXHAUSTED);
+                    }
                     let (function, environment) = match callee {
                         Callee::Direct(function) => (function, None),
                         Callee::Closure(reg) => match active.values[reg] {
