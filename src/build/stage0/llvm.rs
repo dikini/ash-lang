@@ -2,12 +2,12 @@
 
 use std::fmt::Write;
 
-use crate::{eval::LLVM_NATIVE_CALL_DEPTH_LIMIT, types::TypeWorkBudget};
+use crate::{core::Primitive, eval::LLVM_NATIVE_CALL_DEPTH_LIMIT, types::TypeWorkBudget};
 
 use super::{
     CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED,
     ir::{
-        BOOL, Callee, End, Failure, Function, FunctionId, Instruction, Invoke, NativeReturn,
+        BOOL, Callee, End, Failure, Function, FunctionId, INT, Instruction, Invoke, NativeReturn,
         Program, Reg, Repr, Reservation, StageResult, Ty,
     },
 };
@@ -20,6 +20,24 @@ pub fn emit(
 ) -> StageResult<String> {
     let mut ir = String::from("target triple = \"x86_64-unknown-linux-gnu\"\n");
     ir.push_str(include_str!("runtime.ll"));
+    if program.uses_integers {
+        ir.push_str(include_str!("integer.ll"));
+    }
+    for (index, literal) in program.integer_literals.iter().enumerate() {
+        write!(
+            ir,
+            "@__ash_s0_lit{index} = private constant [{} x i32] [",
+            literal.digits.len()
+        )
+        .unwrap();
+        for (position, digit) in literal.digits.iter().enumerate() {
+            if position != 0 {
+                write!(ir, ", ").unwrap();
+            }
+            write!(ir, "i32 {digit}").unwrap();
+        }
+        writeln!(ir, "]").unwrap();
+    }
     for (id, layout) in program.layouts.iter().enumerate() {
         let fields: Vec<_> = layout
             .tag
@@ -47,7 +65,12 @@ pub fn emit(
     } else {
         "closure0"
     };
-    emit_main(&mut ir, entry, report_allocations);
+    emit_main(
+        &mut ir,
+        entry,
+        program.functions[0].result == INT,
+        report_allocations,
+    );
     work.charge(ir.len()).map_err(|()| Failure::Resource)?;
     Ok(ir)
 }
@@ -56,7 +79,7 @@ fn register_type(program: &Program, ty: Ty) -> &'static str {
     match program.types[ty] {
         Repr::Bool => "i1",
         Repr::Unit => "i8",
-        Repr::Erased => "i64",
+        Repr::Erased | Repr::Int => "i64",
         Repr::Closure { .. } => "{ ptr, ptr }",
         Repr::Storage | Repr::Tuple(_) | Repr::Nominal | Repr::Address => "ptr",
     }
@@ -151,15 +174,18 @@ fn emit_function(
                     writeln!(ir, "  %r{reg} = or i1 false, {value}").unwrap()
                 }
                 Instruction::Unit => writeln!(ir, "  %r{reg} = add i8 0, 0").unwrap(),
+                Instruction::SmallInt(number) => {
+                    let tagged = (*number as u64) << 1 | 1;
+                    writeln!(ir, "  %r{reg} = add i64 {tagged}, 0").unwrap();
+                }
                 Instruction::Erase(value) => {
-                    let source = ty(*value);
-                    let operation = if source == "ptr" { "ptrtoint" } else { "zext" };
-                    writeln!(ir, "  %r{reg} = {operation} {source} %r{value} to i64").unwrap();
+                    erase_word(ir, &format!("r{reg}"), &format!("r{value}"), ty(*value))
                 }
                 Instruction::Recover(value) => {
-                    let target = ty(*reg);
-                    let operation = if target == "ptr" { "inttoptr" } else { "trunc" };
-                    writeln!(ir, "  %r{reg} = {operation} i64 %r{value} to {target}").unwrap();
+                    recover_word(ir, &format!("r{reg}"), &format!("r{value}"), ty(*reg))
+                }
+                Instruction::CoerceClosure(value) => {
+                    writeln!(ir, "  %r{reg} = freeze {{ ptr, ptr }} %r{value}").unwrap();
                 }
                 Instruction::IsNull(value) => {
                     writeln!(ir, "  %r{reg} = icmp eq ptr %r{value}, null").unwrap();
@@ -242,10 +268,13 @@ fn emit_function(
                     environment,
                 } => {
                     let env = environment.map_or_else(|| "null".into(), |reg| format!("%r{reg}"));
-                    let callable = if program.functions[*function].can_fail() {
-                        "f"
-                    } else {
+                    let target = &program.functions[*function];
+                    let callable = if !target.can_fail()
+                        || program.word_callable(target.registers[0], target.result)
+                    {
                         "closure"
+                    } else {
+                        "f"
                     };
                     writeln!(ir, "  %code{reg} = insertvalue {{ ptr, ptr }} zeroinitializer, ptr @__ash_s0_{callable}{function}, 0\n  %r{reg} = insertvalue {{ ptr, ptr }} %code{reg}, ptr {env}, 1").unwrap();
                 }
@@ -273,6 +302,29 @@ fn emit_function(
                     writeln!(ir, "  %can_call{block_id} = icmp ult i32 %depth, {LLVM_NATIVE_CALL_DEPTH_LIMIT}\n  br i1 %can_call{block_id}, label %call_body{block_id}, label %stack{block_id}\nstack{block_id}:\n  call void @__ash_s0_record_failure(ptr %ctx, i8 3)\n  br label %b{failure}\ncall_body{block_id}:\n  %depth{block_id} = add i32 %depth, 1").unwrap();
                 }
                 match operation {
+                    Invoke::IntegerLiteral(index) => {
+                        let literal = &program.integer_literals[*index];
+                        let length = literal.digits.len();
+                        let negative = u8::from(literal.negative);
+                        writeln!(ir, "  %result{block_id} = call i64 @__ash_s0_integer_literal(ptr %ctx, ptr @__ash_s0_lit{index}, i64 {length}, i32 {negative})\n  %test{block_id} = icmp ne i64 %result{block_id}, 0").unwrap();
+                    }
+                    Invoke::Integer {
+                        primitive,
+                        left,
+                        right,
+                    } => match primitive {
+                        Primitive::Equal => {
+                            writeln!(ir, "  %compared{block_id} = call i32 @__ash_s0_integer_equal(ptr %ctx, i64 %r{left}, i64 %r{right})\n  %test{block_id} = icmp sge i32 %compared{block_id}, 0\n  %result{block_id} = icmp eq i32 %compared{block_id}, 1").unwrap();
+                        }
+                        Primitive::Add | Primitive::Multiply => {
+                            let symbol = if *primitive == Primitive::Add {
+                                "add"
+                            } else {
+                                "multiply"
+                            };
+                            writeln!(ir, "  %result{block_id} = call i64 @__ash_s0_integer_{symbol}(ptr %ctx, i64 %r{left}, i64 %r{right})\n  %test{block_id} = icmp ne i64 %result{block_id}, 0").unwrap();
+                        }
+                    },
                     Invoke::Reserve { layout, work, site } => {
                         let forced = refuse == Some(*site);
                         writeln!(ir, "  %result{block_id} = call ptr @__ash_s0_reserve(ptr %ctx, i64 ptrtoint (ptr getelementptr (%layout{layout}, ptr null, i64 1) to i64), i64 {work}, i1 {forced})\n  %test{block_id} = icmp ne ptr %result{block_id}, null").unwrap();
@@ -284,6 +336,29 @@ fn emit_function(
                         let returned = ty(function.parameter(*success));
                         writeln!(ir, "  %result{block_id} = call {returned} @__ash_s0_f{target}(ptr %ctx, {} %r{argument}, ptr null, i32 %depth{block_id})\n  br label %b{success}", ty(*argument)).unwrap();
                         continue;
+                    }
+                    Invoke::Call {
+                        callee: Callee::Closure(reg),
+                        argument,
+                    } if program.word_callable(
+                        function.registers[*argument],
+                        function.registers[function.parameter(*success)],
+                    ) =>
+                    {
+                        writeln!(ir, "  %fn{block_id} = extractvalue {{ ptr, ptr }} %r{reg}, 0\n  %env{block_id} = extractvalue {{ ptr, ptr }} %r{reg}, 1").unwrap();
+                        erase_word(
+                            ir,
+                            &format!("word_arg{block_id}"),
+                            &format!("r{argument}"),
+                            ty(*argument),
+                        );
+                        writeln!(ir, "  %call{block_id} = call {{ i1, i64 }} %fn{block_id}(ptr %ctx, i64 %word_arg{block_id}, ptr %env{block_id}, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 0\n  %word_result{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 1").unwrap();
+                        recover_word(
+                            ir,
+                            &format!("result{block_id}"),
+                            &format!("word_result{block_id}"),
+                            ty(function.parameter(*success)),
+                        );
                     }
                     Invoke::Call { callee, argument } => {
                         let (code, env) = match callee {
@@ -308,7 +383,9 @@ fn emit_function(
         }
     }
     writeln!(ir, "}}").unwrap();
-    if !fallible {
+    if id != 0 && program.word_callable(function.registers[0], function.result) {
+        emit_word_callable(ir, id, ty(0), result, fallible);
+    } else if !fallible {
         // A first-class callable uses the status ABI unless lowering knows
         // its exact callee. The adapter leaves the worker's return scalar.
         let argument = ty(0);
@@ -326,7 +403,53 @@ entry:
     }
 }
 
-fn emit_main(ir: &mut String, entry: &str, report_allocations: bool) {
+fn erase_word(ir: &mut String, dest: &str, value: &str, source: &str) {
+    match source {
+        "i64" => writeln!(ir, "  %{dest} = add i64 %{value}, 0").unwrap(),
+        "ptr" => writeln!(ir, "  %{dest} = ptrtoint ptr %{value} to i64").unwrap(),
+        _ => writeln!(ir, "  %{dest} = zext {source} %{value} to i64").unwrap(),
+    }
+}
+
+fn recover_word(ir: &mut String, dest: &str, value: &str, target: &str) {
+    match target {
+        "i64" => writeln!(ir, "  %{dest} = add i64 %{value}, 0").unwrap(),
+        "ptr" => writeln!(ir, "  %{dest} = inttoptr i64 %{value} to ptr").unwrap(),
+        _ => writeln!(ir, "  %{dest} = trunc i64 %{value} to {target}").unwrap(),
+    }
+}
+
+fn emit_word_callable(
+    ir: &mut String,
+    id: FunctionId,
+    argument: &str,
+    result: &str,
+    fallible: bool,
+) {
+    writeln!(ir, "
+define internal {{ i1, i64 }} @__ash_s0_closure{id}(ptr %ctx, i64 %word, ptr %environment, i32 %depth) {{
+entry:").unwrap();
+    recover_word(ir, "argument", "word", argument);
+    if fallible {
+        writeln!(ir, "  %returned = call {{ i1, {result} }} @__ash_s0_f{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth)
+  %status = extractvalue {{ i1, {result} }} %returned, 0
+  %value = extractvalue {{ i1, {result} }} %returned, 1").unwrap();
+    } else {
+        writeln!(ir, "  %value = call {result} @__ash_s0_f{id}(ptr %ctx, {argument} %argument, ptr %environment, i32 %depth)
+  %status = or i1 true, false").unwrap();
+    }
+    erase_word(ir, "result", "value", result);
+    writeln!(
+        ir,
+        "  %header = insertvalue {{ i1, i64 }} zeroinitializer, i1 %status, 0
+  %reply = insertvalue {{ i1, i64 }} %header, i64 %result, 1
+  ret {{ i1, i64 }} %reply
+}}"
+    )
+    .unwrap();
+}
+
+fn emit_main(ir: &mut String, entry: &str, integer: bool, report_allocations: bool) {
     for (name, message) in [
         ("true", "true : Bool"),
         ("false", "false : Bool"),
@@ -347,6 +470,18 @@ fn emit_main(ir: &mut String, entry: &str, report_allocations: bool) {
         )
         .unwrap();
     }
+    let result = if integer { "i64" } else { "i1" };
+    let print = if integer {
+        "  %printed = call i32 @__ash_s0_integer_print(ptr %ctx, i64 %value)
+  %serialized = icmp sge i32 %printed, 0
+  br i1 %serialized, label %integer_output, label %failure
+integer_output:
+  %write_ok = icmp eq i32 %printed, 1"
+    } else {
+        "  %text = select i1 %value, ptr @__ash_s0_message_true, ptr @__ash_s0_message_false
+  %written = call i32 @puts(ptr %text)
+  %write_ok = icmp sge i32 %written, 0"
+    };
     let work = u64::MAX;
     if report_allocations {
         const FORMAT: &str = "@__ash_s0_message_counts = private unnamed_addr constant [26 x i8] c\"backing reservations %lu\\0A\\00\"";
@@ -359,14 +494,12 @@ define i32 @main() {{
 entry:
   %ctx = alloca %invocation
   store %invocation {{ptr null, i64 {work}, i8 0, i64 0}}, ptr %ctx
-  %evaluated = call {{ i1, i1 }} @__ash_s0_{entry}(ptr %ctx, i8 0, ptr null, i32 0)
-  %ok = extractvalue {{ i1, i1 }} %evaluated, 0
+  %evaluated = call {{ i1, {result} }} @__ash_s0_{entry}(ptr %ctx, i8 0, ptr null, i32 0)
+  %ok = extractvalue {{ i1, {result} }} %evaluated, 0
   br i1 %ok, label %success, label %failure
 success:
-  %value = extractvalue {{ i1, i1 }} %evaluated, 1
-  %text = select i1 %value, ptr @__ash_s0_message_true, ptr @__ash_s0_message_false
-  %written = call i32 @puts(ptr %text)
-  %write_ok = icmp sge i32 %written, 0
+  %value = extractvalue {{ i1, {result} }} %evaluated, 1
+{print}
   br i1 %write_ok, label %flush, label %output_failure
 flush:
   %stream = load ptr, ptr @stdout

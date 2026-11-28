@@ -4,10 +4,11 @@ use std::collections::HashMap;
 
 use crate::{
     core::{
-        CorePattern, CorePatternKind, EffectExprKind, EffectOperation, NodeId, PureComputation,
-        PureExprKind, PureValue, ValidatedEffectProgram,
+        CorePattern, CorePatternKind, EffectExprKind, EffectOperation, LoweredCall, NodeId,
+        PureComputation, PureExprKind, PureValue, ValidatedEffectProgram,
         effect::{NativeInterpretation, RequestNode},
         packed::Intrinsic,
+        primitive::PrimitiveNode,
     },
     foreign::checked_source::{
         ForeignAdmissionReason, NativeArgument, NativeResult, authenticate_foreign_symbol,
@@ -17,9 +18,9 @@ use crate::{
 };
 
 use super::ir::{
-    ADDRESS, BOOL, BlockId, Callee, ERASED, End, Failure, Function, FunctionId, Instruction,
-    Invoke, LayoutId, NativeImport, NativeReturn, Program, Reg, Repr, Reservation, STORAGE,
-    StageResult, Ty, UNIT,
+    ADDRESS, BOOL, BlockId, Callee, ERASED, End, Failure, Function, FunctionId, INT, Instruction,
+    IntegerLiteral, Invoke, LayoutId, NativeImport, NativeReturn, Program, Reg, Repr, Reservation,
+    STORAGE, StageResult, Ty, UNIT,
 };
 
 type Locals = HashMap<BinderId, Reg>;
@@ -41,10 +42,13 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
                 Repr::Storage,
                 Repr::Erased,
                 Repr::Address,
+                Repr::Int,
             ],
             layouts: Vec::new(),
             functions: Vec::new(),
             imports: Vec::new(),
+            uses_integers: false,
+            integer_literals: Vec::new(),
         },
     };
     let mut root = core.root();
@@ -76,11 +80,12 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
             _ => break,
         }
     }
-    if lower.ty(&core.node(root).ok_or("missing entry")?.ty)? != BOOL {
-        return Err("expected a Bool entry result".into());
+    let result_type = lower.ty(&core.node(root).ok_or("missing entry")?.ty)?;
+    if !matches!(result_type, BOOL | INT) {
+        return Err("expected a Bool or Int entry result".into());
     }
     lower.code.push(None);
-    let mut entry = Function::new(UNIT, BOOL);
+    let mut entry = Function::new(UNIT, result_type);
     let mut block = 0;
     let result = lower.expr(root, &mut entry, &mut block, &Locals::new(), 0)?;
     entry.end(block, End::Return(result));
@@ -171,15 +176,27 @@ impl<'a> Lowering<'a> {
         match shape {
             Type::Bool => Ok(BOOL),
             Type::Unit => Ok(UNIT),
+            Type::Int => {
+                self.program.uses_integers = true;
+                Ok(INT)
+            }
             Type::Variable(_) => Ok(ERASED),
-            Type::Nominal(id) => {
-                if let Some(&ty) = self.nominals.get(id) {
-                    return Ok(ty);
-                }
-                let ty = self.program.types.len();
-                self.program.types.push(Repr::Nominal);
-                self.nominals.insert(*id, ty);
-                Ok(ty)
+            Type::Nominal(id) => Ok(self.nominal(*id)),
+            Type::Application(_, _)
+                if shape.outer_nominal().is_some_and(|id| {
+                    self.core.registry().nominal(id).is_some_and(|decl| {
+                        decl.declaration_kind == ResolvedNominalDeclarationKind::Data
+                            && self.core.registry().nominal_parameters(id).is_some_and(
+                                |parameters| {
+                                    parameters
+                                        .iter()
+                                        .all(|parameter| parameter.kind == Kind::Type)
+                                },
+                            )
+                    })
+                }) =>
+            {
+                Ok(self.nominal(shape.outer_nominal().expect("nominal application")))
             }
             Type::Tuple(fields) => {
                 let fields = fields
@@ -190,6 +207,34 @@ impl<'a> Lowering<'a> {
                 Ok(self.intern(Repr::Tuple(layout)))
             }
             _ => Err("type outside the standalone profile".into()),
+        }
+    }
+
+    fn nominal(&mut self, id: NominalTypeId) -> Ty {
+        if let Some(&ty) = self.nominals.get(&id) {
+            return ty;
+        }
+        let ty = self.program.types.len();
+        self.program.types.push(Repr::Nominal);
+        self.nominals.insert(id, ty);
+        ty
+    }
+
+    fn constructor_value(&self, id: NodeId) -> StageResult<Option<ConstructorId>> {
+        match self.kind(id)? {
+            PureExprKind::Value(PureValue::Constructor(node)) => Ok(Some(node.constructor())),
+            PureExprKind::Computation(PureComputation::TypeApplication(application))
+                if application.row_arguments().is_empty() =>
+            {
+                if let PureExprKind::Value(PureValue::Constructor(node)) =
+                    self.kind(application.function())?
+                {
+                    Ok(Some(node.constructor()))
+                } else {
+                    Ok(None)
+                }
+            }
+            _ => Ok(None),
         }
     }
 
@@ -364,9 +409,36 @@ impl<'a> Lowering<'a> {
             }
             EffectExprKind::Pure(_) => {}
         }
+        if let Some(LoweredCall::Integer(operation)) = self.core.shared().lowered_integer_call(id) {
+            return self.integer(operation, ty, body, block, locals, depth);
+        }
+        if matches!(self.program.types[ty], Repr::Nominal)
+            && let Some(constructor) = self.constructor_value(id)?
+        {
+            let (layout, _) = self.constructor(constructor)?;
+            if !self.program.layouts[layout].fields.is_empty() {
+                return Err("nullary constructor has payload".into());
+            }
+            let record = Self::reserve(body, block, layout, 1, Reservation::Nullary);
+            return Ok(body.emit(
+                *block,
+                ty,
+                Instruction::Initialize {
+                    record,
+                    layout,
+                    fields: vec![],
+                },
+            ));
+        }
         let value = match self.kind(id)? {
             PureExprKind::Value(PureValue::Boolean(value)) => {
                 body.emit(*block, BOOL, Instruction::Bool(value.value()))
+            }
+            PureExprKind::Value(PureValue::Integer(integer)) => {
+                self.integer_literal(integer.value(), body, block)?
+            }
+            PureExprKind::Computation(PureComputation::Primitive(operation)) => {
+                return self.integer(*operation, ty, body, block, locals, depth);
             }
             PureExprKind::Value(PureValue::Unit(_)) => body.emit(*block, UNIT, Instruction::Unit),
             PureExprKind::Variable(variable) => {
@@ -383,32 +455,15 @@ impl<'a> Lowering<'a> {
             PureExprKind::Value(PureValue::Function(_)) => {
                 self.closure(id, ty, body, block, locals, depth)?
             }
-            PureExprKind::Value(PureValue::Constructor(ctor))
-                if matches!(self.program.types[ty], Repr::Nominal) =>
-            {
-                let (layout, _) = self.constructor(ctor.constructor())?;
-                if !self.program.layouts[layout].fields.is_empty() {
-                    return Err("nullary constructor has payload".into());
-                }
-                let record = Self::reserve(body, block, layout, 1, Reservation::Nullary);
-                body.emit(
-                    *block,
-                    ty,
-                    Instruction::Initialize {
-                        record,
-                        layout,
-                        fields: vec![],
-                    },
-                )
-            }
             PureExprKind::Computation(PureComputation::Apply(call)) => {
                 let fun = call.function();
-                if let PureExprKind::Value(PureValue::Constructor(ctor)) = self.kind(fun)? {
-                    let argument = nested(self, call.argument(), body, block)?;
-                    let (layout, _) = self.constructor(ctor.constructor())?;
-                    if self.program.layouts[layout].fields != [body.registers[argument]] {
-                        return Err("constructor payload representation mismatch".into());
-                    }
+                if let Some(constructor) = self.constructor_value(fun)? {
+                    let (layout, _) = self.constructor(constructor)?;
+                    let [payload] = self.program.layouts[layout].fields.as_slice() else {
+                        return Err("constructor has no payload".into());
+                    };
+                    let argument =
+                        self.lower_as(call.argument(), *payload, body, block, locals, depth + 1)?;
                     let record = Self::reserve(body, block, layout, 1, Reservation::Ordinary);
                     body.emit(
                         *block,
@@ -423,8 +478,7 @@ impl<'a> Lowering<'a> {
                     application,
                 )) = self.kind(fun)?
                 {
-                    let argument = nested(self, call.argument(), body, block)?;
-                    self.call_generic(application, argument, ty, body, block, depth)?
+                    self.call_generic(application, call.argument(), ty, body, block, locals, depth)?
                 } else {
                     let direct = if let PureExprKind::Variable(variable) = self.kind(fun)? {
                         self.globals.get(&variable.binder()).copied()
@@ -435,19 +489,59 @@ impl<'a> Lowering<'a> {
                         && let PureExprKind::Value(PureValue::Intrinsic(intrinsic)) =
                             self.kind(definition)?
                     {
-                        if !intrinsic.authentic_module()
-                            || intrinsic.operation() != Intrinsic::AddressIsNull
-                            || ty != BOOL
-                        {
+                        if !intrinsic.authentic_module() {
                             return Err("intrinsic outside the standalone profile".into());
                         }
                         let value = nested(self, call.argument(), body, block)?;
-                        if body.registers[value] != ADDRESS {
-                            return Err(
-                                "address predicate has an unsupported representation".into()
-                            );
-                        }
-                        return Ok(body.emit(*block, BOOL, Instruction::IsNull(value)));
+                        return match intrinsic.operation() {
+                            Intrinsic::AddressIsNull
+                                if ty == BOOL && body.registers[value] == ADDRESS =>
+                            {
+                                Ok(body.emit(*block, BOOL, Instruction::IsNull(value)))
+                            }
+                            Intrinsic::IntegerArithmetic(primitive) => {
+                                let Repr::Tuple(layout) = self.program.types[body.registers[value]]
+                                else {
+                                    return Err(
+                                        "integer intrinsic requires its argument pair".into()
+                                    );
+                                };
+                                if self.program.layouts[layout].fields != [INT, INT] {
+                                    return Err(
+                                        "integer intrinsic has an incompatible argument pair"
+                                            .into(),
+                                    );
+                                }
+                                let left = body.emit(
+                                    *block,
+                                    INT,
+                                    Instruction::Field {
+                                        record: value,
+                                        layout,
+                                        index: 0,
+                                    },
+                                );
+                                let right = body.emit(
+                                    *block,
+                                    INT,
+                                    Instruction::Field {
+                                        record: value,
+                                        layout,
+                                        index: 1,
+                                    },
+                                );
+                                Ok(body.invoke(
+                                    block,
+                                    ty,
+                                    Invoke::Integer {
+                                        primitive,
+                                        left,
+                                        right,
+                                    },
+                                ))
+                            }
+                            _ => Err("intrinsic outside the standalone profile".into()),
+                        };
                     }
                     let callee = if let Some(definition) = direct {
                         if !self.captures(definition, body, locals)?.is_empty() {
@@ -547,13 +641,82 @@ impl<'a> Lowering<'a> {
         Ok(value)
     }
 
+    fn integer_literal(
+        &mut self,
+        integer: &crate::integer::Integer,
+        function: &mut Function,
+        block: &mut BlockId,
+    ) -> StageResult<Reg> {
+        if let Some(number) = integer.to_i128()
+            && (-(1i128 << 62)..1i128 << 62).contains(&number)
+        {
+            return Ok(function.emit(*block, INT, Instruction::SmallInt(number as i64)));
+        }
+        let count =
+            usize::try_from(integer.magnitude_byte_length()).map_err(|_| Failure::Resource)?;
+        self.pay(count)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(count)
+            .map_err(|_| Failure::Resource)?;
+        let negative = integer.append_magnitude(&mut bytes, count);
+        let mut digits = Vec::new();
+        digits
+            .try_reserve_exact(count.div_ceil(4))
+            .map_err(|_| Failure::Resource)?;
+        for chunk in bytes.chunks(4) {
+            let mut digit = [0; 4];
+            digit[..chunk.len()].copy_from_slice(chunk);
+            digits.push(u32::from_le_bytes(digit));
+        }
+        let literal = self.program.integer_literals.len();
+        self.program
+            .integer_literals
+            .try_reserve(1)
+            .map_err(|_| Failure::Resource)?;
+        self.program
+            .integer_literals
+            .push(IntegerLiteral { negative, digits });
+        Ok(function.invoke(block, INT, Invoke::IntegerLiteral(literal)))
+    }
+
+    fn integer(
+        &mut self,
+        operation: PrimitiveNode,
+        ty: Ty,
+        function: &mut Function,
+        block: &mut BlockId,
+        locals: &Locals,
+        depth: usize,
+    ) -> StageResult<Reg> {
+        let left = self.expr(operation.left(), function, block, locals, depth + 1)?;
+        let right = self.expr(operation.right(), function, block, locals, depth + 1)?;
+        if function.registers[left] != INT || function.registers[right] != INT {
+            return Err("integer operation has an incompatible operand".into());
+        }
+        Ok(function.invoke(
+            block,
+            ty,
+            Invoke::Integer {
+                primitive: operation.primitive(),
+                left,
+                right,
+            },
+        ))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "generic argument lowering consumes the current lexical context"
+    )]
     fn call_generic(
         &mut self,
         application: &crate::core::type_ops::TypeApplicationNode,
-        mut argument: Reg,
+        argument: NodeId,
         result: Ty,
         body: &mut Function,
         block: &mut BlockId,
+        locals: &Locals,
         depth: usize,
     ) -> StageResult<Reg> {
         let PureExprKind::Variable(variable) = self.kind(application.function())? else {
@@ -573,9 +736,7 @@ impl<'a> Lowering<'a> {
                 *kind != Kind::Type && (self.native.is_empty() || *kind != Kind::Scope)
             })
         {
-            return Err(
-                "standalone generic calls require first-order value type parameters".into(),
-            );
+            return Err("standalone generic calls require first-order type parameters".into());
         }
         let definition = scheme.body();
         if !self.captures(definition, body, &Locals::new())?.is_empty() {
@@ -593,17 +754,7 @@ impl<'a> Lowering<'a> {
         else {
             return Err("generic value is not a concrete callable".into());
         };
-        if body.registers[argument] != domain {
-            if domain != ERASED || !self.word_compatible(body.registers[argument]) {
-                return Err(
-                    "generic argument needs an unsupported representation conversion".into(),
-                );
-            }
-            argument = body.emit(*block, ERASED, Instruction::Erase(argument));
-        }
-        if result != returned && (returned != ERASED || !self.word_compatible(result)) {
-            return Err("generic result needs an unsupported representation conversion".into());
-        }
+        let argument = self.lower_as(argument, domain, body, block, locals, depth + 1)?;
         let function = self.function(definition, &[], depth)?;
         let value = body.invoke(
             block,
@@ -613,11 +764,101 @@ impl<'a> Lowering<'a> {
                 argument,
             },
         );
-        Ok(if result == returned {
-            value
+        self.coerce(value, result, body, *block)
+    }
+
+    fn lower_as(
+        &mut self,
+        id: NodeId,
+        expected: Ty,
+        body: &mut Function,
+        block: &mut BlockId,
+        locals: &Locals,
+        depth: usize,
+    ) -> StageResult<Reg> {
+        if depth >= 128 {
+            return Err("tuple conversion exceeds standalone lowering depth".into());
+        }
+        let actual = self.ty(&self.core.node(id).ok_or("missing argument")?.ty)?;
+        if actual != expected
+            && let Some(node) = self.core.node(id)
+            && let EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) =
+                &node.kind
+            && let Repr::Tuple(layout) = self.program.types[expected]
+        {
+            // The known consumer fixes the storage representation for this
+            // tuple construction. Each operand still runs once and the
+            // producer reserves its persistent record before the first.
+            let expected_fields = self.program.layouts[layout].fields.clone();
+            if expected_fields.len() != tuple.elements().len() {
+                return Err("generic tuple argument arity mismatch".into());
+            }
+            let record = Self::reserve(
+                body,
+                block,
+                layout,
+                2 * expected_fields.len() + 1,
+                Reservation::Ordinary,
+            );
+            let mut fields = Vec::new();
+            for (&field, expected) in tuple.elements().iter().zip(expected_fields) {
+                fields.push(self.lower_as(field, expected, body, block, locals, depth + 1)?);
+            }
+            return Ok(body.emit(
+                *block,
+                expected,
+                Instruction::Initialize {
+                    record,
+                    layout,
+                    fields,
+                },
+            ));
+        }
+        let value = self.expr(id, body, block, locals, depth)?;
+        self.coerce(value, expected, body, *block)
+    }
+
+    fn coerce(
+        &self,
+        value: Reg,
+        expected: Ty,
+        body: &mut Function,
+        block: BlockId,
+    ) -> StageResult<Reg> {
+        let actual = body.registers[value];
+        if actual == expected {
+            return Ok(value);
+        }
+        let instruction = if expected == ERASED && self.program.word_value(actual) {
+            Instruction::Erase(value)
+        } else if actual == ERASED && self.program.word_value(expected) {
+            Instruction::Recover(value)
+        } else if let (
+            Repr::Closure {
+                domain: a,
+                result: b,
+            },
+            Repr::Closure {
+                domain: x,
+                result: y,
+            },
+        ) = (&self.program.types[actual], &self.program.types[expected])
+            && self.program.word_callable(*a, *b)
+            && self.program.word_callable(*x, *y)
+            && self.may_retag_word(*a, *x)
+            && self.may_retag_word(*b, *y)
+        {
+            Instruction::CoerceClosure(value)
         } else {
-            body.emit(*block, result, Instruction::Recover(value))
-        })
+            return Err("unsupported conversion between checked executable representations".into());
+        };
+        Ok(body.emit(block, expected, instruction))
+    }
+
+    fn may_retag_word(&self, from: Ty, to: Ty) -> bool {
+        from == to
+            || (from == ERASED && self.program.word_value(to))
+            || (to == ERASED && self.program.word_value(from))
     }
 
     fn native_request(
@@ -677,6 +918,8 @@ impl<'a> Lowering<'a> {
                 | "stdin"
                 | "stdout"
                 | "stderr"
+                | "memcpy"
+                | "memset"
                 | "malloc"
                 | "free"
                 | "puts"
@@ -761,13 +1004,6 @@ impl<'a> Lowering<'a> {
         ))
     }
 
-    fn word_compatible(&self, ty: Ty) -> bool {
-        matches!(
-            self.program.types[ty],
-            Repr::Bool | Repr::Unit | Repr::Tuple(_) | Repr::Nominal
-        )
-    }
-
     #[allow(
         clippy::too_many_arguments,
         reason = "pattern paths share the current function and failure target"
@@ -784,15 +1020,17 @@ impl<'a> Lowering<'a> {
     ) -> StageResult<()> {
         self.pay(16)?;
         let ty = self.ty(&pattern.ty)?;
-        if depth >= 128 || body.registers[value] != ty {
+        if depth >= 128 {
             return Err("pattern representation or depth outside the prototype".into());
         }
         match &pattern.kind {
             CorePatternKind::Binder(binder) => {
+                let value = self.coerce(value, ty, body, *block)?;
                 bindings.insert(binder.id(), value);
             }
             CorePatternKind::Wildcard | CorePatternKind::Unit => {}
             CorePatternKind::Boolean(expected) => {
+                let value = self.coerce(value, ty, body, *block)?;
                 let success = body.block(None);
                 let (yes, no) = if *expected {
                     (success, failure)
@@ -810,9 +1048,12 @@ impl<'a> Lowering<'a> {
                 *block = success;
             }
             CorePatternKind::Tuple(fields) => {
-                let Repr::Tuple(layout) = self.program.types[ty] else {
+                let Repr::Tuple(layout) = self.program.types[body.registers[value]] else {
                     return Err("tuple pattern has no layout".into());
                 };
+                if self.program.layouts[layout].fields.len() != fields.len() {
+                    return Err("tuple pattern has an incompatible layout".into());
+                }
                 for (index, field) in fields.iter().enumerate() {
                     let ty = self.program.layouts[layout].fields[index];
                     let field_value = body.emit(
@@ -839,6 +1080,7 @@ impl<'a> Lowering<'a> {
                 constructor,
                 payload,
             } => {
+                let value = self.coerce(value, ty, body, *block)?;
                 let (layout, tag) = self.constructor(*constructor)?;
                 let test = body.emit(*block, BOOL, Instruction::TagIs { record: value, tag });
                 let success = body.block(None);

@@ -1,7 +1,11 @@
 //! Reference execution of the lowered graph, without consulting Core.
 
 use super::{CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*};
-use crate::foreign::source_runtime::{NativeArgument, NativeCallError, NativeReply};
+use crate::{
+    core::Primitive,
+    foreign::source_runtime::{NativeArgument, NativeCallError, NativeReply},
+    integer::Integer,
+};
 
 pub type NativeProvider =
     fn(&NativeImport, &[NativeArgument]) -> std::result::Result<NativeReply, NativeCallError>;
@@ -11,6 +15,7 @@ type Outcome<T> = std::result::Result<T, &'static str>;
 #[derive(Clone, Copy, Debug)]
 enum Value {
     Bool(bool),
+    Int(usize),
     Unit,
     Address(*mut core::ffi::c_void),
     Record(usize),
@@ -41,6 +46,7 @@ struct Record {
 
 struct Invocation {
     records: Vec<Record>,
+    integers: Vec<Integer>,
     remaining_work: usize,
     refuse: Option<Reservation>,
     native: Option<NativeProvider>,
@@ -59,16 +65,29 @@ pub fn execute_with_native(
     refuse: Option<Reservation>,
     native: Option<NativeProvider>,
 ) -> (Outcome<bool>, usize) {
+    let (invocation, result) = run(program, refuse, native);
+    (result.map(Value::boolean), invocation.records.len())
+}
+
+pub fn execute_integer(program: &Program) -> Outcome<String> {
+    let (invocation, value) = run(program, None, None);
+    value.map(|value| invocation.integer(value).to_string())
+}
+
+fn run(
+    program: &Program,
+    refuse: Option<Reservation>,
+    native: Option<NativeProvider>,
+) -> (Invocation, Outcome<Value>) {
     let mut invocation = Invocation {
         records: Vec::new(),
+        integers: Vec::new(),
         remaining_work: usize::MAX,
         refuse,
         native,
     };
-    let result = invocation
-        .call(program, 0, Value::Unit, None)
-        .map(Value::boolean);
-    (result, invocation.records.len())
+    let result = invocation.call(program, 0, Value::Unit, None);
+    (invocation, result)
 }
 
 struct Activation {
@@ -106,6 +125,19 @@ impl Activation {
 }
 
 impl Invocation {
+    fn integer(&self, value: Value) -> &Integer {
+        let Value::Int(index) = value else {
+            unreachable!("checked integer")
+        };
+        &self.integers[index]
+    }
+
+    fn integer_value(&mut self, integer: Integer) -> Value {
+        let value = Value::Int(self.integers.len());
+        self.integers.push(integer);
+        value
+    }
+
     fn reserve(
         &mut self,
         program: &Program,
@@ -151,8 +183,11 @@ impl Invocation {
                 active.values[*result] = match instruction {
                     Instruction::Bool(value) => Value::Bool(*value),
                     Instruction::Unit => Value::Unit,
+                    Instruction::SmallInt(number) => self.integer_value(Integer::from_i64(*number)),
                     // The reference executor keeps the semantic payload.
-                    Instruction::Erase(value) | Instruction::Recover(value) => values[*value],
+                    Instruction::Erase(value)
+                    | Instruction::Recover(value)
+                    | Instruction::CoerceClosure(value) => values[*value],
                     Instruction::IsNull(value) => {
                         let Value::Address(address) = values[*value] else {
                             unreachable!("checked address")
@@ -243,6 +278,40 @@ impl Invocation {
                     };
                 }
                 End::Jump { block, value } => active.transfer(program, block, active.values[value]),
+                End::Invoke {
+                    operation: Invoke::IntegerLiteral(index),
+                    success,
+                    ..
+                } => {
+                    let literal = &program.integer_literals[index];
+                    let magnitude: Vec<_> = literal
+                        .digits
+                        .iter()
+                        .flat_map(|digit| digit.to_le_bytes())
+                        .collect();
+                    let value = self
+                        .integer_value(Integer::from_sign_magnitude(literal.negative, &magnitude));
+                    active.transfer(program, success, value);
+                }
+                End::Invoke {
+                    operation:
+                        Invoke::Integer {
+                            primitive,
+                            left,
+                            right,
+                        },
+                    success,
+                    ..
+                } => {
+                    let a = self.integer(active.values[left]);
+                    let b = self.integer(active.values[right]);
+                    let value = match primitive {
+                        Primitive::Add => self.integer_value(a + b),
+                        Primitive::Multiply => self.integer_value(a * b),
+                        Primitive::Equal => Value::Bool(a == b),
+                    };
+                    active.transfer(program, success, value);
+                }
                 End::Invoke {
                     operation: Invoke::Reserve { layout, work, site },
                     success,

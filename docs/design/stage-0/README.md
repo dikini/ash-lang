@@ -80,6 +80,11 @@ with construction and teardown included. This run uses its own paired
 baseline. Raw samples are in
 `target/dn0072-final-cli/boolean/timings.json`.
 
+The later Int and collection slices retain the original Boolean control.
+A paired run measured 1.73 ms per process after both slices and 1.68 ms on
+the hardened checkpoint. Each lane ran 40 timed samples with interleaved
+order. Raw samples and hashes are in `target/dn0072-collections/`.
+
 ## Retention
 
 Keep the measurements with [DN-0072][note] as evidence for the original

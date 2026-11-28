@@ -130,11 +130,16 @@ fn publish(compiled: &CompiledProgram, output: PathBuf, archives: &[PathBuf]) ->
     let built = build_prepared(prepared).expect("publish standalone program");
     let project = built.generated_source().parent().unwrap();
     assert!(!project.join("Cargo.toml").exists());
+    let mut inputs = archives.to_vec();
+    let integer_runtime = project.join("integer-runtime.o");
+    if integer_runtime.exists() {
+        inputs.push(integer_runtime);
+    }
     audit(
         built.executable(),
         &project.join("native-link.map"),
         &project.join("ash-module.o"),
-        archives,
+        &inputs,
     );
     built.executable().to_owned()
 }
@@ -463,4 +468,100 @@ mod scoped {
             }
         }
     }
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn ordinary_integers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-integers-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("integers");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    for (name, source) in [
+        ("fibonacci", "benchmarks/pure/fibonacci.ash"),
+        ("factorial", "benchmarks/pure/factorial.ash"),
+        ("integer_edges", "docs/design/stage-0/integer_edges.ash"),
+    ] {
+        let compiled = compile(root.join(source));
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let expected = crate::driver::execute(&compiled).unwrap().value_display();
+        let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+        assert_eq!(execute::execute_integer(&graph).unwrap(), expected);
+        let native = publish(&compiled, directory.join(name), &[]);
+        let output = command(Command::new(native).env_clear());
+        assert!(output.stderr.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{expected} : Int\n")
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn generic_collections() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-collections-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("collections");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    let compiled = compile(root.join("docs/design/stage-0/collection.ash"));
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let reference = crate::driver::execute(&compiled).unwrap().value_display();
+    assert_eq!(reference, "true");
+
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    assert_eq!(execute::execute(&graph, false).0, Ok(true));
+    let mut shared = Vec::new();
+    for (id, function) in graph.functions.iter().enumerate() {
+        if let ir::Repr::Tuple(layout) = graph.types[function.registers[0]]
+            && let Some(&first) = graph.layouts[layout].fields.first()
+            && matches!(
+                graph.types[first],
+                ir::Repr::Closure {
+                    domain: ir::ERASED,
+                    ..
+                }
+            )
+        {
+            shared.push(id);
+        }
+    }
+    assert_eq!(shared.len(), 2, "one map body and one fold body");
+    for shared in shared {
+        let call_sites = graph.functions.iter().flat_map(|function| &function.blocks).filter(|block| {
+            matches!(&block.end, Some(ir::End::Invoke { operation: ir::Invoke::Call { callee: ir::Callee::Direct(target), .. }, .. }) if *target == shared)
+        }).count();
+        assert!(
+            call_sites >= 3,
+            "two instantiations and recursion call the shared body"
+        );
+    }
+    let escaping = compile(root.join("docs/design/stage-0/escaping_tuple.ash"));
+    assert_eq!(
+        crate::driver::execute(&escaping).unwrap().value_display(),
+        "true"
+    );
+    let mut config = BuildConfiguration::new(directory.join("escaping_tuple"));
+    config.backend = BuildBackend::Standalone;
+    let refusal = prepare_program(&escaping, config)
+        .expect_err("a tuple layout cannot escape through a word");
+    assert_eq!(refusal.reason(), "build.standalone-unsupported-program");
+
+    let native = publish(&compiled, directory.join("collection"), &[]);
+    let output = command(Command::new(native).env_clear());
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{reference} : Bool\n")
+    );
 }

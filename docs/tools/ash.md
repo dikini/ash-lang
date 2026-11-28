@@ -101,16 +101,23 @@ checked linkage and lower it to LLVM in one build.
 ### Standalone LLVM builds
 
 Select `ash build --backend standalone --output ./program entry.ash` on
-x86-64 GNU. This profile accepts closed Boolean results with Unit, tuples,
+x86-64 GNU. This profile accepts closed Boolean and Int results with Unit, tuples,
 ordinary nominal variants, recursion, and higher-order calls with captures.
 It uses the same pinned Clang and Opt as the hosted LLVM backend.
 
+The standalone Int profile supports exact addition, multiplication, and
+equality. Small values travel in one machine word. Larger results use
+invocation-owned digit storage. Both paths pay the operand-magnitude
+arithmetic charge. The build compiles the integer support through Clang
+when the lowered graph uses Int.
+
 Known rank-1 functions can share one body across value instantiations.
-The current profile passes and returns individual type parameters through a
-machine word. Boolean and Unit values use their bits, and managed values
-carry the existing record address. Polymorphic values with dynamically
-selected callees and representation changes inside argument records are
-outside this profile.
+Type-parameter fields hold one machine word. Boolean and Unit use their
+bits, Int uses its tagged representation, and a managed nominal value
+carries its record address. Compatible callbacks share a word ABI with
+explicit captures. A known consumer can select the layout of a freshly
+constructed tuple. Erasure of a whole tuple with a type-dependent layout
+and dynamic selection of polymorphic functions remain outside this profile.
 
 The standalone profile also accepts checked interface-backed installations
 whose handlers and continuations lower to admitted ordinary calls. Handler
@@ -126,11 +133,11 @@ options below. Native declarations use a link name outside the executable's
 entry, internal symbols, and its C allocation and output functions.
 
 Preparation lowers validated Core to typed blocks. The executable starts
-through the platform C startup, runs generated code, and prints the Boolean
-result with its type. It links with the platform C library and each declared
-native input. The build retains `ash-module.ll`, `ash-module.o`,
-the native link map, and the native
-build log in `.ash-build`. The Cargo cache option applies to hosted builds.
+through the platform C startup, runs generated code, and prints its result
+with its type. It links with the platform C library and each declared native
+input. The build retains `ash-module.ll`, `ash-module.o`, the native link map,
+and the native build log in `.ash-build`. The Cargo cache option applies to
+hosted builds.
 Standalone build admission reports unsupported programs before linking.
 
 ### Native link inputs

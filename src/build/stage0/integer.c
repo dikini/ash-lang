@@ -1,0 +1,344 @@
+/* Exact Int operations for the GNU x86-64 standalone ABI. */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <inttypes.h>
+
+extern bool __ash_s0_charge(void *invocation, uint64_t work);
+extern void *__ash_s0_integer_reserve(void *invocation, uint64_t bytes);
+extern void __ash_s0_integer_failure(void *invocation, uint8_t reason);
+
+struct Integer {
+    size_t count;
+    bool negative;
+    uint32_t digits[];
+};
+
+struct Digits {
+    const uint32_t *data;
+    size_t count;
+    bool negative;
+    uint32_t inline_digits[2];
+};
+
+typedef uint64_t Word;
+
+static bool small(Word word) {
+    return (word & 1) != 0;
+}
+
+static int64_t unpack_small(Word word) {
+    /* The GNU x86-64 target uses arithmetic signed right shift. */
+    return ((int64_t)word) >> 1;
+}
+
+static Word pack_small(int64_t number) {
+    return (((Word)number) << 1) | 1;
+}
+
+static bool fits_small(__int128 number) {
+    const __int128 boundary = (__int128)1 << 62;
+    return number >= -boundary && number < boundary;
+}
+
+static void borrow_digits(Word word, struct Digits *view) {
+    if (small(word)) {
+        int64_t number = unpack_small(word);
+        uint64_t magnitude = number < 0 ? -(uint64_t)number : (uint64_t)number;
+        view->inline_digits[0] = (uint32_t)magnitude;
+        view->inline_digits[1] = (uint32_t)(magnitude >> 32);
+        view->data = view->inline_digits;
+        view->count = view->inline_digits[1] ? 2 : (magnitude ? 1 : 0);
+        view->negative = number < 0;
+    } else {
+        const struct Integer *integer = (const void *)(uintptr_t)word;
+        view->data = integer->digits;
+        view->count = integer->count;
+        view->negative = integer->negative;
+    }
+}
+
+static void size_overflow(void *invocation) {
+    __ash_s0_integer_failure(invocation, 3);
+}
+
+static size_t byte_width(uint64_t nonzero) {
+    return (64U - (unsigned)__builtin_clzll(nonzero) + 7U) / 8U;
+}
+
+static size_t magnitude_bytes(Word word) {
+    if (small(word)) {
+        int64_t value = unpack_small(word);
+        uint64_t magnitude = value < 0 ? -(uint64_t)value : (uint64_t)value;
+        return magnitude == 0 ? 0 : byte_width(magnitude);
+    }
+    const struct Integer *integer = (const void *)(uintptr_t)word;
+    return (integer->count - 1) * sizeof(uint32_t)
+        + byte_width(integer->digits[integer->count - 1]);
+}
+
+static bool charge_binary(void *invocation, Word left, Word right, char op) {
+    size_t a = magnitude_bytes(left), b = magnitude_bytes(right), work;
+    if (op == '+') {
+        if (__builtin_add_overflow(a, b, &work)) {
+            size_overflow(invocation);
+            return false;
+        }
+    } else if (op == '*') {
+        if (__builtin_mul_overflow(a, b, &work)) {
+            size_overflow(invocation);
+            return false;
+        }
+    } else {
+        work = a > b ? a : b;
+    }
+    return __ash_s0_charge(invocation, work == SIZE_MAX ? work : work + 1);
+}
+
+static Word publish(void *invocation, const uint32_t *digits, size_t count, bool negative) {
+    while (count != 0 && digits[count - 1] == 0) {
+        --count;
+    }
+    if (count <= 2) {
+        uint64_t magnitude = count ? digits[0] : 0;
+        if (count == 2) {
+            magnitude |= (uint64_t)digits[1] << 32;
+        }
+        const uint64_t limit = UINT64_C(1) << 62;
+        if (magnitude < limit || (negative && magnitude == limit)) {
+            return pack_small(negative ? -(int64_t)magnitude : (int64_t)magnitude);
+        }
+    }
+
+    size_t payload, bytes;
+    if (__builtin_mul_overflow(count, sizeof *digits, &payload)
+        || __builtin_add_overflow(sizeof(struct Integer), payload, &bytes)) {
+        size_overflow(invocation);
+        return 0;
+    }
+    size_t magnitude = (count - 1) * sizeof(uint32_t) + byte_width(digits[count - 1]);
+    if (!__ash_s0_charge(invocation, magnitude)) {
+        return 0;
+    }
+    struct Integer *integer = __ash_s0_integer_reserve(invocation, bytes);
+    if (!integer) {
+        return 0;
+    }
+    integer->count = count;
+    integer->negative = negative;
+    memcpy(integer->digits, digits, payload);
+    return (Word)(uintptr_t)integer;
+}
+
+Word __ash_s0_integer_literal(void *invocation, const uint32_t *digits, size_t count, int negative) {
+    if (!__ash_s0_charge(invocation, count)) {
+        return 0;
+    }
+    return publish(invocation, digits, count, negative != 0);
+}
+
+static int compare_magnitude(const struct Digits *left, const struct Digits *right) {
+    if (left->count != right->count) {
+        return left->count < right->count ? -1 : 1;
+    }
+    for (size_t i = left->count; i != 0; --i) {
+        if (left->data[i - 1] != right->data[i - 1]) {
+            return left->data[i - 1] < right->data[i - 1] ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+static uint32_t *scratch(void *invocation, size_t count) {
+    size_t size;
+    if (__builtin_mul_overflow(count, sizeof(uint32_t), &size)) {
+        size_overflow(invocation);
+        return NULL;
+    }
+    uint32_t *digits = malloc(size);
+    if (!digits) {
+        __ash_s0_integer_failure(invocation, 2);
+    }
+    return digits;
+}
+
+static uint64_t limb(const struct Digits *view, size_t position) {
+    return position < view->count ? view->data[position] : 0;
+}
+
+Word __ash_s0_integer_add(void *invocation, Word left, Word right) {
+    if (!charge_binary(invocation, left, right, '+')) {
+        return 0;
+    }
+    if (small(left) && small(right)) {
+        __int128 sum = (__int128)unpack_small(left) + unpack_small(right);
+        if (fits_small(sum)) {
+            return pack_small((int64_t)sum);
+        }
+    }
+
+    struct Digits a, b;
+    borrow_digits(left, &a);
+    borrow_digits(right, &b);
+    size_t length = a.count > b.count ? a.count : b.count;
+    size_t capacity;
+    if (__builtin_add_overflow(length, 1, &capacity)) {
+        size_overflow(invocation);
+        return 0;
+    }
+    uint32_t inline_output[3];
+    uint32_t *output = capacity <= 3 ? inline_output : scratch(invocation, capacity);
+    if (!output) {
+        return 0;
+    }
+
+    bool negative = a.negative;
+    if (a.negative == b.negative) {
+        uint64_t carry = 0;
+        for (size_t i = 0; i < length; ++i) {
+            uint64_t sum = limb(&a, i) + limb(&b, i) + carry;
+            output[i] = (uint32_t)sum;
+            carry = sum >> 32;
+        }
+        output[length++] = (uint32_t)carry;
+    } else {
+        const struct Digits *larger = &a, *smaller = &b;
+        if (compare_magnitude(&a, &b) < 0) {
+            larger = &b;
+            smaller = &a;
+        }
+        negative = larger->negative;
+        uint64_t borrow = 0;
+        for (size_t i = 0; i < length; ++i) {
+            uint64_t minuend = limb(larger, i);
+            uint64_t subtrahend = limb(smaller, i) + borrow;
+            output[i] = (uint32_t)(minuend - subtrahend);
+            borrow = minuend < subtrahend;
+        }
+    }
+    Word result = publish(invocation, output, length, negative);
+    if (output != inline_output) {
+        free(output);
+    }
+    return result;
+}
+
+Word __ash_s0_integer_multiply(void *invocation, Word left, Word right) {
+    if (!charge_binary(invocation, left, right, '*')) {
+        return 0;
+    }
+    if (small(left) && small(right)) {
+        __int128 product = (__int128)unpack_small(left) * unpack_small(right);
+        if (fits_small(product)) {
+            return pack_small((int64_t)product);
+        }
+    }
+
+    struct Digits a, b;
+    borrow_digits(left, &a);
+    borrow_digits(right, &b);
+    if (a.count == 0 || b.count == 0) {
+        return pack_small(0);
+    }
+    size_t capacity;
+    if (__builtin_add_overflow(a.count, b.count, &capacity)) {
+        size_overflow(invocation);
+        return 0;
+    }
+    uint32_t inline_output[4];
+    uint32_t *output = capacity <= 4 ? inline_output : scratch(invocation, capacity);
+    if (!output) {
+        return 0;
+    }
+    memset(output, 0, capacity * sizeof *output);
+    for (size_t i = 0; i < a.count; ++i) {
+        uint64_t carry = 0;
+        for (size_t j = 0; j < b.count; ++j) {
+            uint64_t product = (uint64_t)a.data[i] * b.data[j] + output[i + j] + carry;
+            output[i + j] = (uint32_t)product;
+            carry = product >> 32;
+        }
+        output[i + b.count] = (uint32_t)carry;
+    }
+    Word result = publish(invocation, output, capacity, a.negative != b.negative);
+    if (output != inline_output) {
+        free(output);
+    }
+    return result;
+}
+
+int __ash_s0_integer_equal(void *invocation, Word left, Word right) {
+    if (!charge_binary(invocation, left, right, '=')) {
+        return -1;
+    }
+    if (left == right) {
+        return 1;
+    }
+    if (small(left) || small(right)) {
+        return 0;
+    }
+    struct Digits a, b;
+    borrow_digits(left, &a);
+    borrow_digits(right, &b);
+    if (a.negative != b.negative || a.count != b.count) {
+        return 0;
+    }
+    return compare_magnitude(&a, &b) == 0;
+}
+
+/* Positive means written, zero means output failure, negative means refusal. */
+int __ash_s0_integer_print(void *invocation, Word value) {
+    if (small(value)) {
+        return printf("%" PRId64 " : Int\n", unpack_small(value)) >= 0;
+    }
+
+    struct Digits view;
+    borrow_digits(value, &view);
+    size_t places, work;
+    if (__builtin_mul_overflow(view.count, 10, &places)
+        || __builtin_add_overflow(places, 2, &places)
+        || __builtin_mul_overflow(places, view.count, &work)) {
+        size_overflow(invocation);
+        return -1;
+    }
+    if (!__ash_s0_charge(invocation, work)) {
+        return -1;
+    }
+    uint32_t *digits = scratch(invocation, view.count);
+    if (!digits) {
+        return -1;
+    }
+    char *text = malloc(places);
+    if (!text) {
+        free(digits);
+        __ash_s0_integer_failure(invocation, 2);
+        return -1;
+    }
+    memcpy(digits, view.data, view.count * sizeof *digits);
+    size_t count = view.count;
+    char *end = text + places;
+    *--end = '\0';
+    while (count != 0) {
+        uint64_t remainder = 0;
+        for (size_t i = count; i != 0; --i) {
+            uint64_t current = (remainder << 32) | digits[i - 1];
+            digits[i - 1] = (uint32_t)(current / 10);
+            remainder = current % 10;
+        }
+        *--end = '0' + (char)remainder;
+        if (digits[count - 1] == 0) {
+            --count;
+        }
+    }
+    if (view.negative) {
+        *--end = '-';
+    }
+    int written = fputs(end, stdout) >= 0 && fputs(" : Int\n", stdout) >= 0;
+    free(text);
+    free(digits);
+    return written;
+}
