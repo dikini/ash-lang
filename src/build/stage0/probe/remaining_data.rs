@@ -40,6 +40,76 @@ fn compare(entry: PathBuf, directory: &Path, name: &str, expected: &str) {
 
 #[test]
 #[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn standalone_scoped_and_iterative_lowering_match_core() {
+    let directory = directory();
+    let entry = directory.join("pure-scope.ash");
+    fs::write(
+        &entry,
+        r#"main : Unit -> Int
+main () = scope<S> {
+    let f : Unit -> Int state {S: Unissued -> Unissued} = fn(()) {
+        42
+    }
+    f(())
+}
+"#,
+    )
+    .unwrap();
+    compare(entry, &directory, "pure-scope", "42");
+
+    let entry = directory.join("destructuring.ash");
+    let mut source = String::from("main : Unit -> Int\nmain () = {\n    let v0 = 1\n");
+    for i in 1..=152 {
+        writeln!(source, "    let (v{i}, _) = (v{} + 1, ())", i - 1).unwrap();
+    }
+    source.push_str("    v152\n}\n");
+    fs::write(&entry, source).unwrap();
+    compare(entry, &directory, "destructuring", "153");
+
+    let entry = directory.join("call-chain.ash");
+    let mut source = String::from("f0 : Int -> Int\nf0 n = n\n");
+    for i in 1..=142 {
+        writeln!(source, "f{i} : Int -> Int\nf{i} n = f{}(n)", i - 1).unwrap();
+    }
+    source.push_str("main : Unit -> Int\nmain () = f142(42)\n");
+    fs::write(&entry, source).unwrap();
+    let compiled = compile(entry.clone());
+    let (checked, _) = compiled.effect_build_input().unwrap();
+    assert!(matches!(
+        lower::lower(checked, &mut TypeWorkBudget::with_limit(2048)),
+        Err(ir::Failure::Resource)
+    ));
+    compare(entry, &directory, "call-chain", "42");
+
+    let rejected = directory.join("escaped-scope.ash");
+    fs::write(
+        &rejected,
+        r#"main : Unit -> Int
+main () = {
+    let escaped = scope<S> {
+        let f : Unit -> Int state {S: Unissued -> Unissued} = fn(()) {
+            42
+        }
+        f
+    }
+    escaped(())
+}
+"#,
+    )
+    .unwrap();
+    let failure = compile_path(RunConfiguration {
+        entry: rejected,
+        roots: Default::default(),
+    })
+    .expect_err("the checked source excludes an escaped contract");
+    assert!(matches!(
+        failure.pipeline_failure(),
+        Some(crate::driver::PipelineFailure::Typing(_))
+    ));
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
 fn standalone_wide_data_and_long_bindings() {
     let directory = directory();
     let entry = directory.join("wide.ash");

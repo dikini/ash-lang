@@ -27,9 +27,18 @@ use crate::{
     types::TypeWorkBudget,
 };
 
-pub(super) fn native_runtime_source(packed: bool, machine: bool) -> Cow<'static, str> {
+pub(super) fn native_runtime_source(
+    integers: bool,
+    packed: bool,
+    machine: bool,
+    render: bool,
+) -> Cow<'static, str> {
     let integer = include_str!("integer.c");
-    if !packed && !machine {
+    let render_path = include_str!("render_path.c");
+    if !integers {
+        return Cow::Borrowed(render_path);
+    }
+    if !packed && !machine && !render {
         return Cow::Borrowed(integer);
     }
     let mut source = integer.to_owned();
@@ -39,6 +48,9 @@ pub(super) fn native_runtime_source(packed: bool, machine: bool) -> Cow<'static,
     if machine {
         source.push_str(include_str!("machine.c"));
     }
+    if render {
+        source.push_str(render_path);
+    }
     Cow::Owned(source)
 }
 
@@ -47,6 +59,7 @@ pub(super) struct PreparedCode {
     pub integer_runtime: bool,
     pub packed_runtime: bool,
     pub machine_runtime: bool,
+    pub render_runtime: bool,
 }
 
 pub(super) fn prepare_effect(
@@ -71,6 +84,7 @@ fn prepare(mut program: ir::Program, work: &mut TypeWorkBudget) -> Result<Prepar
         integer_runtime: program.uses_integers || program.uses_packed || program.uses_machine,
         packed_runtime: program.uses_packed,
         machine_runtime: program.uses_machine,
+        render_runtime: program.recursive_data && program.display.is_some(),
     })
 }
 

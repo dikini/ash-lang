@@ -46,6 +46,40 @@ entry:
   ret ptr %parent
 }
 
+; A tail transfer keeps the original parent and result destination. Replacing
+; a frame releases its capacity before reserving a larger one.
+define internal ptr @__ash_s0_enter_control(ptr %ctx, ptr %parent, ptr %step, i64 %slots, ptr %reply, ptr %reused) {
+entry:
+  %fresh = icmp eq ptr %reused, null
+  br i1 %fresh, label %push, label %inspect
+inspect:
+  %limit = load i64, ptr @__ash_s0_control_limit_value
+  %root = icmp eq ptr %parent, null
+  br i1 %root, label %compare, label %nested
+nested:
+  %parent_left = getelementptr %s0_control, ptr %parent, i32 0, i32 2
+  %parent_bytes = load i64, ptr %parent_left
+  br label %compare
+compare:
+  %available = phi i64 [ %limit, %inspect ], [ %parent_bytes, %nested ]
+  %old_left_slot = getelementptr %s0_control, ptr %reused, i32 0, i32 2
+  %old_left = load i64, ptr %old_left_slot
+  %capacity = sub i64 %available, %old_left
+  %needed = add i64 %slots, ptrtoint (ptr getelementptr (%s0_control, ptr null, i64 1) to i64)
+  %fits = icmp ule i64 %needed, %capacity
+  br i1 %fits, label %reuse, label %replace
+reuse:
+  %step_slot = getelementptr %s0_control, ptr %reused, i32 0, i32 1
+  store ptr %step, ptr %step_slot
+  ret ptr %reused
+replace:
+  call void @free(ptr %reused)
+  br label %push
+push:
+  %frame = call ptr @__ash_s0_push_control(ptr %ctx, ptr %parent, ptr %step, i64 %slots, ptr %reply)
+  ret ptr %frame
+}
+
 define internal ptr @__ash_s0_return_control(ptr %frame, { i1, i64 } %value) {
 entry:
   %destination = getelementptr %s0_control, ptr %frame, i32 0, i32 3

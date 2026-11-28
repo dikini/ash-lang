@@ -1,44 +1,83 @@
-//! Reuse the activation when a direct self-call only forwards its result.
+//! Transfer calls that only forward their result and propagate failures.
 
 use crate::types::TypeWorkBudget;
 
-use super::ir::{BlockId, Callee, End, Failure, Function, Invoke, Program, StageResult};
+use super::ir::{
+    Arguments, BlockId, Callee, End, Failure, Function, Invoke, Program, Repr, StageResult,
+};
 
 pub fn lower(program: &mut Program, work: &mut TypeWorkBudget) -> StageResult<()> {
-    for (id, function) in program.functions.iter_mut().enumerate() {
-        if function.has_captures {
-            continue;
-        }
+    for id in 0..program.functions.len() {
+        let function = &program.functions[id];
         work.charge(function.blocks.len())
             .map_err(|()| Failure::Resource)?;
         let mut sites = Vec::new();
         for (site, block) in function.blocks.iter().enumerate() {
             if let Some(End::Invoke {
-                operation:
-                    Invoke::Call {
-                        callee: Callee::Direct(target),
-                        arguments,
-                    },
+                operation: Invoke::Call { callee, arguments },
                 success,
                 failure,
             }) = block.end
-                && target == id
+                && propagates_failure(function, failure)
+                && matches_signature(program, function, callee, arguments)
                 && forwards_return(function, success, work)?
             {
-                sites.push((site, arguments, success, failure));
+                sites.push((site, callee, arguments, success, failure));
             }
         }
         if sites.is_empty() {
             continue;
         }
+        let function = &mut program.functions[id];
         let mut incoming = incoming_edges(function);
-        for (site, arguments, success, failure) in sites {
-            function.blocks[site].end = Some(End::TailSelf { arguments, failure });
+        for (site, callee, arguments, success, failure) in sites {
+            function.blocks[site].end = Some(match callee {
+                Callee::Direct(target) if target == id => End::TailSelf { arguments, failure },
+                _ => End::TailCall {
+                    callee,
+                    arguments,
+                    failure,
+                },
+            });
             discard_dead_returns(function, success, &mut incoming);
         }
-        validate(function, &incoming)?;
+        validate(program, id, &incoming)?;
     }
     Ok(())
+}
+
+fn propagates_failure(function: &Function, failure: BlockId) -> bool {
+    let block = &function.blocks[failure];
+    block.parameter.is_none()
+        && block.instructions.is_empty()
+        && matches!(block.end, Some(End::Failure))
+}
+
+fn matches_signature(
+    program: &Program,
+    source: &Function,
+    callee: Callee,
+    arguments: Arguments,
+) -> bool {
+    match (callee, arguments) {
+        (Callee::Direct(target), arguments) => {
+            let target = &program.functions[target];
+            !target.has_captures
+                && source.result == target.result
+                && arguments
+                    .registers()
+                    .iter()
+                    .map(|&reg| source.registers[reg])
+                    .eq(target.parameters.iter().map(|&reg| target.registers[reg]))
+        }
+        (Callee::Closure(function), Arguments::Value(argument)) => matches!(
+            program.types[source.registers[function]],
+            Repr::Closure { domain, result }
+                if domain == source.registers[argument] && result == source.result
+        ),
+        // A checked handler interprets arithmetic failure before returning.
+        _ => false,
+    }
 }
 
 fn forwards_return(
@@ -82,7 +121,9 @@ fn incoming_edges(function: &Function) -> Vec<usize> {
                 incoming[*success] += 1;
                 incoming[*failure] += 1;
             }
-            End::TailSelf { failure, .. } => incoming[*failure] += 1,
+            End::TailSelf { failure, .. } | End::TailCall { failure, .. } => {
+                incoming[*failure] += 1
+            }
             End::Return(_) | End::Failure | End::Unreachable => {}
         }
     }
@@ -104,28 +145,28 @@ fn discard_dead_returns(function: &mut Function, mut block: BlockId, incoming: &
     }
 }
 
-fn validate(function: &Function, incoming: &[usize]) -> StageResult<()> {
+fn validate(program: &Program, id: usize, incoming: &[usize]) -> StageResult<()> {
+    let function = &program.functions[id];
     for (block, &edges) in function.blocks.iter().zip(incoming) {
         if edges == 0 && block.parameter.is_some() {
             return Err("tail transfer left a block parameter without inputs".into());
         }
-        let Some(End::TailSelf { arguments, failure }) = block.end else {
-            continue;
+        let valid = match block.end {
+            Some(End::TailSelf { arguments, failure }) => {
+                matches_signature(program, function, Callee::Direct(id), arguments)
+                    && propagates_failure(function, failure)
+            }
+            Some(End::TailCall {
+                callee,
+                arguments,
+                failure,
+            }) => {
+                matches_signature(program, function, callee, arguments)
+                    && propagates_failure(function, failure)
+            }
+            _ => true,
         };
-        let failure = &function.blocks[failure];
-        if function.has_captures
-            || !arguments
-                .registers()
-                .iter()
-                .map(|&reg| function.registers[reg])
-                .eq(function
-                    .parameters
-                    .iter()
-                    .map(|&reg| function.registers[reg]))
-            || failure.parameter.is_some()
-            || !failure.instructions.is_empty()
-            || !matches!(failure.end, Some(End::Failure))
-        {
+        if !valid {
             return Err("tail transfer changed the call signature or failure path".into());
         }
     }

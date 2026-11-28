@@ -106,12 +106,16 @@ Bytes, String, tuples, and ordinary nominal data. Module and local newtypes
 use their checked representations. Results keep the original nominal type
 spelling. Function and address values render as `<function>` and `<address>`.
 The profile supports recursion, higher-order calls with captures, and guarded
-recursive data. Rendering marks a repeated value on the active path as
-`<cycle>`. The build uses the same pinned Clang and Opt as hosted LLVM.
+recursive data. Recursive data renderers accept renderers for first-order type
+arguments that change along a recursive edge. Observation tracks active value
+identities and renders a repeated value on that path as `<cycle>`. The build
+uses the same pinned Clang and Opt as hosted LLVM.
 
 Nested calls and result rendering switch to compiled steps with explicit
 frames at depth 512. Live explicit frames have a 64 MiB storage limit.
-Proven direct self-tail calls reuse their activation.
+Proven ordinary tail calls use a compatible native tail call or replace the
+current explicit frame. Scoped callable contracts retain their checked
+authority during lowering, including in programs with no native imports.
 
 The standalone Int profile supports exact addition, multiplication, equality,
 and base-256 splitting, including uses as function values. Small values travel

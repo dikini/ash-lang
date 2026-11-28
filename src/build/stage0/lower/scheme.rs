@@ -1,6 +1,6 @@
 //! Keep ordinary prerequisite computations at type instantiation.
 
-use super::super::ir::{BlockId, End, Function, Instruction, Invoke, Repr, StageResult, Ty, UNIT};
+use super::super::ir::{BlockId, Function, Instruction, Invoke, Repr, StageResult, Ty, UNIT};
 use super::{Locals, Lowering, NodeId, Reg};
 
 impl Lowering<'_> {
@@ -25,7 +25,6 @@ impl Lowering<'_> {
         parent: &mut Function,
         site: &mut BlockId,
         locals: &Locals,
-        depth: usize,
     ) -> StageResult<Reg> {
         if !matches!(self.program.types[result], Repr::Closure { .. }) {
             return Err("deferred evidence must produce a callable".into());
@@ -54,7 +53,6 @@ impl Lowering<'_> {
             self.definitions.insert(key, function);
             let mut body = Function::new(UNIT, result);
             body.has_captures = !captures.is_empty();
-            let mut block = 0;
             let mut locals = Locals::new();
             if !captures.is_empty() {
                 let layout = self
@@ -62,7 +60,7 @@ impl Lowering<'_> {
                     .capture_layout(captures.iter().map(|&(_, ty, _)| ty).collect());
                 for (index, &(binder, ty, _)) in captures.iter().enumerate() {
                     let field = body.emit(
-                        block,
+                        0,
                         ty,
                         Instruction::Field {
                             record: 1,
@@ -73,16 +71,7 @@ impl Lowering<'_> {
                     locals.insert(binder, field);
                 }
             }
-            let value = self.lower_as(
-                expression,
-                result,
-                &mut body,
-                &mut block,
-                &locals,
-                depth + 1,
-            )?;
-            body.end(block, End::Return(value));
-            self.code[function] = Some(body);
+            self.schedule_body(function, expression, body, locals, true)?;
             function
         };
         let ty = self.intern(Repr::Closure {

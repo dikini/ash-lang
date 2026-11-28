@@ -210,6 +210,27 @@ fn emit_call_depth(ir: &mut String, block_id: BlockId) {
     writeln!(ir, "  br label %call_body{block_id}\ncall_body{block_id}:\n  %depth{block_id} = add i32 %depth, 1").unwrap();
 }
 
+pub(super) fn native_tail_compatible(
+    program: &Program,
+    source: &Function,
+    target: &Function,
+) -> bool {
+    target.can_fail()
+        && register_type(program, source.result) == register_type(program, target.result)
+        && source
+            .parameters
+            .iter()
+            .map(|&reg| register_type(program, source.registers[reg]))
+            .eq(target
+                .parameters
+                .iter()
+                .map(|&reg| register_type(program, target.registers[reg])))
+}
+
+fn emit_tail_return(ir: &mut String, block: BlockId, result: &str, value: &str, status: &str) {
+    writeln!(ir, "  %tail_ok{block} = insertvalue {{ i1, {result} }} zeroinitializer, i1 {status}, 0\n  %tail_result{block} = insertvalue {{ i1, {result} }} %tail_ok{block}, {result} %{value}, 1\n  ret {{ i1, {result} }} %tail_result{block}").unwrap();
+}
+
 fn emit_function(
     ir: &mut String,
     program: &Program,
@@ -281,6 +302,62 @@ fn emit_function(
             End::Jump { block, .. } => writeln!(ir, "  br label %b{block}").unwrap(),
             End::TailSelf { arguments, .. } => {
                 writeln!(ir, "  %call{block_id} = musttail call {native_result} @__ash_s0_f{id}(ptr %ctx, {}, ptr null, i32 %depth)\n  ret {native_result} %call{block_id}", operands(arguments.registers())).unwrap();
+            }
+            End::TailCall {
+                callee, arguments, ..
+            } => {
+                match callee {
+                    Callee::Direct(target) => {
+                        let callee = &program.functions[*target];
+                        let args = operands(arguments.registers());
+                        if native_tail_compatible(program, function, callee) {
+                            writeln!(ir, "  %call{block_id} = musttail call {native_result} @__ash_s0_f{target}(ptr %ctx, {args}, ptr null, i32 %depth)\n  ret {native_result} %call{block_id}").unwrap();
+                        } else {
+                            writeln!(ir, "  %tail_depth{block_id} = add i32 %depth, 1").unwrap();
+                            if callee.can_fail() {
+                                writeln!(ir, "  %call{block_id} = call {native_result} @__ash_s0_f{target}(ptr %ctx, {args}, ptr null, i32 %tail_depth{block_id})\n  ret {native_result} %call{block_id}").unwrap();
+                            } else {
+                                writeln!(ir, "  %call{block_id} = call {result} @__ash_s0_f{target}(ptr %ctx, {args}, ptr null, i32 %tail_depth{block_id})").unwrap();
+                                emit_tail_return(
+                                    ir,
+                                    block_id,
+                                    result,
+                                    &format!("call{block_id}"),
+                                    "true",
+                                );
+                            }
+                        }
+                    }
+                    Callee::Closure(reg) => {
+                        let Arguments::Value(argument) = arguments else {
+                            unreachable!("indirect tail call passes one value");
+                        };
+                        erase_word(
+                            ir,
+                            &format!("tail_arg{block_id}"),
+                            &format!("r{argument}"),
+                            ty(*argument),
+                        );
+                        // A closure entry may unpack fields or adapt the reply.
+                        // Bound those native adapters even when the erased ABI
+                        // happens to match the caller's current signature.
+                        writeln!(ir, "  %tail_entry{block_id} = load ptr, ptr %r{reg}\n  %tail_depth{block_id} = add i32 %depth, 1\n  %call{block_id} = call {{ i1, i64 }} %tail_entry{block_id}(ptr %ctx, i64 %tail_arg{block_id}, ptr %r{reg}, i32 %tail_depth{block_id})\n  %tail_status{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 0\n  %tail_word{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 1").unwrap();
+                        recover_word(
+                            ir,
+                            &format!("tail_value{block_id}"),
+                            &format!("tail_word{block_id}"),
+                            result,
+                        );
+                        emit_tail_return(
+                            ir,
+                            block_id,
+                            result,
+                            &format!("tail_value{block_id}"),
+                            &format!("%tail_status{block_id}"),
+                        );
+                    }
+                    Callee::CheckedHandler(_) => unreachable!("a checked handler must resume"),
+                }
             }
             End::Return(reg) if fallible => {
                 writeln!(ir, "  %ok{block_id} = insertvalue {{ i1, {result} }} {{ i1 true, {result} zeroinitializer }}, {result} %r{reg}, 1\n  ret {{ i1, {result} }} %ok{block_id}").unwrap();

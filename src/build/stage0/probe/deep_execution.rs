@@ -88,6 +88,26 @@ main () = {
         let (core, _) = compiled.effect_build_input().unwrap();
         let mut graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
         super::super::tail::lower(&mut graph, &mut TypeWorkBudget::unbounded()).unwrap();
+        if name == "checked-handler-520" {
+            assert!(
+                graph
+                    .functions
+                    .iter()
+                    .flat_map(|function| &function.blocks)
+                    .any(|block| {
+                        matches!(
+                            block.end,
+                            Some(ir::End::Invoke {
+                                operation: ir::Invoke::Call {
+                                    callee: ir::Callee::CheckedHandler(_),
+                                    ..
+                                },
+                                ..
+                            })
+                        )
+                    })
+            );
+        }
         if name == "deep-observation" {
             assert!(expected.contains("<cycle>"));
             assert!(

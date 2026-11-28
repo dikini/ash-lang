@@ -3,8 +3,8 @@
 use std::{collections::BTreeSet, fmt::Write};
 
 use super::{
-    emit_instructions, emit_simple_invoke, erase_word, load_field, machine, recover_word,
-    register_type,
+    Arguments, emit_instructions, emit_simple_invoke, erase_word, load_field, machine,
+    recover_word, register_type,
 };
 use crate::build::stage0::{
     CONTROL_HEADER_BYTES, CONTROL_SLOT_BYTES, CONTROL_STORAGE_LIMIT,
@@ -26,7 +26,7 @@ pub(super) fn runtime(ir: &mut String) {
 pub(super) fn shallow_entry(ir: &mut String, id: FunctionId, arguments: &str, result: &str) {
     use crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT;
 
-    writeln!(ir, "entry:\n  %shallow = icmp ult i32 %depth, {LLVM_NATIVE_CALL_DEPTH_LIMIT}\n  br i1 %shallow, label %b0, label %explicit\nexplicit:\n  %reply = alloca {{ i1, i64 }}\n  store {{ i1, i64 }} zeroinitializer, ptr %reply\n  %frame = call ptr @__ash_s0_push{id}(ptr %ctx, ptr null, ptr %reply, ptr %r1, {arguments})\n  call void @__ash_s0_run_control(ptr %ctx, ptr %frame)\n  %answer = load {{ i1, i64 }}, ptr %reply\n  %status = extractvalue {{ i1, i64 }} %answer, 0\n  %word = extractvalue {{ i1, i64 }} %answer, 1").unwrap();
+    writeln!(ir, "entry:\n  %shallow = icmp ult i32 %depth, {LLVM_NATIVE_CALL_DEPTH_LIMIT}\n  br i1 %shallow, label %b0, label %explicit\nexplicit:\n  %reply = alloca {{ i1, i64 }}\n  store {{ i1, i64 }} zeroinitializer, ptr %reply\n  %frame = call ptr @__ash_s0_push{id}(ptr %ctx, ptr null, ptr %reply, ptr null, ptr %r1, {arguments})\n  call void @__ash_s0_run_control(ptr %ctx, ptr %frame)\n  %answer = load {{ i1, i64 }}, ptr %reply\n  %status = extractvalue {{ i1, i64 }} %answer, 0\n  %word = extractvalue {{ i1, i64 }} %answer, 1").unwrap();
     recover_word(ir, "value", "word", result);
     writeln!(ir, "  %tagged = insertvalue {{ i1, {result} }} zeroinitializer, i1 %status, 0\n  %result = insertvalue {{ i1, {result} }} %tagged, {result} %value, 1\n  ret {{ i1, {result} }} %result").unwrap();
 }
@@ -57,7 +57,7 @@ pub(super) fn emit(
             .unwrap();
         }
         writeln!(ir, "
-define internal ptr @__ash_s0_push_indirect(ptr %ctx, ptr %parent, ptr %reply, ptr %environment, i64 %argument) {{
+define internal ptr @__ash_s0_push_indirect(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %environment, i64 %argument) {{
 entry:
   %fast = load ptr, ptr %environment
   br label %find
@@ -76,11 +76,11 @@ invalid:
 push:
   %entry_slot = getelementptr [{count} x ptr], ptr @__ash_s0_explicit_closures, i32 0, i64 %index
   %starter = load ptr, ptr %entry_slot
-  %frame = call ptr %starter(ptr %ctx, ptr %parent, ptr %reply, ptr %environment, i64 %argument)
+  %frame = call ptr %starter(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %environment, i64 %argument)
   ret ptr %frame
 }}").unwrap();
     } else {
-        ir.push_str("define internal ptr @__ash_s0_push_indirect(ptr %ctx, ptr %parent, ptr %reply, ptr %environment, i64 %argument) {\n  unreachable\n}\n");
+        ir.push_str("define internal ptr @__ash_s0_push_indirect(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %environment, i64 %argument) {\n  unreachable\n}\n");
     }
 
     for (id, function) in program.functions.iter().enumerate() {
@@ -128,9 +128,9 @@ impl FunctionWriter<'_> {
             .collect::<Vec<_>>();
         let bytes = self.function.registers.len() * CONTROL_SLOT_BYTES;
         writeln!(ir, "
-define internal ptr @__ash_s0_push{id}(ptr %ctx, ptr %parent, ptr %reply, ptr %r1, {}) {{
+define internal ptr @__ash_s0_push{id}(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %r1, {}) {{
 entry:
-  %frame = call ptr @__ash_s0_push_control(ptr %ctx, ptr %parent, ptr @__ash_s0_step{id}_0, i64 {bytes}, ptr %reply)
+  %frame = call ptr @__ash_s0_enter_control(ptr %ctx, ptr %parent, ptr @__ash_s0_step{id}_0, i64 {bytes}, ptr %reply, ptr %reused)
   %allocated = icmp ne ptr %frame, null
   br i1 %allocated, label %initialize, label %return
 initialize:", params.join(", ")).unwrap();
@@ -144,7 +144,7 @@ initialize:", params.join(", ")).unwrap();
             return;
         }
         writeln!(ir, "
-define internal ptr @__ash_s0_push_closure{id}(ptr %ctx, ptr %parent, ptr %reply, ptr %environment, i64 %word) {{
+define internal ptr @__ash_s0_push_closure{id}(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %environment, i64 %word) {{
 entry:").unwrap();
         let argument = self.ty(0);
         recover_word(ir, "argument", "word", argument);
@@ -166,7 +166,7 @@ entry:").unwrap();
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        writeln!(ir, "  %frame = call ptr @__ash_s0_push{id}(ptr %ctx, ptr %parent, ptr %reply, ptr %environment, {operands})\n  ret ptr %frame\n}}").unwrap();
+        writeln!(ir, "  %frame = call ptr @__ash_s0_push{id}(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %environment, {operands})\n  ret ptr %frame\n}}").unwrap();
     }
 
     fn step(&self, ir: &mut String, block: BlockId) {
@@ -238,6 +238,20 @@ entry:
                 }
                 self.step(ir, 0);
             }
+            End::TailCall {
+                callee, arguments, ..
+            } => {
+                ir.push_str("  %tail_parent = load ptr, ptr %frame\n  %tail_destination = getelementptr %s0_control, ptr %frame, i32 0, i32 3\n  %tail_reply = load ptr, ptr %tail_destination\n");
+                self.start_child(
+                    ir,
+                    *callee,
+                    *arguments,
+                    "%tail_parent",
+                    "%tail_reply",
+                    "%frame",
+                );
+                ir.push_str("  %pushed = icmp ne ptr %child, null\n  br i1 %pushed, label %transferred, label %refused\ntransferred:\n  ret ptr %child\nrefused:\n  store { i1, i64 } zeroinitializer, ptr %tail_reply\n  ret ptr %tail_parent\n");
+            }
             End::Return(reg) => {
                 erase_word(ir, "word", &format!("r{reg}"), self.ty(*reg));
                 ir.push_str("  %reply = insertvalue { i1, i64 } {i1 true, i64 0}, i64 %word, 1\n  %parent = call ptr @__ash_s0_return_control(ptr %frame, { i1, i64 } %reply)\n  ret ptr %parent\n");
@@ -276,6 +290,38 @@ entry:
         ir.push_str("}\n");
     }
 
+    fn start_child(
+        &self,
+        ir: &mut String,
+        callee: Callee,
+        arguments: Arguments,
+        parent: &str,
+        reply: &str,
+        reused: &str,
+    ) {
+        let context = format!("ptr %ctx, ptr {parent}, ptr {reply}, ptr {reused}");
+        match (callee, arguments) {
+            (Callee::Direct(target), arguments) => {
+                let params = arguments
+                    .registers()
+                    .iter()
+                    .map(|reg| format!("{} %r{reg}", self.ty(*reg)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                writeln!(
+                    ir,
+                    "  %child = call ptr @__ash_s0_push{target}({context}, ptr null, {params})"
+                )
+                .unwrap();
+            }
+            (Callee::Closure(reg) | Callee::CheckedHandler(reg), Arguments::Value(argument)) => {
+                erase_word(ir, "argument", &format!("r{argument}"), self.ty(argument));
+                writeln!(ir, "  %child = call ptr @__ash_s0_push_indirect({context}, ptr %r{reg}, i64 %argument)").unwrap();
+            }
+            _ => unreachable!("checked continuation call"),
+        }
+    }
+
     fn call(
         &self,
         ir: &mut String,
@@ -300,18 +346,10 @@ entry:
         }
         ir.push_str("  %pending = getelementptr %s0_control, ptr %frame, i32 0, i32 4\n");
         match operation {
-            Invoke::Call { callee: Callee::Direct(target), arguments } => {
-                let params = arguments.registers().iter().map(|reg| format!("{} %r{reg}", self.ty(*reg))).collect::<Vec<_>>().join(", ");
-                writeln!(ir, "  %child = call ptr @__ash_s0_push{target}(ptr %ctx, ptr %frame, ptr %pending, ptr null, {params})").unwrap();
+            Invoke::Call { callee, arguments } => {
+                self.start_child(ir, *callee, *arguments, "%frame", "%pending", "null");
             }
-            Invoke::Call {
-                callee: Callee::Closure(reg) | Callee::CheckedHandler(reg),
-                arguments: super::Arguments::Value(argument),
-            } => {
-                erase_word(ir, "argument", &format!("r{argument}"), self.ty(*argument));
-                writeln!(ir, "  %child = call ptr @__ash_s0_push_indirect(ptr %ctx, ptr %frame, ptr %pending, ptr %r{reg}, i64 %argument)").unwrap();
-            }
-            Invoke::Instantiate(_) => ir.push_str("  %child = call ptr @__ash_s0_push_indirect(ptr %ctx, ptr %frame, ptr %pending, ptr %environment, i64 0)\n"),
+            Invoke::Instantiate(_) => ir.push_str("  %child = call ptr @__ash_s0_push_indirect(ptr %ctx, ptr %frame, ptr %pending, ptr null, ptr %environment, i64 0)\n"),
             _ => unreachable!("checked continuation call"),
         }
         writeln!(ir, "  %pushed = icmp ne ptr %child, null\n  br i1 %pushed, label %suspend, label %failed\nsuspend:\n  store ptr @__ash_s0_resume{id}_{block}, ptr %step\n  ret ptr %child\nfailed:").unwrap();
@@ -395,6 +433,9 @@ fn end_inputs(end: &End, inputs: &mut BTreeSet<Reg>) {
         End::Branch { test, .. } => inputs.extend([*test]),
         End::Jump { value, .. } | End::Return(value) => inputs.extend([*value]),
         End::TailSelf { arguments, .. } => inputs.extend(arguments.registers()),
+        End::TailCall {
+            callee, arguments, ..
+        } => call_inputs(*callee, *arguments, inputs),
         End::Failure | End::Unreachable => (),
         End::Invoke { operation, .. } => match operation {
             Invoke::QuoteGuard
@@ -416,12 +457,14 @@ fn end_inputs(end: &End, inputs: &mut BTreeSet<Reg>) {
                 inputs.insert(*source);
                 inputs.extend(suffix);
             }
-            Invoke::Call { callee, arguments } => {
-                if let Callee::Closure(reg) | Callee::CheckedHandler(reg) = callee {
-                    inputs.insert(*reg);
-                }
-                inputs.extend(arguments.registers());
-            }
+            Invoke::Call { callee, arguments } => call_inputs(*callee, *arguments, inputs),
         },
     }
+}
+
+fn call_inputs(callee: Callee, arguments: Arguments, inputs: &mut BTreeSet<Reg>) {
+    if let Callee::Closure(reg) | Callee::CheckedHandler(reg) = callee {
+        inputs.insert(reg);
+    }
+    inputs.extend(arguments.registers());
 }

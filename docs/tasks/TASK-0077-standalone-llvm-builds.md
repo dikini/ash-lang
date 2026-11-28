@@ -296,15 +296,35 @@ Beyond the shallow native call threshold, generated steps suspend and resume
 in bounded explicit frames. The linked probes match Core for 520 direct and
 captured calls, checked I32 failure handling at that depth, and observation of
 a 700-link chain ending in a cycle. They also verify that explicit frame
-exhaustion publishes no result. The renderer checks recursive identity by
-scanning the active path, so cycle-aware rendering can take quadratic time
-on deep chains.
+exhaustion publishes no result. At that checkpoint, cycle checks still
+scanned the active path at each recursive node.
 
 The native import probe verifies shared libc declarations for `malloc` and
 `free`, including a source `free(NULL)` call retained through LLVM optimization.
 Incompatible signatures and reserved implementation names fail preparation.
 The combined owned-search C oracle also passes when acquisition, replay,
 ticket close, and arena release run beyond the shallow call threshold.
+
+Standalone admits checked pure scoped callables. The lowering worklist
+walks sequential bindings and exhaustive destructuring in order, and
+schedules ordinary function bodies and deferred recipes with their lexical
+native scopes. Its probes cover 152 destructuring binds, a 143-function
+chain, short preparation work, and source rejection of an escaping scope.
+
+Result observation generates shared workers for first-order type arguments
+and specializes higher-kinded recipes with explicit captured renderers.
+The recursive cases include growing and swapped type arguments, tuple
+payloads, and a partial type constructor that captures an outer type
+argument. A per-observation identity set tracks active recursive values.
+Recursive edges that expand a higher-kinded recipe can still exhaust
+preparation work even when Core renders a finite result.
+
+Tail lowering recognizes result and failure forwarding across direct and
+indirect calls. Compatible direct calls use LLVM tail transfers. The
+explicit path preserves the return destination and replaces or reuses the
+active frame. A 4 KiB control probe compares mutual, differing-signature,
+and captured calls with Core. The untransformed graph reaches its capacity
+boundary before publishing a result.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

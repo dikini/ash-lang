@@ -16,7 +16,9 @@ use crate::{
 };
 
 mod deep_execution;
+mod generic_observation;
 mod remaining_data;
+mod tail_calls;
 
 const CAPTURED_SCHEME: &str = r#"main : Unit -> ((Bool, Int), (Int, Int))
 main () = {
@@ -68,22 +70,29 @@ fn link_with_work(
     archives: &[PathBuf],
     runtime_work: u64,
 ) -> PathBuf {
+    let contents = llvm::emit_with_runtime_work(
+        program,
+        refuse,
+        counts,
+        runtime_work,
+        &mut TypeWorkBudget::unbounded(),
+    )
+    .unwrap();
+    link_ir(directory, name, program, archives, &contents)
+}
+
+fn link_ir(
+    directory: &Path,
+    name: &str,
+    program: &ir::Program,
+    archives: &[PathBuf],
+    contents: &str,
+) -> PathBuf {
     let stem = directory.join(name);
     let ir = stem.with_extension("ll");
     let object = stem.with_extension("o");
     let map = stem.with_extension("map");
-    fs::write(
-        &ir,
-        llvm::emit_with_runtime_work(
-            program,
-            refuse,
-            counts,
-            runtime_work,
-            &mut TypeWorkBudget::unbounded(),
-        )
-        .unwrap(),
-    )
-    .expect("write emitted LLVM IR");
+    fs::write(&ir, contents).expect("write emitted LLVM IR");
     command(
         Command::new("opt-21")
             .args(["-passes=verify", "-disable-output"])
@@ -97,12 +106,20 @@ fn link_with_work(
             .arg(&object),
     );
     let mut inputs = archives.to_vec();
-    if program.uses_integers || program.uses_packed || program.uses_machine {
+    let integers = program.uses_integers || program.uses_packed || program.uses_machine;
+    let render = program.recursive_data && program.display.is_some();
+    if integers || render {
         let source = stem.with_extension("runtime.c");
         let object = stem.with_extension("runtime.o");
         fs::write(
             &source,
-            super::native_runtime_source(program.uses_packed, program.uses_machine).as_bytes(),
+            super::native_runtime_source(
+                integers,
+                program.uses_packed,
+                program.uses_machine,
+                render,
+            )
+            .as_bytes(),
         )
         .unwrap();
         command(

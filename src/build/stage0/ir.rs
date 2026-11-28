@@ -79,6 +79,7 @@ pub struct Program {
 #[derive(Debug)]
 pub struct ResultDisplay {
     pub label: String,
+    pub root: usize,
     pub nodes: Vec<DisplayNode>,
 }
 
@@ -101,9 +102,13 @@ pub enum DisplayForm {
     Tuple {
         layout: LayoutId,
         children: Vec<usize>,
-        parentheses: bool,
     },
     Nominal(Vec<DisplayCase>),
+    Parameter(usize),
+    Apply {
+        worker: usize,
+        arguments: Vec<usize>,
+    },
 }
 
 #[derive(Debug)]
@@ -358,6 +363,11 @@ pub enum End {
         arguments: Arguments,
         failure: BlockId,
     },
+    TailCall {
+        callee: Callee,
+        arguments: Arguments,
+        failure: BlockId,
+    },
     Return(Reg),
     Failure,
     Unreachable,
@@ -430,19 +440,25 @@ impl Function {
     }
 
     pub fn can_fail(&self) -> bool {
-        self.blocks
-            .iter()
-            .any(|block| matches!(block.end, Some(End::Invoke { .. } | End::TailSelf { .. })))
+        self.blocks.iter().any(|block| {
+            matches!(
+                block.end,
+                Some(End::Invoke { .. } | End::TailSelf { .. } | End::TailCall { .. })
+            )
+        })
     }
 
     pub fn has_calls(&self) -> bool {
         self.blocks.iter().any(|block| {
             matches!(
                 block.end,
-                Some(End::Invoke {
-                    operation: Invoke::Call { .. } | Invoke::Instantiate(_),
-                    ..
-                })
+                Some(
+                    End::TailCall { .. }
+                        | End::Invoke {
+                            operation: Invoke::Call { .. } | Invoke::Instantiate(_),
+                            ..
+                        }
+                )
             )
         })
     }

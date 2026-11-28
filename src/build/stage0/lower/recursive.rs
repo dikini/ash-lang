@@ -119,7 +119,7 @@ impl Lowering<'_> {
                 .core
                 .tuple_parameters(source.body(), source.parameter().id())
                 .filter(|plan| (1..=super::MAX_FIELD_ARGUMENTS).contains(&plan.arity));
-            let function = self.function(initializer, &captures, fields, depth)?;
+            let function = self.function(initializer, &captures, fields)?;
             let environment = placement.map(|(index, layout)| {
                 let record = part(body, *block, index);
                 captures_to_store.push((record, layout, captures));

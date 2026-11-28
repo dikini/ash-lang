@@ -38,6 +38,9 @@ fn runtime_signature(program: &Program, name: &str) -> Option<Signature> {
     // These declarations are used by the separately compiled C helpers or
     // introduced when LLVM lowers memory operations.
     Some(match name {
+        "calloc" if program.recursive_data && program.display.is_some() => {
+            (Reply::Address, &[Scalar(USize), Scalar(USize)])
+        }
         "memcpy" => (Reply::Address, &[Address, Bytes, Scalar(USize)]),
         "memset" => (Reply::Address, &[Address, Scalar(I32), Scalar(USize)]),
         "fwrite" => (

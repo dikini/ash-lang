@@ -73,6 +73,7 @@ fn lower_checked(
         work,
         globals: HashMap::new(),
         code: Vec::new(),
+        pending: Vec::new(),
         definitions: HashMap::new(),
         constructor_functions: HashMap::new(),
         intrinsic_functions: HashMap::new(),
@@ -159,6 +160,7 @@ fn lower_checked(
     let result = lower.expr(root, &mut entry, &mut block, &Locals::new(), 0)?;
     entry.end(block, End::Return(result));
     lower.code[0] = Some(entry);
+    lower.finish_pending_bodies()?;
     if !matches!(result_source.unqualified_shape(), Type::Bool | Type::Int) {
         lower.program.display = Some(lower.observe_result(result_source)?);
     }
@@ -188,12 +190,22 @@ fn lower_checked(
     Ok(lower.program)
 }
 
+struct PendingBody {
+    id: FunctionId,
+    source: NodeId,
+    body: Function,
+    locals: Locals,
+    native_scopes: Vec<NodeId>,
+    coerce_result: bool,
+}
+
 struct Lowering<'a> {
     work: &'a mut TypeWorkBudget,
     core: CheckedCore<'a>,
     quote_guards: HashSet<NodeId>,
     globals: HashMap<BinderId, NodeId>,
     code: Vec<Option<Function>>,
+    pending: Vec<PendingBody>,
     definitions: HashMap<(NodeId, Vec<NodeId>, bool), FunctionId>,
     constructor_functions: HashMap<ConstructorId, (FunctionId, Ty)>,
     intrinsic_functions: HashMap<NodeId, FunctionId>,
@@ -243,9 +255,6 @@ impl<'a> Lowering<'a> {
             return Err("type depth exceeds standalone lowering capacity".into());
         }
         if let Some(function) = ty.function_view() {
-            if self.native.is_empty() && function.authority().is_some() {
-                return Err("authority-carrying call outside the standalone profile".into());
-            }
             let domain = self.ty_at(function.domain(), depth + 1)?;
             let result = self.ty_at(function.value(), depth + 1)?;
             return Ok(self.intern(Repr::Closure { domain, result }));
@@ -497,7 +506,6 @@ impl<'a> Lowering<'a> {
         id: NodeId,
         captures: &[(BinderId, Ty)],
         fields: Option<TupleParameters>,
-        depth: usize,
     ) -> StageResult<FunctionId> {
         self.pay(self.native_scopes.len())?;
         let key = (id, self.native_scopes.clone(), fields.is_some());
@@ -516,7 +524,6 @@ impl<'a> Lowering<'a> {
         self.definitions.insert(key, function);
         let mut body = Function::new(domain, result);
         body.has_captures = !captures.is_empty();
-        let mut block = 0;
         let mut locals = Locals::from([(node.parameter().id(), 0)]);
         if !captures.is_empty() {
             let layout = self
@@ -524,7 +531,7 @@ impl<'a> Lowering<'a> {
                 .capture_layout(captures.iter().map(|capture| capture.1).collect());
             for (index, &(binder, ty)) in captures.iter().enumerate() {
                 let field = body.emit(
-                    block,
+                    0,
                     ty,
                     Instruction::Field {
                         record: 1,
@@ -555,13 +562,75 @@ impl<'a> Lowering<'a> {
         } else {
             node.body()
         };
-        let value = self.expr(source, &mut body, &mut block, &locals, depth + 1)?;
-        if body.registers[value] != result {
-            return Err("function result representation mismatch".into());
-        }
-        body.end(block, End::Return(value));
-        self.code[function] = Some(body);
+        self.schedule_body(function, source, body, locals, false)?;
         Ok(function)
+    }
+
+    fn schedule_body(
+        &mut self,
+        id: FunctionId,
+        source: NodeId,
+        body: Function,
+        locals: Locals,
+        coerce_result: bool,
+    ) -> StageResult<()> {
+        self.pay(1 + self.native_scopes.len())?;
+        self.pending.try_reserve(1).map_err(|_| Failure::Resource)?;
+        self.pending.push(PendingBody {
+            id,
+            source,
+            body,
+            locals,
+            native_scopes: self.native_scopes.clone(),
+            coerce_result,
+        });
+        Ok(())
+    }
+
+    fn finish_pending_bodies(&mut self) -> StageResult<()> {
+        while let Some(PendingBody {
+            id,
+            source,
+            mut body,
+            locals,
+            native_scopes,
+            coerce_result,
+        }) = self.pending.pop()
+        {
+            // Queue entries retain the lexical interpretation coordinates at
+            // definition time. Other bodies can be lowered in any order.
+            if self.native_scopes != native_scopes {
+                self.native_scopes = native_scopes;
+                self.native.clear();
+                for &scope in &self.native_scopes {
+                    let NodeKind::Operation(EffectOperation::NativeInterpret(interpret)) =
+                        self.core.node(scope).ok_or("missing native scope")?.kind
+                    else {
+                        return Err("invalid native scope coordinate".into());
+                    };
+                    self.work
+                        .charge(interpret.interpretations().len())
+                        .map_err(|()| Failure::Resource)?;
+                    self.native
+                        .try_reserve(interpret.interpretations().len())
+                        .map_err(|_| Failure::Resource)?;
+                    self.native.extend(interpret.interpretations());
+                }
+            }
+            let result = body.result;
+            let mut block = 0;
+            let value = if coerce_result {
+                self.lower_as(source, result, &mut body, &mut block, &locals, 0)?
+            } else {
+                self.expr(source, &mut body, &mut block, &locals, 0)?
+            };
+            if body.registers[value] != result {
+                return Err("function result representation mismatch".into());
+            }
+            body.end(block, End::Return(value));
+            self.code[id] = Some(body);
+        }
+        Ok(())
     }
 
     fn closure(
@@ -571,7 +640,6 @@ impl<'a> Lowering<'a> {
         body: &mut Function,
         block: &mut BlockId,
         locals: &Locals,
-        depth: usize,
     ) -> StageResult<Reg> {
         let captures = self.captures(id, body, locals)?;
         let PureExprKind::Value(PureValue::Function(source)) = self.kind(id)? else {
@@ -585,7 +653,7 @@ impl<'a> Lowering<'a> {
             .iter()
             .map(|&(binder, ty, _)| (binder, ty))
             .collect::<Vec<_>>();
-        let function = self.function(id, &capture_types, fields, depth)?;
+        let function = self.function(id, &capture_types, fields)?;
         Ok(self.materialize_closure(function, ty, captures, body, block))
     }
 
@@ -756,14 +824,14 @@ impl<'a> Lowering<'a> {
                         .get(&variable.binder())
                         .ok_or("unknown checked binding")?;
                     if matches!(self.kind(id)?, PureExprKind::Value(PureValue::Function(_))) {
-                        self.closure(id, ty, body, block, locals, depth)?
+                        self.closure(id, ty, body, block, locals)?
                     } else {
                         nested(self, id, body, block)?
                     }
                 }
             }
             PureExprKind::Value(PureValue::Function(_)) => {
-                self.closure(id, ty, body, block, locals, depth)?
+                self.closure(id, ty, body, block, locals)?
             }
             PureExprKind::Computation(PureComputation::TypeAbstraction(scheme)) => {
                 if matches!(self.core, CheckedCore::Pure(_)) {
@@ -772,7 +840,7 @@ impl<'a> Lowering<'a> {
                     let value = nested(self, value, body, block)?;
                     self.coerce(value, ty, body, *block)?
                 } else {
-                    self.deferred_scheme(id, scheme.body(), ty, body, block, locals, depth)?
+                    self.deferred_scheme(id, scheme.body(), ty, body, block, locals)?
                 }
             }
             PureExprKind::Computation(PureComputation::TypeApplication(application)) => {
@@ -873,25 +941,8 @@ impl<'a> Lowering<'a> {
                     },
                 )
             }
-            PureExprKind::Computation(PureComputation::Bind(binding)) => {
-                let mut extended = locals.clone();
-                let mut binding = binding;
-                loop {
-                    let value =
-                        self.expr(binding.initializer(), body, block, &extended, depth + 1)?;
-                    extended.insert(binding.binder().id(), value);
-                    let remainder = binding.body();
-                    if let Some(node) = self.core.node(remainder)
-                        && let NodeKind::Pure(PureExprKind::Computation(PureComputation::Bind(
-                            next,
-                        ))) = node.kind
-                    {
-                        self.pay(32)?;
-                        binding = next;
-                    } else {
-                        break self.expr(remainder, body, block, &extended, depth + 1)?;
-                    }
-                }
+            PureExprKind::Computation(PureComputation::Bind(_)) => {
+                self.binding_sequence(id, body, block, locals, depth)?
             }
             PureExprKind::Computation(PureComputation::RecursiveBind(group)) => {
                 self.recursive(group, body, block, locals, depth)?
@@ -902,6 +953,11 @@ impl<'a> Lowering<'a> {
             PureExprKind::Computation(PureComputation::NewtypeConversion(conversion)) => {
                 let value = nested(self, conversion.child(), body, block)?;
                 self.coerce(value, ty, body, *block)?
+            }
+            PureExprKind::Computation(PureComputation::Match(matching))
+                if matching.arms().len() == 1 =>
+            {
+                self.binding_sequence(id, body, block, locals, depth)?
             }
             PureExprKind::Computation(PureComputation::Match(matching)) => {
                 let value = nested(self, matching.scrutinee(), body, block)?;
@@ -941,6 +997,61 @@ impl<'a> Lowering<'a> {
             return Err("expression representation mismatch".into());
         }
         Ok(value)
+    }
+
+    fn binding_sequence(
+        &mut self,
+        start: NodeId,
+        body: &mut Function,
+        block: &mut BlockId,
+        locals: &Locals,
+        depth: usize,
+    ) -> StageResult<Reg> {
+        let mut locals = locals.clone();
+        let mut current = start;
+        let mut unmatched = None;
+        loop {
+            match self
+                .core
+                .node(current)
+                .ok_or("missing binding expression")?
+                .kind
+            {
+                NodeKind::Pure(PureExprKind::Computation(PureComputation::Bind(binding))) => {
+                    if current != start {
+                        self.pay(32)?;
+                    }
+                    let value =
+                        self.expr(binding.initializer(), body, block, &locals, depth + 1)?;
+                    locals.insert(binding.binder().id(), value);
+                    current = binding.body();
+                }
+                NodeKind::Pure(PureExprKind::Computation(PureComputation::Match(matching)))
+                    if let [arm] = matching.arms() =>
+                {
+                    if current != start {
+                        self.pay(32)?;
+                    }
+                    let value = self.expr(matching.scrutinee(), body, block, &locals, depth + 1)?;
+                    let failure = *unmatched.get_or_insert_with(|| {
+                        let failure = body.block(None);
+                        body.end(failure, End::Unreachable);
+                        failure
+                    });
+                    self.pattern(
+                        arm.pattern(),
+                        value,
+                        body,
+                        block,
+                        failure,
+                        &mut locals,
+                        depth + 1,
+                    )?;
+                    current = arm.body();
+                }
+                _ => return self.expr(current, body, block, &locals, depth + 1),
+            }
+        }
     }
 
     fn integer_literal(
@@ -1119,7 +1230,7 @@ impl<'a> Lowering<'a> {
             && plan.arity == tuple.elements().len()
             && (1..=MAX_FIELD_ARGUMENTS).contains(&plan.arity)
         {
-            let callee = Callee::Direct(self.function(definition, &[], Some(plan), depth)?);
+            let callee = Callee::Direct(self.function(definition, &[], Some(plan))?);
             let fields = self.program.layouts[layout].fields.clone();
             if fields.len() != plan.arity {
                 return Err("split call has an incompatible tuple layout".into());
@@ -1139,7 +1250,7 @@ impl<'a> Lowering<'a> {
                 },
             ));
         }
-        let callee = Callee::Direct(self.function(definition, &[], None, depth)?);
+        let callee = Callee::Direct(self.function(definition, &[], None)?);
         let argument = lower_operand(self, argument, domain, body, block)?;
         Ok((callee, Arguments::Value(argument)))
     }
