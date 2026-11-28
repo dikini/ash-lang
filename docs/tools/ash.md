@@ -133,11 +133,11 @@ options below. Native declarations use a link name outside the executable's
 entry, internal symbols, and its C allocation and output functions.
 
 Preparation lowers validated Core to typed blocks. The executable starts
-through the platform C startup, runs generated code, and prints the Boolean
-result with its type. It links with the platform C library and each declared
-native input. The build retains `ash-module.ll`, `ash-module.o`,
-the native link map, and the native
-build log in `.ash-build`. The Cargo cache option applies to hosted builds.
+through the platform C startup, runs generated code, and prints its result
+with its type. It links with the platform C library and each declared native
+input. The build retains `ash-module.ll`, `ash-module.o`, the native link map,
+and the native build log in `.ash-build`. The Cargo cache option applies to
+hosted builds.
 Standalone build admission reports unsupported programs before linking.
 
 ### Native link inputs
