@@ -105,6 +105,7 @@ fn lower_checked(
         nominals: HashMap::new(),
         interpreted,
         program: Program {
+            helper_namespace: None,
             types: vec![
                 Repr::Bool,
                 Repr::Unit,
@@ -186,6 +187,8 @@ fn lower_checked(
         lower.program.display = Some(lower.observe_result(result_source)?);
     }
     super::native_symbols::validate_imports(&lower.program)?;
+    lower.program.helper_namespace =
+        super::native_symbols::helper_namespace(&lower.program, lower.work)?;
     lower.program.functions = lower
         .code
         .into_iter()

@@ -29,7 +29,20 @@ pub(super) fn native_runtime_source(
     packed: bool,
     machine: bool,
     render: bool,
+    helper_namespace: Option<usize>,
 ) -> Cow<'static, str> {
+    let code = runtime_source(integers, packed, machine, render);
+    if let Some(namespace) = helper_namespace {
+        Cow::Owned(code.replace(
+            native_symbols::HELPER_PREFIX,
+            &native_symbols::helper_prefix(namespace),
+        ))
+    } else {
+        code
+    }
+}
+
+fn runtime_source(integers: bool, packed: bool, machine: bool, render: bool) -> Cow<'static, str> {
     let integer = include_str!("integer.c");
     let render_path = include_str!("render_path.c");
     if !integers {
@@ -53,6 +66,7 @@ pub(super) fn native_runtime_source(
 
 pub(super) struct PreparedCode {
     pub llvm: String,
+    pub helper_namespace: Option<usize>,
     pub integer_runtime: bool,
     pub packed_runtime: bool,
     pub machine_runtime: bool,
@@ -78,6 +92,7 @@ fn prepare(mut program: ir::Program, work: &mut TypeWorkBudget) -> Result<Prepar
     tail::lower(&mut program, work)?;
     Ok(PreparedCode {
         llvm: llvm::emit(&program, None, false, work)?,
+        helper_namespace: program.helper_namespace,
         integer_runtime: program.uses_integers || program.uses_packed || program.uses_machine,
         packed_runtime: program.uses_packed,
         machine_runtime: program.uses_machine,

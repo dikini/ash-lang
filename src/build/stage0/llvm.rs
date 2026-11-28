@@ -138,7 +138,29 @@ pub(super) fn emit_with_runtime_work(
         );
     }
     work.charge(ir.len()).map_err(|()| Failure::Resource)?;
-    super::native_symbols::validate_generated_names(program, &ir, work)?;
+    if let Some(namespace) = program.helper_namespace {
+        // Generated names use bare LLVM identifiers. Checked foreign names
+        // use quoted, exact linker names. User strings are byte-escaped.
+        const GENERATED: &str = "@__ash_s0_";
+        let prefix = format!("@{}", super::native_symbols::helper_prefix(namespace));
+        let mut renamed = String::new();
+        let mut position = 0;
+        work.charge(ir.len()).map_err(|_| Failure::Resource)?;
+        for (offset, _) in ir.match_indices(GENERATED) {
+            let span = &ir[position..offset];
+            renamed
+                .try_reserve(span.len() + prefix.len())
+                .map_err(|_| Failure::Resource)?;
+            renamed.push_str(span);
+            renamed.push_str(&prefix);
+            position = offset + GENERATED.len();
+        }
+        renamed
+            .try_reserve(ir.len() - position)
+            .map_err(|_| Failure::Resource)?;
+        renamed.push_str(&ir[position..]);
+        return Ok(renamed);
+    }
     Ok(ir)
 }
 
@@ -163,7 +185,8 @@ fn link_name(name: &str) -> String {
     // It also keeps it distinct from internal LLVM identifiers.
     let mut escaped = String::from("@\"\\01");
     for byte in name.bytes() {
-        if byte.is_ascii_graphic() && !matches!(byte, b'\\' | b'"') {
+        // Keep an embedded @ out of the generated-identifier namespace pass.
+        if byte.is_ascii_graphic() && !matches!(byte, b'\\' | b'"' | b'@') {
             escaped.push(char::from(byte));
         } else {
             write!(escaped, "\\{byte:02X}").unwrap();

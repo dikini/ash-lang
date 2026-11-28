@@ -157,8 +157,9 @@ The compiler uses the original checked declarations installed by the
 program's native interpretations, keeps byte backing
 live through the call, and reserves pointer-pair result backing before
 invoking the provider. Link archives and shared libraries with the native
-input options below. Native declarations keep the executable entry and
-internal names reserved. Checked ABI-compatible declarations can share
+input options below. The executable entry and process ABI names retain
+their platform roles. Generated helpers use names distinct from checked
+provider symbols. ABI-compatible declarations can share
 the fixed signatures of C runtime functions such as `malloc` and `free`.
 References use normal native linker binding, including symbol interposition.
 A callable with a latent native request can be observed without a linked

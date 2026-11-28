@@ -128,6 +128,7 @@ fn link_ir(
                 program.uses_packed,
                 program.uses_machine,
                 render,
+                program.helper_namespace,
             )
             .as_bytes(),
         )

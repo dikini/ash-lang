@@ -63,6 +63,7 @@ pub struct Layout {
 
 #[derive(Debug)]
 pub struct Program {
+    pub helper_namespace: Option<usize>,
     pub types: Vec<Repr>,
     pub layouts: Vec<Layout>,
     pub functions: Vec<Function>,

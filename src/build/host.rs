@@ -104,6 +104,7 @@ pub struct PreparedProgramBuild {
     packed_runtime: bool,
     machine_runtime: bool,
     render_runtime: bool,
+    helper_namespace: Option<usize>,
     preparation_work: usize,
     compilation_work: CompilationWork,
 }
@@ -432,6 +433,7 @@ fn prepare_program_with_linkage(
             packed_runtime: code.packed_runtime,
             machine_runtime: code.machine_runtime,
             render_runtime: code.render_runtime,
+            helper_namespace: code.helper_namespace,
             preparation_work: work.used(),
             compilation_work: *program.compilation_work(),
         });
@@ -502,6 +504,7 @@ fn prepare_program_with_linkage(
         packed_runtime: false,
         machine_runtime: false,
         render_runtime: false,
+        helper_namespace: None,
         preparation_work: work.used(),
         compilation_work: *program.compilation_work(),
     })
@@ -744,6 +747,7 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
                 prepared.packed_runtime,
                 prepared.machine_runtime,
                 prepared.render_runtime,
+                prepared.helper_namespace,
             )
             .as_bytes(),
         )?;

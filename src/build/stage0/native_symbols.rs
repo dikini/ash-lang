@@ -94,38 +94,38 @@ pub(super) fn validate_imports(program: &Program) -> StageResult<()> {
     Ok(())
 }
 
-pub(super) fn validate_generated_names(
+pub(super) const HELPER_PREFIX: &str = "__ash_s0_";
+
+pub(super) fn helper_prefix(namespace: usize) -> String {
+    format!("{HELPER_PREFIX}{namespace}_")
+}
+
+pub(super) fn helper_namespace(
     program: &Program,
-    ir: &str,
     work: &mut TypeWorkBudget,
-) -> StageResult<()> {
+) -> StageResult<Option<usize>> {
     work.charge(program.imports.len())
         .map_err(|_| Failure::Resource)?;
-    let mut imported = HashSet::new();
+    let mut numbered = HashSet::new();
+    let mut requested = false;
     for import in &program.imports {
         let name = import.name.trim_start_matches(".L");
-        if name.starts_with("__ash_s0_") {
-            imported.try_reserve(1).map_err(|_| Failure::Resource)?;
-            imported.insert(name);
-        }
-    }
-    if imported.is_empty() {
-        return Ok(());
-    }
-    work.charge(ir.len()).map_err(|_| Failure::Resource)?;
-    for line in ir.lines() {
-        let name = if let Some(global) = line.strip_prefix('@') {
-            global.split_once(' ').map(|(name, _)| name)
-        } else if line.starts_with("define ") || line.starts_with("declare ") {
-            line.split_once('@')
-                .and_then(|(_, rest)| rest.split_once('('))
-                .map(|(name, _)| name)
-        } else {
-            None
+        let Some(suffix) = name.strip_prefix(HELPER_PREFIX) else {
+            continue;
         };
-        if name.is_some_and(|name| imported.contains(name)) {
-            return Err("native symbol conflicts with a standalone implementation symbol".into());
+        requested = true;
+        work.charge(suffix.len()).map_err(|_| Failure::Resource)?;
+        if let Some((prefix, _)) = suffix.split_once('_')
+            && let Ok(index) = prefix.parse::<usize>()
+        {
+            numbered.try_reserve(1).map_err(|_| Failure::Resource)?;
+            numbered.insert(index);
         }
     }
-    Ok(())
+    if !requested {
+        return Ok(None);
+    }
+    work.charge(1 + numbered.len())
+        .map_err(|_| Failure::Resource)?;
+    Ok((0..=numbered.len()).find(|index| !numbered.contains(index)))
 }
