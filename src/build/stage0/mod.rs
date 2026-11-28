@@ -7,6 +7,7 @@ mod llvm;
 mod lower;
 #[cfg(test)]
 mod probe;
+mod tail;
 
 const STORAGE_REFUSED: &str = "runtime.storage-reservation-failed";
 const WORK_EXHAUSTED: &str = "runtime.work-budget-exhausted";
@@ -23,7 +24,8 @@ pub(super) fn prepare(
     core: &ValidatedEffectProgram,
     work: &mut TypeWorkBudget,
 ) -> Result<PreparedCode, Failure> {
-    let program = lower::lower(core, work)?;
+    let mut program = lower::lower(core, work)?;
+    tail::lower(&mut program, work)?;
     Ok(PreparedCode {
         llvm: llvm::emit(&program, None, false, work)?,
         integer_runtime: program.uses_integers,

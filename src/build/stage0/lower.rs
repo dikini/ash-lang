@@ -299,6 +299,7 @@ impl<'a> Lowering<'a> {
         self.code.push(None);
         self.definitions.insert(key, function);
         let mut body = Function::new(domain, result);
+        body.has_captures = !captures.is_empty();
         let mut block = 0;
         let mut locals = Locals::from([(node.parameter().id(), 0)]);
         if !captures.is_empty() {

@@ -254,6 +254,16 @@ fn boolean_map_fold() {
     let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
     let (expected, _) = execute::execute(&graph, false);
     assert_eq!(expected, Err(super::CALL_DEPTH_EXHAUSTED));
+    let mut graph = graph;
+    super::tail::lower(&mut graph, &mut TypeWorkBudget::unbounded()).unwrap();
+    assert!(
+        graph
+            .functions
+            .iter()
+            .flat_map(|function| &function.blocks)
+            .any(|block| { matches!(block.end, Some(ir::End::TailSelf { .. })) })
+    );
+    assert_eq!(execute::execute(&graph, false).0, expected);
     let native = publish(&compiled, directory.join("call-depth"), &[]);
     let output = Command::new(native).env_clear().output().unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -564,4 +574,85 @@ fn generic_collections() {
         String::from_utf8_lossy(&output.stdout),
         format!("{reference} : Bool\n")
     );
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn generic_list_search() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-search-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("search");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    let search = root.join("docs/design/stage-0/list_search.ash");
+    let failing = directory.join("visited_poison.ash");
+    let source = fs::read_to_string(&search).unwrap();
+    let source = source
+        .strip_suffix("main () = verify false\n")
+        .expect("fixture selects the normal search");
+    fs::write(&failing, format!("{source}main () = verify true\n")).unwrap();
+
+    for (name, entry, visits_poison) in [("normal", search, false), ("poison", failing, true)] {
+        let compiled = compile(entry);
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let expected = evaluate_effect(core).unwrap();
+        assert_eq!(expected.value.to_string(), "true");
+
+        let mut work = TypeWorkBudget::unbounded();
+        let mut graph = lower::lower(core, &mut work).unwrap();
+        let regular = execute::execute(&graph, false);
+        let refusal = execute::execute(&graph, true);
+        super::tail::lower(&mut graph, &mut work).unwrap();
+        assert_eq!(
+            graph
+                .functions
+                .iter()
+                .flat_map(|function| &function.blocks)
+                .filter(|block| matches!(block.end, Some(ir::End::TailSelf { .. })))
+                .count(),
+            1,
+            "the same contains body receives both element types"
+        );
+        assert_eq!(regular.0, Ok(true));
+        assert_eq!(execute::execute(&graph, false), regular);
+        assert_eq!(execute::execute(&graph, true), refusal);
+
+        let path = publish(&compiled, directory.join(name), &[]);
+        let output = command(Command::new(path).env_clear());
+        assert_eq!(output.stdout, b"true : Bool\n");
+        assert!(output.stderr.is_empty());
+
+        machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
+        let observed = evaluate_effect(core);
+        let injected_guard = machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.replace(false);
+        let guarded = link(
+            &directory,
+            &format!("{name}-guarded"),
+            &graph,
+            Some(ir::Reservation::Nullary),
+            false,
+            &[],
+        );
+        let native = Command::new(guarded).env_clear().output().unwrap();
+        if visits_poison {
+            assert!(!injected_guard);
+            let reason = observed.unwrap_err().reason_code();
+            assert_eq!(reason, super::STORAGE_REFUSED);
+            assert_eq!(refusal.0, Err(reason));
+            assert_eq!(native.status.code(), Some(2));
+            assert_eq!(native.stderr, format!("{reason}\n").as_bytes());
+            assert!(native.stdout.is_empty());
+        } else {
+            assert!(injected_guard);
+            assert_eq!(observed.unwrap().value.to_string(), "true");
+            assert_eq!(refusal, regular);
+            assert!(native.status.success());
+            assert_eq!(native.stdout, b"true : Bool\n");
+            assert!(native.stderr.is_empty());
+        }
+    }
 }

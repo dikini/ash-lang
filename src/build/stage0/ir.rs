@@ -79,6 +79,7 @@ pub struct NativeImport {
 #[derive(Debug)]
 pub struct Function {
     pub result: Ty,
+    pub has_captures: bool,
     // Argument and environment are registers 0 and 1.
     pub registers: Vec<Ty>,
     pub blocks: Vec<Block>,
@@ -173,6 +174,10 @@ pub enum End {
         success: BlockId,
         failure: BlockId,
     },
+    TailSelf {
+        argument: Reg,
+        failure: BlockId,
+    },
     Return(Reg),
     Failure,
     Unreachable,
@@ -182,6 +187,7 @@ impl Function {
     pub fn new(domain: Ty, result: Ty) -> Self {
         Self {
             result,
+            has_captures: false,
             registers: vec![domain, STORAGE],
             blocks: vec![
                 Block::default(),
@@ -241,7 +247,7 @@ impl Function {
     pub fn can_fail(&self) -> bool {
         self.blocks
             .iter()
-            .any(|block| matches!(block.end, Some(End::Invoke { .. })))
+            .any(|block| matches!(block.end, Some(End::Invoke { .. } | End::TailSelf { .. })))
     }
 }
 

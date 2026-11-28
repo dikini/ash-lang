@@ -85,6 +85,71 @@ A paired run measured 1.73 ms per process after both slices and 1.68 ms on
 the hardened checkpoint. Each lane ran 40 timed samples with interleaved
 order. Raw samples and hashes are in `target/dn0072-collections/`.
 
+### Four-way baseline
+
+The integrated tree at `7b78c6e1` built the release compiler and both native
+lanes. Each execution sample started a fresh process. There were 40 measured
+runs per lane on one CPU, with five warmups and interleaved lane order.
+Core includes source checking. In the separate prepared Core column, each
+measurement starts from the already checked program and includes observation
+and teardown. CPython uses `-I -B`.
+
+Median execution times are in milliseconds.
+
+| Workload | Core CLI | Prepared Core | Hosted LLVM | Standalone | CPython |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fibonacci 22 | 14.93 | 7.11 | 4.71 | 7.24 | 19.78 |
+| Factorial 400 | 7.71 | 0.25 | 3.72 | 2.61 | 16.43 |
+| Boolean map/fold | 12.29 | 2.75 | 6.99 | 2.61 | 16.75 |
+
+Build times are in seconds. Allocation counts cover whole process runs.
+
+| Workload | Hosted build | Native build | Core | Hosted | Native | CPython |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fibonacci 22 | 1.073 | 0.288 | 18,579 | 1,753 | 57,314 | 3,750 |
+| Factorial 400 | 1.044 | 0.268 | 16,741 | 2,752 | 1,185 | 3,745 |
+| Boolean map/fold | 1.083 | 0.175 | 44,912 | 24,437 | 3,932 | 3,827 |
+
+Each build time is one sample after the 392-second hosted cache warmup.
+Allocation counts are intercepted calls to `malloc`, `calloc`, and `realloc`
+from separate, untimed runs. CPython's internal object allocator can serve
+many objects through a single intercepted call. The receipt retains the
+individual allocation and free counts alongside executable and input hashes.
+The standalone Fibonacci module reserves one argument tuple per call.
+Its recursion makes 57,313 calls, accounting for 57,313 managed allocations.
+Raw data are in `target/dn0072-four-way/baseline.json`.
+
+### Generic list search
+
+The [search fixture](list_search.ash) uses one generic `contains` body with
+captured predicates at `Bool` and a nominal type. Its probe compares Core,
+the original and transformed graphs, and the standalone executable. It
+checks empty, miss, early-hit and late-hit outcomes. A test-only constructor
+refusal distinguishes reaching a marked item before a hit from skipping it
+after a hit. The original and transformed graphs agree on reservation counts.
+
+The transform selects direct self-calls whose success continuation returns
+the same value. LLVM verifies the `musttail` call after the original argument
+preparation and logical depth check. The pinned `-O2` build has a local
+backedge in the search body. Before the transform the same function contains
+a machine call to itself. The depth refusal fixture uses the transformed path.
+
+In 60 paired fresh-process samples, 64 searches of a 381-element list took
+3.90 ms before and 3.77 ms after the transform. Both binaries made 49,598
+intercepted allocation calls. The bootstrap interval for the median paired
+time ratio was 0.963 to 0.978. The Fibonacci and factorial executables were
+byte-identical across the transform. The Boolean map/fold ratio interval
+was 0.984 to 1.013. Raw samples, the long fixture, and disassembly are in
+`target/dn0072-search-planning/`.
+
+The unchanged ordered backtracking fixture returns a nominal route, which is
+outside the standalone entry profile. A Boolean wrapper reaches the generic
+callback layout boundary because `find` takes a binary equality callback
+whose argument tuple layout changes at instantiation. Core and CPython agree
+on the ordered route. At 4,104 vertices their fresh-process medians were
+905.8 ms and 50.5 ms, respectively. No standalone time was available for
+that graph workload.
+
 ## Retention
 
 Keep the measurements with [DN-0072][note] as evidence for the original
