@@ -350,6 +350,27 @@ impl Environment {
                             break;
                         }
                     }
+                    EnvironmentEntryKind::Match { bindings, .. } => {
+                        // The first binding was charged at entry. The remaining
+                        // bindings pay in the same newest-first order as links.
+                        for (offset, (binder, value)) in bindings.iter().rev().enumerate() {
+                            if offset != 0 {
+                                charge_runtime_work(work, 1, RuntimePhase::Capture)?;
+                            }
+                            if *binder == target {
+                                if let Some(address) =
+                                    address.as_deref_mut().filter(|_| pending.is_empty())
+                                {
+                                    *address = Some(entry.visible_len - 1 - offset);
+                                }
+                                completed = Some(value.clone());
+                                break;
+                            }
+                        }
+                        if completed.is_some() {
+                            break;
+                        }
+                    }
                     EnvironmentEntryKind::Indexed(group) => {
                         if let Some(index) =
                             group.binders().iter().position(|binder| *binder == target)
@@ -475,15 +496,24 @@ impl Environment {
         // capture layout. Checked lexical scopes contain each BinderId once
         // even when multiple active calls have the same source parameter.
         // The exact lookup still owns budget refusals.
-        for visits in 1..=16 {
-            let width = match &entry.kind {
-                EnvironmentEntryKind::Binding { .. } => 1,
+        let mut visits = 0;
+        loop {
+            let (width, charge) = match &entry.kind {
+                EnvironmentEntryKind::Binding { .. } => (1, 1),
                 EnvironmentEntryKind::SmallIntegerPair(_)
-                | EnvironmentEntryKind::CompactPair(_) => 2,
-                EnvironmentEntryKind::Indexed(group) => group.binders().len(),
+                | EnvironmentEntryKind::CompactPair(_) => (2, 1),
+                EnvironmentEntryKind::Indexed(group) => (group.binders().len(), 1),
+                EnvironmentEntryKind::Match { bindings, .. } => {
+                    let width = bindings.len();
+                    (width, slot.min(width))
+                }
                 // A recursive group charges more than an ordinary link.
                 EnvironmentEntryKind::Recursive { .. } => return None,
             };
+            visits += charge;
+            if visits > 16 {
+                return None;
+            }
             if slot > width {
                 slot -= width;
                 entry = entry.parent.as_deref()?;
@@ -498,6 +528,13 @@ impl Environment {
                     binder: found,
                     value,
                 } if index == 0 && *found == binder => value.clone(),
+                EnvironmentEntryKind::Match { bindings, .. } => {
+                    let (found, value) = bindings.get(index)?;
+                    if *found != binder {
+                        return None;
+                    }
+                    value.clone()
+                }
                 EnvironmentEntryKind::Indexed(group)
                     if group.binders().get(index) == Some(&binder) =>
                 {
@@ -522,7 +559,6 @@ impl Environment {
             work.charge(visits).ok()?;
             return Some(value);
         }
-        None
     }
 
     pub(super) fn lookup_address(

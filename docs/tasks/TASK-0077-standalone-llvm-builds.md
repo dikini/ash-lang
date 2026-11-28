@@ -200,6 +200,11 @@ and configuration and the independently added design notes. The
 cases and polymorphic map/fold and reproduced all seven standalone
 executables byte-for-byte.
 
+The accepted callable provenance API migration passed the complete workspace
+gate on `79e50fdc`. Local `main` retains the exact verified tree at
+`e6cf81f4`. The [grouped match follow-up][match-bindings] compared the same
+seven inputs and reproduced all standalone executables byte-for-byte.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline
@@ -208,3 +213,4 @@ executables byte-for-byte.
 [backtracking]: ../design/stage-0/README.md#ordered-graph-backtracking
 [core-scratch]: ../design/stage-0/README.md#core-type-substitution-on-the-graph-benchmark
 [core-provenance]: ../design/stage-0/README.md#callable-provenance-prototype
+[match-bindings]: ../design/stage-0/README.md#grouped-match-bindings
