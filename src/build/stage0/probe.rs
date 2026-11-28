@@ -145,6 +145,10 @@ fn boolean_map_fold() {
         ("boolean-map-fold", "benchmarks/pure/boolean_map_fold.ash"),
         ("capturing", "docs/design/stage-0/capturing.ash"),
         ("polymorphic", "docs/design/stage-0/polymorphic.ash"),
+        (
+            "interface-effects",
+            "docs/design/stage-0/interface-effects.ash",
+        ),
     ] {
         let compiled = compile(root.join(entry));
         let (core, _) = compiled
@@ -156,6 +160,9 @@ fn boolean_map_fold() {
         let lowering = start.elapsed();
         let observed = evaluate_effect(core).expect("evaluate Core");
         let expected = observed.value.to_string();
+        if name == "interface-effects" {
+            assert_eq!(expected, "true", "resumed, declined and forwarded cases");
+        }
         let (evaluated, count) = execute::execute(&graph, false);
         assert_eq!(evaluated.unwrap().to_string(), expected);
         let native = publish(&compiled, directory.join(name));

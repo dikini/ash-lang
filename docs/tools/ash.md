@@ -112,6 +112,10 @@ carry the existing record address. Polymorphic values with dynamically
 selected callees and representation changes inside argument records are
 outside this profile.
 
+The standalone profile also accepts checked interface-backed installations
+whose handlers and continuations lower to admitted ordinary calls. Handler
+selection is explicit in the generated code.
+
 Preparation lowers validated Core to typed blocks. The executable starts
 through the platform C startup, runs generated code, and prints the Boolean
 result with its type. It links with the platform C library. The build

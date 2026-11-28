@@ -79,12 +79,12 @@ impl<'a> Lowering<'a> {
 
     fn kind(&self, id: NodeId) -> Result<&'a PureExprKind> {
         let node = self.core.node(id).ok_or("missing Core node")?;
-        if let EffectExprKind::Pure(kind) = &node.kind
-            && node.effects().is_empty()
-        {
+        // Interface installations have already selected ordinary callees and
+        // explicit handler arguments. Their retained row is compiler evidence.
+        if let EffectExprKind::Pure(kind) = &node.kind {
             Ok(kind)
         } else {
-            Err("effectful operation outside the prototype".into())
+            Err("operation has no standalone lowering".into())
         }
     }
 
@@ -112,8 +112,8 @@ impl<'a> Lowering<'a> {
             return Err("type depth exceeds standalone lowering capacity".into());
         }
         if let Some(function) = ty.function_view() {
-            if function.effects().is_some() || function.authority().is_some() {
-                return Err("effectful or authority-carrying call outside the prototype".into());
+            if function.authority().is_some() {
+                return Err("authority-carrying call outside the standalone profile".into());
             }
             let domain = self.ty_at(function.domain(), depth + 1)?;
             let result = self.ty_at(function.value(), depth + 1)?;

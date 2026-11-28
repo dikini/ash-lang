@@ -41,5 +41,10 @@ The emitted module contains one shared body, with a Boolean conversion and
 a managed address round trip at its use sites. The Boolean construction,
 capture, refusal, and depth checks still pass.
 
+The standalone interface fixture resumes a request and runs its suffix,
+declines the request and skips its suffix, and forwards a request through a
+nested installation to its enclosing handler. The Core evaluator, graph,
+and native executable agree on all three cases.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
