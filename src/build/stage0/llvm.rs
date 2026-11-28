@@ -7,8 +7,8 @@ use crate::{core::Primitive, eval::LLVM_NATIVE_CALL_DEPTH_LIMIT, types::TypeWork
 use super::{
     CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED,
     ir::{
-        BOOL, Callee, End, Failure, Function, FunctionId, INT, Instruction, Invoke, NativeReturn,
-        Program, Reg, Repr, Reservation, StageResult, Ty,
+        BOOL, BlockId, Callee, End, Failure, Function, FunctionId, INT, Instruction, Invoke,
+        NativeReturn, Program, Reg, Repr, Reservation, StageResult, Ty,
     },
 };
 
@@ -114,6 +114,10 @@ fn storage_type(program: &Program, ty: Ty) -> &'static str {
     } else {
         register_type(program, ty)
     }
+}
+
+fn emit_checked_call(ir: &mut String, block_id: BlockId, failure: BlockId) {
+    writeln!(ir, "  %can_call{block_id} = icmp ult i32 %depth, {LLVM_NATIVE_CALL_DEPTH_LIMIT}\n  br i1 %can_call{block_id}, label %call_body{block_id}, label %stack{block_id}\nstack{block_id}:\n  call void @__ash_s0_record_failure(ptr %ctx, i8 3)\n  br label %b{failure}\ncall_body{block_id}:\n  %depth{block_id} = add i32 %depth, 1").unwrap();
 }
 
 fn emit_function(
@@ -285,6 +289,10 @@ fn emit_function(
                 writeln!(ir, "  br i1 %r{test}, label %b{yes}, label %b{no}").unwrap()
             }
             End::Jump { block, .. } => writeln!(ir, "  br label %b{block}").unwrap(),
+            End::TailSelf { argument, failure } => {
+                emit_checked_call(ir, block_id, *failure);
+                writeln!(ir, "  %call{block_id} = musttail call {native_result} @__ash_s0_f{id}(ptr %ctx, {} %r{argument}, ptr null, i32 %depth{block_id})\n  ret {native_result} %call{block_id}", ty(*argument)).unwrap();
+            }
             End::Return(reg) if fallible => {
                 writeln!(ir, "  %ok{block_id} = insertvalue {{ i1, {result} }} {{ i1 true, {result} zeroinitializer }}, {result} %r{reg}, 1\n  ret {{ i1, {result} }} %ok{block_id}").unwrap();
             }
@@ -299,7 +307,7 @@ fn emit_function(
                 failure,
             } => {
                 if matches!(operation, Invoke::Call { .. }) {
-                    writeln!(ir, "  %can_call{block_id} = icmp ult i32 %depth, {LLVM_NATIVE_CALL_DEPTH_LIMIT}\n  br i1 %can_call{block_id}, label %call_body{block_id}, label %stack{block_id}\nstack{block_id}:\n  call void @__ash_s0_record_failure(ptr %ctx, i8 3)\n  br label %b{failure}\ncall_body{block_id}:\n  %depth{block_id} = add i32 %depth, 1").unwrap();
+                    emit_checked_call(ir, block_id, *failure);
                 }
                 match operation {
                     Invoke::IntegerLiteral(index) => {

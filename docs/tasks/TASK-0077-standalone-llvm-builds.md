@@ -110,6 +110,18 @@ depth. Its proof requires an exact self-target without captures and a
 success continuation that forwards the result unchanged. The search
 predicate can capture the needle and pass through the shared word ABI.
 
+The search slice passed all five standalone probes. The self-tail rewrite
+checks that the existing argument matches the entry type and that the
+failure edge forwards terminal failure. It retains shared return joins
+and removes only the now-unreachable forwarding blocks. The reference
+executor reuses the activation, and LLVM emits a loop in the linked search
+function. The fixture matches Core across both element types, including
+an injected callback allocation refusal before a hit and a skipped refusal
+after a hit. The transformed recursion still reaches the existing compiled
+depth limit. The [search measurements][search] record the native loop and
+the larger backtracking fixture's current admission boundaries.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline
+[search]: ../design/stage-0/README.md#generic-list-search

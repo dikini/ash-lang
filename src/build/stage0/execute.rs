@@ -93,6 +93,7 @@ fn run(
 struct Activation {
     function: FunctionId,
     block: BlockId,
+    depth: usize,
     values: Vec<Value>,
     returning_to: Option<(BlockId, BlockId)>,
 }
@@ -103,6 +104,7 @@ impl Activation {
         function: FunctionId,
         argument: Value,
         environment: Option<usize>,
+        depth: usize,
     ) -> Self {
         let mut values = vec![Value::Unit; program.functions[function].registers.len()];
         values[0] = argument;
@@ -112,6 +114,7 @@ impl Activation {
         Self {
             function,
             block: 0,
+            depth,
             values,
             returning_to: None,
         }
@@ -173,7 +176,7 @@ impl Invocation {
         argument: Value,
         environment: Option<usize>,
     ) -> Outcome<Value> {
-        let mut active = Activation::new(program, function, argument, environment);
+        let mut active = Activation::new(program, function, argument, environment, 0);
         let mut callers = Vec::<Activation>::new();
         let mut failure = None;
         loop {
@@ -328,7 +331,7 @@ impl Invocation {
                     success,
                     failure,
                 } => {
-                    if callers.len() >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
+                    if active.depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
                         return Err(CALL_DEPTH_EXHAUSTED);
                     }
                     let (function, environment) = match callee {
@@ -338,10 +341,29 @@ impl Invocation {
                             _ => unreachable!("callable operand"),
                         },
                     };
-                    let child =
-                        Activation::new(program, function, active.values[argument], environment);
+                    let child = Activation::new(
+                        program,
+                        function,
+                        active.values[argument],
+                        environment,
+                        active.depth + 1,
+                    );
                     active.returning_to = Some((success, failure));
                     callers.push(std::mem::replace(&mut active, child));
+                }
+                End::TailSelf {
+                    argument,
+                    failure: target,
+                } => {
+                    if active.depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
+                        failure = Some(CALL_DEPTH_EXHAUSTED);
+                        active.block = target;
+                    } else {
+                        active.values[0] = active.values[argument];
+                        active.values[1] = Value::Unit;
+                        active.depth += 1;
+                        active.block = 0;
+                    }
                 }
                 End::Return(reg) => {
                     let result = active.values[reg];

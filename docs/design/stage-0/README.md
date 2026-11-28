@@ -115,7 +115,40 @@ Allocation counts are intercepted calls to `malloc`, `calloc`, and `realloc`
 from separate, untimed runs. CPython's internal object allocator can serve
 many objects through a single intercepted call. The receipt retains the
 individual allocation and free counts alongside executable and input hashes.
+The standalone Fibonacci module reserves one argument tuple per call.
+Its recursion makes 57,313 calls, accounting for 57,313 managed allocations.
 Raw data are in `target/dn0072-four-way/baseline.json`.
+
+### Generic list search
+
+The [search fixture](list_search.ash) uses one generic `contains` body with
+captured predicates at `Bool` and a nominal type. Its probe compares Core,
+the original and transformed graphs, and the standalone executable. It
+checks empty, miss, early-hit and late-hit outcomes. A test-only constructor
+refusal distinguishes reaching a marked item before a hit from skipping it
+after a hit. The original and transformed graphs agree on reservation counts.
+
+The transform selects direct self-calls whose success continuation returns
+the same value. LLVM verifies the `musttail` call after the original argument
+preparation and logical depth check. The pinned `-O2` build has a local
+backedge in the search body. Before the transform the same function contains
+a machine call to itself. The depth refusal fixture uses the transformed path.
+
+In 60 paired fresh-process samples, 64 searches of a 381-element list took
+3.90 ms before and 3.77 ms after the transform. Both binaries made 49,598
+intercepted allocation calls. The bootstrap interval for the median paired
+time ratio was 0.963 to 0.978. The Fibonacci and factorial executables were
+byte-identical across the transform. The Boolean map/fold ratio interval
+was 0.984 to 1.013. Raw samples, the long fixture, and disassembly are in
+`target/dn0072-search-planning/`.
+
+The unchanged ordered backtracking fixture returns a nominal route, which is
+outside the standalone entry profile. A Boolean wrapper reaches the generic
+callback layout boundary because `find` takes a binary equality callback
+whose argument tuple layout changes at instantiation. Core and CPython agree
+on the ordered route. At 4,104 vertices their fresh-process medians were
+905.8 ms and 50.5 ms, respectively. No standalone time was available for
+that graph workload.
 
 ## Retention
 
