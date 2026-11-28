@@ -136,7 +136,7 @@ fn link_name(name: &str) -> String {
 }
 
 fn storage_type(program: &Program, tuple: bool, ty: Ty) -> &'static str {
-    if tuple && program.tuple_word(ty) {
+    if tuple && program.word_value(ty) {
         "i64"
     } else if ty == BOOL {
         "i8"
@@ -330,7 +330,7 @@ fn emit_function(
                         let offset = index + usize::from(layout_info.tag.is_some());
                         let address = format!("%field{reg}_{index}");
                         writeln!(ir, "  {address} = getelementptr %layout{layout}, ptr %r{record}, i32 0, i32 {offset}").unwrap();
-                        if layout_info.tuple && program.tuple_word(field_ty) && ty(*field) != "i64"
+                        if layout_info.tuple && program.word_value(field_ty) && ty(*field) != "i64"
                         {
                             let stored = format!("stored{reg}_{index}");
                             erase_word(ir, &stored, &format!("r{field}"), ty(*field));

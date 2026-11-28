@@ -115,9 +115,11 @@ Known rank-1 functions can share one body across value instantiations.
 Type-parameter fields hold one machine word. Boolean and Unit use their
 bits, Int uses its tagged representation, and a managed nominal value
 carries its record address. Compatible callbacks share a word ABI with
-explicit captures. A known consumer can select the layout of a freshly
-constructed tuple. Erasure of a whole tuple with a type-dependent layout
-and dynamic selection of polymorphic functions remain outside this profile.
+explicit captures and checked tuple views. A known consumer can use the
+fields of a freshly constructed tuple directly. An opaque tuple can travel
+by address when the compiler establishes stable field widths across its
+type applications. A statically selected rank-1 instantiation can travel
+as a callable value.
 
 The standalone profile also accepts checked interface-backed installations
 whose handlers and continuations lower to admitted ordinary calls. Handler

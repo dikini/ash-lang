@@ -624,10 +624,31 @@ fn generic_collections() {
         crate::driver::execute(&escaping).unwrap().value_display(),
         "true"
     );
-    let mut config = BuildConfiguration::new(directory.join("escaping_tuple"));
+    let (core, _) = escaping.effect_build_input().unwrap();
+    let escaped_graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    assert_eq!(execute::execute(&escaped_graph, false).0, Ok(true));
+    let escaped_native = publish(&escaping, directory.join("escaping_tuple"), &[]);
+    assert_eq!(
+        command(Command::new(escaped_native).env_clear()).stdout,
+        b"true : Bool\n"
+    );
+
+    let guarded = directory.join("guarded_tuple.ash");
+    let source = fs::read_to_string(root.join("docs/design/stage-0/escaping_tuple.ash")).unwrap();
+    let source = format!("type Phantom<F> = Phantom\n{source}").replace(
+        "main () = match box_pair (true, true) {",
+        "main () = {\n    let marker : Phantom<Bool -> Bool> = Phantom\n    match (marker, box_pair (true, true)) {",
+    ).replace("    Box(pair) =>", "        (Phantom, Box(pair)) =>") + "}\n";
+    fs::write(&guarded, source).unwrap();
+    let guarded = compile(guarded);
+    assert_eq!(
+        crate::driver::execute(&guarded).unwrap().value_display(),
+        "true"
+    );
+    let mut config = BuildConfiguration::new(directory.join("guarded-tuple"));
     config.backend = BuildBackend::Standalone;
-    let refusal = prepare_program(&escaping, config)
-        .expect_err("a tuple layout cannot escape through a word");
+    let refusal = prepare_program(&guarded, config)
+        .expect_err("mixed opaque transport must prove slot width");
     assert_eq!(refusal.reason(), "build.standalone-unsupported-program");
 
     let native = publish(&compiled, directory.join("collection"), &[]);
@@ -874,4 +895,55 @@ fn binary_callbacks() {
     assert_eq!(result.status.code(), Some(2));
     assert!(result.stdout.is_empty());
     assert_eq!(result.stderr, format!("{reason}\n").as_bytes());
+}
+
+fn backtracking_source(directory: &Path, depth: usize, goal: usize, check_route: bool) -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    fs::create_dir_all(directory).unwrap();
+    fs::copy(
+        root.join("tests/fixtures/backtracking-graph/search.ash"),
+        directory.join("search.ash"),
+    )
+    .unwrap();
+    fs::write(directory.join("size.ash"), format!("pub depth : Unit -> Int\ndepth () = {depth}\n\npub goal : Unit -> Int\ngoal () = {goal}\n")).unwrap();
+    let path = directory.join("entry.ash");
+    let source = fs::read_to_string(root.join("benchmarks/search/entry.ash")).unwrap();
+    if check_route {
+        let (body, _) = source.rsplit_once("\nmain : ").expect("benchmark entry");
+        fs::write(&path, format!("{body}\nmain : Unit -> Bool\nmain () = match S.find((equal, outgoing, Start, Step(C.goal(())))) {{\n    S.Hit(S.Route((_, S.Cons((S.Edge((label, _)), _))))) => label == 20\n    _ => false\n}}\n")).unwrap();
+    } else {
+        fs::write(&path, source).unwrap();
+    }
+    path
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn backtracking_context() {
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-backtracking-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("backtracking-context");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    for (goal, expected) in [(8, true), (9, false)] {
+        let case = directory.join(format!("goal-{goal}"));
+        let compiled = compile(backtracking_source(&case, 5, goal, true));
+        let (core, _) = compiled.effect_build_input().unwrap();
+        assert_eq!(
+            crate::driver::execute(&compiled).unwrap().value_display(),
+            expected.to_string()
+        );
+        let mut work = TypeWorkBudget::unbounded();
+        let mut graph = lower::lower(core, &mut work).unwrap();
+        assert_eq!(execute::execute(&graph, false).0, Ok(expected));
+        super::tail::lower(&mut graph, &mut work).unwrap();
+        assert_eq!(execute::execute(&graph, false).0, Ok(expected));
+        let native = publish(&compiled, case.join("search"), &[]);
+        let output = command(Command::new(native).env_clear());
+        assert_eq!(output.stdout, format!("{expected} : Bool\n").as_bytes());
+        assert!(output.stderr.is_empty());
+    }
 }

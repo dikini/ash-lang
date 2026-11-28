@@ -169,7 +169,7 @@ impl Invocation {
                             .zip(&view.fields)
                             .all(|(&actual, &expected)| {
                                 actual == expected
-                                    || (program.tuple_word(actual) && program.tuple_word(expected))
+                                    || (program.word_value(actual) && program.word_value(expected))
                             })))
         );
         record

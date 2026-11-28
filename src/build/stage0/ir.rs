@@ -283,17 +283,18 @@ impl Program {
     pub fn word_value(&self, ty: Ty) -> bool {
         matches!(
             self.types[ty],
-            Repr::Bool | Repr::Unit | Repr::Erased | Repr::Address | Repr::Nominal | Repr::Int
+            Repr::Bool
+                | Repr::Unit
+                | Repr::Erased
+                | Repr::Address
+                | Repr::Nominal
+                | Repr::Int
+                | Repr::Tuple(_)
         )
     }
 
     pub fn word_callable(&self, domain: Ty, result: Ty) -> bool {
-        let transports_word = |ty| self.word_value(ty) || matches!(self.types[ty], Repr::Tuple(_));
-        transports_word(domain) && transports_word(result)
-    }
-
-    pub fn tuple_word(&self, ty: Ty) -> bool {
-        self.word_value(ty) || matches!(self.types[ty], Repr::Tuple(_))
+        self.word_value(domain) && self.word_value(result)
     }
 
     pub fn layout(&mut self, tuple: bool, tag: Option<u8>, fields: Vec<Ty>) -> LayoutId {

@@ -35,6 +35,8 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
         nominals: HashMap::new(),
         native: Vec::new(),
         native_scopes: Vec::new(),
+        tuple_word_transport: false,
+        callable_type_argument: false,
         program: Program {
             types: vec![
                 Repr::Bool,
@@ -90,6 +92,9 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
     let result = lower.expr(root, &mut entry, &mut block, &Locals::new(), 0)?;
     entry.end(block, End::Return(result));
     lower.code[0] = Some(entry);
+    if lower.tuple_word_transport && lower.callable_type_argument {
+        return Err("opaque tuple transport requires word-sized type arguments".into());
+    }
     lower.program.functions = lower
         .code
         .into_iter()
@@ -107,6 +112,8 @@ struct Lowering<'a> {
     nominals: HashMap<NominalTypeId, Ty>,
     native: Vec<&'a NativeInterpretation>,
     native_scopes: Vec<NodeId>,
+    tuple_word_transport: bool,
+    callable_type_argument: bool,
     program: Program,
 }
 
@@ -196,6 +203,7 @@ impl<'a> Lowering<'a> {
                     })
                 }) =>
             {
+                self.check_type_argument_shapes(shape, depth + 1)?;
                 Ok(self.nominal(shape.outer_nominal().expect("nominal application")))
             }
             Type::Tuple(fields) => {
@@ -208,6 +216,37 @@ impl<'a> Lowering<'a> {
             }
             _ => Err("type outside the standalone profile".into()),
         }
+    }
+
+    // A Type parameter has one word in tuples formed by generic code. A
+    // concrete callable takes two words, so expanded applications cannot
+    // coexist with unchecked opaque tuple round trips. Ordinary programs
+    // without tuple erasure retain their existing typed representations.
+    fn check_type_argument_shapes(&mut self, ty: &Type, depth: usize) -> StageResult<()> {
+        self.pay(1)?;
+        if depth >= 128 {
+            self.callable_type_argument = true;
+            return Ok(());
+        }
+        match ty.unqualified_shape() {
+            Type::Application(head, argument) => {
+                self.callable_type_argument |= argument.function_view().is_some();
+                self.check_type_argument_shapes(head, depth + 1)?;
+                self.check_type_argument_shapes(argument, depth + 1)?;
+            }
+            Type::Tuple(fields) => {
+                for field in fields {
+                    self.check_type_argument_shapes(field, depth + 1)?;
+                }
+            }
+            _ => {
+                if let Some(function) = ty.function_view() {
+                    self.check_type_argument_shapes(function.domain(), depth + 1)?;
+                    self.check_type_argument_shapes(function.value(), depth + 1)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn nominal(&mut self, id: NominalTypeId) -> Ty {
@@ -490,6 +529,11 @@ impl<'a> Lowering<'a> {
             PureExprKind::Value(PureValue::Function(_)) => {
                 self.closure(id, ty, body, block, locals, depth)?
             }
+            PureExprKind::Computation(PureComputation::TypeApplication(application)) => {
+                let (definition, generic) = self.generic_function(application, body)?;
+                let value = self.closure(definition, generic, body, block, locals, depth)?;
+                self.coerce(value, ty, body, *block)?
+            }
             PureExprKind::Computation(PureComputation::Apply(call)) => {
                 let fun = call.function();
                 if let Some(constructor) = self.constructor_value(fun)? {
@@ -765,6 +809,25 @@ impl<'a> Lowering<'a> {
         locals: &Locals,
         depth: usize,
     ) -> StageResult<Reg> {
+        let (definition, generic) = self.generic_function(application, body)?;
+        let Repr::Closure {
+            result: returned, ..
+        } = self.program.types[generic]
+        else {
+            return Err("generic value is not a concrete callable".into());
+        };
+        let (callee, arguments) = self.known_call(
+            definition, argument, generic, true, body, block, locals, depth,
+        )?;
+        let value = body.invoke(block, returned, Invoke::Call { callee, arguments });
+        self.coerce(value, result, body, *block)
+    }
+
+    fn generic_function(
+        &mut self,
+        application: &crate::core::type_ops::TypeApplicationNode,
+        body: &Function,
+    ) -> StageResult<(NodeId, Ty)> {
         let PureExprKind::Variable(variable) = self.kind(application.function())? else {
             return Err("standalone type applications need a known function".into());
         };
@@ -784,6 +847,12 @@ impl<'a> Lowering<'a> {
         {
             return Err("standalone generic calls require first-order type parameters".into());
         }
+        for (argument, (_, kind)) in application.arguments().iter().zip(scheme.parameters()) {
+            if *kind == Kind::Type {
+                self.callable_type_argument |= argument.function_view().is_some();
+                self.check_type_argument_shapes(argument, 0)?;
+            }
+        }
         let definition = scheme.body();
         if !self.captures(definition, body, &Locals::new())?.is_empty() {
             return Err("generic function needs a dynamic environment".into());
@@ -793,17 +862,7 @@ impl<'a> Lowering<'a> {
             .node(definition)
             .ok_or("missing generic function")?
             .ty)?;
-        let Repr::Closure {
-            result: returned, ..
-        } = self.program.types[generic]
-        else {
-            return Err("generic value is not a concrete callable".into());
-        };
-        let (callee, arguments) = self.known_call(
-            definition, argument, generic, true, body, block, locals, depth,
-        )?;
-        let value = body.invoke(block, returned, Invoke::Call { callee, arguments });
-        self.coerce(value, result, body, *block)
+        Ok((definition, generic))
     }
 
     #[allow(
@@ -946,8 +1005,10 @@ impl<'a> Lowering<'a> {
             return Ok(value);
         }
         let instruction = if expected == ERASED && self.program.word_value(actual) {
+            self.tuple_word_transport |= matches!(self.program.types[actual], Repr::Tuple(_));
             Instruction::Erase(value)
         } else if actual == ERASED && self.program.word_value(expected) {
+            self.tuple_word_transport |= matches!(self.program.types[expected], Repr::Tuple(_));
             Instruction::Recover(value)
         } else if let (
             Repr::Closure {
@@ -977,12 +1038,17 @@ impl<'a> Lowering<'a> {
             from: Ty,
             to: Ty,
             work: &mut TypeWorkBudget,
+            tuple_word_transport: &mut bool,
         ) -> StageResult<bool> {
             work.charge(1).map_err(|()| Failure::Resource)?;
-            if from == to
-                || (from == ERASED && program.word_value(to))
+            if from == to {
+                return Ok(true);
+            }
+            if (from == ERASED && program.word_value(to))
                 || (to == ERASED && program.word_value(from))
             {
+                *tuple_word_transport |= matches!(program.types[from], Repr::Tuple(_))
+                    || matches!(program.types[to], Repr::Tuple(_));
                 return Ok(true);
             }
             let (Repr::Tuple(from), Repr::Tuple(to)) = (&program.types[from], &program.types[to])
@@ -995,13 +1061,19 @@ impl<'a> Lowering<'a> {
                 return Ok(false);
             }
             for (&from, &to) in from.fields.iter().zip(&to.fields) {
-                if !compatible(program, from, to, work)? {
+                if !compatible(program, from, to, work, tuple_word_transport)? {
                     return Ok(false);
                 }
             }
             Ok(true)
         }
-        compatible(&self.program, from, to, self.work)
+        compatible(
+            &self.program,
+            from,
+            to,
+            self.work,
+            &mut self.tuple_word_transport,
+        )
     }
 
     fn native_request(
@@ -1191,6 +1263,11 @@ impl<'a> Lowering<'a> {
                 *block = success;
             }
             CorePatternKind::Tuple(fields) => {
+                let value = if body.registers[value] == ERASED {
+                    self.coerce(value, ty, body, *block)?
+                } else {
+                    value
+                };
                 let Repr::Tuple(layout) = self.program.types[body.registers[value]] else {
                     return Err("tuple pattern has no layout".into());
                 };

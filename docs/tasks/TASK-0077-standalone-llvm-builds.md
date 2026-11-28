@@ -165,6 +165,15 @@ One generic caller handled captured Boolean and nominal predicates. The
 native binary and graph matched Core on ordered arguments and injected
 backing refusal.
 
+The context gate passed all eight standalone probes. The executable
+uses the unchanged recursive search implementation with a Boolean entry.
+The entry checks that the selected route starts with edge 20, ahead of the
+later shortcut, and returns false for an exhausted search. Core and the
+lowered graph agree on both cases. The canonical layout also permits the
+former erased tuple counterexample to recover the correct second field.
+Preparation refuses opaque tuple transport when a reachable type
+application needs a callable-sized value in an erased slot.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline
