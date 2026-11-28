@@ -264,7 +264,7 @@ fn stored_closure_retains_selected_evidence_for_an_imported_opaque_receiver() {
         if let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) = &node.kind
             && function.parameter().id() == closure.parameter
             && function.body() == closure.body
-            && node.origin == closure.origin
+            && closure.origin() == Some(&node.origin)
         {
             functions.push((id, node, function));
         }
@@ -411,4 +411,9 @@ fn stored_closure_retains_selected_evidence_for_an_imported_opaque_receiver() {
     .unwrap();
     let compiled = compile_path(configuration()).unwrap();
     assert_eq!(execute(&compiled).unwrap().value_display(), "true");
+    let (other, _) = compiled.effect_build_input().unwrap();
+    assert!(other.node_id_at(function_id.value()).is_some());
+    let mut detached = closure.clone();
+    detached.program = ExecutableProgram::Effect(other.shared());
+    assert!(detached.origin().is_none());
 }

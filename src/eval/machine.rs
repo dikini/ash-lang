@@ -170,7 +170,7 @@ enum RecursiveMemberKind {
         function: NodeId,
         parameter: BinderId,
         body: NodeId,
-        origin: crate::source::Origin,
+        origin_node: NodeId,
         abstraction: Option<NodeId>,
     },
     Data {
@@ -339,7 +339,7 @@ impl Environment {
                                 function: _,
                                 parameter,
                                 body,
-                                origin,
+                                origin_node,
                                 abstraction,
                             } => {
                                 let environment = Self {
@@ -358,7 +358,7 @@ impl Environment {
                                     body: *body,
                                     program: program.clone(),
                                     environment,
-                                    origin: origin.clone(),
+                                    origin_node: *origin_node,
                                 })
                             }
                             RecursiveMemberKind::Intrinsic {
@@ -1537,11 +1537,12 @@ impl<'runtime> Machine<'runtime> {
                     .ok_or(RuntimeFailure::InvalidControlState)?;
                 host.verify_advance(&observation)?;
                 if let Value::Function(closure) = &function {
+                    let origin = closure.origin().ok_or(RuntimeFailure::MissingNode)?;
                     #[cfg(test)]
                     if let Some(observe) = machine_test_hooks::ADVANCE_CALLABLE_OBSERVER.get() {
-                        observe(&closure.origin);
+                        observe(origin);
                     }
-                    host.observe_advance(&observation, &closure.origin)?;
+                    host.observe_advance(&observation, origin)?;
                 }
                 // The ordinary dispatch owns every callable case and unchanged reason.
                 self.return_from(Frame::ApplyArgument { function }, value)?;
@@ -2481,10 +2482,10 @@ fn dispatch_node(
     heap: &mut Vec<HeapCell>,
     work: &mut TypeWorkBudget,
 ) -> Result<Transition, RuntimeFailure> {
-    let (kind, origin) = match expression {
-        ExecutableNode::Pure(expression) => (&expression.kind, &expression.origin),
+    let kind = match expression {
+        ExecutableNode::Pure(expression) => &expression.kind,
         ExecutableNode::Effect(expression) => match &expression.kind {
-            EffectExprKind::Pure(kind) => (kind, &expression.origin),
+            EffectExprKind::Pure(kind) => kind,
             EffectExprKind::Operation(operation) => {
                 return Ok(match operation {
                     EffectOperation::Request(request) => Transition::suspend(
@@ -2518,14 +2519,9 @@ fn dispatch_node(
         }
         PureExprKind::Value(PureValue::Boolean(boolean)) => enter_boolean(*boolean),
         PureExprKind::Value(PureValue::Unit(unit)) => enter_unit(*unit),
-        PureExprKind::Value(PureValue::Function(function)) => enter_function(
-            node,
-            function,
-            program.clone(),
-            environment,
-            origin.clone(),
-            work,
-        )?,
+        PureExprKind::Value(PureValue::Function(function)) => {
+            enter_function(node, function, program.clone(), environment, work)?
+        }
         PureExprKind::Variable(variable) => enter_variable(program, *variable, environment, work)?,
         PureExprKind::Computation(PureComputation::Bind(binding)) => {
             enter_binding(binding, environment)
@@ -2784,7 +2780,6 @@ fn enter_function(
     function: &crate::core::function::FunctionNode,
     program: ExecutableProgram,
     environment: Environment,
-    origin: crate::source::Origin,
     work: &mut TypeWorkBudget,
 ) -> Result<Transition, RuntimeFailure> {
     let captures = match &program {
@@ -2799,7 +2794,7 @@ fn enter_function(
             body: function.body(),
             program,
             environment,
-            origin,
+            origin_node: node,
         },
     ))))
 }
@@ -2844,14 +2839,8 @@ fn enter_recursive_binding(
     )?;
     let mut prepared_cells = 0usize;
     for member in group.members() {
-        let initializer_origin = match program
-            .node(member.initializer())
-            .ok_or(RuntimeFailure::MissingNode)?
-        {
-            ExecutableNode::Pure(expression) => expression.origin.clone(),
-            ExecutableNode::Effect(expression) => expression.origin.clone(),
-        };
-        let mut erased_initializer = member.initializer();
+        let initializer = member.initializer();
+        let mut erased_initializer = initializer;
         while let Ok(PureExprKind::Computation(PureComputation::TypeAbstraction(operation))) =
             pure_expression(program, erased_initializer)
         {
@@ -2871,10 +2860,10 @@ fn enter_recursive_binding(
                 function: erased_initializer,
                 parameter: function.parameter().id(),
                 body: function.body(),
-                origin: initializer_origin,
+                origin_node: initializer,
                 abstraction: (matches!(program, ExecutableProgram::Effect(_))
-                    && erased_initializer != member.initializer())
-                .then_some(member.initializer()),
+                    && erased_initializer != initializer)
+                    .then_some(initializer),
             },
             _ if member.binder().ty().outer_nominal().is_some() => {
                 let location =
@@ -6277,7 +6266,6 @@ mod tests {
             &FunctionNode,
             ExecutableProgram,
             Environment,
-            crate::source::Origin,
             &mut TypeWorkBudget,
         ) -> Result<Transition, RuntimeFailure>;
 
@@ -6706,7 +6694,7 @@ mod tests {
                         body,
                         program: ExecutableProgram::Pure(Arc::clone(&program)),
                         environment: environment.clone(),
-                        origin: origin.clone(),
+                        origin_node: function,
                     };
                     environment = environment
                         .extend(BinderId::new(binder), Value::Function(closure))
@@ -6717,6 +6705,71 @@ mod tests {
             .expect("test thread should start");
 
         worker.join().expect("closure environment should drop");
+    }
+
+    #[test]
+    fn recursive_closure_borrows_the_original_initializer_origin() {
+        use crate::types::Kind;
+
+        let source = SourceFile::new("recursive-origin.ash", "fn").unwrap();
+        let function_origin = Origin::Source(source.span(ByteRange::new(0, 1).unwrap()).unwrap());
+        let initializer_origin =
+            Origin::Source(source.span(ByteRange::new(1, 2).unwrap()).unwrap());
+        let mut builder = CoreBuilder::new();
+        let parameter = builder.binder(Type::Unit, function_origin.clone()).unwrap();
+        let body = builder.unit(Type::Unit, function_origin.clone()).unwrap();
+        let function_type = Type::function(Type::Unit, Type::Unit);
+        let function = builder
+            .function(
+                parameter,
+                body,
+                function_type.clone(),
+                function_origin.clone(),
+            )
+            .unwrap();
+        let type_parameters = [(TypeVariableId::new(0), Kind::Type)];
+        let scheme = Type::Forall(
+            Box::new(type_parameters.clone()),
+            Box::new(function_type.clone()),
+        );
+        let initializer = builder
+            .type_abstraction(
+                type_parameters.into(),
+                function,
+                scheme.clone(),
+                initializer_origin.clone(),
+            )
+            .unwrap();
+        let recursive = builder
+            .binder(scheme.clone(), initializer_origin.clone())
+            .unwrap();
+        let callee = builder
+            .variable(recursive.id(), scheme, function_origin.clone())
+            .unwrap();
+        let result = builder
+            .type_application(
+                callee,
+                vec![Type::Bool],
+                function_type.clone(),
+                function_origin.clone(),
+            )
+            .unwrap();
+        let root = builder
+            .recursive_binding(
+                vec![(recursive, initializer)],
+                result,
+                function_type,
+                function_origin,
+            )
+            .unwrap();
+        let checked = validate(builder.finish(root).unwrap(), &[&source]).unwrap();
+        let evaluation = evaluate(&checked).unwrap();
+        let Value::Function(closure) = evaluation.value else {
+            panic!("expected the retained recursive callable");
+        };
+        let expected = &checked.node(initializer).unwrap().origin;
+        assert_eq!(closure.origin(), Some(&initializer_origin));
+        assert!(std::ptr::eq(closure.origin().unwrap(), expected));
     }
 
     #[test]
@@ -6765,7 +6818,7 @@ mod tests {
                             function,
                             parameter: parameter.id(),
                             body,
-                            origin: origin.clone(),
+                            origin_node: function,
                             abstraction: None,
                         },
                     })

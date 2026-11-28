@@ -132,10 +132,11 @@ main () = first(7, 11)
 "#,
     );
     let mut machine = Machine::new_effect(&program);
-    let (body, parameter, origin) = program
+    let (body, parameter, origin_node) = program
         .nodes()
         .iter()
-        .find_map(|node| {
+        .enumerate()
+        .find_map(|(index, node)| {
             let EffectExprKind::Pure(PureExprKind::Value(PureValue::Function(function))) =
                 &node.kind
             else {
@@ -144,7 +145,7 @@ main () = first(7, 11)
             let body = function.body();
             let parameter = function.parameter().id();
             TupleParameters::derive(&machine.program, body, parameter)?;
-            Some((body, parameter, node.origin.clone()))
+            Some((body, parameter, program.node_id_at(index.try_into().ok()?)?))
         })
         .expect("checked pair destructuring");
     machine.frames.push(Frame::ApplyArgument {
@@ -153,7 +154,7 @@ main () = first(7, 11)
             parameter,
             program: machine.program.clone(),
             environment: Environment::new(),
-            origin,
+            origin_node,
         }),
     });
     machine_test_hooks::FAIL_CONTROL_RESERVATION.set(Some(ResourceFailureCause::AllocatorRefused));

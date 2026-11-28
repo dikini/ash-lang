@@ -704,7 +704,6 @@ fn instantiated_view_hits_pay_exact_work_and_keep_short_budget_refusal() {
 fn grouped_arguments_keep_captured_roots_within_bounded_teardown() {
     let checked = tests::effect_program("main : Unit -> Bool\nmain () = true\n");
     let node = checked.root();
-    let origin = checked.node(node).unwrap().origin.clone();
     let program = ExecutableProgram::Effect(checked.shared());
     let mut values = (0..8)
         .map(|index| {
@@ -715,7 +714,7 @@ fn grouped_arguments_keep_captured_roots_within_bounded_teardown() {
                 environment: Environment::new()
                     .extend(BinderId::new(10 + index), Value::Boolean(true))
                     .unwrap(),
-                origin: origin.clone(),
+                origin_node: node,
             })
         })
         .collect();
