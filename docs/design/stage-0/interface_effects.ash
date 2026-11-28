@@ -33,7 +33,7 @@ masked (payload, mask) = {
     xor (reply, mask)
 }
 
-dispatch : (Bool, Bool, Bool) -> Bool
+pub dispatch : (Bool, Bool, Bool) -> Bool
 dispatch (accept, payload, mask) = handle (Answer) using (run accept) {
     masked (payload, mask)
 }

@@ -1,6 +1,10 @@
 //! Reference execution of the lowered graph, without consulting Core.
 
 use super::{CALL_DEPTH_EXHAUSTED, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*};
+use crate::foreign::source_runtime::{NativeArgument, NativeCallError, NativeReply};
+
+pub type NativeProvider =
+    fn(&NativeImport, &[NativeArgument]) -> std::result::Result<NativeReply, NativeCallError>;
 
 type Outcome<T> = std::result::Result<T, &'static str>;
 
@@ -8,6 +12,7 @@ type Outcome<T> = std::result::Result<T, &'static str>;
 enum Value {
     Bool(bool),
     Unit,
+    Address(*mut core::ffi::c_void),
     Record(usize),
     Closure(FunctionId, Option<usize>),
 }
@@ -38,13 +43,23 @@ struct Invocation {
     records: Vec<Record>,
     remaining_work: usize,
     refuse_nullary: bool,
+    native: Option<NativeProvider>,
 }
 
 pub fn execute(program: &Program, refuse_nullary: bool) -> (Outcome<bool>, usize) {
+    execute_with_native(program, refuse_nullary, None)
+}
+
+pub fn execute_with_native(
+    program: &Program,
+    refuse_nullary: bool,
+    native: Option<NativeProvider>,
+) -> (Outcome<bool>, usize) {
     let mut invocation = Invocation {
         records: Vec::new(),
         remaining_work: usize::MAX,
         refuse_nullary,
+        native,
     };
     let result = invocation
         .call(program, 0, Value::Unit, None)
@@ -134,6 +149,53 @@ impl Invocation {
                     Instruction::Unit => Value::Unit,
                     // The reference executor keeps the semantic payload.
                     Instruction::Erase(value) | Instruction::Recover(value) => values[*value],
+                    Instruction::IsNull(value) => {
+                        let Value::Address(address) = values[*value] else {
+                            unreachable!("checked address")
+                        };
+                        Value::Bool(address.is_null())
+                    }
+                    Instruction::NativeCall {
+                        import,
+                        arguments,
+                        backing,
+                    } => {
+                        let import = &program.imports[*import];
+                        let arguments: Vec<_> = arguments
+                            .iter()
+                            .map(|reg| {
+                                let Value::Address(address) = values[*reg] else {
+                                    unreachable!("checked address")
+                                };
+                                NativeArgument::Pointer(address)
+                            })
+                            .collect();
+                        let native = self.native.expect("native test provider");
+                        match native(import, &arguments).expect("checked provider ABI") {
+                            NativeReply::Void if import.result == NativeReturn::Void => Value::Unit,
+                            NativeReply::Address(address)
+                                if import.result == NativeReturn::Address =>
+                            {
+                                Value::Address(address)
+                            }
+                            NativeReply::PointerPair(pair)
+                                if import.result == NativeReturn::PointerPair =>
+                            {
+                                let (reg, layout) = backing.expect("prepared native result record");
+                                let value = values[reg];
+                                let record = &mut self.records[value.record()];
+                                assert_eq!(record.layout, layout);
+                                assert!(!record.published);
+                                record.fields.extend([
+                                    Value::Address(pair.first),
+                                    Value::Address(pair.second),
+                                ]);
+                                record.published = true;
+                                value
+                            }
+                            _ => unreachable!("native provider matches admitted ABI"),
+                        }
+                    }
                     Instruction::Field {
                         record,
                         layout,

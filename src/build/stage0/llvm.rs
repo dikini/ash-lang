@@ -23,6 +23,16 @@ pub fn emit(
             .collect();
         writeln!(ir, "%layout{id} = type {{ {} }}", fields.join(", ")).unwrap();
     }
+    for import in &program.imports {
+        writeln!(
+            ir,
+            "declare {} {}({})",
+            native_return(import.result),
+            link_name(&import.name),
+            vec!["ptr"; import.arguments].join(", ")
+        )
+        .unwrap();
+    }
     for (id, function) in program.functions.iter().enumerate() {
         emit_function(&mut ir, program, id, function);
     }
@@ -42,8 +52,31 @@ fn register_type(program: &Program, ty: Ty) -> &'static str {
         Repr::Unit => "i8",
         Repr::Erased => "i64",
         Repr::Closure { .. } => "{ ptr, ptr }",
-        Repr::Storage | Repr::Tuple(_) | Repr::Nominal => "ptr",
+        Repr::Storage | Repr::Tuple(_) | Repr::Nominal | Repr::Address => "ptr",
     }
+}
+
+fn native_return(result: NativeReturn) -> &'static str {
+    match result {
+        NativeReturn::Void => "void",
+        NativeReturn::Address => "ptr",
+        NativeReturn::PointerPair => "{ ptr, ptr }",
+    }
+}
+
+fn link_name(name: &str) -> String {
+    // The leading LLVM escape gives the declaration the exact linker name.
+    // It also keeps it distinct from internal LLVM identifiers.
+    let mut escaped = String::from("@\"\\01");
+    for byte in name.bytes() {
+        if byte.is_ascii_graphic() && !matches!(byte, b'\\' | b'"') {
+            escaped.push(char::from(byte));
+        } else {
+            write!(escaped, "\\{byte:02X}").unwrap();
+        }
+    }
+    escaped.push('"');
+    escaped
 }
 
 fn storage_type(program: &Program, ty: Ty) -> &'static str {
@@ -115,6 +148,43 @@ fn emit_function(ir: &mut String, program: &Program, id: FunctionId, function: &
                     let target = ty(*reg);
                     let operation = if target == "ptr" { "inttoptr" } else { "trunc" };
                     writeln!(ir, "  %r{reg} = {operation} i64 %r{value} to {target}").unwrap();
+                }
+                Instruction::IsNull(value) => {
+                    writeln!(ir, "  %r{reg} = icmp eq ptr %r{value}, null").unwrap();
+                }
+                Instruction::NativeCall {
+                    import,
+                    arguments,
+                    backing,
+                } => {
+                    let import = &program.imports[*import];
+                    let name = link_name(&import.name);
+                    let operands: Vec<_> =
+                        arguments.iter().map(|reg| format!("ptr %r{reg}")).collect();
+                    let operands = operands.join(", ");
+                    match import.result {
+                        NativeReturn::Void => {
+                            writeln!(
+                                ir,
+                                "  call void {name}({operands})\n  %r{reg} = add i8 0, 0"
+                            )
+                            .unwrap();
+                        }
+                        NativeReturn::Address => {
+                            writeln!(ir, "  %r{reg} = call ptr {name}({operands})").unwrap();
+                        }
+                        NativeReturn::PointerPair => {
+                            let (record, layout) =
+                                backing.expect("result backing prepared before C");
+                            writeln!(ir, "  %reply{reg} = call {{ ptr, ptr }} {name}({operands})")
+                                .unwrap();
+                            for index in 0..2 {
+                                writeln!(ir, "  %native_field{reg}_{index} = extractvalue {{ ptr, ptr }} %reply{reg}, {index}\n  %native_addr{reg}_{index} = getelementptr %layout{layout}, ptr %r{record}, i32 0, i32 {index}\n  store ptr %native_field{reg}_{index}, ptr %native_addr{reg}_{index}").unwrap();
+                            }
+                            writeln!(ir, "  %r{reg} = getelementptr i8, ptr %r{record}, i64 0")
+                                .unwrap();
+                        }
+                    }
                 }
                 Instruction::Field {
                     record,

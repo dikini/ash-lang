@@ -116,10 +116,19 @@ The standalone profile also accepts checked interface-backed installations
 whose handlers and continuations lower to admitted ordinary calls. Handler
 selection is explicit in the generated code.
 
+Scoped native calls support Address arguments and zero-argument signatures,
+with Address, flat pointer-pair, or void replies. Scope-indexed foreign
+values use their checked pointer representation. The compiler selects the
+original checked declarations within the interpretation's lexical scope.
+The generated code reserves pointer-pair result backing before calling the
+provider. Link provider archives and shared libraries with the native input
+options below.
+
 Preparation lowers validated Core to typed blocks. The executable starts
 through the platform C startup, runs generated code, and prints the Boolean
-result with its type. It links with the platform C library. The build
-retains `ash-module.ll`, `ash-module.o`, the native link map, and the native
+result with its type. It links with the platform C library and each declared
+native input. The build retains `ash-module.ll`, `ash-module.o`,
+the native link map, and the native
 build log in `.ash-build`. The Cargo cache option applies to hosted builds.
 Standalone build admission reports unsupported programs before linking.
 

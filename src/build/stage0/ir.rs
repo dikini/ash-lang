@@ -24,6 +24,7 @@ pub const BOOL: Ty = 0;
 pub const UNIT: Ty = 1;
 pub const STORAGE: Ty = 2;
 pub const ERASED: Ty = 3;
+pub const ADDRESS: Ty = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Repr {
@@ -31,6 +32,7 @@ pub enum Repr {
     Unit,
     Storage,
     Erased,
+    Address,
     Tuple(LayoutId),
     Nominal,
     Closure { domain: Ty, result: Ty },
@@ -47,6 +49,21 @@ pub struct Program {
     pub types: Vec<Repr>,
     pub layouts: Vec<Layout>,
     pub functions: Vec<Function>,
+    pub imports: Vec<NativeImport>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeReturn {
+    Void,
+    Address,
+    PointerPair,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct NativeImport {
+    pub name: String,
+    pub arguments: usize,
+    pub result: NativeReturn,
 }
 
 #[derive(Debug)]
@@ -70,6 +87,12 @@ pub enum Instruction {
     Unit,
     Erase(Reg),
     Recover(Reg),
+    IsNull(Reg),
+    NativeCall {
+        import: usize,
+        arguments: Vec<Reg>,
+        backing: Option<(Reg, LayoutId)>,
+    },
     Field {
         record: Reg,
         layout: LayoutId,

@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    build::{BuildBackend, BuildConfiguration, build_prepared, prepare_program},
+    build::{BuildBackend, BuildConfiguration, NativeLinkInput, build_prepared, prepare_program},
     driver::{CompiledProgram, RunConfiguration, compile_path},
     eval::{evaluate_effect, machine_test_hooks},
 };
@@ -73,11 +73,11 @@ fn link(
             .arg("-o")
             .arg(&stem),
     );
-    audit(&stem, &map, &object);
+    audit(&stem, &map, &object, &[]);
     stem
 }
 
-fn audit(executable: &Path, map: &Path, object: &Path) {
+fn audit(executable: &Path, map: &Path, object: &Path, native_inputs: &[PathBuf]) {
     let dynamic = command(Command::new("readelf").arg("-d").arg(executable));
     let dynamic = String::from_utf8(dynamic.stdout).expect("readelf output");
     let libraries: Vec<_> = dynamic
@@ -91,6 +91,7 @@ fn audit(executable: &Path, map: &Path, object: &Path) {
             let filename = Path::new(input).file_name().unwrap().to_str().unwrap();
             assert!(
                 Path::new(input) == object
+                    || native_inputs.iter().any(|path| path == Path::new(input))
                     || matches!(
                         filename,
                         "Scrt1.o"
@@ -113,9 +114,14 @@ fn audit(executable: &Path, map: &Path, object: &Path) {
     }
 }
 
-fn publish(compiled: &CompiledProgram, output: PathBuf) -> PathBuf {
+fn publish(compiled: &CompiledProgram, output: PathBuf, archives: &[PathBuf]) -> PathBuf {
     let mut config = BuildConfiguration::new(output);
     config.backend = BuildBackend::Standalone;
+    config.native_inputs = archives
+        .iter()
+        .cloned()
+        .map(NativeLinkInput::StaticArchive)
+        .collect();
     let prepared = prepare_program(compiled, config).expect("prepare standalone program");
     assert!(prepared.generated_rust().is_empty());
     assert!(prepared.generated_llvm().is_some());
@@ -126,6 +132,7 @@ fn publish(compiled: &CompiledProgram, output: PathBuf) -> PathBuf {
         built.executable(),
         &project.join("native-link.map"),
         &project.join("ash-module.o"),
+        archives,
     );
     built.executable().to_owned()
 }
@@ -147,7 +154,7 @@ fn boolean_map_fold() {
         ("polymorphic", "docs/design/stage-0/polymorphic.ash"),
         (
             "interface-effects",
-            "docs/design/stage-0/interface-effects.ash",
+            "docs/design/stage-0/interface_effects.ash",
         ),
     ] {
         let compiled = compile(root.join(entry));
@@ -165,7 +172,7 @@ fn boolean_map_fold() {
         }
         let (evaluated, count) = execute::execute(&graph, false);
         assert_eq!(evaluated.unwrap().to_string(), expected);
-        let native = publish(&compiled, directory.join(name));
+        let native = publish(&compiled, directory.join(name), &[]);
         if name == "polymorphic" {
             let mut config = BuildConfiguration::new(directory.join("polymorphic-inspection"));
             config.backend = BuildBackend::Standalone;
@@ -226,7 +233,7 @@ fn boolean_map_fold() {
     let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
     let (expected, _) = execute::execute(&graph, false);
     assert_eq!(expected, Err(super::CALL_DEPTH_EXHAUSTED));
-    let native = publish(&compiled, directory.join("call-depth"));
+    let native = publish(&compiled, directory.join("call-depth"), &[]);
     let output = Command::new(native).env_clear().output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
@@ -235,4 +242,163 @@ fn boolean_map_fold() {
         format!("{}\n", super::CALL_DEPTH_EXHAUSTED),
     );
     eprintln!("DN-0072 artifacts: {}", directory.display());
+}
+
+mod scoped {
+    use super::*;
+    use crate::{
+        core::{EffectExprKind, EffectOperation},
+        driver::execute_with_source_native_bindings,
+        foreign::source_runtime::{
+            NativeArgument, NativeCallError, NativeCallback, NativePointerPair, NativeReply,
+            SourceNativeBindings,
+        },
+    };
+    use std::{
+        cell::{Cell, RefCell},
+        sync::Arc,
+    };
+
+    thread_local! {
+        static FAIL: Cell<bool> = const { Cell::new(false) };
+        static EVENTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    static OWNER: u8 = 1;
+    static VIEW: u8 = 2;
+    static REPLY: u8 = 3;
+
+    fn pointer(value: &'static u8) -> *mut core::ffi::c_void {
+        std::ptr::from_ref(value).cast_mut().cast()
+    }
+
+    fn acquire(arguments: &[NativeArgument]) -> Result<NativeReply, NativeCallError> {
+        assert!(arguments.is_empty());
+        EVENTS.with_borrow_mut(|events| events.push("acquire"));
+        Ok(NativeReply::PointerPair(NativePointerPair {
+            first: pointer(&OWNER),
+            second: pointer(&VIEW),
+        }))
+    }
+
+    fn read(arguments: &[NativeArgument]) -> Result<NativeReply, NativeCallError> {
+        assert_eq!(
+            arguments,
+            [
+                NativeArgument::Pointer(pointer(&OWNER)),
+                NativeArgument::Pointer(pointer(&VIEW))
+            ]
+        );
+        EVENTS.with_borrow_mut(|events| events.push("read"));
+        Ok(NativeReply::PointerPair(NativePointerPair {
+            first: pointer(&OWNER),
+            second: if FAIL.get() {
+                std::ptr::null_mut()
+            } else {
+                pointer(&REPLY)
+            },
+        }))
+    }
+
+    fn release(arguments: &[NativeArgument]) -> Result<NativeReply, NativeCallError> {
+        assert_eq!(arguments, [NativeArgument::Pointer(pointer(&OWNER))]);
+        EVENTS.with_borrow_mut(|events| events.push("release"));
+        Ok(NativeReply::Void)
+    }
+
+    fn callback(name: &str) -> NativeCallback {
+        match name {
+            "dn0072_acquire" => acquire,
+            "dn0072_read" => read,
+            "dn0072_release" => release,
+            _ => panic!("unexpected native link name {name}"),
+        }
+    }
+
+    fn native(
+        import: &ir::NativeImport,
+        arguments: &[NativeArgument],
+    ) -> Result<NativeReply, NativeCallError> {
+        callback(&import.name)(arguments)
+    }
+
+    #[test]
+    #[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+    fn native_resources() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/stage-0");
+        let directory = env::var_os("ASH_DN0072_OUTPUT")
+            .map_or_else(
+                || env::temp_dir().join(format!("ash-dn0072-resources-{}", std::process::id())),
+                PathBuf::from,
+            )
+            .join("resources");
+        fs::create_dir_all(&directory).unwrap();
+        let directory = directory.canonicalize().unwrap();
+        let object = directory.join("scoped_provider.o");
+        command(
+            Command::new("clang-21")
+                .args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-c"])
+                .arg(root.join("scoped_provider.c"))
+                .arg("-o")
+                .arg(&object),
+        );
+        let archive = directory.join("libscoped_provider.a");
+        command(Command::new("ar").arg("crs").arg(&archive).arg(&object));
+
+        for fixture in ["scoped_call", "scoped_effects"] {
+            let compiled = compile(root.join(format!("{fixture}.ash")));
+            let (core, _) = compiled.effect_build_input().unwrap();
+            let graph =
+                lower::lower(core, &mut TypeWorkBudget::unbounded()).expect("lower scoped program");
+            let mut bindings = SourceNativeBindings::default();
+            for node in core.nodes() {
+                if let EffectExprKind::Operation(EffectOperation::NativeInterpret(interpret)) =
+                    &node.kind
+                {
+                    for entry in interpret.interpretations() {
+                        let symbol = entry.symbol();
+                        if !bindings.contains_checked_symbol(symbol) {
+                            bindings
+                                .insert(
+                                    Arc::clone(symbol),
+                                    callback(symbol.symbol().native_name()),
+                                    &mut TypeWorkBudget::unbounded(),
+                                )
+                                .unwrap();
+                        }
+                    }
+                }
+            }
+            let executable = publish(
+                &compiled,
+                directory.join(fixture),
+                std::slice::from_ref(&archive),
+            );
+            for fails in [false, true] {
+                FAIL.set(fails);
+                EVENTS.with_borrow_mut(Vec::clear);
+                let observed =
+                    execute_with_source_native_bindings(&compiled, &mut bindings).unwrap();
+                assert_eq!(observed.value_display(), (!fails).to_string());
+                let expected = EVENTS.with(|events| events.take());
+                assert_eq!(expected, ["acquire", "read", "release"]);
+                assert_eq!(
+                    execute::execute_with_native(&graph, false, Some(native)).0,
+                    Ok(!fails)
+                );
+                assert_eq!(EVENTS.with(|events| events.take()), expected);
+                let mut run = Command::new(&executable);
+                run.env_clear().current_dir(&directory);
+                if fails {
+                    run.env("ASH_DN0072_READ_FAIL", "1");
+                }
+                let output = command(&mut run);
+                assert_eq!(output.stdout, format!("{} : Bool\n", !fails).as_bytes());
+                assert_eq!(
+                    output.stderr,
+                    format!("{}\n", expected.join("\n")).as_bytes()
+                );
+            }
+        }
+    }
 }

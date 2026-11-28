@@ -46,5 +46,18 @@ declines the request and skips its suffix, and forwards a request through a
 nested installation to its enclosing handler. The Core evaluator, graph,
 and native executable agree on all three cases.
 
+The scoped native and combined fixtures compare a checked Core invocation,
+execution of the lowered graph, and an executable linked with the C provider.
+All three observe acquire, read, and release once in that order on both the
+successful read and the null-reply path. The combined fixture runs an
+interface-backed handler while the owner is live and declines the request
+on the null-reply path. The provider validates the borrowed view and frees
+its resource on release.
+
+The CLI completed both combined cases with a static archive and with a
+shared provider. Omitting the provider produced a link failure and left the
+existing executable byte-for-byte intact. The static executable required
+libc. The shared executable required libc and the declared provider.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

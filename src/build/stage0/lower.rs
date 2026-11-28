@@ -4,10 +4,15 @@ use std::collections::HashMap;
 
 use crate::{
     core::{
-        CorePattern, CorePatternKind, EffectExprKind, NodeId, PureComputation, PureExprKind,
-        PureValue, ValidatedEffectProgram,
+        CorePattern, CorePatternKind, EffectExprKind, EffectOperation, NodeId, PureComputation,
+        PureExprKind, PureValue, ValidatedEffectProgram,
+        effect::{NativeInterpretation, RequestNode},
+        packed::Intrinsic,
     },
-    resolved::BinderId,
+    foreign::checked_source::{
+        ForeignAdmissionReason, NativeArgument, NativeResult, authenticate_foreign_symbol,
+    },
+    resolved::{BinderId, ResolvedNominalDeclarationKind, is_builtin_address},
     types::{ConstructorId, Kind, NominalTypeId, Type, TypeWorkBudget},
 };
 
@@ -23,27 +28,49 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> Result
         code: Vec::new(),
         definitions: HashMap::new(),
         nominals: HashMap::new(),
+        native: Vec::new(),
+        native_scopes: Vec::new(),
         program: Program {
-            types: vec![Repr::Bool, Repr::Unit, Repr::Storage, Repr::Erased],
+            types: vec![
+                Repr::Bool,
+                Repr::Unit,
+                Repr::Storage,
+                Repr::Erased,
+                Repr::Address,
+            ],
             layouts: Vec::new(),
             functions: Vec::new(),
+            imports: Vec::new(),
         },
     };
     let mut root = core.root();
-    while let PureExprKind::Computation(PureComputation::RecursiveBind(group)) = lower.kind(root)? {
-        lower.pay(group.members().len())?;
-        for member in group.members() {
-            let id = member.initializer();
-            if !matches!(
-                lower.kind(id)?,
-                PureExprKind::Value(PureValue::Function(_) | PureValue::Intrinsic(_))
-                    | PureExprKind::Computation(PureComputation::TypeAbstraction(_))
-            ) {
-                return Err("unsupported recursive initializer".into());
+    loop {
+        match &core.node(root).ok_or("missing entry")?.kind {
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
+                group,
+            ))) => {
+                lower.pay(group.members().len())?;
+                for member in group.members() {
+                    let id = member.initializer();
+                    if !matches!(
+                        lower.kind(id)?,
+                        PureExprKind::Value(PureValue::Function(_) | PureValue::Intrinsic(_))
+                            | PureExprKind::Computation(PureComputation::TypeAbstraction(_))
+                    ) {
+                        return Err("unsupported recursive initializer".into());
+                    }
+                    lower.globals.insert(member.binder().id(), id);
+                }
+                root = group.body();
             }
-            lower.globals.insert(member.binder().id(), id);
+            EffectExprKind::Operation(EffectOperation::NativeInterpret(interpret)) => {
+                lower.pay(interpret.interpretations().len())?;
+                lower.native.extend(interpret.interpretations());
+                lower.native_scopes.push(root);
+                root = interpret.body();
+            }
+            _ => break,
         }
-        root = group.body();
     }
     if lower.ty(&core.node(root).ok_or("missing entry")?.ty)? != BOOL {
         return Err("expected a Bool entry result".into());
@@ -67,8 +94,10 @@ struct Lowering<'a> {
     core: &'a ValidatedEffectProgram,
     globals: HashMap<BinderId, NodeId>,
     code: Vec<Option<Function>>,
-    definitions: HashMap<NodeId, FunctionId>,
+    definitions: HashMap<(NodeId, Vec<NodeId>), FunctionId>,
     nominals: HashMap<NominalTypeId, Ty>,
+    native: Vec<&'a NativeInterpretation>,
+    native_scopes: Vec<NodeId>,
     program: Program,
 }
 
@@ -112,14 +141,30 @@ impl<'a> Lowering<'a> {
             return Err("type depth exceeds standalone lowering capacity".into());
         }
         if let Some(function) = ty.function_view() {
-            if function.authority().is_some() {
+            if self.native.is_empty() && function.authority().is_some() {
                 return Err("authority-carrying call outside the standalone profile".into());
             }
             let domain = self.ty_at(function.domain(), depth + 1)?;
             let result = self.ty_at(function.value(), depth + 1)?;
             return Ok(self.intern(Repr::Closure { domain, result }));
         }
-        match ty.unqualified_shape() {
+        let shape = ty.unqualified_shape();
+        if let Some(id) = shape.outer_nominal()
+            && (is_builtin_address(id)
+                || self.core.registry().nominal(id).is_some_and(|declaration| {
+                    declaration.declaration_kind == ResolvedNominalDeclarationKind::ForeignAbstract
+                        && declaration
+                            .representation
+                            .as_ref()
+                            .and_then(|representation| {
+                                representation.unqualified_shape().outer_nominal()
+                            })
+                            .is_some_and(is_builtin_address)
+                }))
+        {
+            return Ok(ADDRESS);
+        }
+        match shape {
             Type::Bool => Ok(BOOL),
             Type::Unit => Ok(UNIT),
             Type::Variable(_) => Ok(ERASED),
@@ -140,7 +185,7 @@ impl<'a> Lowering<'a> {
                 let layout = self.program.layout(None, fields);
                 Ok(self.intern(Repr::Tuple(layout)))
             }
-            _ => Err("type outside the concrete stage-0 profile".into()),
+            _ => Err("type outside the standalone profile".into()),
         }
     }
 
@@ -189,7 +234,9 @@ impl<'a> Lowering<'a> {
         captures: &[(BinderId, Ty, Reg)],
         depth: usize,
     ) -> Result<FunctionId> {
-        if let Some(&function) = self.definitions.get(&id) {
+        self.pay(self.native_scopes.len())?;
+        let key = (id, self.native_scopes.clone());
+        if let Some(&function) = self.definitions.get(&key) {
             return Ok(function);
         }
         let PureExprKind::Value(PureValue::Function(node)) = self.kind(id)? else {
@@ -201,7 +248,7 @@ impl<'a> Lowering<'a> {
         };
         let function = self.code.len();
         self.code.push(None);
-        self.definitions.insert(id, function);
+        self.definitions.insert(key, function);
         let mut body = Function::new(domain, result);
         let mut block = 0;
         let mut locals = Locals::from([(node.parameter().id(), 0)]);
@@ -305,6 +352,22 @@ impl<'a> Lowering<'a> {
         let nested = |lower: &mut Self, child, body: &mut Function, block: &mut BlockId| {
             lower.expr(child, body, block, locals, depth + 1)
         };
+        match &self.core.node(id).ok_or("missing expression")?.kind {
+            EffectExprKind::Operation(EffectOperation::Request(request)) => {
+                return self.native_request(request, ty, body, block, locals, depth);
+            }
+            EffectExprKind::Operation(EffectOperation::NativeInterpret(interpret)) => {
+                self.pay(interpret.interpretations().len())?;
+                let previous = self.native.len();
+                self.native.extend(interpret.interpretations());
+                self.native_scopes.push(id);
+                let value = nested(self, interpret.body(), body, block);
+                self.native_scopes.pop();
+                self.native.truncate(previous);
+                return value;
+            }
+            EffectExprKind::Pure(_) => {}
+        }
         let value = match self.kind(id)? {
             PureExprKind::Value(PureValue::Boolean(value)) => {
                 body.emit(*block, BOOL, Instruction::Bool(value.value()))
@@ -372,6 +435,24 @@ impl<'a> Lowering<'a> {
                     } else {
                         None
                     };
+                    if let Some(definition) = direct
+                        && let PureExprKind::Value(PureValue::Intrinsic(intrinsic)) =
+                            self.kind(definition)?
+                    {
+                        if !intrinsic.authentic_module()
+                            || intrinsic.operation() != Intrinsic::AddressIsNull
+                            || ty != BOOL
+                        {
+                            return Err("intrinsic outside the standalone profile".into());
+                        }
+                        let value = nested(self, call.argument(), body, block)?;
+                        if body.registers[value] != ADDRESS {
+                            return Err(
+                                "address predicate has an unsupported representation".into()
+                            );
+                        }
+                        return Ok(body.emit(*block, BOOL, Instruction::IsNull(value)));
+                    }
                     let callee = if let Some(definition) = direct {
                         if !self.captures(definition, body, locals)?.is_empty() {
                             return Err("direct function needs a runtime capture".into());
@@ -487,10 +568,9 @@ impl<'a> Lowering<'a> {
             return Err("type application has no checked abstraction".into());
         };
         if !application.row_arguments().is_empty()
-            || scheme
-                .parameters()
-                .iter()
-                .any(|(_, kind)| *kind != Kind::Type)
+            || scheme.parameters().iter().any(|(_, kind)| {
+                *kind != Kind::Type && (self.native.is_empty() || *kind != Kind::Scope)
+            })
         {
             return Err(
                 "standalone generic calls require first-order value type parameters".into(),
@@ -537,6 +617,133 @@ impl<'a> Lowering<'a> {
         } else {
             body.emit(*block, result, Instruction::Recover(value))
         })
+    }
+
+    fn native_request(
+        &mut self,
+        request: &RequestNode,
+        ty: Ty,
+        body: &mut Function,
+        block: &mut BlockId,
+        locals: &Locals,
+        depth: usize,
+    ) -> Result<Reg> {
+        // Core has checked the exact interpreted instances and their Scope
+        // obligations. Instances of the same scoped symbol share its C ABI.
+        let mut matching = self.native.iter().rev().copied().filter(|entry| {
+            entry.symbol().operation() == request.operation()
+                && entry.effect().effect() == request.effect().effect()
+        });
+        let entry = matching
+            .next()
+            .ok_or("native request has no checked entry binding")?;
+        let symbol = entry.symbol();
+        if matching.any(|other| !std::sync::Arc::ptr_eq(symbol, other.symbol()))
+            || (symbol.parameter_ids().is_empty() && entry.effect() != request.effect())
+        {
+            return Err("native interpretation has inconsistent original symbols".into());
+        }
+        authenticate_foreign_symbol(symbol, self.core.registry(), self.work).map_err(|error| {
+            match error.reason() {
+                ForeignAdmissionReason::WorkExhausted | ForeignAdmissionReason::StorageRefused => {
+                    Failure::Resource
+                }
+                _ => Failure::Unsupported("native symbol authority did not authenticate"),
+            }
+        })?;
+        if symbol
+            .arguments()
+            .iter()
+            .any(|argument| *argument != NativeArgument::Address)
+        {
+            return Err("standalone native calls accept address arguments".into());
+        }
+        let result = match symbol.result() {
+            NativeResult::Address if ty == ADDRESS => NativeReturn::Address,
+            NativeResult::Void if ty == UNIT => NativeReturn::Void,
+            NativeResult::PointerPair
+                if matches!(self.program.types[ty], Repr::Tuple(layout)
+                if self.program.layouts[layout].fields == [ADDRESS, ADDRESS]) =>
+            {
+                NativeReturn::PointerPair
+            }
+            _ => return Err("native result is outside the standalone address ABI".into()),
+        };
+        let name = symbol.symbol().native_name();
+        if name == "main" {
+            return Err("native symbol conflicts with the executable entry".into());
+        }
+        self.pay(name.len())?;
+        let import = NativeImport {
+            name: name.to_owned(),
+            arguments: symbol.arguments().len(),
+            result,
+        };
+        let import = if let Some(index) = self
+            .program
+            .imports
+            .iter()
+            .position(|other| other.name == name)
+        {
+            if self.program.imports[index] != import {
+                return Err("native link name has incompatible checked signatures".into());
+            }
+            index
+        } else {
+            let index = self.program.imports.len();
+            self.program.imports.push(import);
+            index
+        };
+
+        let operand = self.expr(request.operand(), body, block, locals, depth + 1)?;
+        let arguments = match (
+            self.program.imports[import].arguments,
+            body.registers[operand],
+        ) {
+            (0, UNIT) => Vec::new(),
+            (1, ADDRESS) => vec![operand],
+            (count, ty)
+                if matches!(self.program.types[ty], Repr::Tuple(layout)
+                if self.program.layouts[layout].fields.len() == count
+                    && self.program.layouts[layout].fields.iter().all(|&field| field == ADDRESS)) =>
+            {
+                let Repr::Tuple(layout) = self.program.types[ty] else {
+                    unreachable!()
+                };
+                (0..count)
+                    .map(|index| {
+                        body.emit(
+                            *block,
+                            ADDRESS,
+                            Instruction::Field {
+                                record: operand,
+                                layout,
+                                index,
+                            },
+                        )
+                    })
+                    .collect()
+            }
+            _ => return Err("native operand does not match the checked address ABI".into()),
+        };
+        let backing = if result == NativeReturn::PointerPair {
+            let Repr::Tuple(layout) = self.program.types[ty] else {
+                unreachable!()
+            };
+            let reserved = Self::reserve(body, block, layout, 5, false);
+            Some((reserved, layout))
+        } else {
+            None
+        };
+        Ok(body.emit(
+            *block,
+            ty,
+            Instruction::NativeCall {
+                import,
+                arguments,
+                backing,
+            },
+        ))
     }
 
     fn word_compatible(&self, ty: Ty) -> bool {

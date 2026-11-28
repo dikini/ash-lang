@@ -105,7 +105,7 @@ pub struct PreparedProgramBuild {
 }
 
 impl PreparedProgramBuild {
-    /// Borrows the exact generated host source that will be compiled.
+    /// Borrows generated Rust for hosted builds. Standalone builds return an empty string.
     #[must_use]
     pub fn generated_rust(&self) -> &str {
         &self.generated_rust
@@ -384,37 +384,6 @@ fn prepare_program_with_linkage(
         // The established non-native Pure path keeps its existing policy.
         TypeWorkBudget::default()
     };
-    if configuration.backend == BuildBackend::Standalone {
-        let unsupported = |reason| {
-            BuildFailure(Failure::Standalone(super::stage0::Failure::Unsupported(
-                reason,
-            )))
-        };
-        let (core, _) = program
-            .effect_build_input()
-            .ok_or_else(|| unsupported("expected retained checked Effect Core"))?;
-        if !configuration.native_inputs.is_empty() {
-            return Err(unsupported(
-                "external libraries require the scoped native build profile",
-            ));
-        }
-        if program
-            .effect_build_quote_guards()
-            .is_none_or(|guards| !guards.is_empty())
-        {
-            return Err(unsupported("compiler quote guards require the evaluator"));
-        }
-        let llvm = super::stage0::prepare(core, &mut work)
-            .map_err(|error| BuildFailure(Failure::Standalone(error)))?;
-        return Ok(PreparedProgramBuild {
-            configuration,
-            generated_rust: String::new(),
-            native_payloads: None,
-            llvm: Some(llvm),
-            preparation_work: work.used(),
-            compilation_work: *program.compilation_work(),
-        });
-    }
     let mut llvm = None;
     // Native filesystem inputs are checked before emission/tool execution. This
     // check grants no source contract authority and performs no Ash checking.
@@ -434,6 +403,32 @@ fn prepare_program_with_linkage(
             .map_err(|()| BuildFailure(Failure::PreparationResource))?;
         input.replace_path(path);
         validate_native_input(input, index)?;
+    }
+    if configuration.backend == BuildBackend::Standalone {
+        let unsupported = |reason| {
+            BuildFailure(Failure::Standalone(super::stage0::Failure::Unsupported(
+                reason,
+            )))
+        };
+        let (core, _) = program
+            .effect_build_input()
+            .ok_or_else(|| unsupported("expected retained checked Effect Core"))?;
+        if program
+            .effect_build_quote_guards()
+            .is_none_or(|guards| !guards.is_empty())
+        {
+            return Err(unsupported("compiler quote guards require the evaluator"));
+        }
+        let llvm = super::stage0::prepare(core, &mut work)
+            .map_err(|error| BuildFailure(Failure::Standalone(error)))?;
+        return Ok(PreparedProgramBuild {
+            configuration,
+            generated_rust: String::new(),
+            native_payloads: None,
+            llvm: Some(llvm),
+            preparation_work: work.used(),
+            compilation_work: *program.compilation_work(),
+        });
     }
     let (generated_rust, native_payloads) =
         if let Some((core, provenance)) = program.pure_build_input() {
@@ -730,9 +725,19 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
         .expect("standalone preparation produces LLVM IR");
     let object = compile_llvm(&project, &build_log, &log, &ir)?;
     let staging = project.join("linked-program");
+    for (index, input) in prepared.configuration.native_inputs.iter().enumerate() {
+        validate_native_input(input, index)?;
+    }
     let status = Command::new("clang-21")
         .arg(format!("--target={NATIVE_TARGET}"))
         .arg(object)
+        .args(
+            prepared
+                .configuration
+                .native_inputs
+                .iter()
+                .map(NativeLinkInput::path),
+        )
         .arg("-Xlinker")
         .arg("-Map")
         .arg("-Xlinker")
