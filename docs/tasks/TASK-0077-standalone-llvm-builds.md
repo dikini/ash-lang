@@ -214,15 +214,14 @@ and constructor functions. Generic tuple and nominal fields can carry those
 references through erasure. Direct calls retain typed entries and the
 checked field-argument path. Type applications of direct or forwarding
 schemes use checked representation views, including local captured schemes
-and imported polymorphic methods. Adapters with deferred prerequisite
-applications still require a separate lowering for the term work at
-instantiation.
+and imported polymorphic methods. At that checkpoint, the term work of
+deferred prerequisite adapters still required a separate lowering.
 
 The standalone probes compare results across Core, post-Core execution,
 and native executables for opaque callable tuples, stored constructor
 functions, a local captured scheme, the imported method product, Memory,
 exceptions and outward forwarding, standard search, and pure Ticket. A
-checked prerequisite adapter exercises the retained preparation refusal.
+checked prerequisite adapter exercised that preparation refusal.
 The existing scoped native and argument probes compare call order and
 refusal. The executable probes audit the link map and shared dependencies.
 A workspace gate on the pinned parity candidate remains due before Main
@@ -253,6 +252,15 @@ compare Core, post-Core execution, and linked binaries on operand order,
 nested handlers, wraparound, zero divisors, and exact IEEE bit transport.
 The floating-point status checks remain due with the native scalar ABI
 provider fixtures.
+
+The interface-effects slice lowers deferred method adapters as captured
+callables that run prerequisite applications at instantiation. Direct
+schemes continue to use their checked representation views. The probes
+compare imported equal-key handler slots and distinguish their behavior
+when the slot arguments differ. They also compare swapped payload order,
+outward forwarding, standard search exhaustion and results, and retained
+Ticket completion against Core. The restricted equal-key fixture still
+fails source checking.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

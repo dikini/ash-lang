@@ -743,6 +743,40 @@ main () = {
     )
     .unwrap();
     let roots = crate::module::ModuleRoots::new([("std", root.join("libraries/std"))]).unwrap();
+    let effects = fixtures.join("interface-effects");
+    fs::copy(
+        effects.join("fixed_choice.ash"),
+        directory.join("fixed_choice.ash"),
+    )
+    .unwrap();
+    fs::copy(
+        effects.join("handler_payload_selection.ash"),
+        directory.join("contract.ash"),
+    )
+    .unwrap();
+    let coalesced = fs::read_to_string(effects.join("coalesced.ash")).unwrap();
+    let distinct = coalesced
+        .replace("run body = body (identity, identity)", "run body = body (first, second)")
+        .replace(
+            "identity : Int -> Int\nidentity value = value",
+            "first : Int -> Int\nfirst value = value + 1\n\nsecond : Int -> Int\nsecond value = value * 2",
+        );
+    let forwarding = fs::read_to_string(effects.join("handler_payload_forwarding.ash")).unwrap();
+    let swapped = forwarding.replace("body (10, 20, finish)", "body (20, 10, finish)");
+    for (name, text) in [
+        ("coalesced", coalesced),
+        ("distinct-slots", distinct),
+        ("ordered-payloads", forwarding),
+        ("swapped-payloads", swapped),
+    ] {
+        fs::write(directory.join(format!("{name}.ash")), text).unwrap();
+    }
+    let restricted = directory.join("restricted.ash");
+    fs::copy(effects.join("coalesced_restricted.ash"), &restricted).unwrap();
+    assert!(matches!(
+        compile_path(RunConfiguration { entry: restricted, roots: roots.clone() }),
+        Err(failure) if matches!(failure.pipeline_failure(), Some(crate::driver::PipelineFailure::Typing(_)))
+    ));
     for (name, entry) in [
         (
             "memory",
@@ -762,6 +796,10 @@ main () = {
             fixtures.join("generic-capture/pure_coroutine_entry.ash"),
         ),
         ("imported-methods", directory.join("method-product.ash")),
+        ("coalesced", directory.join("coalesced.ash")),
+        ("distinct-slots", directory.join("distinct-slots.ash")),
+        ("ordered-payloads", directory.join("ordered-payloads.ash")),
+        ("swapped-payloads", directory.join("swapped-payloads.ash")),
         ("local-scheme", local),
     ] {
         let compiled = compile_path(RunConfiguration {
@@ -836,12 +874,15 @@ main () = match probe (Both(false, true)) {
         crate::driver::execute(&compiled).unwrap().value_display(),
         "(true, 42)"
     );
-    let mut config = BuildConfiguration::new(directory.join("deferred"));
-    config.backend = BuildBackend::Standalone;
-    let failure = prepare_program(&compiled, config)
-        .expect_err("an adapter with prerequisite calls must keep its deferred term work");
-    assert_eq!(failure.reason(), "build.standalone-unsupported-program");
-    assert!(failure.to_string().contains("deferred type abstraction"));
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    assert!(graph.uses_deferred);
+    assert_eq!(execute::execute_display(&graph).unwrap(), "(true, 42)");
+    let native = publish(&compiled, directory.join("deferred"), &[]);
+    assert_eq!(
+        command(Command::new(native).env_clear()).stdout,
+        b"(true, 42) : (Bool, Int)\n"
+    );
 }
 
 #[test]

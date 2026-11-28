@@ -133,8 +133,7 @@ captures in one managed record. Capture-free callables, including payload
 constructors, use static records. Local schemes and imported method
 evidence can share the same word ABI. A known consumer can use the fields
 of a freshly constructed tuple directly. Deferred polymorphic adapters
-that execute prerequisite applications during instantiation remain
-outside this profile.
+retain their captures and run prerequisite applications at instantiation.
 
 The standalone profile also accepts checked interface-backed installations
 whose handlers and continuations lower to admitted ordinary calls. Handler

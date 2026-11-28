@@ -31,6 +31,7 @@ mod machine;
 mod observe;
 mod packed;
 mod recursive;
+mod scheme;
 
 type Locals = HashMap<BinderId, Reg>;
 
@@ -67,6 +68,7 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
             recursive_groups: Vec::new(),
             uses_packed: false,
             uses_machine: false,
+            uses_deferred: false,
             packed_literals: Vec::new(),
         },
     };
@@ -167,6 +169,23 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
         .into_iter()
         .map(|body| body.ok_or(Failure::Unsupported("unfinished function")))
         .collect::<StageResult<_>>()?;
+    if !lower.program.uses_deferred {
+        for function in &mut lower.program.functions {
+            for block in &mut function.blocks {
+                if let Some(End::Invoke {
+                    operation: Invoke::Instantiate(value),
+                    success,
+                    ..
+                }) = block.end
+                {
+                    block.end = Some(End::Jump {
+                        block: success,
+                        value,
+                    });
+                }
+            }
+        }
+    }
     Ok(lower.program)
 }
 
@@ -350,21 +369,21 @@ impl<'a> Lowering<'a> {
         .map(Some)
     }
 
-    fn direct_scheme(&mut self, mut value: NodeId) -> StageResult<bool> {
+    fn direct_scheme(&mut self, mut value: NodeId) -> StageResult<Option<NodeId>> {
         loop {
             self.pay(1)?;
             match self.kind(value)? {
                 PureExprKind::Value(PureValue::Function(_)) | PureExprKind::Variable(_) => {
-                    return Ok(true);
+                    return Ok(Some(value));
                 }
                 PureExprKind::Value(PureValue::Constructor(_)) => {
                     let ty = &self.core.node(value).ok_or("missing constructor")?.ty;
-                    return Ok(ty.function_view().is_some());
+                    return Ok(ty.function_view().is_some().then_some(value));
                 }
                 PureExprKind::Computation(PureComputation::TypeApplication(application)) => {
                     value = application.function();
                 }
-                _ => return Ok(false),
+                _ => return Ok(None),
             }
         }
     }
@@ -576,6 +595,17 @@ impl<'a> Lowering<'a> {
             .map(|&(binder, ty, _)| (binder, ty))
             .collect::<Vec<_>>();
         let function = self.function(id, &capture_types, fields, depth)?;
+        Ok(self.materialize_closure(function, ty, captures, body, block))
+    }
+
+    fn materialize_closure(
+        &mut self,
+        function: FunctionId,
+        ty: Ty,
+        captures: Vec<(BinderId, Ty, Reg)>,
+        body: &mut Function,
+        block: &mut BlockId,
+    ) -> Reg {
         let environment = if captures.is_empty() {
             None
         } else {
@@ -594,14 +624,14 @@ impl<'a> Lowering<'a> {
                 },
             ))
         };
-        Ok(body.emit(
+        body.emit(
             *block,
             ty,
             Instruction::Closure {
                 function,
                 environment,
             },
-        ))
+        )
     }
 
     fn reserve(
@@ -743,14 +773,16 @@ impl<'a> Lowering<'a> {
                 self.closure(id, ty, body, block, locals, depth)?
             }
             PureExprKind::Computation(PureComputation::TypeAbstraction(scheme)) => {
-                let value = scheme.body();
-                if !self.direct_scheme(value)? {
-                    return Err("deferred type abstraction outside the standalone profile".into());
+                if let Some(value) = self.direct_scheme(scheme.body())? {
+                    let value = nested(self, value, body, block)?;
+                    self.coerce(value, ty, body, *block)?
+                } else {
+                    self.deferred_scheme(id, scheme.body(), ty, body, block, locals, depth)?
                 }
-                nested(self, value, body, block)?
             }
             PureExprKind::Computation(PureComputation::TypeApplication(application)) => {
                 let value = nested(self, application.function(), body, block)?;
+                let value = self.instantiate(value, body, block);
                 self.coerce(value, ty, body, *block)?
             }
             PureExprKind::Computation(PureComputation::Apply(call)) => {
@@ -1049,6 +1081,7 @@ impl<'a> Lowering<'a> {
             )?
         } else {
             let closure = self.expr(function, body, block, locals, depth + 1)?;
+            let closure = self.instantiate(closure, body, block);
             let argument = self.lower_as(argument, domain, body, block, locals, depth + 1)?;
             (Callee::Closure(closure), Arguments::Value(argument))
         };

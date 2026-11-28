@@ -71,6 +71,7 @@ pub struct Program {
     pub recursive_groups: Vec<Vec<LayoutId>>,
     pub uses_packed: bool,
     pub uses_machine: bool,
+    pub uses_deferred: bool,
     pub packed_literals: Vec<Box<[u8]>>,
 }
 
@@ -174,6 +175,7 @@ pub enum Instruction {
     Erase(Reg),
     Recover(Reg),
     Retag(Reg),
+    Deferred(Reg),
     RecursivePart {
         record: Reg,
         group: usize,
@@ -261,6 +263,7 @@ pub enum PackedTest {
 #[derive(Debug)]
 pub enum Invoke {
     PrepareArguments(usize),
+    Instantiate(Reg),
     IntegerLiteral(usize),
     MachineInspect {
         kind: ScalarKind,

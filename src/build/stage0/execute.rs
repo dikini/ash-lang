@@ -28,6 +28,7 @@ enum Value {
     Machine(u64),
     MachineResult(u64, u8),
     Closure(FunctionId, Option<usize>),
+    Deferred(FunctionId, Option<usize>),
 }
 
 impl Value {
@@ -501,6 +502,12 @@ impl Invocation {
                     Instruction::Erase(value)
                     | Instruction::Recover(value)
                     | Instruction::Retag(value) => values[*value],
+                    Instruction::Deferred(value) => {
+                        let Value::Closure(function, environment) = values[*value] else {
+                            unreachable!("checked deferred recipe");
+                        };
+                        Value::Deferred(function, environment)
+                    }
                     Instruction::RecursivePart {
                         record,
                         group,
@@ -640,6 +647,31 @@ impl Invocation {
                     } else {
                         failure = Some(if tag == 1 { I32_ZERO } else { I32_RANGE });
                         active.block = target;
+                    }
+                }
+                End::Invoke {
+                    operation: Invoke::Instantiate(value),
+                    success,
+                    failure: target,
+                } => {
+                    let value = active.values[value];
+                    if let Value::Deferred(function, environment) = value {
+                        if active.depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
+                            failure = Some(CALL_DEPTH_EXHAUSTED);
+                            active.block = target;
+                            continue;
+                        }
+                        let child = Activation::new(
+                            program,
+                            function,
+                            &[Value::Unit],
+                            environment,
+                            active.depth + 1,
+                        );
+                        active.returning_to = Some((success, target, false));
+                        callers.push(std::mem::replace(&mut active, child));
+                    } else {
+                        active.transfer(program, success, value);
                     }
                 }
                 End::Invoke {

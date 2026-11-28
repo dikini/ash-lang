@@ -255,10 +255,10 @@ fn emit_function(
             End::Invoke {
                 operation, success, ..
             } => {
-                let label = if matches!(operation, Invoke::Call { .. }) {
-                    "call_body"
-                } else {
-                    "b"
+                let label = match operation {
+                    Invoke::Call { .. } => "call_body",
+                    Invoke::Instantiate(_) => "instantiated",
+                    _ => "b",
                 };
                 incoming[*success].push((
                     format!("%result{predecessor}"),
@@ -315,6 +315,9 @@ fn emit_function(
                 }
                 Instruction::Retag(value) => {
                     writeln!(ir, "  %r{reg} = getelementptr i8, ptr %r{value}, i64 0").unwrap();
+                }
+                Instruction::Deferred(value) => {
+                    writeln!(ir, "  %recipe_word{reg} = ptrtoint ptr %r{value} to i64\n  %recipe_mark{reg} = or i64 %recipe_word{reg}, 1\n  %r{reg} = inttoptr i64 %recipe_mark{reg} to ptr").unwrap();
                 }
                 Instruction::RecursivePart {
                     record,
@@ -495,6 +498,11 @@ fn emit_function(
                 match operation {
                     Invoke::PrepareArguments(work) => {
                         writeln!(ir, "  %test{block_id} = call zeroext i1 @__ash_s0_charge(ptr %ctx, i64 {work})\n  %result{block_id} = add i8 0, 0").unwrap();
+                    }
+                    Invoke::Instantiate(value) => {
+                        writeln!(ir, "  %scheme_word{block_id} = ptrtoint ptr %r{value} to i64\n  %scheme_tag{block_id} = and i64 %scheme_word{block_id}, 1\n  %deferred{block_id} = icmp ne i64 %scheme_tag{block_id}, 0\n  br i1 %deferred{block_id}, label %materialize{block_id}, label %instantiated{block_id}\nmaterialize{block_id}:").unwrap();
+                        emit_checked_call(ir, block_id, *failure);
+                        writeln!(ir, "  %scheme_address{block_id} = and i64 %scheme_word{block_id}, -2\n  %scheme{block_id} = inttoptr i64 %scheme_address{block_id} to ptr\n  %entry{block_id} = load ptr, ptr %scheme{block_id}\n  %scheme_reply{block_id} = call {{ i1, i64 }} %entry{block_id}(ptr %ctx, i64 0, ptr %scheme{block_id}, i32 %depth{block_id})\n  %scheme_ok{block_id} = extractvalue {{ i1, i64 }} %scheme_reply{block_id}, 0\n  %scheme_value{block_id} = extractvalue {{ i1, i64 }} %scheme_reply{block_id}, 1\n  %callable{block_id} = inttoptr i64 %scheme_value{block_id} to ptr\n  br label %instantiated{block_id}\ninstantiated{block_id}:\n  %result{block_id} = phi ptr [ %r{value}, %b{block_id} ], [ %callable{block_id}, %call_body{block_id} ]\n  %test{block_id} = phi i1 [ true, %b{block_id} ], [ %scheme_ok{block_id}, %call_body{block_id} ]").unwrap();
                     }
                     Invoke::IntegerLiteral(index) => {
                         let literal = &program.integer_literals[*index];
