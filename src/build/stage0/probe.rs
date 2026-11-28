@@ -210,7 +210,7 @@ fn boolean_map_fold() {
                 .collect();
             assert_eq!(definitions.len(), 1);
             let (shared, _) = definitions[0].split_once('(').unwrap();
-            assert_eq!(ir.matches(&format!("call i64 {shared}(")).count(), 3);
+            assert_eq!(ir.matches(&format!("call i64 {shared}(")).count(), 2);
             assert!(ir.contains("ptrtoint ptr"));
             assert!(ir.contains("inttoptr i64"));
         }
@@ -633,23 +633,52 @@ fn generic_collections() {
         b"true : Bool\n"
     );
 
-    let guarded = directory.join("guarded_tuple.ash");
-    let source = fs::read_to_string(root.join("docs/design/stage-0/escaping_tuple.ash")).unwrap();
-    let source = format!("type Phantom<F> = Phantom\n{source}").replace(
-        "main () = match box_pair (true, true) {",
-        "main () = {\n    let marker : Phantom<Bool -> Bool> = Phantom\n    match (marker, box_pair (true, true)) {",
-    ).replace("    Box(pair) =>", "        (Phantom, Box(pair)) =>") + "}\n";
-    fs::write(&guarded, source).unwrap();
-    let guarded = compile(guarded);
+    let callable_tuple = directory.join("callable_tuple.ash");
+    fs::write(
+        &callable_tuple,
+        r#"type Box<A> = Box(A)
+type Tagged<A> = Tagged(A)
+
+box_pair<A> : (A, A) -> Box<(A, A)>
+box_pair pair = Box(pair)
+
+discard : Bool -> Bool
+discard value = false
+
+main : Unit -> Bool
+main () = {
+    let captured = true
+    let keep : Bool -> Bool = fn(value) {
+        match captured {
+            true => value
+            false => false
+        }
+    }
+    let tag : Bool -> Tagged<Bool> = Tagged
+    let Box(pair) = box_pair (discard, keep)
+    let (_, right) = pair
+    let Box(make) = Box(tag)
+    let Tagged(got) = make (right true)
+    got
+}
+"#,
+    )
+    .unwrap();
+    let callable_tuple = compile(callable_tuple);
+    let (core, _) = callable_tuple.effect_build_input().unwrap();
+    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
     assert_eq!(
-        crate::driver::execute(&guarded).unwrap().value_display(),
+        crate::driver::execute(&callable_tuple)
+            .unwrap()
+            .value_display(),
         "true"
     );
-    let mut config = BuildConfiguration::new(directory.join("guarded-tuple"));
-    config.backend = BuildBackend::Standalone;
-    let refusal = prepare_program(&guarded, config)
-        .expect_err("mixed opaque transport must prove slot width");
-    assert_eq!(refusal.reason(), "build.standalone-unsupported-program");
+    assert_eq!(execute::execute(&graph, false).0, Ok(true));
+    let native = publish(&callable_tuple, directory.join("callable-tuple"), &[]);
+    assert_eq!(
+        command(Command::new(native).env_clear()).stdout,
+        b"true : Bool\n"
+    );
 
     let native = publish(&compiled, directory.join("collection"), &[]);
     let output = command(Command::new(native).env_clear());
@@ -658,6 +687,143 @@ fn generic_collections() {
         String::from_utf8_lossy(&output.stdout),
         format!("{reference} : Bool\n")
     );
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn shared_callables() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixtures = root.join("tests/fixtures");
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-callables-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("callables");
+    fs::create_dir_all(&directory).unwrap();
+    let directory = directory.canonicalize().unwrap();
+    let method_product = fixtures.join("method-parameters/linked-product");
+    for (source, destination) in [
+        ("interface.ash", "api.ash"),
+        ("implementation.ash", "carrier.ash"),
+        ("entry.ash", "method-product.ash"),
+    ] {
+        fs::copy(method_product.join(source), directory.join(destination)).unwrap();
+    }
+    let local = directory.join("local.ash");
+    fs::write(
+        &local,
+        r#"main : Unit -> ((Bool, Int), (Int, Int))
+main () = {
+    let captured = 42
+    let pair = fn(value) {
+        (value, captured)
+    }
+    (pair false, pair 21)
+}
+"#,
+    )
+    .unwrap();
+    let roots = crate::module::ModuleRoots::new([("std", root.join("libraries/std"))]).unwrap();
+    for (name, entry) in [
+        (
+            "memory",
+            fixtures.join("interface-effects/memory_syntax.ash"),
+        ),
+        (
+            "exception",
+            fixtures.join("interface-effects/exception_syntax.ash"),
+        ),
+        (
+            "forwarding",
+            fixtures.join("interface-effects/exception_outward_syntax.ash"),
+        ),
+        ("search", fixtures.join("std-search/syntax_entry.ash")),
+        (
+            "ticket",
+            fixtures.join("generic-capture/pure_coroutine_entry.ash"),
+        ),
+        ("imported-methods", directory.join("method-product.ash")),
+        ("local-scheme", local),
+    ] {
+        let compiled = compile_path(RunConfiguration {
+            entry,
+            roots: roots.clone(),
+        })
+        .expect("compile validated Core");
+        let expected = crate::driver::execute(&compiled).unwrap();
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let mut work = TypeWorkBudget::unbounded();
+        let mut graph = lower::lower(core, &mut work).unwrap_or_else(|failure| {
+            panic!("{name}: {failure:?}");
+        });
+        super::tail::lower(&mut graph, &mut work).unwrap();
+        assert_eq!(
+            execute::execute_display(&graph).unwrap(),
+            expected.value_display(),
+            "{name}"
+        );
+        let native = publish(&compiled, directory.join(name), &[]);
+        let output = command(Command::new(native).env_clear());
+        assert_eq!(
+            output.stdout,
+            format!(
+                "{} : {}\n",
+                expected.value_display(),
+                expected.type_display()
+            )
+            .as_bytes(),
+            "{name}"
+        );
+        assert!(output.stderr.is_empty(), "{name}");
+    }
+
+    let deferred = directory.join("deferred.ash");
+    fs::write(
+        &deferred,
+        r#"interface Default<A> {
+    default : Unit -> A
+}
+
+impl Default<Bool> {
+    default () = true
+}
+
+type Both<A, B> = Both(A, B)
+
+interface Functor<F : Type -> Type> {
+    map<A, B> : (A -> B, F<A>) -> F<B>
+}
+
+impl Functor<Both<P>> where Default<P> {
+    map (convert, Both(_, value)) = Both(default (), convert value)
+}
+
+convert : Bool -> Int
+convert false = 0
+convert true = 42
+
+probe<F : Type -> Type> : F<Bool> -> F<Int> where Functor<F>
+probe input = map((convert, input))
+
+main : Unit -> (Bool, Int)
+main () = match probe (Both(false, true)) {
+    Both(flag, value) => (flag, value)
+}
+"#,
+    )
+    .unwrap();
+    let compiled = compile(deferred);
+    assert_eq!(
+        crate::driver::execute(&compiled).unwrap().value_display(),
+        "(true, 42)"
+    );
+    let mut config = BuildConfiguration::new(directory.join("deferred"));
+    config.backend = BuildBackend::Standalone;
+    let failure = prepare_program(&compiled, config)
+        .expect_err("an adapter with prerequisite calls must keep its deferred term work");
+    assert_eq!(failure.reason(), "build.standalone-unsupported-program");
+    assert!(failure.to_string().contains("deferred type abstraction"));
 }
 
 #[test]

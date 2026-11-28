@@ -112,14 +112,15 @@ arithmetic charge. The build compiles the integer support through Clang
 when the lowered graph uses Int.
 
 Known rank-1 functions can share one body across value instantiations.
-Type-parameter fields hold one machine word. Boolean and Unit use their
-bits, Int uses its tagged representation, and a managed nominal value
-carries its record address. Compatible callbacks share a word ABI with
-explicit captures and checked tuple views. A known consumer can use the
-fields of a freshly constructed tuple directly. An opaque tuple can travel
-by address when the compiler establishes stable field widths across its
-type applications. A statically selected rank-1 instantiation can travel
-as a callable value.
+Type-parameter fields and tuple slots hold one machine word. Boolean and
+Unit use their bits, Int uses its tagged representation, and records and
+callables use addresses. A captured callable stores its call entry and
+captures in one managed record. Capture-free callables, including payload
+constructors, use static records. Local schemes and imported method
+evidence can share the same word ABI. A known consumer can use the fields
+of a freshly constructed tuple directly. Deferred polymorphic adapters
+that execute prerequisite applications during instantiation remain
+outside this profile.
 
 The standalone profile also accepts checked interface-backed installations
 whose handlers and continuations lower to admitted ordinary calls. Handler

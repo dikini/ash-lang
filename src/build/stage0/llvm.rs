@@ -53,8 +53,9 @@ pub(super) fn emit_with_runtime_work(
     for (id, layout) in program.layouts.iter().enumerate() {
         let fields: Vec<_> = layout
             .tag
-            .iter()
             .map(|_| "i8")
+            .or(layout.captures.then_some("ptr"))
+            .into_iter()
             .chain(
                 layout
                     .fields
@@ -86,6 +87,13 @@ pub(super) fn emit_with_runtime_work(
         }
     }
     for (id, function) in program.functions.iter().enumerate() {
+        if callable[id] && !function.has_captures {
+            writeln!(
+                ir,
+                "@__ash_s0_code{id} = private constant ptr @__ash_s0_closure{id}"
+            )
+            .unwrap();
+        }
         emit_function(&mut ir, program, id, function, callable[id], refuse);
     }
     let entry = if program.functions[0].can_fail() {
@@ -113,8 +121,9 @@ fn register_type(program: &Program, ty: Ty) -> &'static str {
         Repr::Bool => "i1",
         Repr::Unit => "i8",
         Repr::Erased | Repr::Int => "i64",
-        Repr::Closure { .. } => "{ ptr, ptr }",
-        Repr::Storage | Repr::Tuple(_) | Repr::Nominal | Repr::Address => "ptr",
+        Repr::Storage | Repr::Tuple(_) | Repr::Nominal | Repr::Address | Repr::Closure { .. } => {
+            "ptr"
+        }
     }
 }
 
@@ -161,7 +170,7 @@ fn load_field(
 ) {
     let info = &program.layouts[layout];
     let ty = info.fields[index];
-    let offset = index + usize::from(info.tag.is_some());
+    let offset = index + usize::from(info.tag.is_some() || info.captures);
     let register = register_type(program, ty);
     let stored = storage_type(program, info.tuple, ty);
     writeln!(
@@ -261,8 +270,8 @@ fn emit_function(
                 Instruction::Recover(value) => {
                     recover_word(ir, &format!("r{reg}"), &format!("r{value}"), ty(*reg))
                 }
-                Instruction::CoerceClosure(value) => {
-                    writeln!(ir, "  %r{reg} = freeze {{ ptr, ptr }} %r{value}").unwrap();
+                Instruction::Retag(value) => {
+                    writeln!(ir, "  %r{reg} = getelementptr i8, ptr %r{value}, i64 0").unwrap();
                 }
                 Instruction::IsNull(value) => {
                     writeln!(ir, "  %r{reg} = icmp eq ptr %r{value}, null").unwrap();
@@ -333,7 +342,8 @@ fn emit_function(
                     }
                     for (index, field) in fields.iter().enumerate() {
                         let field_ty = layout_info.fields[index];
-                        let offset = index + usize::from(layout_info.tag.is_some());
+                        let offset =
+                            index + usize::from(layout_info.tag.is_some() || layout_info.captures);
                         let address = format!("%field{reg}_{index}");
                         writeln!(ir, "  {address} = getelementptr %layout{layout}, ptr %r{record}, i32 0, i32 {offset}").unwrap();
                         if layout_info.tuple && program.word_value(field_ty) && ty(*field) != "i64"
@@ -354,17 +364,15 @@ fn emit_function(
                     function,
                     environment,
                 } => {
-                    let env = environment.map_or_else(|| "null".into(), |reg| format!("%r{reg}"));
-                    let target = &program.functions[*function];
-                    let callable = if target.parameters != [0]
-                        || !target.can_fail()
-                        || program.word_callable(target.registers[0], target.result)
-                    {
-                        "closure"
+                    if let Some(record) = environment {
+                        writeln!(ir, "  store ptr @__ash_s0_closure{function}, ptr %r{record}\n  %r{reg} = getelementptr i8, ptr %r{record}, i64 0").unwrap();
                     } else {
-                        "f"
-                    };
-                    writeln!(ir, "  %code{reg} = insertvalue {{ ptr, ptr }} zeroinitializer, ptr @__ash_s0_{callable}{function}, 0\n  %r{reg} = insertvalue {{ ptr, ptr }} %code{reg}, ptr {env}, 1").unwrap();
+                        writeln!(
+                            ir,
+                            "  %r{reg} = getelementptr i8, ptr @__ash_s0_code{function}, i64 0"
+                        )
+                        .unwrap();
+                    }
                 }
             }
         }
@@ -435,19 +443,15 @@ fn emit_function(
                     Invoke::Call {
                         callee: Callee::Closure(reg),
                         arguments: Arguments::Value(argument),
-                    } if program.word_callable(
-                        function.registers[*argument],
-                        function.registers[function.parameter(*success)],
-                    ) =>
-                    {
-                        writeln!(ir, "  %fn{block_id} = extractvalue {{ ptr, ptr }} %r{reg}, 0\n  %env{block_id} = extractvalue {{ ptr, ptr }} %r{reg}, 1").unwrap();
+                    } => {
+                        writeln!(ir, "  %fn{block_id} = load ptr, ptr %r{reg}").unwrap();
                         erase_word(
                             ir,
                             &format!("word_arg{block_id}"),
                             &format!("r{argument}"),
                             ty(*argument),
                         );
-                        writeln!(ir, "  %call{block_id} = call {{ i1, i64 }} %fn{block_id}(ptr %ctx, i64 %word_arg{block_id}, ptr %env{block_id}, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 0\n  %word_result{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 1").unwrap();
+                        writeln!(ir, "  %call{block_id} = call {{ i1, i64 }} %fn{block_id}(ptr %ctx, i64 %word_arg{block_id}, ptr %r{reg}, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 0\n  %word_result{block_id} = extractvalue {{ i1, i64 }} %call{block_id}, 1").unwrap();
                         recover_word(
                             ir,
                             &format!("result{block_id}"),
@@ -455,18 +459,18 @@ fn emit_function(
                             ty(function.parameter(*success)),
                         );
                     }
-                    Invoke::Call { callee, arguments } => {
-                        let (code, env) = match callee {
-                            Callee::Direct(function) => {
-                                (format!("@__ash_s0_f{function}"), "null".into())
-                            }
-                            Callee::Closure(reg) => {
-                                writeln!(ir, "  %fn{block_id} = extractvalue {{ ptr, ptr }} %r{reg}, 0\n  %env{block_id} = extractvalue {{ ptr, ptr }} %r{reg}, 1").unwrap();
-                                (format!("%fn{block_id}"), format!("%env{block_id}"))
-                            }
-                        };
+                    Invoke::Call {
+                        callee: Callee::Direct(target),
+                        arguments,
+                    } => {
                         let returned = ty(function.parameter(*success));
-                        writeln!(ir, "  %call{block_id} = call {{ i1, {returned} }} {code}(ptr %ctx, {}, ptr {env}, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 0\n  %result{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 1", operands(arguments.registers())).unwrap();
+                        writeln!(ir, "  %call{block_id} = call {{ i1, {returned} }} @__ash_s0_f{target}(ptr %ctx, {}, ptr null, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 0\n  %result{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 1", operands(arguments.registers())).unwrap();
+                    }
+                    Invoke::Call {
+                        callee: Callee::Closure(_),
+                        arguments: Arguments::Fields { .. },
+                    } => {
+                        unreachable!("an indirect call takes one word argument")
                     }
                 }
                 writeln!(
@@ -478,12 +482,8 @@ fn emit_function(
         }
     }
     writeln!(ir, "}}").unwrap();
-    if !callable && function.parameters != [0] {
-        return;
-    }
-    let word = id != 0 && program.word_callable(function.registers[0], function.result);
-    if word || !fallible || function.parameters != [0] {
-        emit_callable(ir, program, function, id, word);
+    if callable || (id == 0 && !fallible) {
+        emit_callable(ir, program, function, id, id != 0);
     }
 }
 

@@ -34,11 +34,10 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
         globals: HashMap::new(),
         code: Vec::new(),
         definitions: HashMap::new(),
+        constructor_functions: HashMap::new(),
         nominals: HashMap::new(),
         native: Vec::new(),
         native_scopes: Vec::new(),
-        tuple_word_transport: false,
-        callable_type_argument: false,
         program: Program {
             types: vec![
                 Repr::Bool,
@@ -102,9 +101,6 @@ pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageR
     if !matches!(result_type, BOOL | INT) {
         lower.program.display = Some(lower.observe_result(result_source)?);
     }
-    if lower.tuple_word_transport && lower.callable_type_argument {
-        return Err("opaque tuple transport requires word-sized type arguments".into());
-    }
     lower.program.functions = lower
         .code
         .into_iter()
@@ -119,11 +115,10 @@ struct Lowering<'a> {
     globals: HashMap<BinderId, NodeId>,
     code: Vec<Option<Function>>,
     definitions: HashMap<(NodeId, Vec<NodeId>, bool), FunctionId>,
+    constructor_functions: HashMap<ConstructorId, (FunctionId, Ty)>,
     nominals: HashMap<NominalTypeId, Ty>,
     native: Vec<&'a NativeInterpretation>,
     native_scopes: Vec<NodeId>,
-    tuple_word_transport: bool,
-    callable_type_argument: bool,
     program: Program,
 }
 
@@ -198,7 +193,9 @@ impl<'a> Lowering<'a> {
                 Ok(INT)
             }
             Type::Variable(_) => Ok(ERASED),
+            Type::Forall(_, body) => self.ty_at(body, depth + 1),
             Type::Nominal(id) => Ok(self.nominal(*id)),
+            Type::Application(_, _) if self.abstract_application(shape)? => Ok(ERASED),
             Type::Application(_, _)
                 if shape.outer_nominal().is_some_and(|id| {
                     self.core.registry().nominal(id).is_some_and(|decl| {
@@ -213,7 +210,6 @@ impl<'a> Lowering<'a> {
                     })
                 }) =>
             {
-                self.check_type_argument_shapes(shape, depth + 1)?;
                 Ok(self.nominal(shape.outer_nominal().expect("nominal application")))
             }
             Type::Tuple(fields) => {
@@ -228,35 +224,31 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    // A Type parameter has one word in tuples formed by generic code. A
-    // concrete callable takes two words, so expanded applications cannot
-    // coexist with unchecked opaque tuple round trips. Ordinary programs
-    // without tuple erasure retain their existing typed representations.
-    fn check_type_argument_shapes(&mut self, ty: &Type, depth: usize) -> StageResult<()> {
-        self.pay(1)?;
-        if depth >= 128 {
-            self.callable_type_argument = true;
-            return Ok(());
+    fn abstract_application(&mut self, mut ty: &Type) -> StageResult<bool> {
+        while let Type::Application(head, _) = ty {
+            self.pay(1)?;
+            ty = head;
         }
-        match ty.unqualified_shape() {
-            Type::Application(head, argument) => {
-                self.callable_type_argument |= argument.function_view().is_some();
-                self.check_type_argument_shapes(head, depth + 1)?;
-                self.check_type_argument_shapes(argument, depth + 1)?;
-            }
-            Type::Tuple(fields) => {
-                for field in fields {
-                    self.check_type_argument_shapes(field, depth + 1)?;
+        Ok(matches!(ty, Type::Variable(_)))
+    }
+
+    fn direct_scheme(&mut self, mut value: NodeId) -> StageResult<bool> {
+        loop {
+            self.pay(1)?;
+            match self.kind(value)? {
+                PureExprKind::Value(PureValue::Function(_)) | PureExprKind::Variable(_) => {
+                    return Ok(true);
                 }
-            }
-            _ => {
-                if let Some(function) = ty.function_view() {
-                    self.check_type_argument_shapes(function.domain(), depth + 1)?;
-                    self.check_type_argument_shapes(function.value(), depth + 1)?;
+                PureExprKind::Value(PureValue::Constructor(_)) => {
+                    let ty = &self.core.node(value).ok_or("missing constructor")?.ty;
+                    return Ok(ty.function_view().is_some());
                 }
+                PureExprKind::Computation(PureComputation::TypeApplication(application)) => {
+                    value = application.function();
+                }
+                _ => return Ok(false),
             }
         }
-        Ok(())
     }
 
     fn nominal(&mut self, id: NominalTypeId) -> Ty {
@@ -304,6 +296,50 @@ impl<'a> Lowering<'a> {
                 .layout(false, Some(tag), fields.into_iter().collect()),
             tag,
         ))
+    }
+
+    fn construct(
+        body: &mut Function,
+        block: &mut BlockId,
+        ty: Ty,
+        layout: LayoutId,
+        payload: Option<Reg>,
+    ) -> Reg {
+        let site = if payload.is_some() {
+            Reservation::Ordinary
+        } else {
+            Reservation::Nullary
+        };
+        let record = Self::reserve(body, block, layout, 1, site);
+        body.emit(
+            *block,
+            ty,
+            Instruction::Initialize {
+                record,
+                layout,
+                fields: payload.into_iter().collect(),
+            },
+        )
+    }
+
+    fn constructor_function(&mut self, id: ConstructorId) -> StageResult<(FunctionId, Ty)> {
+        if let Some(&function) = self.constructor_functions.get(&id) {
+            return Ok(function);
+        }
+        let (layout, _) = self.constructor(id)?;
+        let &[domain] = self.program.layouts[layout].fields.as_slice() else {
+            return Err("constructor function has no payload".into());
+        };
+        let result = self.nominal(id.owner());
+        let ty = self.intern(Repr::Closure { domain, result });
+        let mut function = Function::new(domain, result);
+        let mut block = 0;
+        let value = Self::construct(&mut function, &mut block, result, layout, Some(0));
+        function.end(block, End::Return(value));
+        let index = self.code.len();
+        self.code.push(Some(function));
+        self.constructor_functions.insert(id, (index, ty));
+        Ok((index, ty))
     }
 
     fn captures(
@@ -354,11 +390,9 @@ impl<'a> Lowering<'a> {
         let mut block = 0;
         let mut locals = Locals::from([(node.parameter().id(), 0)]);
         if !captures.is_empty() {
-            let layout = self.program.layout(
-                false,
-                None,
-                captures.iter().map(|capture| capture.1).collect(),
-            );
+            let layout = self
+                .program
+                .capture_layout(captures.iter().map(|capture| capture.1).collect());
             for (index, &(binder, ty, _)) in captures.iter().enumerate() {
                 let field = body.emit(
                     block,
@@ -423,11 +457,9 @@ impl<'a> Lowering<'a> {
         let environment = if captures.is_empty() {
             None
         } else {
-            let layout = self.program.layout(
-                false,
-                None,
-                captures.iter().map(|capture| capture.1).collect(),
-            );
+            let layout = self
+                .program
+                .capture_layout(captures.iter().map(|capture| capture.1).collect());
             let record = Self::reserve(body, block, layout, captures.len(), Reservation::Ordinary);
             let fields = captures.into_iter().map(|capture| capture.2).collect();
             Some(body.emit(
@@ -496,23 +528,26 @@ impl<'a> Lowering<'a> {
         if let Some(LoweredCall::Integer(operation)) = self.core.shared().lowered_integer_call(id) {
             return self.integer(operation, ty, body, block, locals, depth);
         }
-        if matches!(self.program.types[ty], Repr::Nominal)
-            && let Some(constructor) = self.constructor_value(id)?
-        {
-            let (layout, _) = self.constructor(constructor)?;
-            if !self.program.layouts[layout].fields.is_empty() {
-                return Err("nullary constructor has payload".into());
+        if let Some(constructor) = self.constructor_value(id)? {
+            if matches!(self.program.types[ty], Repr::Closure { .. }) {
+                let (function, signature) = self.constructor_function(constructor)?;
+                let value = body.emit(
+                    *block,
+                    signature,
+                    Instruction::Closure {
+                        function,
+                        environment: None,
+                    },
+                );
+                return self.coerce(value, ty, body, *block);
             }
-            let record = Self::reserve(body, block, layout, 1, Reservation::Nullary);
-            return Ok(body.emit(
-                *block,
-                ty,
-                Instruction::Initialize {
-                    record,
-                    layout,
-                    fields: vec![],
-                },
-            ));
+            let (layout, _) = self.constructor(constructor)?;
+            if !matches!(self.program.types[ty], Repr::Nominal)
+                || !self.program.layouts[layout].fields.is_empty()
+            {
+                return Err("constructor type does not match its layout".into());
+            }
+            return Ok(Self::construct(body, block, ty, layout, None));
         }
         let value = match self.kind(id)? {
             PureExprKind::Value(PureValue::Boolean(value)) => {
@@ -533,15 +568,25 @@ impl<'a> Lowering<'a> {
                         .globals
                         .get(&variable.binder())
                         .ok_or("unknown checked binding")?;
-                    self.closure(id, ty, body, block, locals, depth)?
+                    if matches!(self.kind(id)?, PureExprKind::Value(PureValue::Function(_))) {
+                        self.closure(id, ty, body, block, locals, depth)?
+                    } else {
+                        nested(self, id, body, block)?
+                    }
                 }
             }
             PureExprKind::Value(PureValue::Function(_)) => {
                 self.closure(id, ty, body, block, locals, depth)?
             }
+            PureExprKind::Computation(PureComputation::TypeAbstraction(scheme)) => {
+                let value = scheme.body();
+                if !self.direct_scheme(value)? {
+                    return Err("deferred type abstraction outside the standalone profile".into());
+                }
+                nested(self, value, body, block)?
+            }
             PureExprKind::Computation(PureComputation::TypeApplication(application)) => {
-                let (definition, generic) = self.generic_function(application, body)?;
-                let value = self.closure(definition, generic, body, block, locals, depth)?;
+                let value = nested(self, application.function(), body, block)?;
                 self.coerce(value, ty, body, *block)?
             }
             PureExprKind::Computation(PureComputation::Apply(call)) => {
@@ -553,16 +598,7 @@ impl<'a> Lowering<'a> {
                     };
                     let argument =
                         self.lower_as(call.argument(), *payload, body, block, locals, depth + 1)?;
-                    let record = Self::reserve(body, block, layout, 1, Reservation::Ordinary);
-                    body.emit(
-                        *block,
-                        ty,
-                        Instruction::Initialize {
-                            record,
-                            layout,
-                            fields: vec![argument],
-                        },
-                    )
+                    Self::construct(body, block, ty, layout, Some(argument))
                 } else if let PureExprKind::Computation(PureComputation::TypeApplication(
                     application,
                 )) = self.kind(fun)?
@@ -640,7 +676,11 @@ impl<'a> Lowering<'a> {
                     if result != ty {
                         return Err("call result representation mismatch".into());
                     }
-                    let (callee, arguments) = if let Some(definition) = direct {
+                    let (callee, arguments) = if let Some(definition) = direct
+                        && matches!(
+                            self.kind(definition)?,
+                            PureExprKind::Value(PureValue::Function(_))
+                        ) {
                         if !self.captures(definition, body, locals)?.is_empty() {
                             return Err("direct function needs a runtime capture".into());
                         }
@@ -656,10 +696,8 @@ impl<'a> Lowering<'a> {
                         )?
                     } else {
                         let callee = Callee::Closure(nested(self, fun, body, block)?);
-                        let argument = nested(self, call.argument(), body, block)?;
-                        if body.registers[argument] != domain {
-                            return Err("call argument representation mismatch".into());
-                        }
+                        let argument =
+                            self.lower_as(call.argument(), domain, body, block, locals, depth + 1)?;
                         (callee, Arguments::Value(argument))
                     };
                     body.invoke(block, ty, Invoke::Call { callee, arguments })
@@ -819,60 +857,51 @@ impl<'a> Lowering<'a> {
         locals: &Locals,
         depth: usize,
     ) -> StageResult<Reg> {
-        let (definition, generic) = self.generic_function(application, body)?;
+        let function = application.function();
+        let generic = self.ty(&self.core.node(function).ok_or("missing scheme")?.ty)?;
         let Repr::Closure {
-            result: returned, ..
+            domain,
+            result: returned,
         } = self.program.types[generic]
         else {
             return Err("generic value is not a concrete callable".into());
         };
-        let (callee, arguments) = self.known_call(
-            definition, argument, generic, true, body, block, locals, depth,
-        )?;
+        let (callee, arguments) = if let Some(definition) = self.known_generic(function)? {
+            self.known_call(
+                definition, argument, generic, true, body, block, locals, depth,
+            )?
+        } else {
+            let closure = self.expr(function, body, block, locals, depth + 1)?;
+            let argument = self.lower_as(argument, domain, body, block, locals, depth + 1)?;
+            (Callee::Closure(closure), Arguments::Value(argument))
+        };
         let value = body.invoke(block, returned, Invoke::Call { callee, arguments });
         self.coerce(value, result, body, *block)
     }
 
-    fn generic_function(
-        &mut self,
-        application: &crate::core::type_ops::TypeApplicationNode,
-        body: &Function,
-    ) -> StageResult<(NodeId, Ty)> {
-        let PureExprKind::Variable(variable) = self.kind(application.function())? else {
-            return Err("standalone type applications need a known function".into());
+    fn known_generic(&self, function: NodeId) -> StageResult<Option<NodeId>> {
+        let PureExprKind::Variable(variable) = self.kind(function)? else {
+            return Ok(None);
         };
-        let abstraction = *self
-            .globals
-            .get(&variable.binder())
-            .ok_or("type application requires a global scheme")?;
+        let Some(&abstraction) = self.globals.get(&variable.binder()) else {
+            return Ok(None);
+        };
         let PureExprKind::Computation(PureComputation::TypeAbstraction(scheme)) =
             self.kind(abstraction)?
         else {
-            return Err("type application has no checked abstraction".into());
+            return Ok(None);
         };
-        if !application.row_arguments().is_empty()
-            || scheme.parameters().iter().any(|(_, kind)| {
-                *kind != Kind::Type && (self.native.is_empty() || *kind != Kind::Scope)
-            })
-        {
-            return Err("standalone generic calls require first-order type parameters".into());
-        }
-        for (argument, (_, kind)) in application.arguments().iter().zip(scheme.parameters()) {
-            if *kind == Kind::Type {
-                self.callable_type_argument |= argument.function_view().is_some();
-                self.check_type_argument_shapes(argument, 0)?;
-            }
-        }
         let definition = scheme.body();
-        if !self.captures(definition, body, &Locals::new())?.is_empty() {
-            return Err("generic function needs a dynamic environment".into());
-        }
-        let generic = self.ty(&self
+        Ok(self
             .core
-            .node(definition)
-            .ok_or("missing generic function")?
-            .ty)?;
-        Ok((definition, generic))
+            .shared()
+            .function_capture_binders(definition)
+            .filter(|binders| {
+                binders
+                    .iter()
+                    .all(|binder| self.globals.contains_key(binder))
+            })
+            .map(|_| definition))
     }
 
     #[allow(
@@ -1015,27 +1044,11 @@ impl<'a> Lowering<'a> {
             return Ok(value);
         }
         let instruction = if expected == ERASED && self.program.word_value(actual) {
-            self.tuple_word_transport |= matches!(self.program.types[actual], Repr::Tuple(_));
             Instruction::Erase(value)
         } else if actual == ERASED && self.program.word_value(expected) {
-            self.tuple_word_transport |= matches!(self.program.types[expected], Repr::Tuple(_));
             Instruction::Recover(value)
-        } else if let (
-            Repr::Closure {
-                domain: a,
-                result: b,
-            },
-            Repr::Closure {
-                domain: x,
-                result: y,
-            },
-        ) = (self.program.types[actual], self.program.types[expected])
-            && self.program.word_callable(a, b)
-            && self.program.word_callable(x, y)
-            && self.may_retag_word(a, x)?
-            && self.may_retag_word(b, y)?
-        {
-            Instruction::CoerceClosure(value)
+        } else if self.may_retag_word(actual, expected)? {
+            Instruction::Retag(value)
         } else {
             return Err("unsupported conversion between checked executable representations".into());
         };
@@ -1048,7 +1061,6 @@ impl<'a> Lowering<'a> {
             from: Ty,
             to: Ty,
             work: &mut TypeWorkBudget,
-            tuple_word_transport: &mut bool,
         ) -> StageResult<bool> {
             work.charge(1).map_err(|()| Failure::Resource)?;
             if from == to {
@@ -1057,9 +1069,20 @@ impl<'a> Lowering<'a> {
             if (from == ERASED && program.word_value(to))
                 || (to == ERASED && program.word_value(from))
             {
-                *tuple_word_transport |= matches!(program.types[from], Repr::Tuple(_))
-                    || matches!(program.types[to], Repr::Tuple(_));
                 return Ok(true);
+            }
+            if let (
+                Repr::Closure {
+                    domain: a,
+                    result: b,
+                },
+                Repr::Closure {
+                    domain: x,
+                    result: y,
+                },
+            ) = (program.types[from], program.types[to])
+            {
+                return Ok(compatible(program, a, x, work)? && compatible(program, b, y, work)?);
             }
             let (Repr::Tuple(from), Repr::Tuple(to)) = (&program.types[from], &program.types[to])
             else {
@@ -1071,19 +1094,13 @@ impl<'a> Lowering<'a> {
                 return Ok(false);
             }
             for (&from, &to) in from.fields.iter().zip(&to.fields) {
-                if !compatible(program, from, to, work, tuple_word_transport)? {
+                if !compatible(program, from, to, work)? {
                     return Ok(false);
                 }
             }
             Ok(true)
         }
-        compatible(
-            &self.program,
-            from,
-            to,
-            self.work,
-            &mut self.tuple_word_transport,
-        )
+        compatible(&self.program, from, to, self.work)
     }
 
     fn native_request(

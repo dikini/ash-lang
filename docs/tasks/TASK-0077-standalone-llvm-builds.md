@@ -171,8 +171,8 @@ The entry checks that the selected route starts with edge 20, ahead of the
 later shortcut, and returns false for an exhausted search. Core and the
 lowered graph agree on both cases. The canonical layout also permits the
 former erased tuple counterexample to recover the correct second field.
-Preparation refuses opaque tuple transport when a reachable type
-application supplies a bare callable type argument.
+That checkpoint refused opaque tuple transport when a reachable type
+application supplied a bare callable type argument.
 
 The nominal result gate passed all nine standalone probes. At each of the
 three graph sizes, the unchanged benchmark's first ordered route and
@@ -208,6 +208,25 @@ seven inputs and reproduced all standalone executables byte-for-byte.
 The grouped match branch passed the complete workspace gate on
 `57dcfade`. Local `main` retains that exact tree at `e47a4c0e`.
 [DN-0076][core-resumption] records the next evaluator experiment.
+
+The callable parity slice uses one-word references for ordinary closures
+and constructor functions. Generic tuple and nominal fields can carry those
+references through erasure. Direct calls retain typed entries and the
+checked field-argument path. Type applications of direct or forwarding
+schemes use checked representation views, including local captured schemes
+and imported polymorphic methods. Adapters with deferred prerequisite
+applications still require a separate lowering for the term work at
+instantiation.
+
+The standalone probes compare results across Core, post-Core execution,
+and native executables for opaque callable tuples, stored constructor
+functions, a local captured scheme, the imported method product, Memory,
+exceptions and outward forwarding, standard search, and pure Ticket. A
+checked prerequisite adapter exercises the retained preparation refusal.
+The existing scoped native and argument probes compare call order and
+refusal. The executable probes audit the link map and shared dependencies.
+A workspace gate on the pinned parity candidate remains due before Main
+integration.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

@@ -304,7 +304,7 @@ impl Invocation {
                     // The reference executor keeps the semantic payload.
                     Instruction::Erase(value)
                     | Instruction::Recover(value)
-                    | Instruction::CoerceClosure(value) => values[*value],
+                    | Instruction::Retag(value) => values[*value],
                     Instruction::IsNull(value) => {
                         let Value::Address(address) = values[*value] else {
                             unreachable!("checked address")

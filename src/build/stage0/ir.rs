@@ -45,6 +45,8 @@ pub enum Repr {
 pub struct Layout {
     pub tuple: bool,
     pub tag: Option<u8>,
+    // A capture record starts with the indirect call entry, then its fields.
+    pub captures: bool,
     pub fields: Vec<Ty>,
 }
 
@@ -137,7 +139,7 @@ pub enum Instruction {
     SmallInt(i64),
     Erase(Reg),
     Recover(Reg),
-    CoerceClosure(Reg),
+    Retag(Reg),
     IsNull(Reg),
     NativeCall {
         import: usize,
@@ -324,15 +326,29 @@ impl Program {
                 | Repr::Nominal
                 | Repr::Int
                 | Repr::Tuple(_)
+                | Repr::Closure { .. }
         )
     }
 
-    pub fn word_callable(&self, domain: Ty, result: Ty) -> bool {
-        self.word_value(domain) && self.word_value(result)
+    pub fn layout(&mut self, tuple: bool, tag: Option<u8>, fields: Vec<Ty>) -> LayoutId {
+        self.intern_layout(Layout {
+            tuple,
+            tag,
+            captures: false,
+            fields,
+        })
     }
 
-    pub fn layout(&mut self, tuple: bool, tag: Option<u8>, fields: Vec<Ty>) -> LayoutId {
-        let layout = Layout { tuple, tag, fields };
+    pub fn capture_layout(&mut self, fields: Vec<Ty>) -> LayoutId {
+        self.intern_layout(Layout {
+            tuple: false,
+            tag: None,
+            captures: true,
+            fields,
+        })
+    }
+
+    fn intern_layout(&mut self, layout: Layout) -> LayoutId {
         if let Some(index) = self
             .layouts
             .iter()
