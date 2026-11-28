@@ -142,13 +142,11 @@ byte-identical across the transform. The Boolean map/fold ratio interval
 was 0.984 to 1.013. Raw samples, the long fixture, and disassembly are in
 `target/dn0072-search-planning/`.
 
-The unchanged ordered backtracking fixture returns a nominal route, which is
-outside the standalone entry profile. A Boolean wrapper reaches the generic
-callback layout boundary because `find` takes a binary equality callback
-whose argument tuple layout changes at instantiation. Core and CPython agree
-on the ordered route. At 4,104 vertices their fresh-process medians were
-905.8 ms and 50.5 ms, respectively. No standalone time was available for
-that graph workload.
+At the search-only checkpoint, the ordered backtracking fixture reached the
+nominal entry boundary. A Boolean wrapper reached the generic callback
+layout boundary because the binary equality callback's tuple layout changed
+at instantiation. Core and CPython agreed on the ordered route. At 4,104
+vertices their fresh-process medians were 905.8 ms and 50.5 ms, respectively.
 
 ### Direct tuple arguments
 
@@ -185,12 +183,49 @@ argument-tuple reservations are gone. Raw timings, allocation and free
 counts, and executable hashes are in
 `target/dn0072-arguments-plan/comparison.json`.
 
-Rechecking the larger backtracking fixture reached the same two refusals.
-Its native entry would need to observe a nominal route. The Boolean wrapper
-reaches the typed layout boundary at the binary equality callback. Further
-down `walk`, `choose_with` also needs to carry a nested tuple as a generic
-context and receive an instantiated `walk_edge` callable. The direct call
-entry applies where both the producer and the callee are already known.
+The direct argument checkpoint retained both backtracking admission
+boundaries. The native entry needed to observe a nominal route, and the
+Boolean wrapper reached the typed layout boundary at the binary equality
+callback. Further down `walk`, `choose_with` needed a nested tuple as its
+generic context and an instantiated `walk_edge` callable.
+
+### Ordered graph backtracking
+
+The unchanged graph benchmark checks the full route and `Miss` against Core.
+The standalone executable uses canonical tuple word slots for binary
+callbacks and passes an opaque tuple as the recursive context. The checked
+closed result type supplies its renderer. Resource refusal during rendering
+leaves stdout empty. The link maps contain the emitted program, the compiler
+integer helper, and platform startup and library inputs. The executables
+require libc as their only shared dependency.
+
+The release run at `661a65fe` used nine timed samples and two warmups per
+lane. Each depth uses the same input and validates each result. The extra
+miss vertex is the isolated goal. The table reports fresh-process wall
+medians in milliseconds. Core CLI includes source checking.
+
+| Goal | Vertices | Core CLI | Hosted LLVM | Standalone | CPython |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Hit | 72 | 25.9 | 12.6 | 3.1 | 17.4 |
+| Hit | 520 | 80.0 | 80.9 | 4.7 | 18.4 |
+| Hit | 4,104 | 583.0 | 716.3 | 17.2 | 29.7 |
+| Miss | 73 | 26.4 | 13.4 | 3.0 | 17.2 |
+| Miss | 521 | 79.2 | 81.8 | 5.0 | 19.1 |
+| Miss | 4,105 | 577.7 | 712.1 | 17.6 | 29.1 |
+
+The 4,104-vertex hit made 233,667 intercepted allocation calls in
+standalone, 3,097,006 in Core CLI, and 3,903,767 in hosted LLVM. Allocation
+counts come from separate interposed runs. CPython's internal allocator
+serves many objects through a single intercepted call. Standalone builds
+took 0.39–0.40 seconds. Hosted LLVM builds took 1.18–1.21 seconds after the
+first build populated the matching runtime cache in 381 seconds.
+
+In 60 paired standalone control samples, Fibonacci improved from 3.86 ms
+to 3.68 ms. The paired intervals for factorial, Boolean map/fold, and long
+generic list search each span no change. The controls retained their
+allocation counts. Raw graph, build, and allocation receipts are in
+`target/dn0072-backtracking-benchmark/`. The control receipt is
+`target/dn0072-backtracking-plan/controls.json`.
 
 ## Retention
 

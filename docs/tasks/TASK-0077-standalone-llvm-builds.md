@@ -183,8 +183,14 @@ refusal during observation leaves stdout empty even after a constructor
 prefix has been buffered. The link maps and required shared libraries pass
 the standalone audit.
 
+The [four-lane graph benchmark][backtracking] completed at all three input
+sizes for hits and misses. The separate paired standalone controls showed
+no clear regression. The receipt pins the executable and source inputs
+and records build time, execution time, and allocator calls separately.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline
 [search]: ../design/stage-0/README.md#generic-list-search
 [arguments]: ../design/stage-0/README.md#direct-tuple-arguments
+[backtracking]: ../design/stage-0/README.md#ordered-graph-backtracking
