@@ -289,8 +289,8 @@ This prototype tests the coordinate representation discussed in
 It replaces the public Rust field `Closure.origin` with
 `Closure::origin() -> Option<&Origin>`. Callers that need an owned copy can
 use `closure.origin().cloned()`. The private coordinate also removes
-external struct literal construction and direct origin writes. The prototype
-is retained on `codex/core-callable-origin` for the Rust API decision.
+external struct literal construction and direct origin writes. The follow-up
+adopts this Rust inspection API.
 
 The x86-64 release layout went from 96 to 72 bytes for `Closure` and from
 96 to 80 bytes for `Value`. Evaluation allocator calls on each largest

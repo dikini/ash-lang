@@ -1041,6 +1041,10 @@ frames of the clone traversal inline and spills longer chains into the
 existing iterative path. Owned result provenance and diagnostics retain
 the same content and order.
 
+The later [callable provenance follow-up](stage-0/README.md#callable-provenance-prototype)
+adopts the coordinate representation and a borrowed Rust accessor. The
+results below describe the earlier inline traversal.
+
 The after sample found no traversal-stack allocation in this workload.
 Search allocation calls fell from 3,192,223 to 2,802,843 in Core and
 from 4,401,339 to 3,712,757 in LLVM. Peak RSS was effectively flat at
