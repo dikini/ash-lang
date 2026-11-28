@@ -125,7 +125,7 @@ fn value(
         RecursiveMemberKind::Function {
             parameter,
             body,
-            origin,
+            origin_node,
             abstraction,
             ..
         } => {
@@ -140,7 +140,7 @@ fn value(
                     body: *body,
                     program: program.clone(),
                     environment,
-                    origin: origin.clone(),
+                    origin_node: *origin_node,
                 })
             }
         }

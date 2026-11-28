@@ -444,20 +444,34 @@ pub struct Closure {
     pub program: ExecutableProgram,
     /// Immutable lexical environment captured at function evaluation.
     pub environment: Environment,
-    /// Causal source provenance of the function value.
-    pub origin: Origin,
+    pub(super) origin_node: NodeId,
+}
+
+impl Closure {
+    /// Borrows the function's causal provenance from its checked Core arena.
+    ///
+    /// Returns `None` if `program` no longer owns the originating node.
+    #[must_use]
+    pub fn origin(&self) -> Option<&Origin> {
+        Some(match self.program.node(self.origin_node)? {
+            ExecutableNode::Pure(node) => &node.origin,
+            ExecutableNode::Effect(node) => &node.origin,
+        })
+    }
 }
 
 impl fmt::Debug for Closure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Closure")
+        let mut closure = formatter.debug_struct("Closure");
+        closure
             .field("parameter", &self.parameter)
             .field("body", &self.body)
             .field("program_node_count", &self.program.node_count())
-            .field("environment", &self.environment)
-            .field("origin", &self.origin)
-            .finish()
+            .field("environment", &self.environment);
+        if let Some(origin) = self.origin() {
+            closure.field("origin", origin);
+        }
+        closure.finish()
     }
 }
 

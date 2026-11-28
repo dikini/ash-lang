@@ -236,7 +236,7 @@ fn identity_free_closure_may_capture_a_local_newtype() {
     assert_eq!(function.parameter().ty(), &Type::Unit);
     assert_eq!(runtime_closure.parameter, function.parameter().id());
     assert_eq!(runtime_closure.body, function.body());
-    assert_eq!(runtime_closure.origin, closure.origin);
+    assert_eq!(runtime_closure.origin(), Some(&closure.origin));
     assert_eq!(runtime_closure.environment.len(), 1);
     let ash::eval::ExecutableProgram::Effect(runtime_program) = &runtime_closure.program else {
         panic!("the returned callable retains its actual Effect arena");

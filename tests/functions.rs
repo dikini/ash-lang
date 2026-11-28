@@ -772,7 +772,7 @@ fn a_returned_function_exposes_its_code_origin_and_captured_environment() {
     };
     assert_eq!(actual.parameter, parameter_id);
     assert_eq!(actual.body, function.body());
-    assert_eq!(actual.origin, function_node.origin);
+    assert_eq!(actual.origin(), Some(&function_node.origin));
     assert_eq!(actual.environment.len(), 1);
     let ash::eval::ExecutableProgram::Effect(actual_program) = &actual.program else {
         panic!("the callable retains the same validated Effect arena");

@@ -274,6 +274,57 @@ Raw timings, fixture and executable hashes, and phase profiles are in
 `target/dn0072-core-search/`. The fresh-process baseline uses the previous
 benchmark binaries from before the import-only standalone renderer repair.
 
+### Callable provenance prototype
+
+Commit `f7562262` stores the provenance node ID in each evaluator closure.
+The closure already owns the checked arena. Ordinary closures borrow the
+origin of the executed function node. Pure recursive closures whose type
+abstraction was erased borrow the original initializer's origin. The
+generator failure had identical exit status and JSON diagnostics, including
+its source labels. The focused tests checked both original-node identity and
+refusal of the same numeric node index in a different arena.
+
+This prototype tests the coordinate representation discussed in
+[DN-0071](../DN-0071-block-lowering-experiment.md#search-allocation-results).
+It replaces the public Rust field `Closure.origin` with
+`Closure::origin() -> Option<&Origin>`. Callers that need an owned copy can
+use `closure.origin().cloned()`. The private coordinate also removes
+external struct literal construction and direct origin writes. The follow-up
+adopts this Rust inspection API.
+
+The x86-64 release layout went from 96 to 72 bytes for `Closure` and from
+96 to 80 bytes for `Value`. Evaluation allocator calls on each largest
+graph fell 45.4%, from about 2.57 million to 1.41 million. Result teardown
+frees fell from about 490,000 to 207,000. Lexical environment extension
+accounted for 48.4% of the remaining sampled evaluation allocations on the
+largest hit.
+
+Prepared Core evaluation fell from 480.1 to 415.6 ms on the largest hit and
+from 471.6 to 412.4 ms on the largest miss. Teardown fell from 20.9 to
+8.7 ms and from 20.4 to 8.5 ms, respectively. On polymorphic map/fold,
+prepared Core evaluation fell from 117.0 to 107.2 ms. That control runs
+map and fold over 400 values 32 times and yields `21656800`.
+
+The fresh-process comparison used 15 paired measurements and two warmups
+per case. Medians are in milliseconds. Core CLI includes source checking.
+Each execution checked its complete route, `Miss`, or map/fold result.
+
+| Case | Core CLI | Hosted LLVM | Standalone LLVM | CPython |
+| --- | ---: | ---: | ---: | ---: |
+| Hit, 72 vertices | 25.9 → 23.6 | 11.5 → 10.0 | 1.8 → 1.9 | 16.5 |
+| Hit, 520 vertices | 77.2 → 68.5 | 77.0 → 56.9 | 3.2 → 3.3 | 17.2 |
+| Hit, 4,104 vertices | 570.1 → 491.8 | 707.5 → 495.5 | 15.6 → 15.7 | 28.6 |
+| Miss, 73 vertices | 25.4 → 23.7 | 11.9 → 10.1 | 1.7 → 1.6 | 16.0 |
+| Miss, 521 vertices | 79.3 → 69.6 | 78.0 → 56.4 | 3.5 → 3.2 | 17.9 |
+| Miss, 4,105 vertices | 567.7 → 497.7 | 717.0 → 498.2 | 15.5 → 15.5 | 28.2 |
+| Polymorphic map/fold | 142.4 → 127.9 | 194.1 → 141.2 | 6.0 → 6.3 | 26.2 |
+
+The 95% paired intervals show improvement in all Core CLI and hosted LLVM
+cases. All seven standalone executables rebuilt byte-for-byte identically.
+The largest Core CLI cases still take 17–18 times the CPython time.
+Raw timings, input hashes, diagnostic comparisons, and profiles are in
+`target/dn0072-callable-origin/`.
+
 ## Retention
 
 Keep the measurements with [DN-0072][note] as evidence for the original
