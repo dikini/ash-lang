@@ -353,6 +353,12 @@ library tests. Use the linked native tests for providers and machine scalar
 boundaries. They supply the native inputs and compare modes under the same
 contracts.
 
+The full seven-stage workspace gate passed on `2ef4344f`. Local `main`
+merged its exact tree at `fd062aa0`. The fixture sweep matched Core on all
+304 entries that returned results under the sweep configuration. The
+standalone probes, valid corpus, linked scalar and provider checks, and
+combined effects and native resource gate passed again on the merge.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline
