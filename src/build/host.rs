@@ -757,6 +757,7 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
                 "-std=gnu11",
                 "-O2",
                 "-fPIC",
+                "-fvisibility=hidden",
                 "-Wall",
                 "-Wextra",
                 "-Werror",
@@ -775,14 +776,46 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     } else {
         None
     };
+    let link_object = project.join("ash-program.o");
+    let localize_input = if let Some(runtime) = integer_object {
+        // Resolve generated LLVM and C helper references inside one object
+        // before making the helpers local. User libraries join the final link.
+        let status = Command::new("clang-21")
+            .arg(format!("--target={NATIVE_TARGET}"))
+            .args(["-nostdlib", "-r"])
+            .arg(&object)
+            .arg(&runtime)
+            .arg("-o")
+            .arg(&link_object)
+            .stdout(Stdio::from(log.try_clone()?))
+            .stderr(Stdio::from(log.try_clone()?))
+            .status();
+        if !status.is_ok_and(|status| status.success()) {
+            return Err(BuildFailure(Failure::NativeTool(build_log)));
+        }
+        &link_object
+    } else {
+        &object
+    };
+    let mut localize = Command::new("llvm-objcopy-21");
+    localize.arg("--localize-hidden").arg(localize_input);
+    if localize_input != &link_object {
+        localize.arg(&link_object);
+    }
+    let status = localize
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log.try_clone()?))
+        .status();
+    if !status.is_ok_and(|status| status.success()) {
+        return Err(BuildFailure(Failure::NativeTool(build_log)));
+    }
     let staging = project.join("linked-program");
     for (index, input) in prepared.configuration.native_inputs.iter().enumerate() {
         validate_native_input(input, index)?;
     }
     let status = Command::new("clang-21")
         .arg(format!("--target={NATIVE_TARGET}"))
-        .arg(object)
-        .args(integer_object)
+        .arg(link_object)
         .args(
             prepared
                 .configuration

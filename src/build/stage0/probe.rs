@@ -208,16 +208,11 @@ fn publish(compiled: &CompiledProgram, output: PathBuf, archives: &[PathBuf]) ->
     let built = build_prepared(prepared).expect("publish standalone program");
     let project = built.generated_source().parent().unwrap();
     assert!(!project.join("Cargo.toml").exists());
-    let mut inputs = archives.to_vec();
-    let integer_runtime = project.join("integer-runtime.o");
-    if integer_runtime.exists() {
-        inputs.push(integer_runtime);
-    }
     audit(
         built.executable(),
         &project.join("native-link.map"),
-        &project.join("ash-module.o"),
-        &inputs,
+        &project.join("ash-program.o"),
+        archives,
     );
     built.executable().to_owned()
 }

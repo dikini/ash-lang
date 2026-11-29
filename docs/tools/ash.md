@@ -159,7 +159,9 @@ live through the call, and reserves pointer-pair result backing before
 invoking the provider. Link archives and shared libraries with the native
 input options below. The executable entry and process ABI names retain
 their platform roles. Generated helpers use names distinct from checked
-provider symbols. ABI-compatible declarations can share
+provider symbols. The build uses `llvm-objcopy-21` to localize the helpers
+after joining its generated objects and before linking provider objects.
+ABI-compatible declarations can share
 the fixed signatures of C runtime functions such as `malloc` and `free`.
 References use normal native linker binding, including symbol interposition.
 A callable with a latent native request can be observed without a linked
@@ -170,9 +172,9 @@ through the platform C startup, runs generated code, and prints its result
 with its type. Compound results use renderers generated for the checked
 type. The executable finishes rendering before writing the result to stdout.
 It links with the platform C library and each declared native input. The
-build retains `ash-module.ll`, `ash-module.o`, the native link map, and the
-native build log in `.ash-build`. The Cargo cache option applies to hosted
-builds.
+build retains `ash-module.ll`, `ash-module.o`, the localized
+`ash-program.o`, the native link map, and the native build log in
+`.ash-build`. The Cargo cache option applies to hosted builds.
 
 Preparation accepts retained checked Pure Core and Effect Core. A retained
 compiler quotation guard reports `runtime.foreign-binding` if execution

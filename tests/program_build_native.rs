@@ -698,6 +698,7 @@ fn standalone_isolates_compiler_helpers_from_checked_provider_names() {
 void *__ash_s0_release(void) { return &marker; }
 void *__ash_s0_0_release(void) { return &marker; }
 void *__ash_s0_integer_equal(void) { return &marker; }
+int __ash_s0_1_integer_equal(void) { return 0; }
 "#,
     )
     .unwrap();
