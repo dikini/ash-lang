@@ -5,6 +5,7 @@ mod execute;
 mod ir;
 mod llvm;
 mod lower;
+mod native_symbols;
 #[cfg(test)]
 mod probe;
 mod tail;
@@ -14,7 +15,7 @@ const HEAP_CAPACITY: &str = "runtime.heap-capacity";
 const WORK_EXHAUSTED: &str = "runtime.work-budget-exhausted";
 const CALL_DEPTH_EXHAUSTED: &str = "runtime.capacity-exhausted";
 const FOREIGN_BINDING: &str = "runtime.foreign-binding";
-const QUOTE_GUARD_FAILURE: u8 = 7;
+const FOREIGN_BINDING_FAILURE: u8 = 7;
 
 use std::borrow::Cow;
 
@@ -23,9 +24,31 @@ use crate::{
     types::TypeWorkBudget,
 };
 
-pub(super) fn native_runtime_source(packed: bool, machine: bool) -> Cow<'static, str> {
+pub(super) fn native_runtime_source(
+    integers: bool,
+    packed: bool,
+    machine: bool,
+    render: bool,
+    helper_namespace: Option<usize>,
+) -> Cow<'static, str> {
+    let code = runtime_source(integers, packed, machine, render);
+    if let Some(namespace) = helper_namespace {
+        Cow::Owned(code.replace(
+            native_symbols::HELPER_PREFIX,
+            &native_symbols::helper_prefix(namespace),
+        ))
+    } else {
+        code
+    }
+}
+
+fn runtime_source(integers: bool, packed: bool, machine: bool, render: bool) -> Cow<'static, str> {
     let integer = include_str!("integer.c");
-    if !packed && !machine {
+    let render_path = include_str!("render_path.c");
+    if !integers {
+        return Cow::Borrowed(render_path);
+    }
+    if !packed && !machine && !render {
         return Cow::Borrowed(integer);
     }
     let mut source = integer.to_owned();
@@ -35,14 +58,19 @@ pub(super) fn native_runtime_source(packed: bool, machine: bool) -> Cow<'static,
     if machine {
         source.push_str(include_str!("machine.c"));
     }
+    if render {
+        source.push_str(render_path);
+    }
     Cow::Owned(source)
 }
 
 pub(super) struct PreparedCode {
     pub llvm: String,
+    pub helper_namespace: Option<usize>,
     pub integer_runtime: bool,
     pub packed_runtime: bool,
     pub machine_runtime: bool,
+    pub render_runtime: bool,
 }
 
 pub(super) fn prepare_effect(
@@ -64,9 +92,11 @@ fn prepare(mut program: ir::Program, work: &mut TypeWorkBudget) -> Result<Prepar
     tail::lower(&mut program, work)?;
     Ok(PreparedCode {
         llvm: llvm::emit(&program, None, false, work)?,
+        helper_namespace: program.helper_namespace,
         integer_runtime: program.uses_integers || program.uses_packed || program.uses_machine,
         packed_runtime: program.uses_packed,
         machine_runtime: program.uses_machine,
+        render_runtime: program.recursive_data && program.display.is_some(),
     })
 }
 

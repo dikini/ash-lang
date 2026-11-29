@@ -4,30 +4,32 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     core::{
-        CorePattern, CorePatternKind, EffectOperation, LoweredCall, NodeId, PureComputation,
-        PureExprKind, PureValue, TupleParameters, ValidatedEffectProgram, ValidatedProgram,
-        effect::{NativeInterpretation, RequestNode},
-        packed::Intrinsic,
-        primitive::PrimitiveNode,
+        CorePattern, CorePatternKind, EffectExprKind, EffectOperation, LoweredCall, NodeId,
+        PureComputation, PureExprKind, PureValue, TupleParameters, ValidatedEffectProgram,
+        ValidatedProgram,
+        effect::RequestNode,
+        packed::{Intrinsic, IntrinsicNode},
     },
     foreign::checked_source::{
         ForeignAdmissionReason, NativeArgument, NativeResult, authenticate_foreign_symbol,
     },
-    machine_scalar::ScalarKind,
-    resolved::{BinderId, ResolvedNominalDeclarationKind, is_builtin_address},
+    resolved::{BinderId, ResolvedNominalDeclarationKind},
     types::{
-        ConstructorId, NominalTypeId, Type, TypeWorkBudget, clone_type_with_budget,
+        ConstructorId, NominalTypeId, OperationId, Type, TypeWorkBudget, clone_type_with_budget,
         substitute_type_variables_with,
     },
 };
 
 use super::ir::{
-    ADDRESS, Arguments, BOOL, BYTES, BlockId, Callee, ERASED, End, Failure, Function, FunctionId,
-    INT, Instruction, IntegerLiteral, Invoke, LayoutId, MAX_FIELD_ARGUMENTS, NativeImport,
-    NativeReturn, Program, Reg, Repr, Reservation, STORAGE, STRING, StageResult, Ty, UNIT,
+    ADDRESS, BOOL, BYTES, BlockId, ERASED, End, Failure, Function, FunctionId, INT, Instruction,
+    IntegerLiteral, Invoke, LayoutId, MAX_FIELD_ARGUMENTS, NativeImport, NativeReturn, Program,
+    Reg, Repr, Reservation, STORAGE, STRING, StageResult, Ty, UNIT,
 };
 
 mod checked_core;
+mod expression;
+mod integer;
+mod layout;
 mod machine;
 mod observe;
 mod packed;
@@ -48,16 +50,40 @@ pub fn lower_effect(
     quote_guards: &[NodeId],
     work: &mut TypeWorkBudget,
 ) -> StageResult<Program> {
-    lower_checked(CheckedCore::Effect(&core.shared()), quote_guards, work)
+    work.charge(core.nodes().len())
+        .map_err(|_| Failure::Resource)?;
+    let mut interpreted = HashSet::new();
+    for node in core.nodes() {
+        if let EffectExprKind::Operation(EffectOperation::NativeInterpret(boundary)) = &node.kind {
+            let interpretations = boundary.interpretations();
+            work.charge(interpretations.len())
+                .map_err(|_| Failure::Resource)?;
+            interpreted
+                .try_reserve(interpretations.len())
+                .map_err(|_| Failure::Resource)?;
+            interpreted.extend(
+                interpretations
+                    .iter()
+                    .map(|entry| entry.symbol().operation()),
+            );
+        }
+    }
+    lower_checked(
+        CheckedCore::Effect(&core.shared()),
+        quote_guards,
+        interpreted,
+        work,
+    )
 }
 
 pub fn lower_pure(core: &ValidatedProgram, work: &mut TypeWorkBudget) -> StageResult<Program> {
-    lower_checked(CheckedCore::Pure(&core.shared()), &[], work)
+    lower_checked(CheckedCore::Pure(&core.shared()), &[], HashSet::new(), work)
 }
 
 fn lower_checked(
     core: CheckedCore<'_>,
     guards: &[NodeId],
+    interpreted: HashSet<OperationId>,
     work: &mut TypeWorkBudget,
 ) -> StageResult<Program> {
     work.charge(guards.len()).map_err(|()| Failure::Resource)?;
@@ -72,13 +98,14 @@ fn lower_checked(
         work,
         globals: HashMap::new(),
         code: Vec::new(),
+        pending: Vec::new(),
         definitions: HashMap::new(),
         constructor_functions: HashMap::new(),
         intrinsic_functions: HashMap::new(),
         nominals: HashMap::new(),
-        native: Vec::new(),
-        native_scopes: Vec::new(),
+        interpreted,
         program: Program {
+            helper_namespace: None,
             types: vec![
                 Repr::Bool,
                 Repr::Unit,
@@ -127,9 +154,6 @@ fn lower_checked(
                 root = group.body();
             }
             NodeKind::Operation(EffectOperation::NativeInterpret(interpret)) => {
-                lower.pay(interpret.interpretations().len())?;
-                lower.native.extend(interpret.interpretations());
-                lower.native_scopes.push(root);
                 root = interpret.body();
             }
             _ => break,
@@ -155,44 +179,16 @@ fn lower_checked(
     lower.code.push(None);
     let mut entry = Function::new(UNIT, result_type);
     let mut block = 0;
-    let result = lower.expr(root, &mut entry, &mut block, &Locals::new(), 0)?;
+    let result = lower.expression(root, None, &mut entry, &mut block, Locals::new())?;
     entry.end(block, End::Return(result));
     lower.code[0] = Some(entry);
+    lower.finish_pending_bodies()?;
     if !matches!(result_source.unqualified_shape(), Type::Bool | Type::Int) {
         lower.program.display = Some(lower.observe_result(result_source)?);
     }
-    if lower.program.uses_packed
-        && lower
-            .program
-            .imports
-            .iter()
-            .any(|import| matches!(import.name.as_str(), "bcmp" | "memcmp" | "fputc"))
-    {
-        return Err(
-            "native symbol conflicts with a standalone packed implementation symbol".into(),
-        );
-    }
-    if lower.program.uses_machine
-        && lower.program.imports.iter().any(|import| {
-            matches!(
-                import.name.as_str(),
-                "snprintf"
-                    | "strchr"
-                    | "strtof"
-                    | "strtod"
-                    | "strtold"
-                    | "strtol"
-                    | "fputc"
-                    | "newlocale"
-                    | "uselocale"
-                    | "freelocale"
-            )
-        })
-    {
-        return Err(
-            "native symbol conflicts with a standalone scalar implementation symbol".into(),
-        );
-    }
+    super::native_symbols::validate_imports(&lower.program)?;
+    lower.program.helper_namespace =
+        super::native_symbols::helper_namespace(&lower.program, lower.work)?;
     lower.program.functions = lower
         .code
         .into_iter()
@@ -218,18 +214,26 @@ fn lower_checked(
     Ok(lower.program)
 }
 
+struct PendingBody {
+    id: FunctionId,
+    source: NodeId,
+    body: Function,
+    locals: Locals,
+    coerce_result: bool,
+}
+
 struct Lowering<'a> {
     work: &'a mut TypeWorkBudget,
     core: CheckedCore<'a>,
     quote_guards: HashSet<NodeId>,
     globals: HashMap<BinderId, NodeId>,
     code: Vec<Option<Function>>,
-    definitions: HashMap<(NodeId, Vec<NodeId>, bool), FunctionId>,
+    pending: Vec<PendingBody>,
+    definitions: HashMap<(NodeId, bool), FunctionId>,
     constructor_functions: HashMap<ConstructorId, (FunctionId, Ty)>,
     intrinsic_functions: HashMap<NodeId, FunctionId>,
     nominals: HashMap<NominalTypeId, Ty>,
-    native: Vec<&'a NativeInterpretation>,
-    native_scopes: Vec<NodeId>,
+    interpreted: HashSet<OperationId>,
     program: Program,
 }
 
@@ -261,87 +265,6 @@ impl<'a> Lowering<'a> {
         let index = self.program.types.len();
         self.program.types.push(repr);
         index
-    }
-
-    fn ty(&mut self, ty: &Type) -> StageResult<Ty> {
-        self.ty_at(ty, 0)
-    }
-
-    fn ty_at(&mut self, ty: &Type, depth: usize) -> StageResult<Ty> {
-        self.pay(1)?;
-        if depth >= 128 {
-            return Err("type depth exceeds standalone lowering capacity".into());
-        }
-        if let Some(function) = ty.function_view() {
-            if self.native.is_empty() && function.authority().is_some() {
-                return Err("authority-carrying call outside the standalone profile".into());
-            }
-            let domain = self.ty_at(function.domain(), depth + 1)?;
-            let result = self.ty_at(function.value(), depth + 1)?;
-            return Ok(self.intern(Repr::Closure { domain, result }));
-        }
-        let shape = ty.unqualified_shape();
-        if let Type::Nominal(id) = shape
-            && let Some(kind) = ScalarKind::from_nominal(*id)
-        {
-            return Ok(self.machine_type(kind));
-        }
-        if let Some(representation) = self.newtype_representation(shape)? {
-            return self.ty_at(&representation, depth + 1);
-        }
-        if let Some(id) = shape.outer_nominal()
-            && (is_builtin_address(id)
-                || self.core.registry().nominal(id).is_some_and(|declaration| {
-                    declaration.declaration_kind == ResolvedNominalDeclarationKind::ForeignAbstract
-                        && declaration
-                            .representation
-                            .as_ref()
-                            .and_then(|representation| {
-                                representation.unqualified_shape().outer_nominal()
-                            })
-                            .is_some_and(is_builtin_address)
-                }))
-        {
-            return Ok(ADDRESS);
-        }
-        match shape {
-            Type::Bool => Ok(BOOL),
-            Type::Unit => Ok(UNIT),
-            Type::Bytes => {
-                self.program.uses_packed = true;
-                Ok(BYTES)
-            }
-            Type::String => {
-                self.program.uses_packed = true;
-                Ok(STRING)
-            }
-            Type::Int => {
-                self.program.uses_integers = true;
-                Ok(INT)
-            }
-            Type::Variable(_) => Ok(ERASED),
-            Type::Forall(_, body) => self.ty_at(body, depth + 1),
-            Type::Nominal(id) => Ok(self.nominal(*id)),
-            Type::Application(_, _) if self.abstract_application(shape)? => Ok(ERASED),
-            Type::Application(_, _)
-                if shape.outer_nominal().is_some_and(|id| {
-                    self.core.registry().nominal(id).is_some_and(|decl| {
-                        decl.declaration_kind == ResolvedNominalDeclarationKind::Data
-                    })
-                }) =>
-            {
-                Ok(self.nominal(shape.outer_nominal().expect("nominal application")))
-            }
-            Type::Tuple(fields) => {
-                let fields = fields
-                    .iter()
-                    .map(|field| self.ty_at(field, depth + 1))
-                    .collect::<StageResult<_>>()?;
-                let layout = self.program.layout(true, None, fields);
-                Ok(self.intern(Repr::Tuple(layout)))
-            }
-            _ => Err("type outside the standalone profile".into()),
-        }
     }
 
     fn abstract_application(&mut self, mut ty: &Type) -> StageResult<bool> {
@@ -395,13 +318,16 @@ impl<'a> Lowering<'a> {
     fn direct_scheme(&mut self, mut value: NodeId) -> StageResult<Option<NodeId>> {
         loop {
             self.pay(1)?;
-            match self.kind(value)? {
+            let node = self.core.node(value).ok_or("missing scheme body")?;
+            let NodeKind::Pure(kind) = node.kind else {
+                return Ok(None);
+            };
+            match kind {
                 PureExprKind::Value(PureValue::Function(_)) | PureExprKind::Variable(_) => {
                     return Ok(Some(value));
                 }
                 PureExprKind::Value(PureValue::Constructor(_)) => {
-                    let ty = self.core.node(value).ok_or("missing constructor")?.ty;
-                    return Ok(ty.function_view().is_some().then_some(value));
+                    return Ok(node.ty.function_view().is_some().then_some(value));
                 }
                 PureExprKind::Computation(PureComputation::TypeApplication(application)) => {
                     value = application.function();
@@ -422,13 +348,21 @@ impl<'a> Lowering<'a> {
     }
 
     fn constructor_value(&self, id: NodeId) -> StageResult<Option<ConstructorId>> {
-        match self.kind(id)? {
+        let node = self.core.node(id).ok_or("missing expression")?;
+        let NodeKind::Pure(kind) = node.kind else {
+            return Ok(None);
+        };
+        match kind {
             PureExprKind::Value(PureValue::Constructor(node)) => Ok(Some(node.constructor())),
             PureExprKind::Computation(PureComputation::TypeApplication(application))
                 if application.row_arguments().is_empty() =>
             {
-                if let PureExprKind::Value(PureValue::Constructor(node)) =
-                    self.kind(application.function())?
+                let applied = self
+                    .core
+                    .node(application.function())
+                    .ok_or("missing type application operand")?;
+                if let NodeKind::Pure(PureExprKind::Value(PureValue::Constructor(node))) =
+                    applied.kind
                 {
                     Ok(Some(node.constructor()))
                 } else {
@@ -439,13 +373,13 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn constructor(&mut self, id: ConstructorId) -> StageResult<(LayoutId, u8)> {
+    fn constructor(&mut self, id: ConstructorId) -> StageResult<(LayoutId, u32)> {
         let declaration = self
             .core
             .registry()
             .constructor(id)
             .ok_or("missing constructor declaration")?;
-        let tag = u8::try_from(id.constructor()).map_err(|_| "constructor tag exceeds one byte")?;
+        let tag = id.constructor();
         let fields = declaration
             .payload
             .as_ref()
@@ -527,10 +461,8 @@ impl<'a> Lowering<'a> {
         id: NodeId,
         captures: &[(BinderId, Ty)],
         fields: Option<TupleParameters>,
-        depth: usize,
     ) -> StageResult<FunctionId> {
-        self.pay(self.native_scopes.len())?;
-        let key = (id, self.native_scopes.clone(), fields.is_some());
+        let key = (id, fields.is_some());
         if let Some(&function) = self.definitions.get(&key) {
             return Ok(function);
         }
@@ -546,7 +478,6 @@ impl<'a> Lowering<'a> {
         self.definitions.insert(key, function);
         let mut body = Function::new(domain, result);
         body.has_captures = !captures.is_empty();
-        let mut block = 0;
         let mut locals = Locals::from([(node.parameter().id(), 0)]);
         if !captures.is_empty() {
             let layout = self
@@ -554,7 +485,7 @@ impl<'a> Lowering<'a> {
                 .capture_layout(captures.iter().map(|capture| capture.1).collect());
             for (index, &(binder, ty)) in captures.iter().enumerate() {
                 let field = body.emit(
-                    block,
+                    0,
                     ty,
                     Instruction::Field {
                         record: 1,
@@ -585,13 +516,55 @@ impl<'a> Lowering<'a> {
         } else {
             node.body()
         };
-        let value = self.expr(source, &mut body, &mut block, &locals, depth + 1)?;
-        if body.registers[value] != result {
-            return Err("function result representation mismatch".into());
-        }
-        body.end(block, End::Return(value));
-        self.code[function] = Some(body);
+        self.schedule_body(function, source, body, locals, false)?;
         Ok(function)
+    }
+
+    fn schedule_body(
+        &mut self,
+        id: FunctionId,
+        source: NodeId,
+        body: Function,
+        locals: Locals,
+        coerce_result: bool,
+    ) -> StageResult<()> {
+        self.pay(1)?;
+        self.pending.try_reserve(1).map_err(|_| Failure::Resource)?;
+        self.pending.push(PendingBody {
+            id,
+            source,
+            body,
+            locals,
+            coerce_result,
+        });
+        Ok(())
+    }
+
+    fn finish_pending_bodies(&mut self) -> StageResult<()> {
+        while let Some(PendingBody {
+            id,
+            source,
+            mut body,
+            locals,
+            coerce_result,
+        }) = self.pending.pop()
+        {
+            let result = body.result;
+            let mut block = 0;
+            let value = self.expression(
+                source,
+                coerce_result.then_some(result),
+                &mut body,
+                &mut block,
+                locals,
+            )?;
+            if body.registers[value] != result {
+                return Err("function result representation mismatch".into());
+            }
+            body.end(block, End::Return(value));
+            self.code[id] = Some(body);
+        }
+        Ok(())
     }
 
     fn closure(
@@ -601,7 +574,6 @@ impl<'a> Lowering<'a> {
         body: &mut Function,
         block: &mut BlockId,
         locals: &Locals,
-        depth: usize,
     ) -> StageResult<Reg> {
         let captures = self.captures(id, body, locals)?;
         let PureExprKind::Value(PureValue::Function(source)) = self.kind(id)? else {
@@ -615,7 +587,7 @@ impl<'a> Lowering<'a> {
             .iter()
             .map(|&(binder, ty, _)| (binder, ty))
             .collect::<Vec<_>>();
-        let function = self.function(id, &capture_types, fields, depth)?;
+        let function = self.function(id, &capture_types, fields)?;
         Ok(self.materialize_closure(function, ty, captures, body, block))
     }
 
@@ -665,362 +637,6 @@ impl<'a> Lowering<'a> {
         body.invoke(block, STORAGE, Invoke::Reserve { layout, work, site })
     }
 
-    fn expr(
-        &mut self,
-        id: NodeId,
-        body: &mut Function,
-        block: &mut BlockId,
-        locals: &Locals,
-        depth: usize,
-    ) -> StageResult<Reg> {
-        if depth >= 128 {
-            return Err("prototype lowering depth exceeded".into());
-        }
-        self.pay(32)?;
-        let node = self.core.node(id).ok_or("missing expression")?;
-        let ty = self.ty(node.ty)?;
-        // The retained guard identifies the whole application, before operand evaluation.
-        if self.quote_guards.contains(&id) {
-            return Ok(body.invoke(block, ty, Invoke::QuoteGuard));
-        }
-        let nested = |lower: &mut Self, child, body: &mut Function, block: &mut BlockId| {
-            lower.expr(child, body, block, locals, depth + 1)
-        };
-        match node.kind {
-            NodeKind::Operation(EffectOperation::Request(request)) => {
-                return self.native_request(request, ty, body, block, locals, depth);
-            }
-            NodeKind::Operation(EffectOperation::NativeInterpret(interpret)) => {
-                self.pay(interpret.interpretations().len())?;
-                let previous = self.native.len();
-                self.native.extend(interpret.interpretations());
-                self.native_scopes.push(id);
-                let value = nested(self, interpret.body(), body, block);
-                self.native_scopes.pop();
-                self.native.truncate(previous);
-                return value;
-            }
-            NodeKind::Pure(_) => {}
-        }
-        match self.core.lowered_integer_call(id) {
-            Some(LoweredCall::Integer(operation)) => {
-                return self.integer(operation, ty, body, block, locals, depth);
-            }
-            Some(LoweredCall::CheckedI32 { kernel, .. }) => {
-                let PureExprKind::Computation(PureComputation::Apply(call)) = self.kind(id)? else {
-                    return Err("checked arithmetic has no application".into());
-                };
-                let PureExprKind::Computation(PureComputation::Tuple(tuple)) =
-                    self.kind(call.argument())?
-                else {
-                    return Err("checked arithmetic has no operands".into());
-                };
-                let &[left, right] = tuple.elements() else {
-                    return Err("checked arithmetic needs two operands".into());
-                };
-                let left = nested(self, left, body, block)?;
-                let right = nested(self, right, body, block)?;
-                return Ok(self.checked_i32(kernel, left, right, ty, body, block));
-            }
-            None => {}
-        }
-        if let Some(constructor) = self.constructor_value(id)? {
-            if matches!(self.program.types[ty], Repr::Closure { .. }) {
-                let (function, signature) = self.constructor_function(constructor)?;
-                let value = body.emit(
-                    *block,
-                    signature,
-                    Instruction::Closure {
-                        function,
-                        environment: None,
-                    },
-                );
-                return self.coerce(value, ty, body, *block);
-            }
-            let (layout, _) = self.constructor(constructor)?;
-            if !matches!(self.program.types[ty], Repr::Nominal)
-                || !self.program.layouts[layout].fields.is_empty()
-            {
-                return Err("constructor type does not match its layout".into());
-            }
-            return Ok(Self::construct(body, block, ty, layout, None));
-        }
-        let value = match self.kind(id)? {
-            PureExprKind::Value(PureValue::Float(literal)) => body.emit(
-                *block,
-                ty,
-                Instruction::MachineBits(literal.scalar().to_int() as u64),
-            ),
-            PureExprKind::Value(PureValue::String(literal)) => {
-                let source = self.packed_literal(literal.bytes(), STRING, body, *block)?;
-                body.invoke(
-                    block,
-                    STRING,
-                    Invoke::PackedCopy {
-                        source,
-                        suffix: None,
-                    },
-                )
-            }
-            PureExprKind::Value(PureValue::Intrinsic(intrinsic))
-                if intrinsic.authentic_module()
-                    && (packed::is_packed(intrinsic.operation())
-                        || matches!(
-                            intrinsic.operation(),
-                            Intrinsic::Machine(..)
-                                | Intrinsic::AddressNull
-                                | Intrinsic::AddressIsNull
-                                | Intrinsic::AddressEqual
-                        )) =>
-            {
-                self.intrinsic_callable(id, *intrinsic, ty, body, *block)?
-            }
-            PureExprKind::Value(PureValue::Boolean(value)) => {
-                body.emit(*block, BOOL, Instruction::Bool(value.value()))
-            }
-            PureExprKind::Value(PureValue::Integer(integer)) => {
-                self.integer_literal(integer.value(), body, block)?
-            }
-            PureExprKind::Computation(PureComputation::Primitive(operation)) => {
-                return self.integer(*operation, ty, body, block, locals, depth);
-            }
-            PureExprKind::Value(PureValue::Unit(_)) => body.emit(*block, UNIT, Instruction::Unit),
-            PureExprKind::Variable(variable) => {
-                if let Some(&reg) = locals.get(&variable.binder()) {
-                    reg
-                } else {
-                    let id = *self
-                        .globals
-                        .get(&variable.binder())
-                        .ok_or("unknown checked binding")?;
-                    if matches!(self.kind(id)?, PureExprKind::Value(PureValue::Function(_))) {
-                        self.closure(id, ty, body, block, locals, depth)?
-                    } else {
-                        nested(self, id, body, block)?
-                    }
-                }
-            }
-            PureExprKind::Value(PureValue::Function(_)) => {
-                self.closure(id, ty, body, block, locals, depth)?
-            }
-            PureExprKind::Computation(PureComputation::TypeAbstraction(scheme)) => {
-                if matches!(self.core, CheckedCore::Pure(_)) {
-                    nested(self, scheme.body(), body, block)?
-                } else if let Some(value) = self.direct_scheme(scheme.body())? {
-                    let value = nested(self, value, body, block)?;
-                    self.coerce(value, ty, body, *block)?
-                } else {
-                    self.deferred_scheme(id, scheme.body(), ty, body, block, locals, depth)?
-                }
-            }
-            PureExprKind::Computation(PureComputation::TypeApplication(application)) => {
-                let value = nested(self, application.function(), body, block)?;
-                let value = self.instantiate(value, body, block);
-                self.coerce(value, ty, body, *block)?
-            }
-            PureExprKind::Computation(PureComputation::Apply(call)) => {
-                let fun = call.function();
-                if let Some(constructor) = self.constructor_value(fun)? {
-                    let (layout, _) = self.constructor(constructor)?;
-                    let [payload] = self.program.layouts[layout].fields.as_slice() else {
-                        return Err("constructor has no payload".into());
-                    };
-                    let argument =
-                        self.lower_as(call.argument(), *payload, body, block, locals, depth + 1)?;
-                    Self::construct(body, block, ty, layout, Some(argument))
-                } else if let PureExprKind::Computation(PureComputation::TypeApplication(
-                    application,
-                )) = self.kind(fun)?
-                {
-                    self.call_generic(application, call.argument(), ty, body, block, locals, depth)?
-                } else {
-                    let direct = if let PureExprKind::Variable(variable) = self.kind(fun)? {
-                        self.globals.get(&variable.binder()).copied()
-                    } else {
-                        None
-                    };
-                    if let Some(definition) = direct
-                        && let PureExprKind::Value(PureValue::Intrinsic(intrinsic)) =
-                            self.kind(definition)?
-                    {
-                        if !intrinsic.authentic_module() {
-                            return Err("intrinsic outside the standalone profile".into());
-                        }
-                        let value = nested(self, call.argument(), body, block)?;
-                        return match intrinsic.operation() {
-                            operation @ (Intrinsic::AddressNull
-                            | Intrinsic::AddressIsNull
-                            | Intrinsic::AddressEqual) => {
-                                self.address_call(operation, value, ty, body, *block)
-                            }
-                            Intrinsic::IntegerArithmetic(primitive) => {
-                                let Repr::Tuple(layout) = self.program.types[body.registers[value]]
-                                else {
-                                    return Err(
-                                        "integer intrinsic requires its argument pair".into()
-                                    );
-                                };
-                                if self.program.layouts[layout].fields != [INT, INT] {
-                                    return Err(
-                                        "integer intrinsic has an incompatible argument pair"
-                                            .into(),
-                                    );
-                                }
-                                let left = body.emit(
-                                    *block,
-                                    INT,
-                                    Instruction::Field {
-                                        record: value,
-                                        layout,
-                                        index: 0,
-                                    },
-                                );
-                                let right = body.emit(
-                                    *block,
-                                    INT,
-                                    Instruction::Field {
-                                        record: value,
-                                        layout,
-                                        index: 1,
-                                    },
-                                );
-                                Ok(body.invoke(
-                                    block,
-                                    ty,
-                                    Invoke::Integer {
-                                        primitive,
-                                        left,
-                                        right,
-                                    },
-                                ))
-                            }
-                            operation if packed::is_packed(operation) => {
-                                self.packed_call(operation, value, ty, body, block)
-                            }
-                            Intrinsic::Machine(..) => {
-                                self.machine_call(*intrinsic, value, ty, body, block)
-                            }
-                            _ => Err("intrinsic outside the standalone profile".into()),
-                        };
-                    }
-                    let signature =
-                        self.ty(self.core.node(fun).ok_or("missing call target")?.ty)?;
-                    let Repr::Closure { domain, result } = self.program.types[signature] else {
-                        return Err("call requires executable function type".into());
-                    };
-                    if result != ty {
-                        return Err("call result representation mismatch".into());
-                    }
-                    let (callee, arguments) = if let Some(definition) = direct
-                        && matches!(
-                            self.kind(definition)?,
-                            PureExprKind::Value(PureValue::Function(_))
-                        ) {
-                        if !self.captures(definition, body, locals)?.is_empty() {
-                            return Err("direct function needs a runtime capture".into());
-                        }
-                        self.known_call(
-                            definition,
-                            call.argument(),
-                            signature,
-                            false,
-                            body,
-                            block,
-                            locals,
-                            depth,
-                        )?
-                    } else {
-                        let callee = Callee::Closure(nested(self, fun, body, block)?);
-                        let argument =
-                            self.lower_as(call.argument(), domain, body, block, locals, depth + 1)?;
-                        (callee, Arguments::Value(argument))
-                    };
-                    body.invoke(block, ty, Invoke::Call { callee, arguments })
-                }
-            }
-            PureExprKind::Computation(PureComputation::Tuple(tuple)) => {
-                let Repr::Tuple(layout) = self.program.types[ty] else {
-                    return Err("tuple has no layout".into());
-                };
-                // Core prepares the persistent operand slots before its first
-                // operand runs, then publishes the filled record afterward.
-                let record = Self::reserve(
-                    body,
-                    block,
-                    layout,
-                    2 * tuple.elements().len() + 1,
-                    Reservation::Ordinary,
-                );
-                let mut fields = Vec::new();
-                for &field in tuple.elements() {
-                    fields.push(nested(self, field, body, block)?);
-                }
-                body.emit(
-                    *block,
-                    ty,
-                    Instruction::Initialize {
-                        record,
-                        layout,
-                        fields,
-                    },
-                )
-            }
-            PureExprKind::Computation(PureComputation::Bind(binding)) => {
-                let value = nested(self, binding.initializer(), body, block)?;
-                let mut extended = locals.clone();
-                extended.insert(binding.binder().id(), value);
-                self.expr(binding.body(), body, block, &extended, depth + 1)?
-            }
-            PureExprKind::Computation(PureComputation::RecursiveBind(group)) => {
-                self.recursive(group, body, block, locals, depth)?
-            }
-            PureExprKind::Computation(PureComputation::LocalNominalScope(scope)) => {
-                nested(self, scope.body(), body, block)?
-            }
-            PureExprKind::Computation(PureComputation::NewtypeConversion(conversion)) => {
-                let value = nested(self, conversion.child(), body, block)?;
-                self.coerce(value, ty, body, *block)?
-            }
-            PureExprKind::Computation(PureComputation::Match(matching)) => {
-                let value = nested(self, matching.scrutinee(), body, block)?;
-                let join = body.block(Some(ty));
-                for arm in matching.arms() {
-                    let next = body.block(None);
-                    let mut bindings = locals.clone();
-                    self.pattern(
-                        arm.pattern(),
-                        value,
-                        body,
-                        block,
-                        next,
-                        &mut bindings,
-                        depth + 1,
-                    )?;
-                    let result = self.expr(arm.body(), body, block, &bindings, depth + 1)?;
-                    if body.registers[result] != ty {
-                        return Err("match result representation mismatch".into());
-                    }
-                    body.end(
-                        *block,
-                        End::Jump {
-                            block: join,
-                            value: result,
-                        },
-                    );
-                    *block = next;
-                }
-                body.end(*block, End::Unreachable);
-                *block = join;
-                body.parameter(join)
-            }
-            _ => return Err("Core expression outside the prototype".into()),
-        };
-        if body.registers[value] != ty {
-            return Err("expression representation mismatch".into());
-        }
-        Ok(value)
-    }
-
     fn integer_literal(
         &mut self,
         integer: &crate::integer::Integer,
@@ -1060,70 +676,9 @@ impl<'a> Lowering<'a> {
         Ok(function.invoke(block, INT, Invoke::IntegerLiteral(literal)))
     }
 
-    fn integer(
-        &mut self,
-        operation: PrimitiveNode,
-        ty: Ty,
-        function: &mut Function,
-        block: &mut BlockId,
-        locals: &Locals,
-        depth: usize,
-    ) -> StageResult<Reg> {
-        let left = self.expr(operation.left(), function, block, locals, depth + 1)?;
-        let right = self.expr(operation.right(), function, block, locals, depth + 1)?;
-        if function.registers[left] != INT || function.registers[right] != INT {
-            return Err("integer operation has an incompatible operand".into());
-        }
-        Ok(function.invoke(
-            block,
-            ty,
-            Invoke::Integer {
-                primitive: operation.primitive(),
-                left,
-                right,
-            },
-        ))
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "generic argument lowering consumes the current lexical context"
-    )]
-    fn call_generic(
-        &mut self,
-        application: &crate::core::type_ops::TypeApplicationNode,
-        argument: NodeId,
-        result: Ty,
-        body: &mut Function,
-        block: &mut BlockId,
-        locals: &Locals,
-        depth: usize,
-    ) -> StageResult<Reg> {
-        let function = application.function();
-        let generic = self.ty(self.core.node(function).ok_or("missing scheme")?.ty)?;
-        let Repr::Closure {
-            domain,
-            result: returned,
-        } = self.program.types[generic]
-        else {
-            return Err("generic value is not a concrete callable".into());
-        };
-        let (callee, arguments) = if let Some(definition) = self.known_generic(function)? {
-            self.known_call(
-                definition, argument, generic, true, body, block, locals, depth,
-            )?
-        } else {
-            let closure = self.expr(function, body, block, locals, depth + 1)?;
-            let closure = self.instantiate(closure, body, block);
-            let argument = self.lower_as(argument, domain, body, block, locals, depth + 1)?;
-            (Callee::Closure(closure), Arguments::Value(argument))
-        };
-        let value = body.invoke(block, returned, Invoke::Call { callee, arguments });
-        self.coerce(value, result, body, *block)
-    }
-
     fn known_generic(&self, function: NodeId) -> StageResult<Option<NodeId>> {
-        let PureExprKind::Variable(variable) = self.kind(function)? else {
+        let node = self.core.node(function).ok_or("missing generic callable")?;
+        let NodeKind::Pure(PureExprKind::Variable(variable)) = node.kind else {
             return Ok(None);
         };
         let Some(&abstraction) = self.globals.get(&variable.binder()) else {
@@ -1144,133 +699,6 @@ impl<'a> Lowering<'a> {
                     .all(|binder| self.globals.contains_key(binder))
             })
             .map(|_| definition))
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "known call preparation runs in the caller's lexical context"
-    )]
-    fn known_call(
-        &mut self,
-        definition: NodeId,
-        argument: NodeId,
-        signature: Ty,
-        coerce_fields: bool,
-        body: &mut Function,
-        block: &mut BlockId,
-        locals: &Locals,
-        depth: usize,
-    ) -> StageResult<(Callee, Arguments)> {
-        let Repr::Closure { domain, .. } = self.program.types[signature] else {
-            return Err("known call has no checked signature".into());
-        };
-        let callee_type = &self
-            .core
-            .node(definition)
-            .ok_or("missing call definition")?
-            .ty;
-        if self.ty(callee_type)? != signature {
-            return Err("known call signature does not match the target".into());
-        }
-        let argument_node = self.core.node(argument).ok_or("missing call argument")?;
-        if !coerce_fields && self.ty(argument_node.ty)? != domain {
-            return Err("call argument representation mismatch".into());
-        }
-        let lower_operand =
-            |lower: &mut Self, operand, expected, body: &mut Function, block: &mut BlockId| {
-                if coerce_fields {
-                    return lower.lower_as(operand, expected, body, block, locals, depth + 1);
-                }
-                let value = lower.expr(operand, body, block, locals, depth + 1)?;
-                if body.registers[value] != expected {
-                    return Err("call argument representation mismatch".into());
-                }
-                Ok(value)
-            };
-        if let Repr::Tuple(layout) = self.program.types[domain]
-            && let NodeKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) =
-                argument_node.kind
-            && let PureExprKind::Value(PureValue::Function(function)) = self.kind(definition)?
-            && let Some(plan) = self
-                .core
-                .tuple_parameters(function.body(), function.parameter().id())
-            && plan.arity == tuple.elements().len()
-            && (1..=MAX_FIELD_ARGUMENTS).contains(&plan.arity)
-        {
-            let callee = Callee::Direct(self.function(definition, &[], Some(plan), depth)?);
-            let fields = self.program.layouts[layout].fields.clone();
-            if fields.len() != plan.arity {
-                return Err("split call has an incompatible tuple layout".into());
-            }
-            // Pay for ordered preparation before any operand. The certified
-            // destructuring entry consumes the fields in SSA without a record.
-            body.invoke(block, UNIT, Invoke::PrepareArguments(2 * plan.arity + 1));
-            let mut registers = [0; MAX_FIELD_ARGUMENTS];
-            for ((slot, &operand), ty) in registers.iter_mut().zip(tuple.elements()).zip(fields) {
-                *slot = lower_operand(self, operand, ty, body, block)?;
-            }
-            return Ok((
-                callee,
-                Arguments::Fields {
-                    registers,
-                    arity: plan.arity,
-                },
-            ));
-        }
-        let callee = Callee::Direct(self.function(definition, &[], None, depth)?);
-        let argument = lower_operand(self, argument, domain, body, block)?;
-        Ok((callee, Arguments::Value(argument)))
-    }
-
-    fn lower_as(
-        &mut self,
-        id: NodeId,
-        expected: Ty,
-        body: &mut Function,
-        block: &mut BlockId,
-        locals: &Locals,
-        depth: usize,
-    ) -> StageResult<Reg> {
-        if depth >= 128 {
-            return Err("tuple conversion exceeds standalone lowering depth".into());
-        }
-        let actual = self.ty(self.core.node(id).ok_or("missing argument")?.ty)?;
-        if actual != expected
-            && let Some(node) = self.core.node(id)
-            && let NodeKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) =
-                node.kind
-            && let Repr::Tuple(layout) = self.program.types[expected]
-        {
-            // The known consumer fixes the storage representation for this
-            // tuple construction. Each operand still runs once and the
-            // producer reserves its persistent record before the first.
-            let expected_fields = self.program.layouts[layout].fields.clone();
-            if expected_fields.len() != tuple.elements().len() {
-                return Err("generic tuple argument arity mismatch".into());
-            }
-            let record = Self::reserve(
-                body,
-                block,
-                layout,
-                2 * expected_fields.len() + 1,
-                Reservation::Ordinary,
-            );
-            let mut fields = Vec::new();
-            for (&field, expected) in tuple.elements().iter().zip(expected_fields) {
-                fields.push(self.lower_as(field, expected, body, block, locals, depth + 1)?);
-            }
-            return Ok(body.emit(
-                *block,
-                expected,
-                Instruction::Initialize {
-                    record,
-                    layout,
-                    fields,
-                },
-            ));
-        }
-        let value = self.expr(id, body, block, locals, depth)?;
-        self.coerce(value, expected, body, *block)
     }
 
     fn coerce(
@@ -1297,51 +725,53 @@ impl<'a> Lowering<'a> {
     }
 
     fn may_retag_word(&mut self, from: Ty, to: Ty) -> StageResult<bool> {
-        fn compatible(
-            program: &Program,
-            from: Ty,
-            to: Ty,
-            work: &mut TypeWorkBudget,
-        ) -> StageResult<bool> {
-            work.charge(1).map_err(|()| Failure::Resource)?;
-            if from == to {
-                return Ok(true);
-            }
-            if (from == ERASED && program.word_value(to))
-                || (to == ERASED && program.word_value(from))
+        let mut pairs = Vec::new();
+        pairs.try_reserve(1).map_err(|_| Failure::Resource)?;
+        pairs.push((from, to));
+        while let Some((from, to)) = pairs.pop() {
+            self.pay(1)?;
+            if from == to
+                || (from == ERASED && self.program.word_value(to))
+                || (to == ERASED && self.program.word_value(from))
             {
-                return Ok(true);
+                continue;
             }
-            if let (
-                Repr::Closure {
-                    domain: a,
-                    result: b,
-                },
-                Repr::Closure {
-                    domain: x,
-                    result: y,
-                },
-            ) = (program.types[from], program.types[to])
-            {
-                return Ok(compatible(program, a, x, work)? && compatible(program, b, y, work)?);
-            }
-            let (Repr::Tuple(from), Repr::Tuple(to)) = (&program.types[from], &program.types[to])
-            else {
-                return Ok(false);
-            };
-            let from = &program.layouts[*from];
-            let to = &program.layouts[*to];
-            if !from.tuple || !to.tuple || from.fields.len() != to.fields.len() {
-                return Ok(false);
-            }
-            for (&from, &to) in from.fields.iter().zip(&to.fields) {
-                if !compatible(program, from, to, work)? {
-                    return Ok(false);
+            match (&self.program.types[from], &self.program.types[to]) {
+                (
+                    Repr::Closure {
+                        domain: a,
+                        result: b,
+                    },
+                    Repr::Closure {
+                        domain: x,
+                        result: y,
+                    },
+                ) => {
+                    pairs.try_reserve(2).map_err(|_| Failure::Resource)?;
+                    pairs.push((*b, *y));
+                    pairs.push((*a, *x));
                 }
+                (Repr::Tuple(from), Repr::Tuple(to)) => {
+                    let from = &self.program.layouts[*from];
+                    let to = &self.program.layouts[*to];
+                    if !from.tuple || !to.tuple || from.fields.len() != to.fields.len() {
+                        return Ok(false);
+                    }
+                    pairs
+                        .try_reserve(from.fields.len())
+                        .map_err(|_| Failure::Resource)?;
+                    pairs.extend(
+                        from.fields
+                            .iter()
+                            .copied()
+                            .zip(to.fields.iter().copied())
+                            .rev(),
+                    );
+                }
+                _ => return Ok(false),
             }
-            Ok(true)
         }
-        compatible(&self.program, from, to, self.work)
+        Ok(true)
     }
 
     fn address_call(
@@ -1364,30 +794,20 @@ impl<'a> Lowering<'a> {
         Ok(body.emit(block, ty, instruction))
     }
 
-    fn native_request(
-        &mut self,
-        request: &RequestNode,
-        ty: Ty,
-        body: &mut Function,
-        block: &mut BlockId,
-        locals: &Locals,
-        depth: usize,
-    ) -> StageResult<Reg> {
-        // Core has checked the exact interpreted instances and their Scope
-        // obligations. Instances of the same scoped symbol share its C ABI.
-        let mut matching = self.native.iter().rev().copied().filter(|entry| {
-            entry.symbol().operation() == request.operation()
-                && entry.effect().effect() == request.effect().effect()
-        });
-        let entry = matching
-            .next()
-            .ok_or("native request has no checked entry binding")?;
-        let symbol = entry.symbol();
-        if matching.any(|other| !std::sync::Arc::ptr_eq(symbol, other.symbol()))
-            || (symbol.parameter_ids().is_empty() && entry.effect() != request.effect())
-        {
-            return Err("native interpretation has inconsistent original symbols".into());
+    fn native_import(&mut self, request: &RequestNode, ty: Ty) -> StageResult<Option<usize>> {
+        // Checked closed entries discharge exact request instances. Validation
+        // requires every interpretation of an operation to use the same sealed
+        // symbol and ABI. A latent request may belong to a callable without any
+        // interpretation in the program, so it needs no linker input.
+        let operation = request.operation();
+        if !self.interpreted.contains(&operation) {
+            return Ok(None);
         }
+        let symbol = self
+            .core
+            .registry()
+            .native_symbol(operation)
+            .ok_or("native operation has no authenticated original symbol")?;
         authenticate_foreign_symbol(symbol, self.core.registry(), self.work).map_err(|error| {
             match error.reason() {
                 ForeignAdmissionReason::WorkExhausted | ForeignAdmissionReason::StorageRefused => {
@@ -1411,28 +831,6 @@ impl<'a> Lowering<'a> {
             _ => return Err("native result does not match the checked ABI".into()),
         };
         let name = symbol.symbol().native_name();
-        if matches!(
-            name,
-            "main"
-                | "stdin"
-                | "stdout"
-                | "stderr"
-                | "memcpy"
-                | "memset"
-                | "malloc"
-                | "free"
-                | "puts"
-                | "fputs"
-                | "fwrite"
-                | "fflush"
-                | "fclose"
-                | "fprintf"
-                | "open_memstream"
-                | "printf"
-        ) || name.trim_start_matches(".L").starts_with("__ash_s0_")
-        {
-            return Err("native symbol conflicts with a standalone implementation symbol".into());
-        }
         self.pay(name.len())?;
         let import = NativeImport {
             name: name.to_owned(),
@@ -1452,15 +850,25 @@ impl<'a> Lowering<'a> {
                 break;
             }
         }
-        let import = existing.unwrap_or_else(|| {
+        Ok(Some(existing.unwrap_or_else(|| {
             let index = self.program.imports.len();
             self.program.imports.push(import);
             index
-        });
+        })))
+    }
 
-        let operand = self.expr(request.operand(), body, block, locals, depth + 1)?;
-        let expected: Vec<_> = symbol
-            .arguments()
+    fn invoke_native(
+        &mut self,
+        import: usize,
+        operand: Reg,
+        ty: Ty,
+        body: &mut Function,
+        block: &mut BlockId,
+    ) -> StageResult<Reg> {
+        let declaration = &self.program.imports[import];
+        let result = declaration.result;
+        let arguments = declaration.arguments.clone();
+        let expected: Vec<_> = arguments
             .iter()
             .map(|argument| match argument {
                 NativeArgument::Address => ADDRESS,
@@ -1516,10 +924,6 @@ impl<'a> Lowering<'a> {
         ))
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "pattern paths share the current function and failure target"
-    )]
     fn pattern(
         &mut self,
         pattern: &CorePattern,
@@ -1528,108 +932,119 @@ impl<'a> Lowering<'a> {
         block: &mut BlockId,
         failure: BlockId,
         bindings: &mut Locals,
-        depth: usize,
     ) -> StageResult<()> {
-        self.pay(16)?;
-        let ty = self.ty(&pattern.ty)?;
-        if depth >= 128 {
-            return Err("pattern representation or depth outside the prototype".into());
+        enum Task<'a> {
+            Test(&'a CorePattern, Reg),
+            Field {
+                pattern: &'a CorePattern,
+                record: Reg,
+                layout: LayoutId,
+                index: usize,
+            },
         }
-        match &pattern.kind {
-            CorePatternKind::Binder(binder) => {
-                let value = self.coerce(value, ty, body, *block)?;
-                bindings.insert(binder.id(), value);
-            }
-            CorePatternKind::Wildcard | CorePatternKind::Unit => {}
-            CorePatternKind::Boolean(expected) => {
-                let value = self.coerce(value, ty, body, *block)?;
-                let success = body.block(None);
-                let (yes, no) = if *expected {
-                    (success, failure)
-                } else {
-                    (failure, success)
-                };
-                body.end(
-                    *block,
-                    End::Branch {
-                        test: value,
-                        yes,
-                        no,
-                    },
-                );
-                *block = success;
-            }
-            CorePatternKind::Tuple(fields) => {
-                let value = if body.registers[value] == ERASED {
-                    self.coerce(value, ty, body, *block)?
-                } else {
-                    value
-                };
-                let Repr::Tuple(layout) = self.program.types[body.registers[value]] else {
-                    return Err("tuple pattern has no layout".into());
-                };
-                if self.program.layouts[layout].fields.len() != fields.len() {
-                    return Err("tuple pattern has an incompatible layout".into());
-                }
-                for (index, field) in fields.iter().enumerate() {
+
+        let mut tasks = Vec::new();
+        tasks.try_reserve(1).map_err(|_| Failure::Resource)?;
+        tasks.push(Task::Test(pattern, value));
+        while let Some(task) = tasks.pop() {
+            let (pattern, value) = match task {
+                Task::Test(pattern, value) => (pattern, value),
+                Task::Field {
+                    pattern,
+                    record,
+                    layout,
+                    index,
+                } => {
                     let ty = self.program.layouts[layout].fields[index];
-                    let field_value = body.emit(
+                    let value = body.emit(
                         *block,
                         ty,
                         Instruction::Field {
-                            record: value,
+                            record,
                             layout,
                             index,
                         },
                     );
-                    self.pattern(
-                        field,
-                        field_value,
-                        body,
-                        block,
-                        failure,
-                        bindings,
-                        depth + 1,
-                    )?;
+                    (pattern, value)
                 }
-            }
-            CorePatternKind::Constructor {
-                constructor,
-                payload,
-            } => {
-                let value = self.coerce(value, ty, body, *block)?;
-                let (layout, tag) = self.constructor(*constructor)?;
-                let test = body.emit(*block, BOOL, Instruction::TagIs { record: value, tag });
-                let success = body.block(None);
-                body.end(
-                    *block,
-                    End::Branch {
-                        test,
-                        yes: success,
-                        no: failure,
-                    },
-                );
-                *block = success;
-                if let Some(payload) = payload {
-                    let ty = self.program.layouts[layout].fields[0];
-                    let payload_value = body.emit(
+            };
+            self.pay(16)?;
+            let ty = self.ty(&pattern.ty)?;
+            match &pattern.kind {
+                CorePatternKind::Binder(binder) => {
+                    let value = self.coerce(value, ty, body, *block)?;
+                    bindings.try_reserve(1).map_err(|_| Failure::Resource)?;
+                    bindings.insert(binder.id(), value);
+                }
+                CorePatternKind::Wildcard | CorePatternKind::Unit => {}
+                CorePatternKind::Boolean(expected) => {
+                    let value = self.coerce(value, ty, body, *block)?;
+                    let success = body.block(None);
+                    let (yes, no) = if *expected {
+                        (success, failure)
+                    } else {
+                        (failure, success)
+                    };
+                    body.end(
                         *block,
-                        ty,
-                        Instruction::Field {
+                        End::Branch {
+                            test: value,
+                            yes,
+                            no,
+                        },
+                    );
+                    *block = success;
+                }
+                CorePatternKind::Tuple(fields) => {
+                    let value = if body.registers[value] == ERASED {
+                        self.coerce(value, ty, body, *block)?
+                    } else {
+                        value
+                    };
+                    let Repr::Tuple(layout) = self.program.types[body.registers[value]] else {
+                        return Err("tuple pattern has no layout".into());
+                    };
+                    if self.program.layouts[layout].fields.len() != fields.len() {
+                        return Err("tuple pattern has an incompatible layout".into());
+                    }
+                    tasks
+                        .try_reserve(fields.len())
+                        .map_err(|_| Failure::Resource)?;
+                    for (index, field) in fields.iter().enumerate().rev() {
+                        tasks.push(Task::Field {
+                            pattern: field,
+                            record: value,
+                            layout,
+                            index,
+                        });
+                    }
+                }
+                CorePatternKind::Constructor {
+                    constructor,
+                    payload,
+                } => {
+                    let value = self.coerce(value, ty, body, *block)?;
+                    let (layout, tag) = self.constructor(*constructor)?;
+                    let test = body.emit(*block, BOOL, Instruction::TagIs { record: value, tag });
+                    let success = body.block(None);
+                    body.end(
+                        *block,
+                        End::Branch {
+                            test,
+                            yes: success,
+                            no: failure,
+                        },
+                    );
+                    *block = success;
+                    if let Some(payload) = payload {
+                        tasks.try_reserve(1).map_err(|_| Failure::Resource)?;
+                        tasks.push(Task::Field {
+                            pattern: payload,
                             record: value,
                             layout,
                             index: 0,
-                        },
-                    );
-                    self.pattern(
-                        payload,
-                        payload_value,
-                        body,
-                        block,
-                        failure,
-                        bindings,
-                        depth + 1,
-                    )?;
+                        });
+                    }
                 }
             }
         }

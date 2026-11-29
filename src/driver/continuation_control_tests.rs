@@ -134,12 +134,38 @@ fn standalone_owned_search_and_native_completion_match_core_and_c() {
         assert_eq!(native.status, core.status);
         assert_eq!(native.stderr, core.stderr);
     }
+
+    let deep_entry = ENTRY
+        .replace("main : Unit", "workload : Unit")
+        .replace("main () =", "workload () =")
+        + r#"
+
+descend : Int -> (Int, Int, Bool) ! {Raw.Completed}
+descend n = match n == 520 {
+    true => workload(())
+    false => {
+        let (answer, pruned, complete) = descend(n + 1)
+        (answer, pruned, complete)
+    }
+}
+
+main : Unit -> (Int, Int, Bool) ! {Raw.Completed}
+main () = descend 0
+"#;
+    let deep = run_transformed_owned_search_entry(OWNED, &deep_entry, BuildBackend::Standalone);
+    assert_eq!(deep.status, native.status);
+    assert_eq!(deep.stdout, native.stdout);
+    assert_eq!(deep.stderr, native.stderr);
 }
 
 fn run_transformed_owned_search(owned: &str, backend: BuildBackend) -> Output {
+    run_transformed_owned_search_entry(owned, ENTRY, backend)
+}
+
+fn run_transformed_owned_search_entry(owned: &str, entry: &str, backend: BuildBackend) -> Output {
     let fixture = Fixture::new();
     for (name, source) in [
-        ("entry.ash", ENTRY),
+        ("entry.ash", entry),
         ("scoped_native.ash", NATIVE),
         (
             "scoped_resource.ash",

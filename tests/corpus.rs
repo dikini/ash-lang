@@ -470,6 +470,49 @@ fn every_valid_corpus_presentation_has_its_exact_library_and_cli_observation() {
     }
 }
 
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain"]
+fn standalone_matches_core_on_the_valid_corpus() {
+    struct BuildDirectory(PathBuf);
+
+    impl Drop for BuildDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let directory = BuildDirectory(std::env::temp_dir().join(format!(
+        "ash-corpus-standalone-{}-{}",
+        std::process::id(),
+        TEMP_IDS.fetch_add(1, Ordering::Relaxed)
+    )));
+    fs::create_dir(&directory.0).expect("create standalone build directory");
+    let executable = directory.0.join("program");
+    for case in VALID_CASES {
+        let input = Path::new(case.path);
+        let core = ash(input);
+        assert!(core.status.success(), "{}: {core:?}", case.id);
+        assert_eq!(core.stdout, case.expected_stdout.as_bytes(), "{}", case.id);
+        let build = Command::new(env!("CARGO_BIN_EXE_ash"))
+            .args(["build", "--backend", "standalone", "--output"])
+            .arg(&executable)
+            .arg(input)
+            .output()
+            .expect("build the standalone executable");
+        assert!(build.status.success(), "{}: {build:?}", case.id);
+        let native = Command::new(&executable)
+            .output()
+            .expect("run the standalone executable");
+        assert_eq!(
+            (native.status, native.stdout, native.stderr),
+            (core.status, core.stdout, core.stderr),
+            "{}",
+            case.id,
+        );
+    }
+}
+
 #[test]
 fn every_invalid_corpus_case_stops_at_its_owning_stage_and_cli_boundary() {
     for case in INVALID_CASES {

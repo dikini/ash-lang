@@ -1,8 +1,6 @@
 //! Reference execution of the lowered graph, without consulting Core.
 
-use super::{
-    CALL_DEPTH_EXHAUSTED, FOREIGN_BINDING, HEAP_CAPACITY, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*,
-};
+use super::{FOREIGN_BINDING, HEAP_CAPACITY, STORAGE_REFUSED, WORK_EXHAUSTED, ir::*};
 use crate::{
     core::Primitive,
     foreign::source_runtime::{NativeArgument, NativeCallError, NativeReply},
@@ -124,7 +122,7 @@ pub fn execute_display(program: &Program) -> Outcome<String> {
     let display = program.display.as_ref().expect("nominal observation");
     let (invocation, value) = run(program, None, None, usize::MAX);
     let mut output = String::new();
-    invocation.display(display, 0, value?, 0, &mut Vec::new(), &mut output)?;
+    invocation.display(display, value?, &mut output)?;
     Ok(output)
 }
 
@@ -149,7 +147,6 @@ fn run(
 struct Activation {
     function: FunctionId,
     block: BlockId,
-    depth: usize,
     values: Vec<Value>,
     returning_to: Option<(BlockId, BlockId, bool)>,
 }
@@ -160,10 +157,13 @@ impl Activation {
         function: FunctionId,
         arguments: &[Value],
         environment: Option<usize>,
-        depth: usize,
-    ) -> Self {
+    ) -> Outcome<Self> {
         let body = &program.functions[function];
-        let mut values = vec![Value::Unit; body.registers.len()];
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(body.registers.len())
+            .map_err(|_| STORAGE_REFUSED)?;
+        values.resize(body.registers.len(), Value::Unit);
         assert_eq!(body.parameters.len(), arguments.len());
         for (&reg, &value) in body.parameters.iter().zip(arguments) {
             values[reg] = value;
@@ -171,13 +171,12 @@ impl Activation {
         if let Some(index) = environment {
             values[1] = Value::Record(index);
         }
-        Self {
+        Ok(Self {
             function,
             block: 0,
-            depth,
             values,
             returning_to: None,
-        }
+        })
     }
 
     fn read_arguments<'a>(
@@ -201,6 +200,37 @@ impl Activation {
 }
 
 impl Invocation {
+    fn call_operands<'a>(
+        &'a self,
+        program: &Program,
+        active: &Activation,
+        callee: Callee,
+        arguments: Arguments,
+        scratch: &'a mut [Value; MAX_FIELD_ARGUMENTS],
+    ) -> (FunctionId, Option<usize>, &'a [Value]) {
+        let arguments = active.read_arguments(arguments, scratch);
+        let register = match callee {
+            Callee::Direct(function) => return (function, None, arguments),
+            Callee::Closure(reg) | Callee::CheckedHandler(reg) => reg,
+        };
+        let Value::Closure(function, environment) = active.values[register] else {
+            unreachable!("callable operand");
+        };
+        let target = &program.functions[function];
+        let arguments = if target.parameters == [0] {
+            arguments
+        } else {
+            let [record] = arguments else {
+                unreachable!("tuple closure entry");
+            };
+            let Repr::Tuple(layout) = program.types[target.registers[0]] else {
+                unreachable!("field closure domain");
+            };
+            &self.record_view(program, *record, layout).fields
+        };
+        (function, environment, arguments)
+    }
+
     fn bytes<'a>(&'a self, program: &'a Program, value: Value) -> &'a [u8] {
         match value {
             Value::PackedLiteral(index) => &program.packed_literals[index],
@@ -281,93 +311,196 @@ impl Invocation {
         }
         value.record()
     }
-    fn display(
-        &self,
-        display: &ResultDisplay,
-        node: usize,
-        value: Value,
-        depth: usize,
-        active: &mut Vec<usize>,
-        output: &mut String,
-    ) -> Outcome<()> {
-        if depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
-            return Err(CALL_DEPTH_EXHAUSTED);
+    fn display(&self, display: &ResultDisplay, value: Value, output: &mut String) -> Outcome<()> {
+        #[derive(Clone, Copy)]
+        struct Observer {
+            node: usize,
+            arguments: usize,
         }
-        let form = &display.nodes[node].form;
-        let track = matches!(
-            form,
-            DisplayForm::Nominal(_)
-                | DisplayForm::Tuple {
-                    parentheses: true,
-                    ..
-                }
-        );
-        if track {
-            let index = self.resolved_record(value);
-            if active.contains(&index) {
-                output.push_str("<cycle>");
-                return Ok(());
-            }
-            active.push(index);
+
+        enum Step {
+            Value {
+                observer: Observer,
+                incoming: usize,
+                value: Value,
+                flatten_tuple: bool,
+            },
+            Text(&'static str),
+            Leave(usize),
+            LeaveArguments,
         }
-        match form {
-            DisplayForm::Bool => output.push_str(if value.boolean() { "true" } else { "false" }),
-            DisplayForm::Unit => output.push_str("()"),
-            DisplayForm::Int => output.push_str(&self.integer(value).to_string()),
-            DisplayForm::Address => output.push_str("<address>"),
-            DisplayForm::Function => output.push_str("<function>"),
-            DisplayForm::Machine(kind) => output.push_str(&value.scalar(*kind).to_string()),
-            DisplayForm::Bytes | DisplayForm::String => {
-                use std::fmt::Write;
-                let Value::Packed(index) = value else {
-                    unreachable!("observed packed backing");
-                };
-                let bytes = &self.packed[index];
-                if matches!(form, DisplayForm::String) {
-                    let text = std::str::from_utf8(bytes).expect("checked UTF-8");
-                    write!(output, "{text:?}").unwrap();
-                } else {
-                    write!(output, "{bytes:?}").unwrap();
+
+        let root = Observer {
+            node: display.root,
+            arguments: 0,
+        };
+        let mut pending = vec![Step::Value {
+            observer: root,
+            incoming: 0,
+            value,
+            flatten_tuple: false,
+        }];
+        let mut arguments = vec![Vec::<Option<Observer>>::new()];
+        let mut active = std::collections::HashSet::<usize>::new();
+        while let Some(step) = pending.pop() {
+            let (observer, incoming, value, flatten_tuple) = match step {
+                Step::Value {
+                    observer,
+                    incoming,
+                    value,
+                    flatten_tuple,
+                } => (observer, incoming, value, flatten_tuple),
+                Step::Text(text) => {
+                    output.push_str(text);
+                    continue;
                 }
+                Step::Leave(index) => {
+                    active.remove(&index);
+                    continue;
+                }
+                Step::LeaveArguments => {
+                    arguments.pop();
+                    continue;
+                }
+            };
+            let form = &display.nodes[observer.node].form;
+            let extra = match form {
+                DisplayForm::Tuple { children, .. } => children.len().saturating_mul(2),
+                _ => 2,
+            };
+            pending
+                .try_reserve(extra.saturating_add(2))
+                .map_err(|_| STORAGE_REFUSED)?;
+            let visit = |observer, incoming, value, flatten_tuple| Step::Value {
+                observer,
+                incoming,
+                value,
+                flatten_tuple,
+            };
+            let child_observer = |node| Observer {
+                node,
+                arguments: observer.arguments,
+            };
+            if matches!(form, DisplayForm::Nominal(_))
+                || (matches!(form, DisplayForm::Tuple { .. }) && !flatten_tuple)
+            {
+                let index = self.resolved_record(value);
+                if active.contains(&index) {
+                    output.push_str("<cycle>");
+                    continue;
+                }
+                active.try_reserve(1).map_err(|_| STORAGE_REFUSED)?;
+                active.insert(index);
+                pending.push(Step::Leave(index));
             }
-            DisplayForm::Tuple {
-                children,
-                parentheses,
-                ..
-            } => {
-                let record = &self.records[value.record()];
-                assert!(record.published);
-                assert_eq!(record.fields.len(), children.len());
-                if *parentheses {
-                    output.push('(');
+            match form {
+                DisplayForm::Parameter(index) => {
+                    pending.push(visit(
+                        arguments[observer.arguments][*index].expect("checked observer argument"),
+                        incoming,
+                        value,
+                        flatten_tuple,
+                    ));
                 }
-                for (index, (&child, &field)) in children.iter().zip(&record.fields).enumerate() {
-                    if index > 0 {
-                        output.push_str(", ");
+                DisplayForm::Representation(child) => {
+                    pending.push(visit(child_observer(*child), 0, value, flatten_tuple));
+                }
+                DisplayForm::Apply {
+                    target,
+                    arguments: recipes,
+                    incoming: remaining,
+                } => {
+                    let scope = arguments.len();
+                    let mut supplied = Vec::new();
+                    supplied
+                        .try_reserve_exact(recipes.len() + remaining)
+                        .map_err(|_| STORAGE_REFUSED)?;
+                    for recipe in recipes {
+                        let resolved = recipe.map(|node| {
+                            if let DisplayForm::Parameter(index) = display.nodes[node].form {
+                                arguments[observer.arguments][index]
+                                    .expect("checked observer argument")
+                            } else {
+                                child_observer(node)
+                            }
+                        });
+                        supplied.push(resolved);
                     }
-                    self.display(display, child, field, depth + 1, active, output)?;
+                    assert_eq!(arguments[incoming].len(), *remaining);
+                    supplied.extend_from_slice(&arguments[incoming]);
+                    let (callee, actual) = match target {
+                        DisplayTarget::Worker(node) => (
+                            Observer {
+                                node: *node,
+                                arguments: scope,
+                            },
+                            0,
+                        ),
+                        DisplayTarget::Parameter(index) => (
+                            arguments[observer.arguments][*index]
+                                .expect("checked renderer constructor"),
+                            scope,
+                        ),
+                    };
+                    arguments.try_reserve(1).map_err(|_| STORAGE_REFUSED)?;
+                    arguments.push(supplied);
+                    pending.push(Step::LeaveArguments);
+                    pending.push(visit(callee, actual, value, flatten_tuple));
                 }
-                if *parentheses {
-                    output.push(')');
+                DisplayForm::Bool => {
+                    output.push_str(if value.boolean() { "true" } else { "false" })
+                }
+                DisplayForm::Unit => output.push_str("()"),
+                DisplayForm::Int => output.push_str(&self.integer(value).to_string()),
+                DisplayForm::Address => output.push_str("<address>"),
+                DisplayForm::Function => output.push_str("<function>"),
+                DisplayForm::Uninhabited => return Err(INVALID_OBSERVATION),
+                DisplayForm::Machine(kind) => output.push_str(&value.scalar(*kind).to_string()),
+                DisplayForm::Bytes | DisplayForm::String => {
+                    use std::fmt::Write;
+                    let Value::Packed(index) = value else {
+                        unreachable!("observed packed backing");
+                    };
+                    let bytes = &self.packed[index];
+                    if matches!(form, DisplayForm::String) {
+                        let text = std::str::from_utf8(bytes).expect("checked UTF-8");
+                        write!(output, "{text:?}").unwrap();
+                    } else {
+                        write!(output, "{bytes:?}").unwrap();
+                    }
+                }
+                DisplayForm::Tuple { children, .. } => {
+                    let record = &self.records[value.record()];
+                    assert!(record.published);
+                    assert_eq!(record.fields.len(), children.len());
+                    if !flatten_tuple {
+                        output.push('(');
+                        pending.push(Step::Text(")"));
+                    }
+                    for (index, (&child, &field)) in
+                        children.iter().zip(&record.fields).enumerate().rev()
+                    {
+                        pending.push(visit(child_observer(child), 0, field, false));
+                        if index > 0 {
+                            pending.push(Step::Text(", "));
+                        }
+                    }
+                }
+                DisplayForm::Nominal(cases) => {
+                    let record = &self.records[self.resolved_record(value)];
+                    assert!(record.published);
+                    let case = cases
+                        .iter()
+                        .find(|case| case.layout == record.layout)
+                        .expect("checked constructor");
+                    output.push_str(&case.name);
+                    if let Some(child) = case.payload {
+                        output.push('(');
+                        pending.push(Step::Text(")"));
+                        pending.push(visit(child_observer(child), 0, record.fields[0], true));
+                    }
                 }
             }
-            DisplayForm::Nominal(cases) => {
-                let record = &self.records[self.resolved_record(value)];
-                assert!(record.published);
-                let case = cases
-                    .iter()
-                    .find(|case| case.layout == record.layout)
-                    .expect("checked constructor");
-                output.push_str(&case.name);
-                if let Some(child) = case.payload {
-                    output.push('(');
-                    self.display(display, child, record.fields[0], depth + 1, active, output)?;
-                    output.push(')');
-                }
-            }
-        }
-        if track {
-            active.pop();
         }
         Ok(())
     }
@@ -450,7 +583,7 @@ impl Invocation {
         argument: Value,
         environment: Option<usize>,
     ) -> Outcome<Value> {
-        let mut active = Activation::new(program, function, &[argument], environment, 0);
+        let mut active = Activation::new(program, function, &[argument], environment)?;
         let mut callers = Vec::<Activation>::new();
         let mut failure = None;
         loop {
@@ -461,6 +594,13 @@ impl Invocation {
                     Instruction::Bool(value) => Value::Bool(*value),
                     Instruction::Unit => Value::Unit,
                     Instruction::SmallInt(number) => self.integer_value(Integer::from_i64(*number)),
+                    Instruction::IntegerSplitNegative(quotient) => {
+                        Value::Bool(self.integer(values[*quotient]).to_i64() == Some(-1))
+                    }
+                    Instruction::IntegerLowByte(value) => {
+                        let low = self.integer(values[*value]).low_magnitude_byte();
+                        self.integer_value(Integer::from_i64(i64::from(low)))
+                    }
                     Instruction::MachineBits(bits) => Value::Machine(*bits),
                     Instruction::MachineConstruct { kind, value } => {
                         match self
@@ -646,7 +786,7 @@ impl Invocation {
                 }
                 End::Jump { block, value } => active.transfer(program, block, active.values[value]),
                 End::Invoke {
-                    operation: Invoke::QuoteGuard,
+                    operation: Invoke::ForeignBindingFailure,
                     failure: target,
                     ..
                 } => {
@@ -683,18 +823,9 @@ impl Invocation {
                 } => {
                     let value = active.values[value];
                     if let Value::Deferred(function, environment) = value {
-                        if active.depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
-                            failure = Some(CALL_DEPTH_EXHAUSTED);
-                            active.block = target;
-                            continue;
-                        }
-                        let child = Activation::new(
-                            program,
-                            function,
-                            &[Value::Unit],
-                            environment,
-                            active.depth + 1,
-                        );
+                        callers.try_reserve(1).map_err(|_| STORAGE_REFUSED)?;
+                        let child =
+                            Activation::new(program, function, &[Value::Unit], environment)?;
                         active.returning_to = Some((success, target, false));
                         callers.push(std::mem::replace(&mut active, child));
                     } else {
@@ -726,6 +857,41 @@ impl Invocation {
                     let value = self
                         .integer_value(Integer::from_sign_magnitude(literal.negative, &magnitude));
                     active.transfer(program, success, value);
+                }
+                End::Invoke {
+                    operation: Invoke::IntegerSplit256(value),
+                    success,
+                    failure: target,
+                } => {
+                    let input = active.values[value];
+                    let width = usize::try_from(self.integer(input).magnitude_byte_length())
+                        .unwrap_or(usize::MAX);
+                    let split =
+                        self.charge(width.saturating_mul(2).saturating_add(1))
+                            .and_then(|()| {
+                                let quotient = self.integer(input).split_base256().map_or_else(
+                                    || Integer::from_i64(-1),
+                                    |(quotient, _)| quotient,
+                                );
+                                if !quotient.to_i64().is_some_and(|value| {
+                                    (-(1i64 << 62)..(1i64 << 62)).contains(&value)
+                                }) {
+                                    let width = usize::try_from(quotient.magnitude_byte_length())
+                                        .unwrap_or(usize::MAX);
+                                    self.charge(width.saturating_add(1))?;
+                                }
+                                Ok(quotient)
+                            });
+                    match split {
+                        Ok(quotient) => {
+                            let value = self.integer_value(quotient);
+                            active.transfer(program, success, value);
+                        }
+                        Err(reason) => {
+                            failure = Some(reason);
+                            active.block = target;
+                        }
+                    }
                 }
                 End::Invoke {
                     operation:
@@ -816,68 +982,35 @@ impl Invocation {
                 End::Invoke {
                     operation: Invoke::Call { callee, arguments },
                     success,
-                    failure,
+                    failure: failed,
                 } => {
-                    if active.depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
-                        return Err(CALL_DEPTH_EXHAUSTED);
-                    }
-                    let (function, environment) = match callee {
-                        Callee::Direct(function) => (function, None),
-                        Callee::Closure(reg) | Callee::CheckedHandler(reg) => {
-                            match active.values[reg] {
-                                Value::Closure(function, environment) => (function, environment),
-                                _ => unreachable!("callable operand"),
-                            }
-                        }
-                    };
                     let mut values = [Value::Unit; MAX_FIELD_ARGUMENTS];
-                    let arguments = active.read_arguments(arguments, &mut values);
-                    let target = &program.functions[function];
-                    let arguments =
-                        if !matches!(callee, Callee::Direct(_)) && target.parameters != [0] {
-                            let [record] = arguments else {
-                                unreachable!("tuple closure entry")
-                            };
-                            let Repr::Tuple(layout) = program.types[target.registers[0]] else {
-                                unreachable!("field closure domain")
-                            };
-                            &self.record_view(program, *record, layout).fields
-                        } else {
-                            arguments
-                        };
-                    let child = Activation::new(
-                        program,
-                        function,
-                        arguments,
-                        environment,
-                        active.depth + 1,
-                    );
-                    active.returning_to = Some((
-                        success,
-                        failure,
-                        matches!(callee, Callee::CheckedHandler(_)),
-                    ));
+                    let (function, environment, arguments) =
+                        self.call_operands(program, &active, callee, arguments, &mut values);
+                    callers.try_reserve(1).map_err(|_| STORAGE_REFUSED)?;
+                    let child = Activation::new(program, function, arguments, environment)?;
+                    active.returning_to =
+                        Some((success, failed, matches!(callee, Callee::CheckedHandler(_))));
                     callers.push(std::mem::replace(&mut active, child));
                 }
-                End::TailSelf {
-                    arguments,
-                    failure: target,
-                } => {
-                    if active.depth >= crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT {
-                        failure = Some(CALL_DEPTH_EXHAUSTED);
-                        active.block = target;
-                    } else {
-                        let mut values = [Value::Unit; MAX_FIELD_ARGUMENTS];
-                        let values = active.read_arguments(arguments, &mut values);
-                        let parameters = &program.functions[active.function].parameters;
-                        assert_eq!(values.len(), parameters.len());
-                        for (&reg, &value) in parameters.iter().zip(values) {
-                            active.values[reg] = value;
-                        }
-                        active.values[1] = Value::Unit;
-                        active.depth += 1;
-                        active.block = 0;
+                End::TailSelf { arguments, .. } => {
+                    let mut values = [Value::Unit; MAX_FIELD_ARGUMENTS];
+                    let values = active.read_arguments(arguments, &mut values);
+                    let parameters = &program.functions[active.function].parameters;
+                    assert_eq!(values.len(), parameters.len());
+                    for (&reg, &value) in parameters.iter().zip(values) {
+                        active.values[reg] = value;
                     }
+                    active.values[1] = Value::Unit;
+                    active.block = 0;
+                }
+                End::TailCall {
+                    callee, arguments, ..
+                } => {
+                    let mut values = [Value::Unit; MAX_FIELD_ARGUMENTS];
+                    let (function, environment, arguments) =
+                        self.call_operands(program, &active, callee, arguments, &mut values);
+                    active = Activation::new(program, function, arguments, environment)?;
                 }
                 End::Return(reg) => {
                     let result = active.values[reg];

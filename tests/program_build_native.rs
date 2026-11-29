@@ -443,3 +443,319 @@ main () = {
     assert_eq!(output.stdout, b"true : Bool\n");
     assert_eq!(calls, b"ee");
 }
+
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain and native build cache"]
+fn standalone_reuses_libc_prototypes_without_folding_source_calls() {
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("entry.ash");
+    fs::write(
+        &entry,
+        r#"import @builtin.foreign as F
+import @builtin.machine as M
+
+foreign library Runtime {
+    profile "x86_64-unknown-linux-gnu"
+    symbol Allocate : M.USize -> F.Address { name "malloc" callable allocate }
+    symbol Release : F.Address -> Unit { name "free" callable release }
+}
+
+main : Unit -> (Bool, Unit) ! {Allocate, Release}
+main () = match M.usize_from_int 16 {
+    M.USizeConverted(size) => {
+        let address = allocate(size)
+        let allocated = match F.is_null(address) {
+            true => false
+            false => true
+        }
+        let () = release(address)
+        (allocated, release(F.null(())))
+    }
+    M.USizeOutOfRange => (false, ())
+}
+"#,
+    )
+    .unwrap();
+    let compile = || {
+        compile_path(RunConfiguration {
+            entry: entry.clone(),
+            roots: ModuleRoots::empty(),
+        })
+        .unwrap()
+    };
+    let compiled = compile();
+    fs::remove_file(&entry).unwrap();
+    let cache = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
+    for (name, backend, expected) in [
+        ("evaluator", BuildBackend::Evaluator, "(true, ())\n"),
+        (
+            "standalone",
+            BuildBackend::Standalone,
+            "(true, ()) : (Bool, Unit)\n",
+        ),
+    ] {
+        let mut configuration = BuildConfiguration::new(fixture.0.join(name));
+        configuration.backend = backend;
+        configuration.cargo_target_directory = Some(cache.join("ffi-native-hosts"));
+        let prepared = prepare_program(&compiled, configuration).unwrap();
+        if let Some(ir) = prepared.generated_llvm() {
+            assert_eq!(ir.matches("declare void @free(").count(), 1);
+            assert_eq!(ir.matches("declare ptr @malloc(").count(), 1);
+            assert!(ir.contains("declare void @free(ptr) nobuiltin"));
+            assert!(ir.contains("declare ptr @malloc(i64) nobuiltin"));
+        }
+        let built = build_prepared(prepared).unwrap();
+        if backend == BuildBackend::Standalone {
+            let optimized = Command::new("opt-21")
+                .args(["-S", "-passes=default<O3>", "-o", "-"])
+                .arg(built.generated_source())
+                .output()
+                .unwrap();
+            assert!(optimized.status.success(), "{optimized:?}");
+            let ir = String::from_utf8(optimized.stdout).unwrap();
+            assert!(
+                ir.lines()
+                    .any(|line| line.contains("call void @free(") && line.contains(" null)")),
+                "{ir}"
+            );
+        }
+        let output = Command::new(built.executable()).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+
+    for (name, domain, operand, expected) in [
+        (
+            "free",
+            "Unit",
+            "()",
+            "incompatible standalone runtime signature",
+        ),
+        (
+            "free",
+            "Bytes",
+            "B.empty(())",
+            "incompatible standalone runtime signature",
+        ),
+        (
+            "main",
+            "F.Address",
+            "F.null(())",
+            "standalone implementation symbol",
+        ),
+        (
+            "stdout",
+            "F.Address",
+            "F.null(())",
+            "standalone implementation symbol",
+        ),
+    ] {
+        fs::write(
+            &entry,
+            format!(
+                r#"import @builtin.foreign as F
+import @builtin.bytes as B
+foreign library Runtime {{
+    profile "x86_64-unknown-linux-gnu"
+    symbol Rejected : {domain} -> Unit {{ name "{name}" callable rejected }}
+}}
+main : Unit -> Unit ! {{Rejected}}
+main () = rejected({operand})
+"#
+            ),
+        )
+        .unwrap();
+        let mut configuration = BuildConfiguration::new(fixture.0.join("rejected"));
+        configuration.backend = BuildBackend::Standalone;
+        let failure = prepare_program(&compile(), configuration).unwrap_err();
+        assert_eq!(failure.reason(), "build.standalone-unsupported-program");
+        assert!(failure.to_string().contains(expected), "{name}: {failure}");
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain"]
+fn standalone_observes_dormant_native_callables_without_linking_a_provider() {
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("entry.ash");
+    for (result, body, expected) in [
+        ("Bool", "{\n    let unused = make\n    true\n}", "true"),
+        ("(Unit -> F.Address ! {Make})", "make", "<function>"),
+    ] {
+        fs::write(
+            &entry,
+            format!(
+                r#"import @builtin.foreign as F
+foreign library Fixture {{
+    profile "x86_64-unknown-linux-gnu"
+    symbol Make : Unit -> F.Address {{ name "fixture_make" callable make }}
+}}
+main : Unit -> {result}
+main () = {body}
+"#
+            ),
+        )
+        .unwrap();
+        let compiled = compile_path(RunConfiguration {
+            entry: entry.clone(),
+            roots: ModuleRoots::empty(),
+        })
+        .unwrap();
+        let core = ash::driver::execute(&compiled).unwrap();
+        assert_eq!(core.value_display(), expected);
+        let mut configuration = BuildConfiguration::new(fixture.0.join("program"));
+        configuration.backend = BuildBackend::Standalone;
+        let prepared = prepare_program(&compiled, configuration).unwrap();
+        assert!(!prepared.generated_llvm().unwrap().contains("fixture_make"));
+        let executable = build_prepared(prepared).unwrap();
+        let output = Command::new(executable.executable()).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            output.stdout,
+            format!("{expected} : {}\n", core.type_display()).as_bytes()
+        );
+        assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain"]
+fn standalone_admits_provider_names_unused_by_its_runtime() {
+    let fixture = Fixture::new();
+    let provider = fixture.0.join("provider.c");
+    let object = fixture.0.join("provider.o");
+    let archive = fixture.0.join("provider.a");
+    fs::write(
+        &provider,
+        r#"static int marker;
+void *__ash_s0_fixture_user(void) { return &marker; }
+void *provider_printf(void) __asm__("printf");
+void *provider_printf(void) { return &marker; }
+"#,
+    )
+    .unwrap();
+    checked_tool(
+        Command::new("cc")
+            .args(["-c", "-o"])
+            .arg(&object)
+            .arg(&provider),
+    );
+    checked_tool(Command::new("ar").arg("crs").arg(&archive).arg(&object));
+
+    for name in ["__ash_s0_fixture_user", "printf"] {
+        let source = format!(
+            r#"import @builtin.foreign as F
+foreign library Fixture {{
+    profile "x86_64-unknown-linux-gnu"
+    symbol Make : Unit -> F.Address {{ name "{name}" callable make }}
+}}
+main : Unit -> Bool ! {{Make}}
+main () = F.is_null(make(()))
+"#
+        );
+        let run = |backend, suffix| {
+            let executable = build_case(
+                &fixture,
+                &format!("{name}-{suffix}"),
+                &source,
+                &[],
+                NativeLinkInput::StaticArchive(archive.clone()),
+                backend,
+            );
+            Command::new(executable).output().unwrap()
+        };
+        let native = run(BuildBackend::Standalone, "standalone");
+        assert!(native.status.success(), "{name}: {native:?}");
+        assert_eq!(native.stdout, b"false : Bool\n");
+        assert!(native.stderr.is_empty(), "{name}: {native:?}");
+        // The prefixed provider can also share the evaluator process's link
+        // namespace. The evaluator host links libc's variadic printf.
+        if name == "__ash_s0_fixture_user" {
+            let core = run(BuildBackend::Evaluator, "core");
+            assert_eq!(core.status, native.status, "{name}: {core:?}");
+            assert_eq!(core.stdout, b"false\n");
+            assert_eq!(core.stderr, native.stderr, "{name}: {core:?}");
+        }
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain and hosted native cache"]
+fn standalone_isolates_compiler_helpers_from_checked_provider_names() {
+    let fixture = Fixture::new();
+    let provider = fixture.0.join("provider.c");
+    let object = fixture.0.join("provider.o");
+    let archive = fixture.0.join("provider.a");
+    fs::write(
+        &provider,
+        r#"static int marker;
+void *__ash_s0_release(void) { return &marker; }
+void *__ash_s0_0_release(void) { return &marker; }
+void *__ash_s0_integer_equal(void) { return &marker; }
+int __ash_s0_1_integer_equal(void) { return 0; }
+"#,
+    )
+    .unwrap();
+    checked_tool(
+        Command::new("cc")
+            .args(["-c", "-o"])
+            .arg(&object)
+            .arg(&provider),
+    );
+    checked_tool(Command::new("ar").arg("crs").arg(&archive).arg(&object));
+    let source = r#"import @builtin.foreign as F
+foreign library Fixture {
+    profile "x86_64-unknown-linux-gnu"
+    symbol Make : Unit -> F.Address { name "__ash_s0_release" callable make }
+    symbol Another : Unit -> F.Address { name "__ash_s0_0_release" callable another }
+    symbol Other : Unit -> F.Address { name "__ash_s0_integer_equal" callable other }
+}
+main : Unit -> (Bool, Bool, Bool, Int) ! {Make, Another, Other}
+main () = (F.is_null(make(())), F.is_null(another(())), F.is_null(other(())), 20 + 22)
+"#;
+    let run = |backend, name| {
+        let executable = build_case(
+            &fixture,
+            name,
+            source,
+            &[],
+            NativeLinkInput::StaticArchive(archive.clone()),
+            backend,
+        );
+        Command::new(executable).output().unwrap()
+    };
+    let core = run(BuildBackend::Evaluator, "core");
+    let native = run(BuildBackend::Standalone, "standalone");
+    assert!(core.status.success(), "{core:?}");
+    assert_eq!(core.stdout, b"(false, false, false, 42)\n");
+    assert_eq!(native.status, core.status, "{native:?}");
+    assert_eq!(
+        native.stdout,
+        b"(false, false, false, 42) : (Bool, Bool, Bool, Int)\n"
+    );
+    assert_eq!(native.stderr, core.stderr, "{native:?}");
+
+    let quoted_entry = fixture.0.join("quoted.ash");
+    fs::write(
+        &quoted_entry,
+        source.replace("__ash_s0_0_release", "foreign@__ash_s0_release"),
+    )
+    .unwrap();
+    let quoted = compile_path(RunConfiguration {
+        entry: quoted_entry,
+        roots: ModuleRoots::empty(),
+    })
+    .unwrap();
+    let mut configuration = BuildConfiguration::new(fixture.0.join("quoted"));
+    configuration.backend = BuildBackend::Standalone;
+    let prepared = prepare_program(&quoted, configuration).unwrap();
+    let ir = prepared.generated_llvm().unwrap();
+    assert!(ir.contains(r#"@"\01foreign\40__ash_s0_release""#));
+    assert!(ir.contains("@__ash_s0_0_release("));
+}

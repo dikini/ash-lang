@@ -103,6 +103,8 @@ pub struct PreparedProgramBuild {
     integer_runtime: bool,
     packed_runtime: bool,
     machine_runtime: bool,
+    render_runtime: bool,
+    helper_namespace: Option<usize>,
     preparation_work: usize,
     compilation_work: CompilationWork,
 }
@@ -430,6 +432,8 @@ fn prepare_program_with_linkage(
             integer_runtime: code.integer_runtime,
             packed_runtime: code.packed_runtime,
             machine_runtime: code.machine_runtime,
+            render_runtime: code.render_runtime,
+            helper_namespace: code.helper_namespace,
             preparation_work: work.used(),
             compilation_work: *program.compilation_work(),
         });
@@ -499,6 +503,8 @@ fn prepare_program_with_linkage(
         integer_runtime: false,
         packed_runtime: false,
         machine_runtime: false,
+        render_runtime: false,
+        helper_namespace: None,
         preparation_work: work.used(),
         compilation_work: *program.compilation_work(),
     })
@@ -731,13 +737,19 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
         .llvm
         .expect("standalone preparation produces LLVM IR");
     let object = compile_llvm(&project, &build_log, &log, &ir)?;
-    let integer_object = if prepared.integer_runtime {
+    let integer_object = if prepared.integer_runtime || prepared.render_runtime {
         let source = project.join("integer-runtime.c");
         let object = project.join("integer-runtime.o");
         fs::write(
             &source,
-            super::stage0::native_runtime_source(prepared.packed_runtime, prepared.machine_runtime)
-                .as_bytes(),
+            super::stage0::native_runtime_source(
+                prepared.integer_runtime,
+                prepared.packed_runtime,
+                prepared.machine_runtime,
+                prepared.render_runtime,
+                prepared.helper_namespace,
+            )
+            .as_bytes(),
         )?;
         let status = Command::new("clang-21")
             .arg(format!("--target={NATIVE_TARGET}"))
@@ -745,6 +757,7 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
                 "-std=gnu11",
                 "-O2",
                 "-fPIC",
+                "-fvisibility=hidden",
                 "-Wall",
                 "-Wextra",
                 "-Werror",
@@ -763,14 +776,46 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     } else {
         None
     };
+    let link_object = project.join("ash-program.o");
+    let localize_input = if let Some(runtime) = integer_object {
+        // Resolve generated LLVM and C helper references inside one object
+        // before making the helpers local. User libraries join the final link.
+        let status = Command::new("clang-21")
+            .arg(format!("--target={NATIVE_TARGET}"))
+            .args(["-nostdlib", "-r"])
+            .arg(&object)
+            .arg(&runtime)
+            .arg("-o")
+            .arg(&link_object)
+            .stdout(Stdio::from(log.try_clone()?))
+            .stderr(Stdio::from(log.try_clone()?))
+            .status();
+        if !status.is_ok_and(|status| status.success()) {
+            return Err(BuildFailure(Failure::NativeTool(build_log)));
+        }
+        &link_object
+    } else {
+        &object
+    };
+    let mut localize = Command::new("llvm-objcopy-21");
+    localize.arg("--localize-hidden").arg(localize_input);
+    if localize_input != &link_object {
+        localize.arg(&link_object);
+    }
+    let status = localize
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log.try_clone()?))
+        .status();
+    if !status.is_ok_and(|status| status.success()) {
+        return Err(BuildFailure(Failure::NativeTool(build_log)));
+    }
     let staging = project.join("linked-program");
     for (index, input) in prepared.configuration.native_inputs.iter().enumerate() {
         validate_native_input(input, index)?;
     }
     let status = Command::new("clang-21")
         .arg(format!("--target={NATIVE_TARGET}"))
-        .arg(object)
-        .args(integer_object)
+        .arg(link_object)
         .args(
             prepared
                 .configuration

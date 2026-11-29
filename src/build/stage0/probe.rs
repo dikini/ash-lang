@@ -15,6 +15,11 @@ use crate::{
     eval::{evaluate_effect, machine_test_hooks},
 };
 
+mod deep_execution;
+mod generic_observation;
+mod remaining_data;
+mod tail_calls;
+
 const CAPTURED_SCHEME: &str = r#"main : Unit -> ((Bool, Int), (Int, Int))
 main () = {
     let captured = 42
@@ -65,22 +70,39 @@ fn link_with_work(
     archives: &[PathBuf],
     runtime_work: u64,
 ) -> PathBuf {
+    let contents = llvm::emit_with_runtime_work(
+        program,
+        refuse,
+        counts,
+        runtime_work,
+        &mut TypeWorkBudget::unbounded(),
+    )
+    .unwrap();
+    link_ir(directory, name, program, archives, &contents)
+}
+
+fn control_limited_ir(graph: &ir::Program, bytes: u64) -> String {
+    let contents = llvm::emit(graph, None, false, &mut TypeWorkBudget::unbounded()).unwrap();
+    let limit = "@__ash_s0_control_limit_value = private constant i64 -1";
+    assert!(contents.contains(limit));
+    contents.replace(
+        limit,
+        &format!("@__ash_s0_control_limit_value = private constant i64 {bytes}"),
+    )
+}
+
+fn link_ir(
+    directory: &Path,
+    name: &str,
+    program: &ir::Program,
+    archives: &[PathBuf],
+    contents: &str,
+) -> PathBuf {
     let stem = directory.join(name);
     let ir = stem.with_extension("ll");
     let object = stem.with_extension("o");
     let map = stem.with_extension("map");
-    fs::write(
-        &ir,
-        llvm::emit_with_runtime_work(
-            program,
-            refuse,
-            counts,
-            runtime_work,
-            &mut TypeWorkBudget::unbounded(),
-        )
-        .unwrap(),
-    )
-    .expect("write emitted LLVM IR");
+    fs::write(&ir, contents).expect("write emitted LLVM IR");
     command(
         Command::new("opt-21")
             .args(["-passes=verify", "-disable-output"])
@@ -94,12 +116,21 @@ fn link_with_work(
             .arg(&object),
     );
     let mut inputs = archives.to_vec();
-    if program.uses_integers || program.uses_packed || program.uses_machine {
+    let integers = program.uses_integers || program.uses_packed || program.uses_machine;
+    let render = program.recursive_data && program.display.is_some();
+    if integers || render {
         let source = stem.with_extension("runtime.c");
         let object = stem.with_extension("runtime.o");
         fs::write(
             &source,
-            super::native_runtime_source(program.uses_packed, program.uses_machine).as_bytes(),
+            super::native_runtime_source(
+                integers,
+                program.uses_packed,
+                program.uses_machine,
+                render,
+                program.helper_namespace,
+            )
+            .as_bytes(),
         )
         .unwrap();
         command(
@@ -177,16 +208,11 @@ fn publish(compiled: &CompiledProgram, output: PathBuf, archives: &[PathBuf]) ->
     let built = build_prepared(prepared).expect("publish standalone program");
     let project = built.generated_source().parent().unwrap();
     assert!(!project.join("Cargo.toml").exists());
-    let mut inputs = archives.to_vec();
-    let integer_runtime = project.join("integer-runtime.o");
-    if integer_runtime.exists() {
-        inputs.push(integer_runtime);
-    }
     audit(
         built.executable(),
         &project.join("native-link.map"),
-        &project.join("ash-module.o"),
-        &inputs,
+        &project.join("ash-program.o"),
+        archives,
     );
     built.executable().to_owned()
 }
@@ -411,31 +437,6 @@ fn boolean_map_fold() {
             );
         }
     }
-    let recursion = directory.join("call-depth.ash");
-    fs::write(&recursion, "repeat : Bool -> Bool\nrepeat value = repeat value\nmain : Unit -> Bool\nmain () = repeat true\n").unwrap();
-    let compiled = compile(recursion);
-    let (core, _) = compiled.effect_build_input().unwrap();
-    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
-    let (expected, _) = execute::execute(&graph, false);
-    assert_eq!(expected, Err(super::CALL_DEPTH_EXHAUSTED));
-    let mut graph = graph;
-    super::tail::lower(&mut graph, &mut TypeWorkBudget::unbounded()).unwrap();
-    assert!(
-        graph
-            .functions
-            .iter()
-            .flat_map(|function| &function.blocks)
-            .any(|block| { matches!(block.end, Some(ir::End::TailSelf { .. })) })
-    );
-    assert_eq!(execute::execute(&graph, false).0, expected);
-    let native = publish(&compiled, directory.join("call-depth"), &[]);
-    let output = Command::new(native).env_clear().output().unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        format!("{}\n", super::CALL_DEPTH_EXHAUSTED),
-    );
     eprintln!("DN-0072 artifacts: {}", directory.display());
 }
 

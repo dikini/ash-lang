@@ -21,6 +21,11 @@ impl Integer {
         Self(num_bigint::BigInt::from(value))
     }
 
+    #[cfg(test)]
+    pub(crate) fn low_magnitude_byte(&self) -> u8 {
+        self.0.iter_u32_digits().next().unwrap_or(0) as u8
+    }
+
     pub(crate) fn sign_magnitude(&self) -> (bool, Vec<u8>) {
         let (sign, bytes) = self.0.to_bytes_le();
         (sign == num_bigint::Sign::Minus, bytes)

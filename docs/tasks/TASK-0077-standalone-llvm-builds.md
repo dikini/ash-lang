@@ -284,6 +284,75 @@ The full workspace gate and three native provider checks passed on
 `4a51f369`. Local `main` merged its exact tree at `226b657f`. The checked
 Core admission probe passed again on the merge.
 
+The follow-on integer lowering shares one path for direct and first-class
+intrinsics. The probes compare base-256 parts and the negative alternative
+against Core and check exact Work and Ack encodings from the network codec.
+Standalone layouts use the full checked constructor ordinal. A 258-case
+data type checks construction, matching, and rendering across the old
+one-byte boundary. A 160-binding sequence verifies that lowering walks
+straight-line bindings in one activation.
+
+Beyond the shallow native call threshold, generated steps suspend and resume
+in bounded explicit frames. The linked probes match Core for 520 direct and
+captured calls, checked I32 failure handling at that depth, and observation of
+a 700-link chain ending in a cycle. They also verify that explicit frame
+exhaustion publishes no result. At that checkpoint, cycle checks still
+scanned the active path at each recursive node.
+
+The native import probe verifies shared libc declarations for `malloc` and
+`free`, including a source `free(NULL)` call retained through LLVM optimization.
+Incompatible signatures and reserved implementation names fail preparation.
+The combined owned-search C oracle also passes when acquisition, replay,
+ticket close, and arena release run beyond the shallow call threshold.
+
+Standalone admits checked pure scoped callables. The lowering worklist
+walks sequential bindings and exhaustive destructuring in order, and
+schedules ordinary function bodies and deferred recipes with their lexical
+native scopes. Its probes cover 152 destructuring binds, a 143-function
+chain, short preparation work, and source rejection of an escaping scope.
+
+Result observation generates shared workers for first-order type arguments
+and specializes higher-kinded recipes with explicit captured renderers.
+The recursive cases include growing and swapped type arguments, tuple
+payloads, and a partial type constructor that captures an outer type
+argument. A per-observation identity set tracks active recursive values.
+At that checkpoint, recursive edges that expanded a higher-kinded recipe
+could exhaust preparation work before observing a finite value.
+
+Tail lowering recognizes result and failure forwarding across direct and
+indirect calls. Compatible direct calls use LLVM tail transfers. The
+explicit path preserves the return destination and replaces or reuses the
+active frame. A 4 KiB control probe compares mutual, differing-signature,
+and captured calls with Core. The untransformed graph reaches its capacity
+boundary before publishing a result.
+
+## Core parity checks
+
+The parity target is the checked executable Core program on x86-64 GNU.
+Compare the result and type, terminal failure, and ordered native effects
+with the same library inputs. Verify that the final link uses the generated
+object, the required non-Rust helpers, and the declared native inputs.
+
+- Lower expressions, patterns, and layouts with explicit worklists. Compare
+  the 129-term arithmetic chain and earlier binding and callable chains.
+- Reuse one observer worker per nominal declaration. Compare expanding
+  higher-kinded arguments, erased newtypes, shared and cyclic values, and
+  results whose unused alternatives contain opaque foreign types.
+- Save registers used across explicit control steps and grow control
+  storage through checked allocation. Compare the 500,000-call non-tail
+  execution and the injected control refusal before publication.
+- Compile requests using the operations installed by checked native
+  interpretations. Compare dormant callable observation, active requests,
+  static and shared providers, and terminal native-resource failures.
+
+Run the valid corpus with `cargo test --test corpus
+standalone_matches_core_on_the_valid_corpus -- --ignored`. Run
+`build::stage0::probe` and
+`standalone_owned_search_and_native_completion_match_core_and_c` as ignored
+library tests. Use the linked native tests for providers and machine scalar
+boundaries. They supply the native inputs and compare modes under the same
+contracts.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline
