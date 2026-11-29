@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "python3 benchmarks/suite/dashboard/build.py",
+  "outputDirectory": "benchmarks/suite/dist"
+}

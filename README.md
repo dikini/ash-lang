@@ -80,6 +80,8 @@ implementation and retired work.
   dependencies, and the development discipline;
 - [tool documentation](docs/tools/README.md) describes the retained Ash
   executables.
+- [benchmarks](benchmarks/suite/README.md) document reproducible local runs and
+  the static language comparison dashboard.
 
 ## Long-term direction
 

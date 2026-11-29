@@ -1,0 +1,1323 @@
+{
+  "lanes": [
+    {
+      "id": "core",
+      "title": "Ash Core"
+    },
+    {
+      "id": "llvm",
+      "title": "Ash LLVM"
+    },
+    {
+      "id": "c",
+      "title": "C"
+    },
+    {
+      "id": "rust",
+      "title": "Rust"
+    },
+    {
+      "id": "python",
+      "title": "Python"
+    },
+    {
+      "id": "typescript",
+      "title": "TypeScript"
+    }
+  ],
+  "workloads": {
+    "binarytrees": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "Recursive construction and counting are exercised by the tree probe. The complete temporary and long-lived allocation schedule and formatted report need a port. tree: Build and execution passed. output: Build and execution passed.",
+        "work": [
+          "tree-ports",
+          "process-io"
+        ],
+        "probes": [
+          "tree",
+          "output"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "Recursive construction and counting are exercised by the tree probe. The complete temporary and long-lived allocation schedule and formatted report need a port. tree: Build and execution passed. output: Build and execution passed.",
+        "work": [
+          "tree-ports",
+          "process-io"
+        ],
+        "probes": [
+          "tree",
+          "output"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "coro-prime-sieve": {
+      "core": {
+        "status": "Feasible",
+        "evidence": "The evaluator runs delayed filters and canonical remainder. A provider can write the first n−1 prime lines before the host renders the last Int. Use an explicit filter state and validate the full reference schedule. lazy_stream: Build and execution passed. remainder: Build and execution passed. native_remainder: Build and execution passed. depth: Build and execution passed. tail_depth: Build and execution passed.",
+        "work": [
+          "control-depth",
+          "indexed-storage",
+          "process-io"
+        ],
+        "probes": [
+          "lazy_stream",
+          "remainder",
+          "native_remainder",
+          "depth",
+          "tail_depth"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "One delayed stream and two retained filter closures do not qualify 4,000 successive filters. Use a flattened producer and filter state if nesting exceeds hosted call depth. lazy_stream: Build and execution passed. remainder: Backend preparation failed (build.llvm-unsupported-program). native_remainder: Build and execution passed. depth: Run failed (runtime.capacity-exhausted during evaluation (control frames); cleanup: complete). tail_depth: Run failed (runtime.capacity-exhausted during evaluation (control frames); cleanup: complete).",
+        "work": [
+          "control-depth",
+          "indexed-storage",
+          "process-io",
+          "scalar-remainder"
+        ],
+        "probes": [
+          "lazy_stream",
+          "remainder",
+          "native_remainder",
+          "depth",
+          "tail_depth"
+        ]
+      },
+      "c": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for coro-prime-sieve-100, coro-prime-sieve-200, coro-prime-sieve-1000, coro-prime-sieve-4000.",
+        "work": [],
+        "probes": []
+      },
+      "rust": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for coro-prime-sieve-100, coro-prime-sieve-200, coro-prime-sieve-1000, coro-prime-sieve-4000.",
+        "work": [],
+        "probes": []
+      },
+      "python": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for coro-prime-sieve-100, coro-prime-sieve-200, coro-prime-sieve-1000, coro-prime-sieve-4000.",
+        "work": [],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for coro-prime-sieve-100, coro-prime-sieve-200, coro-prime-sieve-1000, coro-prime-sieve-4000.",
+        "work": [],
+        "probes": []
+      }
+    },
+    "edigits": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "The factorial probe exercises multiplication and decimal observation on a smaller integer. Exact large quotient and the full digit workload need a limb or native binding test. bigint: Build and execution passed.",
+        "work": [
+          "exact-arithmetic",
+          "process-io"
+        ],
+        "probes": [
+          "bigint"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "The factorial probe exercises multiplication and decimal observation on a smaller integer. Exact large quotient and the full digit workload need a limb or native binding test. bigint: Build and execution passed.",
+        "work": [
+          "exact-arithmetic",
+          "process-io"
+        ],
+        "probes": [
+          "bigint"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "fannkuch-redux": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "The storage probe is a single byte update. The full deterministic permutation and reversal schedule is pending. buffer: Build and execution passed. depth: Build and execution passed.",
+        "work": [
+          "indexed-storage",
+          "process-io"
+        ],
+        "probes": [
+          "buffer",
+          "depth"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "The storage probe is a single byte update. The full deterministic permutation and reversal schedule is pending. buffer: Build and execution passed. depth: Run failed (runtime.capacity-exhausted during evaluation (control frames); cleanup: complete).",
+        "work": [
+          "indexed-storage",
+          "process-io"
+        ],
+        "probes": [
+          "buffer",
+          "depth"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "fasta": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "The scalar and byte probes are controls for deterministic generation and transfer. The bucket map, line emission and reference output volume still need qualification. remainder: Build and execution passed. native_remainder: Build and execution passed. bytes: Build and execution passed. output: Build and execution passed.",
+        "work": [
+          "text-data",
+          "process-io"
+        ],
+        "probes": [
+          "remainder",
+          "native_remainder",
+          "bytes",
+          "output"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "The scalar and byte probes are controls for deterministic generation and transfer. The bucket map, line emission and reference output volume still need qualification. remainder: Backend preparation failed (build.llvm-unsupported-program). native_remainder: Build and execution passed. bytes: Build and execution passed. output: Build and execution passed.",
+        "work": [
+          "text-data",
+          "process-io",
+          "scalar-remainder"
+        ],
+        "probes": [
+          "remainder",
+          "native_remainder",
+          "bytes",
+          "output"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "helloworld": {
+      "core": {
+        "status": "Blocked",
+        "evidence": "The exact raw-output case needs a dynamic input and one greeting on stdout. The normal generated host prints its own result line after native output. The fixed-input quoted greeting is an explicitly adapted case. argv: Build and execution passed. output: Build and execution passed.",
+        "work": [
+          "process-io"
+        ],
+        "probes": [
+          "argv",
+          "output"
+        ]
+      },
+      "llvm": {
+        "status": "Blocked",
+        "evidence": "The exact raw-output case needs a dynamic input and one greeting on stdout. The normal generated host prints its own result line after native output. The fixed-input quoted greeting is an explicitly adapted case. argv: Build and execution passed. output: Build and execution passed.",
+        "work": [
+          "process-io"
+        ],
+        "probes": [
+          "argv",
+          "output"
+        ]
+      },
+      "c": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for helloworld-QwQ, helloworld-T_T.",
+        "work": [],
+        "probes": []
+      },
+      "rust": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for helloworld-QwQ, helloworld-T_T.",
+        "work": [],
+        "probes": []
+      },
+      "python": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for helloworld-QwQ, helloworld-T_T.",
+        "work": [],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for helloworld-QwQ, helloworld-T_T.",
+        "work": [],
+        "probes": []
+      }
+    },
+    "http-server": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "Opening and closing a listener is a control. The specification supplies no built-in worker runtime. The polling adapter and concurrent HTTP protocol remain unverified. loopback: Build and execution passed.",
+        "work": [
+          "loopback-http"
+        ],
+        "probes": [
+          "loopback"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "Opening and closing a listener is a control. The specification supplies no built-in worker runtime. The polling adapter and concurrent HTTP protocol remain unverified. loopback: Build and execution passed.",
+        "work": [
+          "loopback-http"
+        ],
+        "probes": [
+          "loopback"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "json-serde": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "Probes cover a file byte and value-level UTF-8 conversion. Streamed JSON parsing, fixture-compatible rendering and MD5 are pending. file: Build and execution passed. bytes: Build and execution passed.",
+        "work": [
+          "text-data",
+          "process-io"
+        ],
+        "probes": [
+          "file",
+          "bytes"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "Probes cover a file byte and value-level UTF-8 conversion. Streamed JSON parsing, fixture-compatible rendering and MD5 are pending. file: Build and execution passed. bytes: Build and execution passed.",
+        "work": [
+          "text-data",
+          "process-io"
+        ],
+        "probes": [
+          "file",
+          "bytes"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "knucleotide": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "A byte of file input and managed indexing are controls. A full-size overlapping scan, ordered frequency report and exact formatting need a port. file: Build and execution passed. bytes: Build and execution passed. buffer: Build and execution passed.",
+        "work": [
+          "text-data",
+          "indexed-storage",
+          "process-io"
+        ],
+        "probes": [
+          "file",
+          "bytes",
+          "buffer"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "A byte of file input and managed indexing are controls. A full-size overlapping scan, ordered frequency report and exact formatting need a port. file: Build and execution passed. bytes: Build and execution passed. buffer: Build and execution passed.",
+        "work": [
+          "text-data",
+          "indexed-storage",
+          "process-io"
+        ],
+        "probes": [
+          "file",
+          "bytes",
+          "buffer"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "lru": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "Storage and a scalar operation are probes. Validate the full two-generator schedule and bounded constant-time cache implementation before measuring. remainder: Build and execution passed. native_remainder: Build and execution passed. buffer: Build and execution passed.",
+        "work": [
+          "indexed-storage",
+          "process-io"
+        ],
+        "probes": [
+          "remainder",
+          "native_remainder",
+          "buffer"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "Storage and a scalar operation are probes. Validate the full two-generator schedule and bounded constant-time cache implementation before measuring. remainder: Backend preparation failed (build.llvm-unsupported-program). native_remainder: Build and execution passed. buffer: Build and execution passed.",
+        "work": [
+          "indexed-storage",
+          "process-io",
+          "scalar-remainder"
+        ],
+        "probes": [
+          "remainder",
+          "native_remainder",
+          "buffer"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "mandelbrot": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "The division and packed-byte probes cover pieces of the kernel. The binary64 recurrence, bit packing and raster digest still need a matched port. float: Build and execution passed. bytes: Build and execution passed.",
+        "work": [
+          "float-kernels",
+          "text-data",
+          "process-io"
+        ],
+        "probes": [
+          "float",
+          "bytes"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "The division and packed-byte probes cover pieces of the kernel. The binary64 recurrence, bit packing and raster digest still need a matched port. float: Build and execution passed. bytes: Build and execution passed.",
+        "work": [
+          "float-kernels",
+          "text-data",
+          "process-io"
+        ],
+        "probes": [
+          "float",
+          "bytes"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "merkletrees": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "Build and traversal at one depth are a control. Test hash population, lookup and checking separately, with correct live and repeated allocations. tree: Build and execution passed. output: Build and execution passed.",
+        "work": [
+          "tree-ports",
+          "process-io"
+        ],
+        "probes": [
+          "tree",
+          "output"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "Build and traversal at one depth are a control. Test hash population, lookup and checking separately, with correct live and repeated allocations. tree: Build and execution passed. output: Build and execution passed.",
+        "work": [
+          "tree-ports",
+          "process-io"
+        ],
+        "probes": [
+          "tree",
+          "output"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "nbody": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "Try five fixed tuples and typed binary64 adapters. Division alone does not qualify square root, the rest of the arithmetic or the reference iteration counts. float: Build and execution passed. depth: Build and execution passed.",
+        "work": [
+          "float-kernels",
+          "control-depth",
+          "process-io"
+        ],
+        "probes": [
+          "float",
+          "depth"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "Try five fixed tuples and typed binary64 adapters. Division alone does not qualify square root, the rest of the arithmetic or the reference iteration counts. float: Build and execution passed. depth: Run failed (runtime.capacity-exhausted during evaluation (control frames); cleanup: complete).",
+        "work": [
+          "float-kernels",
+          "control-depth",
+          "process-io"
+        ],
+        "probes": [
+          "float",
+          "depth"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "nsieve": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "The storage probe tests maximum allocation length and one index. Full buffer touch, in-Ash marking/counting and raw formatting at all three sizes per invocation still need a port. buffer: Build and execution passed. depth: Build and execution passed. output: Build and execution passed.",
+        "work": [
+          "indexed-storage",
+          "control-depth",
+          "process-io"
+        ],
+        "probes": [
+          "buffer",
+          "depth",
+          "output"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "The storage probe tests maximum allocation length and one index. Full buffer touch, in-Ash marking/counting and raw formatting at all three sizes per invocation still need a port. buffer: Build and execution passed. depth: Run failed (runtime.capacity-exhausted during evaluation (control frames); cleanup: complete). output: Build and execution passed.",
+        "work": [
+          "indexed-storage",
+          "control-depth",
+          "process-io"
+        ],
+        "probes": [
+          "buffer",
+          "depth",
+          "output"
+        ]
+      },
+      "c": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for nsieve-4, nsieve-5, nsieve-10, nsieve-12.",
+        "work": [],
+        "probes": []
+      },
+      "rust": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for nsieve-4, nsieve-5, nsieve-10, nsieve-12.",
+        "work": [],
+        "probes": []
+      },
+      "python": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for nsieve-4, nsieve-5, nsieve-10, nsieve-12.",
+        "work": [],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for nsieve-4, nsieve-5, nsieve-10, nsieve-12.",
+        "work": [],
+        "probes": []
+      }
+    },
+    "pidigits": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "Mathematical integer multiplication and fixed-width remainder are separate controls. The spigot requires large exact quotient, comparisons and decimal output. bigint: Build and execution passed. remainder: Build and execution passed.",
+        "work": [
+          "exact-arithmetic",
+          "process-io"
+        ],
+        "probes": [
+          "bigint",
+          "remainder"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "Mathematical integer multiplication and fixed-width remainder are separate controls. The spigot requires large exact quotient, comparisons and decimal output. bigint: Build and execution passed. remainder: Backend preparation failed (build.llvm-unsupported-program).",
+        "work": [
+          "exact-arithmetic",
+          "process-io"
+        ],
+        "probes": [
+          "bigint",
+          "remainder"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "regex-redux": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "A fixed-pattern scanner can avoid a general-purpose regex engine. Fixture overlap, substitution order and bulk file scans remain untested on both hosts. file: Build and execution passed. bytes: Build and execution passed.",
+        "work": [
+          "text-data",
+          "process-io"
+        ],
+        "probes": [
+          "file",
+          "bytes"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "A fixed-pattern scanner can avoid a general-purpose regex engine. Fixture overlap, substitution order and bulk file scans remain untested on both hosts. file: Build and execution passed. bytes: Build and execution passed.",
+        "work": [
+          "text-data",
+          "process-io"
+        ],
+        "probes": [
+          "file",
+          "bytes"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "secp256k1": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "Exact multiplication and fixed-width remainder cover pieces of field arithmetic. A fixed-limb or native arithmetic binding needs 256-bit tests, and the full repeated point calculation is pending. bigint: Build and execution passed. remainder: Build and execution passed.",
+        "work": [
+          "exact-arithmetic",
+          "process-io"
+        ],
+        "probes": [
+          "bigint",
+          "remainder"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "Exact multiplication and fixed-width remainder cover pieces of field arithmetic. A fixed-limb or native arithmetic binding needs 256-bit tests, and the full repeated point calculation is pending. bigint: Build and execution passed. remainder: Backend preparation failed (build.llvm-unsupported-program).",
+        "work": [
+          "exact-arithmetic",
+          "process-io"
+        ],
+        "probes": [
+          "bigint",
+          "remainder"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "spectral-norm": {
+      "core": {
+        "status": "Unverified",
+        "evidence": "Qualify binary64 operations, indexed vectors and the full loop. Coefficients must stay on demand and each size needs its own tolerance and formatted oracle. float: Build and execution passed. buffer: Build and execution passed. depth: Build and execution passed.",
+        "work": [
+          "float-kernels",
+          "indexed-storage",
+          "control-depth",
+          "process-io"
+        ],
+        "probes": [
+          "float",
+          "buffer",
+          "depth"
+        ]
+      },
+      "llvm": {
+        "status": "Unverified",
+        "evidence": "Qualify binary64 operations, indexed vectors and the full loop. Coefficients must stay on demand and each size needs its own tolerance and formatted oracle. float: Build and execution passed. buffer: Build and execution passed. depth: Run failed (runtime.capacity-exhausted during evaluation (control frames); cleanup: complete).",
+        "work": [
+          "float-kernels",
+          "indexed-storage",
+          "control-depth",
+          "process-io"
+        ],
+        "probes": [
+          "float",
+          "buffer",
+          "depth"
+        ]
+      },
+      "c": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "rust": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "python": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Unverified",
+        "evidence": "A matched local port with full timed oracles is pending. Upstream Deno results do not establish tsc/Node coverage.",
+        "work": [
+          "matched-ports"
+        ],
+        "probes": []
+      }
+    },
+    "fibonacci": {
+      "core": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for fibonacci.",
+        "work": [],
+        "probes": []
+      },
+      "llvm": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for fibonacci.",
+        "work": [],
+        "probes": []
+      },
+      "c": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for fibonacci.",
+        "work": [],
+        "probes": []
+      },
+      "rust": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for fibonacci.",
+        "work": [],
+        "probes": []
+      },
+      "python": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for fibonacci.",
+        "work": [],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for fibonacci.",
+        "work": [],
+        "probes": []
+      }
+    },
+    "boolean_map_fold": {
+      "core": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for boolean_map_fold.",
+        "work": [],
+        "probes": []
+      },
+      "llvm": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for boolean_map_fold.",
+        "work": [],
+        "probes": []
+      },
+      "c": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for boolean_map_fold.",
+        "work": [],
+        "probes": []
+      },
+      "rust": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for boolean_map_fold.",
+        "work": [],
+        "probes": []
+      },
+      "python": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for boolean_map_fold.",
+        "work": [],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for boolean_map_fold.",
+        "work": [],
+        "probes": []
+      }
+    },
+    "graph": {
+      "core": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for graph-6-8, graph-6-9, graph-9-8, graph-9-9, graph-12-8, graph-12-9.",
+        "work": [],
+        "probes": []
+      },
+      "llvm": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for graph-6-8, graph-6-9, graph-9-8, graph-9-9, graph-12-8, graph-12-9.",
+        "work": [],
+        "probes": []
+      },
+      "c": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for graph-6-8, graph-6-9, graph-9-8, graph-9-9, graph-12-8, graph-12-9.",
+        "work": [],
+        "probes": []
+      },
+      "rust": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for graph-6-8, graph-6-9, graph-9-8, graph-9-9, graph-12-8, graph-12-9.",
+        "work": [],
+        "probes": []
+      },
+      "python": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for graph-6-8, graph-6-9, graph-9-8, graph-9-9, graph-12-8, graph-12-9.",
+        "work": [],
+        "probes": []
+      },
+      "typescript": {
+        "status": "Verified",
+        "evidence": "Every saved measured sample passed its oracle for graph-6-8, graph-6-9, graph-9-8, graph-9-9, graph-12-8, graph-12-9.",
+        "work": [],
+        "probes": []
+      }
+    }
+  },
+  "roadmap": [
+    {
+      "id": "process-io",
+      "title": "1. Expose the benchmark process boundary",
+      "summary": "Add a narrow GNU argument and byte-output adapter around the existing typed C bridge. Keep argument decoding and formatting in Ash. Use separately labeled output-normalized cohorts while evaluating an explicit quiet-result executable option.",
+      "status": "Proposed",
+      "lanes": "Ash Core and hosted LLVM",
+      "affected_workloads": "helloworld first, then every upstream text-report workload",
+      "evidence": "The argv probe obtains a live argument byte through a GNU startup adapter. The output probe writes Ash-owned bytes and also captures the generated host's result line. The CLI guide specifies that result line.",
+      "prerequisites": "Use current Unit entry and native linkage from AD-0013. Define provider data length, ownership and failure replies. For exact raw stdout, add an opt-in setting to host generation with the existing entry and output behavior as the default.",
+      "acceptance": "For T_T and QwQ, run both freshly built programs with live argv and compare complete stdout against upstream TrimEnd fixtures; in normal mode also verify that current value rendering and failure exit status still work.",
+      "open_question": "Run the byte bridge with empty, multibyte, long and invalid UTF-8 argv. A portable source-level process API would need a separate proposal only if process access becomes part of language semantics. Decide byte encoding, failure and effect ownership in that proposal."
+    },
+    {
+      "id": "indexed-storage",
+      "title": "2. Port indexed workload storage and control",
+      "summary": "Implement byte flags and scratch arrays through typed allocation, index and release operations. Use the same representation in compared ports. Keep the loops, marking, permutations, vector work and cache policy in Ash.",
+      "status": "Proposed",
+      "lanes": "Ash Core and hosted LLVM",
+      "affected_workloads": "nsieve, fannkuch-redux, lru, spectral-norm; optional for knucleotide and fasta",
+      "evidence": "The buffer probe allocates the full nsieve maximum length, checks one indexed load/store and releases it. Immutable Bytes append cannot update an index. Persistent trees can preserve values with different access complexity, and linear cache search changes the LRU workload.",
+      "prerequisites": "Implement a checked provider lease and boundary tests before collecting timings. The scalar probe determines whether to use the canonical operation or a per-operation helper. For exact reporting, land process I/O.",
+      "acceptance": "Pass nsieve at exponents 4, 5, 10 and 12, using separate same-size marking passes and raw reference-format stdout. Stress and instrument writes/reads/free on both hosts; test failed allocation and out-of-bounds access without a provider call. At each subsequent port check full oracle and comparable loop/operation schedule.",
+      "open_question": "Test capacity and throughput separately: touch every byte and count calls, then compare a chunked control loop against the full scale. If considering source-native mutable collections, first propose aliasing, element lifetime, mutation effects and failure semantics. The provider route uses current language semantics."
+    },
+    {
+      "id": "scalar-remainder",
+      "title": "3. Supply exact remainder on hosted LLVM",
+      "summary": "Use a typed scalar remainder provider for ports that need it, then decide from measured call overhead whether to lower the existing canonical operation in hosted LLVM.",
+      "status": "Proposed",
+      "lanes": "Hosted LLVM, with Ash Core as the oracle for the canonical operation",
+      "affected_workloads": "coro-prime-sieve, fasta and lru",
+      "evidence": "The remainder probe succeeds through the evaluator host. Hosted LLVM reports build.llvm-unsupported-program during preparation for the same source. A separate probe exercises the typed native substitute with the same operands.",
+      "prerequisites": "Audit the benchmark's operand bounds and check zero before invoking the C remainder helper. Decide on the same provider or equivalent arithmetic cost accounting for compared lanes.",
+      "acceptance": "Compare unsigned remainder across normal and edge operands, including 4294967295 and a zero divisor. If lowering in LLVM, compare result alternatives and exact bits against Core and keep the existing operator semantics.",
+      "open_question": "Test representative U64 and signed operations separately. Their coverage cannot be inferred from the U32 result."
+    },
+    {
+      "id": "control-depth",
+      "title": "4. Preserve large control schedules",
+      "summary": "Represent generator/filter state explicitly and advance it with bounded call depth before changing a host limit. Investigate chunked transfer or explicit continuation storage when an ordinary hosted call chain must exceed the default depth.",
+      "status": "Proposed",
+      "lanes": "Ash Core and hosted LLVM, with a hosted LLVM recursion finding",
+      "affected_workloads": "coro-prime-sieve; potential shared pressure from nsieve, nbody, fasta, spectral-norm and long scans",
+      "evidence": "The delayed-producer probe covers captured closures. Hosted LLVM builds both 600-step controls and fails during evaluation with runtime.capacity-exhausted (control frames). The evaluator completes both. The conventional sieve ports establish the flattened filter order.",
+      "prerequisites": "Confirm arithmetic and storage round trips first. Use default limits for the first flattened test. If depth still prevents an equivalent program, compare against AD-0018's bounded explicit control storage as implementation evidence.",
+      "acceptance": "At counts 100, 200, 1000 and 4000 match every prime, the number of candidate/filter evaluations, and filter order. For any host runtime change, rerun depth controls below and above 512 and validate finite resource failure plus unchanged caller order.",
+      "open_question": "The 600-step tail and non-tail controls both fail in hosted LLVM. Probe 510 through 513 with source and instantiation frames accounted for. Independently measure evaluation and observation. A different depth policy belongs to backend/runtime unless it changes language-visible resource guarantees."
+    },
+    {
+      "id": "tree-ports",
+      "title": "5. Check tree lifetime and repeated allocation",
+      "summary": "Port the stretch tree, long-lived tree and full batch schedule using ordinary recursive constructors. Assess retained allocations and apply bounded lease-backed allocation only where ordinary managed construction cannot support the needed lifetime pattern.",
+      "status": "Proposed",
+      "lanes": "All six lanes",
+      "affected_workloads": "binarytrees and merkletrees",
+      "evidence": "Both hosts construct and check one depth-19 tree. The seed Boolean and graph cases exercise recursive allocation and traversal at smaller sizes. Merkle leaf hash 1 and internal addition require no cryptographic library.",
+      "prerequisites": "Use process reporting or explicitly scoped output adaptation. Test result parity, allocation profiles and measurement feasibility before selecting representations. For Merkle, compare cached immutable rebuild against mutable fields while aligning each timed lane's phases.",
+      "acceptance": "Match every per-depth fixture count and hash. Instrument total nodes allocated, checked and retained; preserve the stretch and long-lived schedule at binarytrees 15/18 and merkletrees 15/17. Run both Ash lanes independently.",
+      "open_question": "Measure retained storage and default resource failure with one short-lived batch before attributing failures to a backend. Probe depth, width, repeated allocation and observation independently."
+    },
+    {
+      "id": "float-kernels",
+      "title": "6. Qualify binary64 numeric kernels",
+      "summary": "Use existing by-value F64 calls, a small arithmetic/sqrt adapter and ordinary Ash tuple or explicit indexed state. Choose equal rounding and fusion, then keep the workload kernels in each lane.",
+      "status": "Proposed",
+      "lanes": "Ash Core and hosted LLVM first, all ports for matched timing",
+      "affected_workloads": "nbody, mandelbrot and spectral-norm",
+      "evidence": "The float probe uses by-value F64 division through the repository provider. One division and render do not establish all required operations or full runtime scale. Arrays and SIMD are choices; nbody's five bodies fit closed tuples.",
+      "prerequisites": "Confirm add/subtract/multiply/divide, comparison, square root and exact carrier in both hosts. Establish bounded control and required scratch storage. For Mandelbrot also qualify MD5 and byte packing.",
+      "acceptance": "Match nbody's 1,000/10,000 and spectral norm's 100 fixtures, and Mandelbrot's 1/200/500 digests. Validate the exact timed outputs against an independent implementation with a declared accumulation order and no implicit fused operations.",
+      "open_question": "If scalar helper overhead dominates, measure it independently. Any proposal for native floating operators must decide rounding, exception flags and reassociation; the provider route already exposes explicit numeric operations."
+    },
+    {
+      "id": "text-data",
+      "title": "7. Port bulk bytes, parsing and digests",
+      "summary": "Start with a bounded file/stream binding and byte-oriented parsers in Ash. Use fixture-compatible compact serialization, overlap rules, replacement order and digest boundaries.",
+      "status": "Proposed",
+      "lanes": "Ash Core and hosted LLVM, then aligned C/Rust/CPython/TypeScript implementations",
+      "affected_workloads": "fasta, knucleotide, regex-redux, json-serde and mandelbrot",
+      "evidence": "The file probe reads a real byte through a typed provider. The managed Bytes probe checks immutable indexing, append and UTF-8 round-trip. Neither establishes bulk input throughput or mutable storage. Fixed matchers and counters can implement these workloads without a general regex VM or hash map.",
+      "prerequisites": "Land process output and a bulk or chunked byte boundary. Choose linked MD5 or an Ash implementation without moving parsing or recurrence into a provider. Freeze and hash the exact upstream inputs.",
+      "acceptance": "Run a multibyte and boundary-crossing chunk control, then compare upstream fixtures and full inputs. For json-serde check both digests and n individual parses. For regex-redux validate every pattern and substitution before checking lengths.",
+      "open_question": "Measure copy volume at the reference 2,500,000 FASTA size and larger JSON file. Verify per-byte FFI or persistent append cost before proposing new host import or mutable byte APIs."
+    },
+    {
+      "id": "exact-arithmetic",
+      "title": "8. Qualify exact large arithmetic",
+      "summary": "Prototype exact limb arithmetic or a narrow GMP-style binding with explicit resource lifetime. Keep digit generation, cutoff selection, the spigot state and curve arithmetic under benchmark control. Use a fixed-width limb implementation for secp256k1 when practical.",
+      "status": "Proposed",
+      "lanes": "Ash Core and hosted LLVM, then aligned conventional ports",
+      "affected_workloads": "edigits, pidigits and secp256k1",
+      "evidence": "The factorial control tests mathematical Int multiplication and formatting. Canonical Int operations do not provide arbitrary-precision quotient, and one fixed-width remainder is a separate facility. An exact limb quotient can use existing operations.",
+      "prerequisites": "Settle quotient, compare, conversion and modular tests before doing full workload ports. Define explicit owner and alias rules if using provider storage; use Rust, CPython or BigInt to independently validate vectors.",
+      "acceptance": "Replay fixture counts and exact text/points, then test 100,000 and 250,001 e digits, 4,000 and 8,000 pi digits, and 500 and 2,000 repeated curve multiplications. Assert that each mandated operation schedule runs. Declare CPython's digit-limit setup if its port uses whole-integer decimal conversion.",
+      "open_question": "Compare carry/quotient work and memory at the full limb sizes. A source-language change for built-in Int quotient would require a proposal specifying signs, division by zero, rounding and resource accounting. An ordinary library uses current semantics."
+    },
+    {
+      "id": "loopback-http",
+      "title": "9. Qualify loopback HTTP and JSON",
+      "summary": "Build a narrow TCP and polling adapter with a bounded listener lifecycle. Keep the request generation, JSON encode/decode, summation and schedule in Ash.",
+      "status": "Proposed",
+      "lanes": "Ash Core and hosted LLVM first, then all six lanes for a shared protocol",
+      "affected_workloads": "http-server",
+      "evidence": "Both hosts open, inspect and close a real loopback listener through typed calls. The specification supplies no built-in worker runtime. A small event-loop state machine around a native poll provider remains a candidate.",
+      "prerequisites": "Define socket ownership, response boundaries and error shutdown. Reuse the parsing evidence and record a selected port/connection policy.",
+      "acceptance": "Prove listener and client progress via real loopback TCP, then verify each response and sum for counts 10, 50, 500 and 3,000. Simulate a failed connection and check bounded termination and descriptor cleanup on both hosts.",
+      "open_question": "Test nonblocking socket progress and cleanup independently before choosing event loop or worker provider. New checked asynchronous effects or language-owned sockets would need a proposal covering suspension, resource lifetime and failure ordering."
+    },
+    {
+      "id": "matched-ports",
+      "title": "10. Finish matched conventional ports",
+      "summary": "Choose a common operation schedule and bring in a small local port per missing lane. Treat upstream registrations as starting points and pin linked libraries wherever needed.",
+      "status": "Proposed",
+      "lanes": "C, Rust, CPython and tsc/Node.js",
+      "affected_workloads": "Every unverified conventional cell in the catalog",
+      "evidence": "Upstream employs different build tools and entry versions. Its TypeScript runner is Deno. Some workloads have no upstream entry even when the target language supports the operations.",
+      "prerequisites": "Freeze input bytes, expected outputs, dependencies and tolerance rules before timing. Keep present runtime pins and record any additional library/tool pin.",
+      "acceptance": "Compile or transpile with the suite's pinned tools and independently validate every fixture and timed sample. Produce a same-run receipt for matching algorithm, input and boundary."
+    },
+    {
+      "id": "standalone",
+      "title": "Future lane. Qualify standalone LLVM separately",
+      "summary": "Add opt-in standalone coverage through its own build path, with its own admission, observation, and runtime evidence.",
+      "status": "Proposed",
+      "lanes": "Standalone LLVM",
+      "affected_workloads": "The retained Ash baselines first",
+      "evidence": "AD-0018 describes an independent native entry and explicit control stack. The hosted LLVM receipt cannot establish this lane.",
+      "prerequisites": "A separate measurement plan, provenance and per-case oracle for the standalone observation format.",
+      "acceptance": "Compile and run the same baseline sources through ash build --backend standalone, then independently qualify larger ports before assigning statuses."
+    }
+  ]
+}

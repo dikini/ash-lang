@@ -1,0 +1,47 @@
+{
+  "workloads": [
+    {
+      "id": "fibonacci",
+      "title": "Recursive Fibonacci",
+      "contract": "Use naive branching recursion from position 0 to the exclusive end 22. Test the end case first, then the predecessor. Evaluate both recursive calls before adding.",
+      "inputs": "Positions 0 and 22, fixed in each source.",
+      "oracle": "Exact stdout 17711 followed by newline.",
+      "boundary": "Fresh process including startup, recursion, result output and teardown.",
+      "requires": "Branching recursion, equality and integer addition.",
+      "choices": "Ash and Python use mathematical integers. C and Rust use fixed-width integers, and TypeScript uses Numbers. Every value is exact at this input. The implementations preserve both recursive branches.",
+      "sources": [
+        {"label": "Original Ash source", "url": "repo:benchmarks/pure/fibonacci.ash"},
+        {"label": "Original Python source", "url": "repo:benchmarks/pure/fibonacci.py"}
+      ]
+    },
+    {
+      "id": "boolean_map_fold",
+      "title": "Boolean linked-list map/fold",
+      "contract": "Build the 400-element alternating list by repeated append with shared tails, map Boolean negation into a separate list, then fold all mapped values with XOR.",
+      "inputs": "400 alternating Booleans beginning with true.",
+      "oracle": "Exact stdout false followed by newline. Exactly 200 mapped elements are true.",
+      "boundary": "Fresh process including list construction, map, fold, output and teardown.",
+      "requires": "Recursive data construction and traversal, higher-order map and fold, Boolean operations.",
+      "choices": "Ash uses nominal nodes. Python uses nested pairs, Node uses pair arrays, Rust uses reference-counted nodes and C tracks individually allocated nodes until teardown. Every lane allocates the mapped list separately.",
+      "sources": [
+        {"label": "Original Ash source", "url": "repo:benchmarks/pure/boolean_map_fold.ash"},
+        {"label": "Original Python source", "url": "repo:benchmarks/pure/boolean_map_fold.py"}
+      ]
+    },
+    {
+      "id": "graph",
+      "title": "Ordered graph backtracking",
+      "contract": "Run ordered depth-first search with a path-local visited list. Explore the dead binary tree first, reject cycles through Start, then try the eight-edge route before the direct shortcut. Preserve hit and miss separately.",
+      "inputs": "Depths 6, 9 and 12. Step(8) is the hit goal. Step(9) is an isolated miss goal. The hit graphs have 72, 520 and 4,104 vertices. Each miss adds the isolated vertex.",
+      "oracle": "Match the entire labeled route with first edge 20 and seven edges labeled 21, or exactly Miss for the isolated goal.",
+      "boundary": "Fresh process including on-demand adjacency generation, checks, backtracking, route construction, output and teardown. Ash input module generation is outside execution.",
+      "requires": "Ordered alternation, retained control with repeated attempts, recursive constructors and path-local cycle detection.",
+      "choices": "Each lane generates adjacency on demand, follows the same order, and uses linked paths. C and Rust borrow stack-local visited nodes. Python and Node keep linked heap values, and Ash uses managed nominal nodes. All fixed-width values are exact at these depths.",
+      "sources": [
+        {"label": "Original Ash entry", "url": "repo:benchmarks/search/entry.ash"},
+        {"label": "Shared Ash search fixture", "url": "repo:tests/fixtures/backtracking-graph/search.ash"},
+        {"label": "Original Python source", "url": "repo:benchmarks/search/search.py"}
+      ]
+    }
+  ]
+}

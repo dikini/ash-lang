@@ -1,0 +1,597 @@
+{
+  "upstream": {
+    "revision": "ad18b203dd1769724f4eea94fc3ac1e99f6593e0",
+    "repository": "https://github.com/hanabi1224/Programming-Language-Benchmarks",
+    "site": "https://programming-language-benchmarks.vercel.app",
+    "provenance": "Workload definitions, sources, inputs and fixture outputs are pinned to this repository snapshot. The site identifies benchmark run 16664435382 from August 2025, whose exact source revision was unavailable. Its published timings are outside the Ash comparisons.",
+    "verification": "The pinned upstream runner compares stdout with the configured fixture file using ordinal comparison after trimming trailing whitespace. Fixture checks are separate invocations. For timed cases the runner usually discards stdout and does not compare it against an oracle. Ash timed samples require their own validation.",
+    "sources": [
+      {
+        "label": "Workload configuration, input sizes and fixture names",
+        "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/bench.yaml"
+      },
+      {
+        "label": "Fixture verification",
+        "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/tool/Program.cs#L536-L578"
+      },
+      {
+        "label": "Timed measurement",
+        "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/tool/Program.cs#L656-L732"
+      },
+      {
+        "label": "CI workflow",
+        "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/.github/workflows/bench.yml"
+      },
+      {
+        "label": "Published run link",
+        "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/actions/runs/16664435382"
+      }
+    ]
+  },
+  "workloads": [
+    {
+      "id": "binarytrees",
+      "title": "Binary trees",
+      "contract": "Allocate complete binary trees and recursively count their nodes. First allocate and check a stretch tree at depth max(6,n)+1. Keep a depth max(6,n) tree alive while allocating and checking 2^(max(6,n)+4-d) separate trees at every even depth d from 4 through max(6,n). Then check the long-lived tree.",
+      "inputs": "Timed depths 15 and 18. Test fixtures at 6 and 10.",
+      "oracle": "A depth-d tree check is 2^(d+1)−1. The per-depth check sum is the count of trees times that value. Match the labeled lines, counts, depths and sums in 6_out and 10_out, including the stretch and long-lived checks.",
+      "boundary": "Fresh process from startup to exit, including stretch allocation/check, long-lived allocation, temporary-tree workloads, final check, output and teardown.",
+      "requires": "Recursive tree construction and traversal, managed allocation with the required lifetimes, iteration and exact integer totals, and report formatting.",
+      "choices": "Parallel work, arena/pool allocation and node layout are entry choices. Reusing a cached tree or replacing traversals with the closed-form count changes the workload.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/binarytrees"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/binarytrees"
+        },
+        {
+          "label": "Sequential Python source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/binarytrees/1.py"
+        },
+        {
+          "label": "Depth 10 expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/binarytrees/10_out"
+        }
+      ]
+    },
+    {
+      "id": "coro-prime-sieve",
+      "title": "Coroutine prime sieve",
+      "contract": "Produce successive integers starting at 2. Pull the next surviving integer, emit it as a prime, and extend the pipeline with a filter for that prime. Each producer or filter must keep its progress across pulls. Print the first n primes one per line.",
+      "inputs": "Timed prime counts 1000 and 4000. Test fixtures at 100 and 200.",
+      "oracle": "Compare the entire ordered output with an independent prime enumeration. The fixtures end at 541 and 1223, respectively.",
+      "boundary": "Fresh process including producer and filter creation, suspend/resume or equivalent incremental pull work, result rendering and teardown.",
+      "requires": "An incremental stateful generator and a dynamically growing chain of persistent filters, exact divisibility, and line output.",
+      "choices": "Upstream includes synchronous generators, asynchronous generators and concurrent channels. Native coroutine syntax and threads are optional. A closure or explicit state machine can implement the same pull/filter work. A simple array sieve changes the workload.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/coro-prime-sieve"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/coro-prime-sieve"
+        },
+        {
+          "label": "Asynchronous Python source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/coro-prime-sieve/1.py"
+        },
+        {
+          "label": "Synchronous Python source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/coro-prime-sieve/2.py"
+        },
+        {
+          "label": "200-prime expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/coro-prime-sieve/200_out"
+        }
+      ]
+    },
+    {
+      "id": "edigits",
+      "title": "Digits of e",
+      "contract": "Compute the first n decimal digits of e, including its integer digit, from the reciprocal-factorial series. The reference examples form an exact rational by binary splitting, scale by 10^(n−1), and divide to truncate. Print blocks of ten digits, padding the final block to ten characters, followed by a tab, colon and cumulative digit count.",
+      "inputs": "Timed digit counts 100000 and 250001. Test fixtures at 227 and 1000.",
+      "oracle": "Compare all digits and the exact block counts with an independent exact or error-bounded calculation and the pinned fixture files. The first block is 2718281828 and the final record is numbered n.",
+      "boundary": "Fresh process including term-bound selection, series evaluation, exact integer calculation, conversion to decimal and output.",
+      "requires": "Exact arithmetic at hundreds of thousands of digits, quotient and exponentiation, a sufficient series cutoff, decimal conversion and formatting.",
+      "choices": "Native big integers and the choice of bigint implementation are optional. Stirling-based term selection is a reference approach. A conservative integer bound can select terms. A matched timed comparison must align the cutoff and series evaluation across lanes. CPython's whole-integer decimal conversion needs a declared digit-limit setting at the timed sizes if it uses the reference conversion strategy.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/edigits"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/edigits"
+        },
+        {
+          "label": "Python source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/edigits/1.py"
+        },
+        {
+          "label": "Rust binary-splitting source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/edigits/1.rs"
+        },
+        {
+          "label": "227-digit expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/edigits/227_out"
+        }
+      ]
+    },
+    {
+      "id": "fannkuch-redux",
+      "title": "Fannkuch redux",
+      "contract": "Enumerate the n! permutations of 0 through n−1 in fannkuch order. For each, repeatedly reverse the prefix ending at index p[0] until the leading value is zero. Accumulate flip counts with alternating permutation-index signs and report the checksum and maximum flips.",
+      "inputs": "Timed n values 10 and 11. Test fixtures at 7 and 10.",
+      "oracle": "Compare the checksum and maximum on the two output lines. The test pairs are 228 and 16 at n=7, and 73196 and 38 at n=10.",
+      "boundary": "Fresh process including permutation initialization and enumeration, flip counting, reductions, report output and teardown.",
+      "requires": "Ordered permutation generation, integer indexing and counters, prefix reversal, and maximum and signed-sum reduction.",
+      "choices": "Permutation buffers, compact versions, SIMD, worker threads and permutation-range chunking are implementation choices. An immutable sequence can support the same operations, although access and allocation costs change. Permutation order must preserve the specified checksum.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/fannkuch-redux"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/fannkuch-redux"
+        },
+        {
+          "label": "Go source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/fannkuch-redux/1.go"
+        },
+        {
+          "label": "Rust source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/fannkuch-redux/1.rs"
+        },
+        {
+          "label": "Size 10 expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/fannkuch-redux/10_out"
+        }
+      ]
+    },
+    {
+      "id": "fasta",
+      "title": "FASTA generation",
+      "contract": "Emit three FASTA records of lengths 2n, 3n and 5n. Repeat the pinned ALU fragment for ONE, sample the pinned IUB distribution for TWO, then sample the pinned Homo sapiens distribution for THREE. Wrap sequence lines at 60 characters and keep one RNG stream across the random records.",
+      "inputs": "Timed n values 250000 and 2500000 (2.5 million and 25 million emitted bases). Test fixture at 1000. LCG seed 42, multiplier 3877, increment 29573 and modulus 139968.",
+      "oracle": "Compare complete output bytes or an independently generated digest, including the three headers, newline placement, record lengths and every nucleotide. Pinned 1000_out contains 10000 bases and 10245 bytes.",
+      "boundary": "Fresh process including template repetition, random draws and lookup, line formatting, full output and teardown.",
+      "requires": "Exact LCG updates, deterministic probability-bucket selection, bounded line buffers or equivalent incremental text output.",
+      "choices": "Threads, generators, a particular table search and floating sampling are entry choices. Integer thresholds can preserve the same mapping if all 139968 RNG states agree with the reference classification.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/fasta"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/fasta"
+        },
+        {
+          "label": "Python source and tables",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/fasta/1.py"
+        },
+        {
+          "label": "FASTA fixture",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/fasta/1000_out"
+        }
+      ]
+    },
+    {
+      "id": "helloworld",
+      "title": "Hello world",
+      "contract": "Read the supplied process argument and emit Hello world followed by a space, the argument and an exclamation mark.",
+      "inputs": "Timed argument QwQ with five requested repeats in the upstream configuration. Test arguments T_T and QwQ.",
+      "oracle": "The expected payloads are 'Hello world T_T!' and 'Hello world QwQ!'. Upstream trims trailing whitespace, so one final newline is allowed.",
+      "boundary": "Fresh process including runtime startup, argument access, formatting, output and process teardown. The trivial flag keeps upstream stdout enabled.",
+      "requires": "Process argument access and dynamic text output.",
+      "choices": "An entry may use native or library formatting. Hard-coding QwQ satisfies a single fixture but changes the workload by removing argument access.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/helloworld"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/helloworld"
+        },
+        {
+          "label": "C source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/helloworld/1.c"
+        },
+        {
+          "label": "TypeScript source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/helloworld/1.ts"
+        },
+        {
+          "label": "QwQ expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/helloworld/QwQ_out"
+        }
+      ]
+    },
+    {
+      "id": "http-server",
+      "title": "HTTP server",
+      "contract": "Start a local HTTP server and issue n loopback POST requests carrying JSON objects with value fields 1 through n. The server parses each request, returns status 200 and the decimal value, and the in-process load driver prints the sum of response values.",
+      "inputs": "Timed request counts 500 and 3000. Test fixtures at 10 and 50. A pinned 500-output fixture also exists.",
+      "oracle": "The upstream stdout oracle is n(n+1)/2. Fixture sums are 55 and 1275. A stronger timed oracle can also count n successful responses and check each HTTP status and response value.",
+      "boundary": "Fresh process including listener startup, HTTP client requests and server replies over loopback, response aggregation and process teardown. There is no separate steady-state server period.",
+      "requires": "A real loopback listener and HTTP client making progress concurrently, JSON request decoding and encoding, response validation, and bounded error handling.",
+      "choices": "Event loop versus threads, random port versus OS-selected port, framework and connection policy are implementation choices. A matched comparison must specify the same request schedule and connection policy. Direct function calls remove the network work.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/http-server"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/http-server"
+        },
+        {
+          "label": "Python client and server",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/http-server/1.py"
+        },
+        {
+          "label": "Deno TypeScript client and server",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/http-server/1.ts"
+        },
+        {
+          "label": "500 requests expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/http-server/500_out"
+        }
+      ]
+    },
+    {
+      "id": "json-serde",
+      "title": "JSON serialization and deserialization",
+      "contract": "Read the selected JSON document. Parse and compactly serialize it, printing the MD5 of those UTF-8 bytes. Parse the same text independently n more times into an array, compactly serialize the array and print its MD5.",
+      "inputs": "Timed inputs sample 5000 and canada 15. Tests use sample 10 and canada 3. Pinned sample.json is 2420 bytes and canada.json is 2251051 bytes.",
+      "oracle": "Match the two lowercase hexadecimal MD5 lines. Tests use sample_10_out and canada_3_out, so member order, escaping and numeric rendering must produce the byte stream represented by those hashes.",
+      "boundary": "Fresh process including the file read, single-object and repeated parse passes, array construction, both serializations, both hashes, report output and teardown.",
+      "requires": "File reads, UTF-8, JSON parsing into structured values, compact serialization with fixture-compatible rendering, byte buffering or streaming, and MD5.",
+      "choices": "Library, parser implementation, buffer strategy and streaming hash are choices. Serializing the input bytes directly or reusing a single parsed object for all n elements changes the parse workload.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/json-serde"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/json-serde"
+        },
+        {
+          "label": "Python source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/json-serde/1.py"
+        },
+        {
+          "label": "Sample data",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/json-serde/sample.json"
+        },
+        {
+          "label": "Canada data",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/json-serde/canada.json"
+        },
+        {
+          "label": "Canada expected hashes",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/json-serde/canada_3_out"
+        }
+      ]
+    },
+    {
+      "id": "knucleotide",
+      "title": "k-nucleotide",
+      "contract": "Read the third FASTA record marked >THREE and ignore line breaks. Count overlapping 1- and 2-base windows, emit percentages to three decimal places in descending frequency order with lexical tie-break, and report counts of GGT, GGTA, GGTATT, GGTATTTTAATT and GGTATTTTAATTTATAGT.",
+      "inputs": "Timed files 250000_in and 2500000_in (2541745 and 25416745 bytes). Test files 25000_in and 250000_in. Extract named files from the pinned in.zip ahead of measurement.",
+      "oracle": "Compare both frequency tables and all five counts with pinned output fixtures. The repository also has a 2500000_out fixture for the larger timed file.",
+      "boundary": "Fresh process including input file read, selected FASTA record decoding, counting, sorting, formatting and teardown. Archive extraction happens before the measured process.",
+      "requires": "File reads, byte scanning and case handling, overlapping window counts, sorting, and decimal percentage output.",
+      "choices": "Hash tables, packed two-bit keys and parallel scans are choices. The two small k values admit fixed-size counters, and fixed-pattern scan logic can count the five longer targets.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/knucleotide"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/knucleotide"
+        },
+        {
+          "label": "C source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/knucleotide/1.c"
+        },
+        {
+          "label": "Compressed inputs",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/knucleotide/in.zip"
+        },
+        {
+          "label": "Large timed expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/knucleotide/2500000_out"
+        }
+      ]
+    },
+    {
+      "id": "lru",
+      "title": "Least-recently-used cache",
+      "contract": "Run n pairs of operations on a cache of the given capacity. Insert or update a key and its value, then look up a key. Both successful lookups and updates make the entry most recent. Insertions into a full cache evict the least recently used key. Report hits and misses.",
+      "inputs": "Timed pairs (capacity, operation pairs) are (100,500000), (1000,1000000), and (1000,3000000). Tests use (10,1000), (77,7777), and (100,10000). Separate LCG streams seeded with 0 and 1 use multiplier 1103515245, increment 12345 and modulus 2^31, with each new state mapped to a key modulo ten times capacity.",
+      "oracle": "Compare the two lines (hits then misses) with a known-correct LRU simulation. Test pairs are (74,926), (764,7013), and (952,9048) in listed order. Counters must sum to n.",
+      "boundary": "Fresh process including RNG, all cache updates, insertions, evictions and lookups, output and teardown.",
+      "requires": "Exact modular updates, indexed key lookup, ordered recency state and bounded eviction.",
+      "choices": "Ordered dictionaries, hash map plus recency list, arrays indexed by key and persistent maps are implementation choices. Match the representation strategy when comparing timings. A linear scan of all entries changes the amount of work.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/lru"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/lru"
+        },
+        {
+          "label": "Python source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/lru/1.py"
+        },
+        {
+          "label": "Rust source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/lru/1.rs"
+        },
+        {
+          "label": "Capacity 10 expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/lru/10_1000_out"
+        }
+      ]
+    },
+    {
+      "id": "mandelbrot",
+      "title": "Mandelbrot",
+      "contract": "Round the input side up to a multiple of eight. For each pixel use c=(2x/side−1.5, 2y/side−1.0) and iterate z=z²+c from zero up to 50 iterations, counting squared magnitude at most 4 as inside. Pack raster bits in row order, most significant bit first, and print the P4 header and lowercase MD5 of the packed raster.",
+      "inputs": "Timed sides 1000 and 5000. Test inputs 1, 200 and 500 produce sides 8, 200 and 504.",
+      "oracle": "Compare the P4 header, rounded dimensions and exact packed-raster MD5 with the fixtures at 1_out, 200_out and 500_out. Compute the timed-size oracle with independent scalar raster generation and hashing.",
+      "boundary": "Fresh process including coordinate preparation, raster computation, packing and hashing the full raster, report output and teardown.",
+      "requires": "Numeric recurrence with binary64-equivalent fixture results, byte packing, MD5 and formatted output.",
+      "choices": "Vectorization, threads, checking escape in batches, and full-raster versus incremental digest buffering are choices. Compare equal numeric rules and equivalent work. The output is a digest report, so a raw PBM file changes the output contract.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/mandelbrot"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/mandelbrot"
+        },
+        {
+          "label": "Go source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/mandelbrot/1.go"
+        },
+        {
+          "label": "Side 500 expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/mandelbrot/500_out"
+        }
+      ]
+    },
+    {
+      "id": "merkletrees",
+      "title": "Merkle trees",
+      "contract": "Construct complete trees on the same stretch, long-lived and repeated-tree schedule as binarytrees. Populate a cached hash with leaf value 1 and branch hash equal to the sum of child hashes. Check populated stretch and long-lived trees recursively, and sum the root hashes of the repeated trees at each depth.",
+      "inputs": "Timed depths 15 and 17. Test fixtures at 9 and 10. Minimum repeated depth 4, max depth max(6,n), stretch depth max+1 and 2^(max+4-d) trees at each even depth d through max.",
+      "oracle": "Expected depth-d root hash is 2^d. Repeated-tree hash sums are 2^(max+4) at every depth. Check true on both reported trees and match the labeled records in 9_out and 10_out.",
+      "boundary": "Fresh process including all tree construction, hash population, required check passes, output and teardown.",
+      "requires": "Recursive allocation and traversal, storing derived hashes for later access and checks, lifetimes for the long-lived tree, and formatting.",
+      "choices": "Cryptographic hashing is unnecessary. Mutable cached fields are one implementation. Rebuilding populated immutable nodes can support the same passes but allocates differently. A closed-form result or bypassing the checks changes the workload.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/merkletrees"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/merkletrees"
+        },
+        {
+          "label": "Python source with cached hashes",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/merkletrees/1.py"
+        },
+        {
+          "label": "Depth 10 expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/merkletrees/10_out"
+        }
+      ]
+    },
+    {
+      "id": "nbody",
+      "title": "N-body",
+      "contract": "Initialize the pinned Sun, Jupiter, Saturn, Uranus and Neptune positions, velocities and masses. Offset the Sun's momentum to balance the system. Print total energy, advance n time steps of size 0.01 with all ten body-pair interactions and five position updates per step, and print total energy again.",
+      "inputs": "Timed step counts 500000 and 5000000. Tests at 1000 and 10000. Constants are given in the pinned source.",
+      "oracle": "Match the two energy lines rounded to nine fractional places. The fixture initial energy is −0.169075164, followed by −0.169087605 at 1000 or −0.169016441 at 10000.",
+      "boundary": "Fresh process including initial state and momentum offset, both energy reductions, all advance steps, printing and teardown.",
+      "requires": "Binary64-equivalent arithmetic, square root or corresponding power, repeated position and velocity state updates, and numeric formatting.",
+      "choices": "Fixed tuples can represent the five bodies. Arrays, SIMD, pair layout and unrolling are implementation choices. Specify rounding, reassociation and fusion for matched comparisons.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/nbody"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/nbody"
+        },
+        {
+          "label": "Python source and constants",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/nbody/1.py"
+        },
+        {
+          "label": "C source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/nbody/2.c"
+        },
+        {
+          "label": "10000-step expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/nbody/10000_out"
+        }
+      ]
+    },
+    {
+      "id": "nsieve",
+      "title": "Numerical sieve",
+      "contract": "Count primes from 2 up to but excluding m using a fresh flag sequence and marking multiples of each surviving prime. Run three separate sieves for m = 10000 × 2^n, 10000 × 2^(n−1), and 10000 × 2^(n−2), in descending order.",
+      "inputs": "Timed n values 10 and 12, whose largest limits are 10240000 and 40960000. Test fixtures at n=4 and 5, whose largest limits are 160000 and 320000.",
+      "oracle": "Compare independent prime counts and the three formatted 'Primes up to' lines. At n=4 the counts are 14683, 7837 and 4203. At n=5 they are 27608, 14683 and 7837.",
+      "boundary": "Fresh process including initialization and reclamation of all three flag sequences, all sieves, output formatting and teardown.",
+      "requires": "Integer iteration and indexing, prime flag storage with repeated marking, and report formatting.",
+      "choices": "Bitset versus byte flags, odd-only indexing, loop unrolling and start-of-strike optimizations are implementation choices. Use the same choices in compared sources. Reusing one run to answer all three sizes removes work.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/nsieve"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/nsieve"
+        },
+        {
+          "label": "C byte-flag source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/nsieve/1.c"
+        },
+        {
+          "label": "Python source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/nsieve/1.py"
+        },
+        {
+          "label": "Size 5 expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/nsieve/5_out"
+        }
+      ]
+    },
+    {
+      "id": "pidigits",
+      "title": "Digits of pi",
+      "contract": "Compute the first n base-ten digits of pi, including its integer digit. The representative programs use a spigot with exact arithmetic. Print blocks of ten digits, padding the final block to ten characters, followed by a tab, colon and cumulative digit count.",
+      "inputs": "Timed digit counts 4000 and 8000. Test fixtures at 27 and 30.",
+      "oracle": "Compare all digits and block counts against independent known digits and 27_out and 30_out. The first block is 3141592653 and the final record is numbered n.",
+      "boundary": "Fresh process including spigot state initialization, all digit generation, formatting, output and teardown.",
+      "requires": "Large exact integer multiply, add, subtract, divide and comparisons, iteration and text output.",
+      "choices": "GMP, compiler-provided big integers, and particular spigot state layouts are choices. Use an equivalent operation schedule for matched timing. Printing precomputed digits changes the workload.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/pidigits"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/pidigits"
+        },
+        {
+          "label": "Rust spigot source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/pidigits/1.rs"
+        },
+        {
+          "label": "TypeScript source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/pidigits/3.ts"
+        },
+        {
+          "label": "27-digit expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/pidigits/27_out"
+        }
+      ]
+    },
+    {
+      "id": "regex-redux",
+      "title": "Regex redux",
+      "contract": "Read the entire FASTA input, remember its original length and strip record headers and line breaks. Count nonoverlapping matches for each of the nine fixed, case-sensitive patterns. Apply the five specified global substitutions in order, then print the original, cleaned and final lengths.",
+      "inputs": "Timed files 250000_in and 2500000_in. Test files 25000_in and 250000_in. Use the same pinned compressed corpus as knucleotide.",
+      "oracle": "Compare the nine labeled match counts followed by the three lengths to 25000_out and 250000_out. Use an independent implementation of the same pattern and replacement semantics for the larger input.",
+      "boundary": "Fresh process including input read, cleanup scan, all matching passes, ordered substitution passes, lengths, output and teardown. Archive extraction happens before the measured process.",
+      "requires": "ASCII/byte or text scanning, nonoverlapping matching with alternation and classes, ordered global substitution, and buffer or streaming support.",
+      "choices": "A general-purpose regex library is optional. Specialized matchers can implement the fixed patterns if they preserve match selection, overlap treatment and substitution order. Match the engine strategy in measured comparisons.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/regex-redux"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/regex-redux"
+        },
+        {
+          "label": "Python source and fixed expressions",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/regex-redux/1.py"
+        },
+        {
+          "label": "Shared compressed inputs",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/knucleotide/in.zip"
+        },
+        {
+          "label": "Test output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/regex-redux/250000_out"
+        }
+      ]
+    },
+    {
+      "id": "secp256k1",
+      "title": "secp256k1 point multiplication",
+      "contract": "Start at the secp256k1 generator G and repeatedly multiply the previous point by the fixed scalar in the pinned source. Print the final affine x and y as lowercase hexadecimal without leading zero padding, separated by a comma.",
+      "inputs": "Timed iteration counts 500 and 2000. Test fixtures at 1 and 10. Use the curve, generator and fixed scalar in the representative source.",
+      "oracle": "Match both coordinates against 1_out and 10_out. A correctness oracle can independently compute (scalar^n mod group order) × G with a trusted implementation, outside timing.",
+      "boundary": "Fresh process including input and constant setup, n sequential point multiplications, final coordinate formatting and teardown.",
+      "requires": "Exact modular arithmetic over the 256-bit prime field, point addition and doubling, scalar iteration, inverses if using the reference coordinate conversions, and hexadecimal output.",
+      "choices": "Jacobian coordinates, endomorphism splitting, native library linkage and bigint representation are choices. Collapsing the n multiplications into one scalar exponentiation changes the timed work.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/secp256k1"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/secp256k1"
+        },
+        {
+          "label": "Python source and fixed scalar",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/secp256k1/1.py"
+        },
+        {
+          "label": "TypeScript source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/secp256k1/1.ts"
+        },
+        {
+          "label": "Ten multiplications expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/secp256k1/10_out"
+        }
+      ]
+    },
+    {
+      "id": "spectral-norm",
+      "title": "Spectral norm",
+      "contract": "Approximate the spectral norm of the implicit n×n matrix A with A[i,j] = 1 / (((i+j)(i+j+1))/2+i+1), zero-based. Start with a vector of ones and perform two AᵀA applications per iteration for ten iterations. Reduce the final vectors and print the square root of the ratio to nine fractional places.",
+      "inputs": "Timed dimensions 2000, 4000 and 8000. The active test fixture is 100. The repository includes an inactive 101 fixture.",
+      "oracle": "Match 1.274219991 at dimension 100. Compute the timed oracle with an independent implementation of the same matrix, iteration count and final reductions.",
+      "boundary": "Fresh process including vector preparation, all matrix-vector passes, reduction, square root, output and teardown.",
+      "requires": "Integer index calculations, indexed vectors, binary64-equivalent accumulation and division, square root and decimal formatting.",
+      "choices": "SIMD, parallel rows, vector representation and scratch-buffer reuse are choices. The reference evaluates coefficients on demand. Materializing the whole matrix changes storage costs.",
+      "sources": [
+        {
+          "label": "Reference comparison",
+          "url": "https://programming-language-benchmarks.vercel.app/problem/spectral-norm"
+        },
+        {
+          "label": "Pinned sources and fixtures",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/tree/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/spectral-norm"
+        },
+        {
+          "label": "Go source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/spectral-norm/1.go"
+        },
+        {
+          "label": "C source",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/spectral-norm/3.c"
+        },
+        {
+          "label": "Dimension 100 expected output",
+          "url": "https://github.com/hanabi1224/Programming-Language-Benchmarks/blob/ad18b203dd1769724f4eea94fc3ac1e99f6593e0/bench/algorithm/spectral-norm/100_out"
+        }
+      ]
+    }
+  ]
+}

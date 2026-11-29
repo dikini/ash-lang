@@ -1,0 +1,3289 @@
+{
+  "schema_version": 1,
+  "kind": "probe",
+  "id": "probes-1e5118006d4a",
+  "profile": "probes",
+  "started_at": "2026-11-29T06:11:17.495659+00:00",
+  "ash_revision": "33b18b815e32533f1a7179a1f696c5dfe319e828",
+  "upstream_revision": "ad18b203dd1769724f4eea94fc3ac1e99f6593e0",
+  "seed": 591721,
+  "repeats": 1,
+  "warmups": 0,
+  "tools": {
+    "clang": {
+      "path": "/usr/lib/llvm-21/bin/clang",
+      "version": "Ubuntu clang version 21.1.8 (6ubuntu1)\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/lib/llvm-21/bin",
+      "sha256": "412bbe8c60571a1eb06f48fde89635033621caeb01a9b4ee76d46711bae8e932",
+      "pin": "21.1.8"
+    },
+    "opt": {
+      "path": "/usr/lib/llvm-21/bin/opt",
+      "version": "Ubuntu LLVM version 21.1.8\n  Optimized build.\n  Default target: x86_64-pc-linux-gnu\n  Host CPU: znver3",
+      "sha256": "f3a0c71473eb573797c003382bbe096e6a6468f4da5caf406246f2dbb5e86531",
+      "pin": "21.1.8"
+    },
+    "ar": {
+      "path": "/usr/lib/llvm-21/bin/llvm-ar",
+      "version": "Ubuntu LLVM version 21.1.8\n  Optimized build.",
+      "sha256": "50c8bca73777c6e0543faa844627b893c37d4ced22294bc56ea51ed472002c87",
+      "pin": "21.1.8"
+    },
+    "rustc": {
+      "path": "/home/dikini/.rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin/rustc",
+      "version": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+      "sha256": "d3a664c970a9fd8361b64194861bebc1ae37b9054e5ee3400dc1c9e691797eea",
+      "pin": "1.97.1"
+    },
+    "cargo": {
+      "path": "/home/dikini/.rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin/cargo",
+      "version": "cargo 1.97.1 (c980f4866 2026-06-30)",
+      "sha256": "828980723df339d62434390e9fb8ef8831036583343ae2316b7ab5646b5c1953",
+      "pin": "1.97.1"
+    },
+    "gnu_time": {
+      "path": "/usr/bin/time",
+      "version": "time (GNU Time) UNKNOWN\nCopyright (C) 2018 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by David Keppel, David MacKenzie, and Assaf Gordon.",
+      "sha256": "34ba90f8199989d88f2f02d40ddcee60be27a7f361db9fb7c100578cc8d7bf1e",
+      "pin": null
+    },
+    "ash": {
+      "path": "/home/dikini/Projects/ash-lang/target/release/ash",
+      "version": "33b18b815e32533f1a7179a1f696c5dfe319e828",
+      "sha256": "2bc38c44ed7b92a9c9f97ec2f36c0f08f9d132ea6ad7454d70c0ae9a118ee92f"
+    }
+  },
+  "machine": {
+    "system": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+    "architecture": "x86_64",
+    "libc": [
+      "glibc",
+      "2.43"
+    ],
+    "target": "x86_64-unknown-linux-gnu",
+    "cpu_model": "AMD Ryzen 7 7435HS",
+    "memory": "24276820 kB",
+    "logical_cpus": 16,
+    "affinity": [
+      4
+    ],
+    "scaling_governors": [
+      "powersave"
+    ]
+  },
+  "setup": [
+    {
+      "argv": [
+        "/home/dikini/.rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--offline",
+        "--locked",
+        "--release",
+        "--bin",
+        "ash",
+        "--jobs",
+        "1",
+        "--target-dir",
+        "/home/dikini/Projects/ash-lang/target"
+      ],
+      "monitor_argv": [
+        "/usr/bin/time",
+        "-f",
+        "%M",
+        "-o",
+        "/tmp/ash-benchmark-de4kk0uv/rss.txt",
+        "--",
+        "/home/dikini/.rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--offline",
+        "--locked",
+        "--release",
+        "--bin",
+        "ash",
+        "--jobs",
+        "1",
+        "--target-dir",
+        "/home/dikini/Projects/ash-lang/target"
+      ],
+      "wall_seconds": 0.162006123,
+      "user_seconds": 0.059775999999999996,
+      "system_seconds": 0.089832,
+      "cpu_seconds": 0.149608,
+      "peak_rss_kib": 36168,
+      "exit_code": 0,
+      "timed_out": false,
+      "stdout": "",
+      "stderr": "    Finished `release` profile [optimized] target(s) in 0.14s\n",
+      "phase": "compiler-setup",
+      "round": null,
+      "position": null,
+      "returncode": 0,
+      "valid": true
+    },
+    {
+      "argv": [
+        "/usr/lib/llvm-21/bin/clang",
+        "-O2",
+        "-fno-fast-math",
+        "-c",
+        "/home/dikini/Projects/ash-lang/libraries/cabi/linux-x64/float_status.c",
+        "-o",
+        "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float_status.o"
+      ],
+      "monitor_argv": [
+        "/usr/bin/time",
+        "-f",
+        "%M",
+        "-o",
+        "/tmp/ash-benchmark-9cme20mn/rss.txt",
+        "--",
+        "/usr/lib/llvm-21/bin/clang",
+        "-O2",
+        "-fno-fast-math",
+        "-c",
+        "/home/dikini/Projects/ash-lang/libraries/cabi/linux-x64/float_status.c",
+        "-o",
+        "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float_status.o"
+      ],
+      "wall_seconds": 0.075179983,
+      "user_seconds": 0.043,
+      "system_seconds": 0.026421,
+      "cpu_seconds": 0.069421,
+      "peak_rss_kib": 96172,
+      "exit_code": 0,
+      "timed_out": false,
+      "stdout": "",
+      "stderr": "",
+      "phase": "probe-provider-build",
+      "round": null,
+      "position": null,
+      "returncode": 0,
+      "valid": true
+    },
+    {
+      "argv": [
+        "/usr/lib/llvm-21/bin/clang",
+        "-O2",
+        "-fno-fast-math",
+        "-c",
+        "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/provider.c",
+        "-o",
+        "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/provider.o"
+      ],
+      "monitor_argv": [
+        "/usr/bin/time",
+        "-f",
+        "%M",
+        "-o",
+        "/tmp/ash-benchmark-ud_zd3jn/rss.txt",
+        "--",
+        "/usr/lib/llvm-21/bin/clang",
+        "-O2",
+        "-fno-fast-math",
+        "-c",
+        "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/provider.c",
+        "-o",
+        "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/provider.o"
+      ],
+      "wall_seconds": 0.088738839,
+      "user_seconds": 0.049250999999999996,
+      "system_seconds": 0.030556999999999997,
+      "cpu_seconds": 0.07980799999999999,
+      "peak_rss_kib": 96652,
+      "exit_code": 0,
+      "timed_out": false,
+      "stdout": "",
+      "stderr": "",
+      "phase": "probe-provider-build",
+      "round": null,
+      "position": null,
+      "returncode": 0,
+      "valid": true
+    },
+    {
+      "argv": [
+        "/usr/lib/llvm-21/bin/llvm-ar",
+        "rcs",
+        "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+        "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float_status.o",
+        "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/provider.o"
+      ],
+      "monitor_argv": [
+        "/usr/bin/time",
+        "-f",
+        "%M",
+        "-o",
+        "/tmp/ash-benchmark-5uytqpwr/rss.txt",
+        "--",
+        "/usr/lib/llvm-21/bin/llvm-ar",
+        "rcs",
+        "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+        "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float_status.o",
+        "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/provider.o"
+      ],
+      "wall_seconds": 0.022597868,
+      "user_seconds": 0.007737,
+      "system_seconds": 0.013415,
+      "cpu_seconds": 0.021152,
+      "peak_rss_kib": 52688,
+      "exit_code": 0,
+      "timed_out": false,
+      "stdout": "",
+      "stderr": "",
+      "phase": "probe-provider-archive",
+      "round": null,
+      "position": null,
+      "returncode": 0,
+      "valid": true
+    }
+  ],
+  "probes": [
+    {
+      "id": "argv",
+      "workload": "argv",
+      "title": "GNU startup argv via narrow FFI",
+      "input": {},
+      "expected_stdout": "84\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Expose one byte from the live runtime argument T_T. The Ash Unit entry stays unchanged.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/argv.ash",
+              "sha256": "1cb83d463297d75ee3d95755134effe0f08e93b20d6aa699b537d45a0aca70f5"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/argv/core/program",
+            "sha256": "306c2da575840d652d295552ab7c5268a06acec15616a7be3e2ecf972764d758"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/argv/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/argv.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-q5y759kz/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/argv/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/argv.ash"
+              ],
+              "wall_seconds": 0.595762699,
+              "user_seconds": 0.268843,
+              "system_seconds": 0.281034,
+              "cpu_seconds": 0.549877,
+              "peak_rss_kib": 142808,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/argv/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/argv/core/program",
+                "T_T"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-970a677l/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/argv/core/program",
+                "T_T"
+              ],
+              "wall_seconds": 0.005764488,
+              "user_seconds": 0.000972,
+              "system_seconds": 0.003433,
+              "cpu_seconds": 0.004405,
+              "peak_rss_kib": 4888,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "84\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/argv.ash",
+              "sha256": "1cb83d463297d75ee3d95755134effe0f08e93b20d6aa699b537d45a0aca70f5"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/argv/llvm/program",
+            "sha256": "5069df188602b890d3f8bd584abdfe54b6751f672f6814b14a0a1af52fbfad56"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/argv/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/argv.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-s1lxlcmd/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/argv/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/argv.ash"
+              ],
+              "wall_seconds": 1.477015775,
+              "user_seconds": 0.9712419999999999,
+              "system_seconds": 0.380387,
+              "cpu_seconds": 1.351629,
+              "peak_rss_kib": 166300,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/argv/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/argv/llvm/program",
+                "T_T"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-guo9ii06/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/argv/llvm/program",
+                "T_T"
+              ],
+              "wall_seconds": 0.005010439,
+              "user_seconds": 0.0009329999999999999,
+              "system_seconds": 0.003364,
+              "cpu_seconds": 0.004297,
+              "peak_rss_kib": 4672,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "84\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "output",
+      "workload": "output",
+      "title": "Native byte output plus host observation",
+      "input": {},
+      "expected_stdout": "ab\n()\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Write two Ash-owned bytes through a real typed bridge and observe whether the host adds its own result line.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/output.ash",
+              "sha256": "c8d46aa975d66015c677bac6eed73be9c3104e9bdef480236b919b2662eac500"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/output/core/program",
+            "sha256": "257b9a644a1f63d62c2061b24d97ef78e57b00a39a23ea8c2117f65006ee2167"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/output/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/output.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-ghrj_7vt/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/output/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/output.ash"
+              ],
+              "wall_seconds": 0.614909039,
+              "user_seconds": 0.259964,
+              "system_seconds": 0.296548,
+              "cpu_seconds": 0.5565119999999999,
+              "peak_rss_kib": 143224,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/output/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/output/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-6wgksxi_/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/output/core/program"
+              ],
+              "wall_seconds": 0.005443554,
+              "user_seconds": 0.003034,
+              "system_seconds": 0.001763,
+              "cpu_seconds": 0.004797,
+              "peak_rss_kib": 5152,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "ab\n()\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/output.ash",
+              "sha256": "c8d46aa975d66015c677bac6eed73be9c3104e9bdef480236b919b2662eac500"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/output/llvm/program",
+            "sha256": "a356718ff89ba3ccccc91e1c0fd82ddfed988289682d30e53ec1d618ce5e2dad"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/output/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/output.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-gklz8yrh/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/output/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/output.ash"
+              ],
+              "wall_seconds": 1.56176442,
+              "user_seconds": 1.059609,
+              "system_seconds": 0.35669999999999996,
+              "cpu_seconds": 1.416309,
+              "peak_rss_kib": 166040,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/output/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/output/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-he6_yuf7/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/output/llvm/program"
+              ],
+              "wall_seconds": 0.005226636,
+              "user_seconds": 0.000972,
+              "system_seconds": 0.0034549999999999997,
+              "cpu_seconds": 0.0044269999999999995,
+              "peak_rss_kib": 4640,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "ab\n()\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "file",
+      "workload": "file",
+      "title": "File input via linked provider",
+      "input": {},
+      "expected_stdout": "90\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Return one byte through a scalar result from an actual file read. Does not test bulk transfer or EOF handling.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/file.ash",
+              "sha256": "5f75f7600d87326386365b4264f0eaf6f1abac41a49ed83876ee54f4a9634efc"
+            },
+            {
+              "path": "benchmarks/suite/probes/input.txt",
+              "sha256": "ec39b67830c0c34d71b0b6bf1d1c424eb7caab9222eb401fdaef044cf2145e9b"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/file/core/program",
+            "sha256": "d09a30c6cb249baf57f427c37352edd11344b79552172ed1067d74a0836694c2"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/file/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/file.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-opcxbe_e/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/file/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/file.ash"
+              ],
+              "wall_seconds": 0.617622473,
+              "user_seconds": 0.270335,
+              "system_seconds": 0.29714399999999996,
+              "cpu_seconds": 0.567479,
+              "peak_rss_kib": 142856,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/file/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/file/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-p1i4fzcq/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/file/core/program"
+              ],
+              "wall_seconds": 0.004574218,
+              "user_seconds": 0.000761,
+              "system_seconds": 0.0027489999999999997,
+              "cpu_seconds": 0.0035099999999999997,
+              "peak_rss_kib": 5120,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "90\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/file.ash",
+              "sha256": "5f75f7600d87326386365b4264f0eaf6f1abac41a49ed83876ee54f4a9634efc"
+            },
+            {
+              "path": "benchmarks/suite/probes/input.txt",
+              "sha256": "ec39b67830c0c34d71b0b6bf1d1c424eb7caab9222eb401fdaef044cf2145e9b"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/file/llvm/program",
+            "sha256": "623a89e32e94bfdbdf9cc29b314f1d7ae079879f713d7ac85a51d0bd1c53cc46"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/file/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/file.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-cnr7mpna/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/file/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/file.ash"
+              ],
+              "wall_seconds": 1.205136603,
+              "user_seconds": 0.794684,
+              "system_seconds": 0.327525,
+              "cpu_seconds": 1.122209,
+              "peak_rss_kib": 166348,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/file/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/file/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-b6giki_1/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/file/llvm/program"
+              ],
+              "wall_seconds": 0.003839936,
+              "user_seconds": 0.001103,
+              "system_seconds": 0.0023469999999999997,
+              "cpu_seconds": 0.00345,
+              "peak_rss_kib": 4620,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "90\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "buffer",
+      "workload": "buffer",
+      "title": "Native byte-buffer boundary",
+      "input": {},
+      "expected_stdout": "173\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Allocate 40,960,000 zeroed bytes, read the last byte, write it, read it again and release. Does not run the full capacity or index workload.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/buffer.ash",
+              "sha256": "343f6beb851ff97a57f0dec6622c9af9ec25a420f5634b8612a0c7338781a86d"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/buffer/core/program",
+            "sha256": "7f111a55879a4a8aeaee95e59b15aa498d103ae7be6d45ba7cfc012db1e5c132"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/buffer/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/buffer.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-01zncjwa/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/buffer/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/buffer.ash"
+              ],
+              "wall_seconds": 0.514554887,
+              "user_seconds": 0.240579,
+              "system_seconds": 0.229259,
+              "cpu_seconds": 0.469838,
+              "peak_rss_kib": 143092,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/buffer/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/buffer/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-vz5y93_7/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/buffer/core/program"
+              ],
+              "wall_seconds": 0.004121978,
+              "user_seconds": 0.000816,
+              "system_seconds": 0.002742,
+              "cpu_seconds": 0.003558,
+              "peak_rss_kib": 5212,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "173\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/buffer.ash",
+              "sha256": "343f6beb851ff97a57f0dec6622c9af9ec25a420f5634b8612a0c7338781a86d"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/buffer/llvm/program",
+            "sha256": "2d206807adfbe147fd6cdc1ef30d88ac1b3f59fbaaab7f98a824d6942aa6fd53"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/buffer/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/buffer.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-1dcdms1q/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/buffer/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/buffer.ash"
+              ],
+              "wall_seconds": 1.216015102,
+              "user_seconds": 0.834926,
+              "system_seconds": 0.29725199999999996,
+              "cpu_seconds": 1.132178,
+              "peak_rss_kib": 166588,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/buffer/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/buffer/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-gtsklmji/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/buffer/llvm/program"
+              ],
+              "wall_seconds": 0.003991372,
+              "user_seconds": 0.0008309999999999999,
+              "system_seconds": 0.002858,
+              "cpu_seconds": 0.0036889999999999996,
+              "peak_rss_kib": 4804,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "173\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "bytes",
+      "workload": "bytes",
+      "title": "Managed bytes and UTF-8",
+      "input": {},
+      "expected_stdout": "(3, true, 169)\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Round-trip non-ASCII UTF-8, append one byte, and check byte index and count.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/bytes.ash",
+              "sha256": "db7ef6bb885c2ecc41fb097f1290c61a314bd1d6130248bca3e90528aacb2354"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/bytes/core/program",
+            "sha256": "f58eb8efd360fd9d80e11e3d1b4144f503e5626d6d398fe7c1a9fd37d5d9be38"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bytes/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/bytes.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-_5g8mcd5/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bytes/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/bytes.ash"
+              ],
+              "wall_seconds": 0.460237766,
+              "user_seconds": 0.190817,
+              "system_seconds": 0.239858,
+              "cpu_seconds": 0.430675,
+              "peak_rss_kib": 140720,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bytes/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bytes/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-42sh7k29/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bytes/core/program"
+              ],
+              "wall_seconds": 0.004471645,
+              "user_seconds": 0.000624,
+              "system_seconds": 0.00244,
+              "cpu_seconds": 0.003064,
+              "peak_rss_kib": 5028,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "(3, true, 169)\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/bytes.ash",
+              "sha256": "db7ef6bb885c2ecc41fb097f1290c61a314bd1d6130248bca3e90528aacb2354"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/bytes/llvm/program",
+            "sha256": "692b4d0aa7607e6cdc85c4f585bc8a41c624067a85bbc147a48026e38a4bb219"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bytes/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/bytes.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-znzbbzx2/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bytes/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/bytes.ash"
+              ],
+              "wall_seconds": 1.143717152,
+              "user_seconds": 0.767098,
+              "system_seconds": 0.300612,
+              "cpu_seconds": 1.06771,
+              "peak_rss_kib": 165260,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bytes/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bytes/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-bhtajj3q/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bytes/llvm/program"
+              ],
+              "wall_seconds": 0.003405328,
+              "user_seconds": 0.0,
+              "system_seconds": 0.0030689999999999997,
+              "cpu_seconds": 0.0030689999999999997,
+              "peak_rss_kib": 4304,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "(3, true, 169)\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "remainder",
+      "workload": "remainder",
+      "title": "Unsigned machine remainder",
+      "input": {},
+      "expected_stdout": "3\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Compute 4294967295 modulo seven through the canonical builtin. Tests one operation and width.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/remainder.ash",
+              "sha256": "5e695bb233f6ab6df7493e14428cde96d03984d63587dc0e7c0480badbe7007e"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/remainder/core/program",
+            "sha256": "713f5cc1728a263b57def25f2b9a6c71bc1e9a8c464dc68c0fd6a346681a2e7f"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/remainder/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/remainder.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-vkdoxtmm/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/remainder/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/remainder.ash"
+              ],
+              "wall_seconds": 0.480937249,
+              "user_seconds": 0.21009699999999998,
+              "system_seconds": 0.23441199999999998,
+              "cpu_seconds": 0.44450899999999993,
+              "peak_rss_kib": 141136,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/remainder/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/remainder/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-fyefwccm/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/remainder/core/program"
+              ],
+              "wall_seconds": 0.004415399,
+              "user_seconds": 0.0008089999999999999,
+              "system_seconds": 0.0029219999999999997,
+              "cpu_seconds": 0.0037309999999999995,
+              "peak_rss_kib": 5084,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "3\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/remainder.ash",
+              "sha256": "5e695bb233f6ab6df7493e14428cde96d03984d63587dc0e7c0480badbe7007e"
+            }
+          ],
+          "artifact": null,
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/remainder/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/remainder.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-6y9cjtto/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/remainder/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/remainder.ash"
+              ],
+              "wall_seconds": 0.016949788,
+              "user_seconds": 0.011871,
+              "system_seconds": 0.003143,
+              "cpu_seconds": 0.015014,
+              "peak_rss_kib": 16476,
+              "exit_code": 2,
+              "timed_out": false,
+              "stdout": "",
+              "stderr": "{\"schema_version\":1,\"reason\":\"build.llvm-unsupported-program\",\"responsibility\":\"invocation\",\"facts\":[{\"name\":\"detail\",\"kind\":\"build-detail\",\"value\":\"program is outside the admitted LLVM profile\"}],\"labels\":[]}\n",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 2,
+              "valid": false,
+              "failure_phase": "backend-preparation",
+              "failure": "command",
+              "native_logs": []
+            }
+          ],
+          "samples": [],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "depth",
+      "workload": "depth",
+      "title": "Non-tail recursion depth",
+      "input": {},
+      "expected_stdout": "600\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Call recursively 600 times with work after each return. Tests linear call depth, not runtime work at large inputs.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/depth.ash",
+              "sha256": "a69fc5be0e185ed0ddbd4a04ee129d3b90c878e9b0e2ce92f7f015ce5c2dc9c3"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/depth/core/program",
+            "sha256": "8fc5ac461329b178a54562edb1c496e1cbbeb2510c8344bb4282390cb29f7df9"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/depth/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/depth.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-0hqwpw6y/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/depth/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/depth.ash"
+              ],
+              "wall_seconds": 0.482991765,
+              "user_seconds": 0.19905699999999998,
+              "system_seconds": 0.237953,
+              "cpu_seconds": 0.43701,
+              "peak_rss_kib": 140772,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/depth/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/depth/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-8u4dp_ea/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/depth/core/program"
+              ],
+              "wall_seconds": 0.004257662,
+              "user_seconds": 0.001738,
+              "system_seconds": 0.002075,
+              "cpu_seconds": 0.003813,
+              "peak_rss_kib": 4880,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "600\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/depth.ash",
+              "sha256": "a69fc5be0e185ed0ddbd4a04ee129d3b90c878e9b0e2ce92f7f015ce5c2dc9c3"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/depth/llvm/program",
+            "sha256": "e3d15c530a262f61271fc85f790ac2e6fb8b3ebd44637aa9d84d2ce48bb31ee0"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/depth/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/depth.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-c7rvu_09/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/depth/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/depth.ash"
+              ],
+              "wall_seconds": 1.143435488,
+              "user_seconds": 0.775158,
+              "system_seconds": 0.291495,
+              "cpu_seconds": 1.066653,
+              "peak_rss_kib": 165060,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/depth/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/depth/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-2fbjimu6/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/depth/llvm/program"
+              ],
+              "wall_seconds": 0.003862579,
+              "user_seconds": 0.0,
+              "system_seconds": 0.0031569999999999997,
+              "cpu_seconds": 0.0031569999999999997,
+              "peak_rss_kib": 4376,
+              "exit_code": 1,
+              "timed_out": false,
+              "stdout": "",
+              "stderr": "runtime.capacity-exhausted during evaluation (control frames); cleanup: complete\n",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 1,
+              "valid": false,
+              "failure_phase": "run",
+              "failure": "command"
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "tree",
+      "workload": "tree",
+      "title": "Depth-19 tree materialization",
+      "input": {},
+      "expected_stdout": "1048575\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Construct and recursively count one complete binary stretch tree for the depth-18 reference size. Does not reproduce the full repeated allocation schedule.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/tree.ash",
+              "sha256": "1b9116268421257b240f96b189f162346cc20b080d14cfb963dac4d6ebd03999"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/tree/core/program",
+            "sha256": "65fdf43e42e177ce8c24998e01866fa8244b4e115b0c7c2beb2c41d7d03e220c"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tree/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/tree.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-75fe3d7v/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tree/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/tree.ash"
+              ],
+              "wall_seconds": 0.467548543,
+              "user_seconds": 0.212644,
+              "system_seconds": 0.22194999999999998,
+              "cpu_seconds": 0.434594,
+              "peak_rss_kib": 140912,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tree/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tree/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-ohujhl08/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tree/core/program"
+              ],
+              "wall_seconds": 2.835236032,
+              "user_seconds": 2.518418,
+              "system_seconds": 0.15362,
+              "cpu_seconds": 2.672038,
+              "peak_rss_kib": 209592,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "1048575\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/tree.ash",
+              "sha256": "1b9116268421257b240f96b189f162346cc20b080d14cfb963dac4d6ebd03999"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/tree/llvm/program",
+            "sha256": "bc6a8b90ede586c5a080c6e22b0e2f0b9611023d06234d052863caaa757e505c"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tree/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/tree.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-mlvevddc/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tree/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/tree.ash"
+              ],
+              "wall_seconds": 1.153684152,
+              "user_seconds": 0.782812,
+              "system_seconds": 0.29539099999999996,
+              "cpu_seconds": 1.0782029999999998,
+              "peak_rss_kib": 165668,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tree/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tree/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-r8e2z6j5/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tree/llvm/program"
+              ],
+              "wall_seconds": 1.26048842,
+              "user_seconds": 0.975495,
+              "system_seconds": 0.21167899999999998,
+              "cpu_seconds": 1.187174,
+              "peak_rss_kib": 307252,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "1048575\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "lazy_stream",
+      "workload": "lazy_stream",
+      "title": "Layered delayed producers",
+      "input": {},
+      "expected_stdout": "5\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Compose two dynamically constructed filters with captured resumptions, then pull the next candidate. Tests delayed state and closure invocation, not prime sieving at size.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/lazy_stream.ash",
+              "sha256": "5c321c0eee34c7b6453f2274898e228a083890b1f929b16a4f926ffe30b416ab"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/lazy_stream/core/program",
+            "sha256": "76cc4e54a82fdf84d52dca69f7829aa142edf1f478ef130e476012ccf81ad279"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/lazy_stream/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/lazy_stream.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-4t_1c0lt/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/lazy_stream/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/lazy_stream.ash"
+              ],
+              "wall_seconds": 0.467105444,
+              "user_seconds": 0.197291,
+              "system_seconds": 0.23818999999999999,
+              "cpu_seconds": 0.435481,
+              "peak_rss_kib": 140616,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/lazy_stream/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/lazy_stream/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-h9umbohl/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/lazy_stream/core/program"
+              ],
+              "wall_seconds": 0.003585828,
+              "user_seconds": 0.000977,
+              "system_seconds": 0.002248,
+              "cpu_seconds": 0.003225,
+              "peak_rss_kib": 5016,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "5\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/lazy_stream.ash",
+              "sha256": "5c321c0eee34c7b6453f2274898e228a083890b1f929b16a4f926ffe30b416ab"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/lazy_stream/llvm/program",
+            "sha256": "ccc057bd036b2431dc9876a28e7e29e11da9fcc501c8bcc67f0aa271377dfa23"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/lazy_stream/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/lazy_stream.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-ue6hoank/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/lazy_stream/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/lazy_stream.ash"
+              ],
+              "wall_seconds": 1.191990992,
+              "user_seconds": 0.790503,
+              "system_seconds": 0.30305899999999997,
+              "cpu_seconds": 1.093562,
+              "peak_rss_kib": 165092,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/lazy_stream/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/lazy_stream/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-c7xhek2i/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/lazy_stream/llvm/program"
+              ],
+              "wall_seconds": 0.003358611,
+              "user_seconds": 0.000901,
+              "system_seconds": 0.001911,
+              "cpu_seconds": 0.002812,
+              "peak_rss_kib": 4488,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "5\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "float",
+      "workload": "float",
+      "title": "Linked IEEE arithmetic helper",
+      "input": {},
+      "expected_stdout": "0.1\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Pass 1.0 and 10.0 through the repository's by-value F64 provider, perform one division and observe the result. Other floating operations and full kernels are separate.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/float.ash",
+              "sha256": "75cd36c6d83d4d6d97ab20bd569ca94c0a2566ab26c769b523e823bdd72ef3dc"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/float/core/program",
+            "sha256": "9048256a3a84d1dafa405be8d5af6addb36bedce9986fe45258901d19b4a786d"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/float.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-jwv4slbo/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/float.ash"
+              ],
+              "wall_seconds": 0.481455398,
+              "user_seconds": 0.21382199999999998,
+              "system_seconds": 0.234516,
+              "cpu_seconds": 0.448338,
+              "peak_rss_kib": 143360,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-70pz_h8m/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float/core/program"
+              ],
+              "wall_seconds": 0.004261299,
+              "user_seconds": 0.0,
+              "system_seconds": 0.003492,
+              "cpu_seconds": 0.003492,
+              "peak_rss_kib": 5072,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "0.1\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/float.ash",
+              "sha256": "75cd36c6d83d4d6d97ab20bd569ca94c0a2566ab26c769b523e823bdd72ef3dc"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/float/llvm/program",
+            "sha256": "c44d4c837d31dc5e7b19d1bdb924b1708bbf17444aad25949069232115fb6e52"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/float.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-hgx3lqyn/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/float.ash"
+              ],
+              "wall_seconds": 1.145312575,
+              "user_seconds": 0.7795789999999999,
+              "system_seconds": 0.289253,
+              "cpu_seconds": 1.068832,
+              "peak_rss_kib": 166164,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-7hmkkznr/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/float/llvm/program"
+              ],
+              "wall_seconds": 0.003410739,
+              "user_seconds": 0.002074,
+              "system_seconds": 0.001011,
+              "cpu_seconds": 0.003085,
+              "peak_rss_kib": 4492,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "0.1\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "bigint",
+      "workload": "bigint",
+      "title": "Mathematical integer multiplication",
+      "input": {},
+      "expected_stdout": "64034522846623895262347970319503005850702583026002959458684445942802397169186831436278478647463264676294350575035856810848298162883517435228961988646802997937341654150838162426461942352307046244325015114448670890662773914918117331955996440709549671345290477020322434911210797593280795101545372667251627877890009349763765710326350331533965349868386831339352024373788157786791506311858702618270169819740062983025308591298346162272304558339520759611505302236086810433297255194852674432232438669948422404232599805551610635942376961399231917134063858996537970147827206606320217379472010321356624613809077942304597360699567595836096158715129913822286578579549361617654480453222007825818400848436415591229454275384803558374518022675900061399560145595206127211192918105032491008000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Compute 400! and check its exact decimal output. Does not test arbitrary-precision quotient or the digit workloads.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/pure/factorial.ash",
+              "sha256": "8c81471cedfd3006ec1005e77ffee9aa4282a21af97295632995d145f608cd7a"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/bigint/core/program",
+            "sha256": "28dc703ffe1280285552fcd951ae2f93af4d8fb2d5aecc16bdde70deff13e189"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bigint/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/factorial.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-5iaolic7/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bigint/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/factorial.ash"
+              ],
+              "wall_seconds": 0.465556517,
+              "user_seconds": 0.187793,
+              "system_seconds": 0.245915,
+              "cpu_seconds": 0.433708,
+              "peak_rss_kib": 140624,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bigint/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bigint/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-23vahsiz/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bigint/core/program"
+              ],
+              "wall_seconds": 0.004679035,
+              "user_seconds": 0.0012829999999999999,
+              "system_seconds": 0.002203,
+              "cpu_seconds": 0.003486,
+              "peak_rss_kib": 4904,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "64034522846623895262347970319503005850702583026002959458684445942802397169186831436278478647463264676294350575035856810848298162883517435228961988646802997937341654150838162426461942352307046244325015114448670890662773914918117331955996440709549671345290477020322434911210797593280795101545372667251627877890009349763765710326350331533965349868386831339352024373788157786791506311858702618270169819740062983025308591298346162272304558339520759611505302236086810433297255194852674432232438669948422404232599805551610635942376961399231917134063858996537970147827206606320217379472010321356624613809077942304597360699567595836096158715129913822286578579549361617654480453222007825818400848436415591229454275384803558374518022675900061399560145595206127211192918105032491008000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/pure/factorial.ash",
+              "sha256": "8c81471cedfd3006ec1005e77ffee9aa4282a21af97295632995d145f608cd7a"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/bigint/llvm/program",
+            "sha256": "1b52f0a38fc0b4f745668d1bea1c31c73c94c4ec937ac454868949d3c3be7ffe"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bigint/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/factorial.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-21pdi55s/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bigint/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/factorial.ash"
+              ],
+              "wall_seconds": 1.141001901,
+              "user_seconds": 0.75546,
+              "system_seconds": 0.29994,
+              "cpu_seconds": 1.0554000000000001,
+              "peak_rss_kib": 165124,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bigint/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bigint/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-f9kueevj/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/bigint/llvm/program"
+              ],
+              "wall_seconds": 0.003941317,
+              "user_seconds": 0.0013989999999999999,
+              "system_seconds": 0.001774,
+              "cpu_seconds": 0.0031729999999999996,
+              "peak_rss_kib": 4560,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "64034522846623895262347970319503005850702583026002959458684445942802397169186831436278478647463264676294350575035856810848298162883517435228961988646802997937341654150838162426461942352307046244325015114448670890662773914918117331955996440709549671345290477020322434911210797593280795101545372667251627877890009349763765710326350331533965349868386831339352024373788157786791506311858702618270169819740062983025308591298346162272304558339520759611505302236086810433297255194852674432232438669948422404232599805551610635942376961399231917134063858996537970147827206606320217379472010321356624613809077942304597360699567595836096158715129913822286578579549361617654480453222007825818400848436415591229454275384803558374518022675900061399560145595206127211192918105032491008000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "tail_depth",
+      "workload": "tail_depth",
+      "title": "Tail recursion depth",
+      "input": {},
+      "expected_stdout": "600\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Count down 600 steps in tail position. Compare against the non-tail recursion control.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/tail_depth.ash",
+              "sha256": "412abbfb78aeda5914ef5495c8293be1b815f3cb8d6f02fcc3e3e38d594c2911"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/tail_depth/core/program",
+            "sha256": "bbf720a92cbb079f6951b4230bdd326c88391ae49e7995755fec2b0de345a463"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tail_depth/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/tail_depth.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-o3h1zr_d/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tail_depth/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/tail_depth.ash"
+              ],
+              "wall_seconds": 0.487529457,
+              "user_seconds": 0.209012,
+              "system_seconds": 0.241355,
+              "cpu_seconds": 0.45036699999999996,
+              "peak_rss_kib": 140872,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tail_depth/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tail_depth/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-lzqypjeu/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tail_depth/core/program"
+              ],
+              "wall_seconds": 0.004148557,
+              "user_seconds": 0.002003,
+              "system_seconds": 0.001562,
+              "cpu_seconds": 0.003565,
+              "peak_rss_kib": 4792,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "600\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/tail_depth.ash",
+              "sha256": "412abbfb78aeda5914ef5495c8293be1b815f3cb8d6f02fcc3e3e38d594c2911"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/tail_depth/llvm/program",
+            "sha256": "fd30faff651f27c554057a168d79e3bacfe9c8bdedbdd155a7c5ae114f6f2f63"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tail_depth/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/tail_depth.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-jhv9rd0g/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tail_depth/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/tail_depth.ash"
+              ],
+              "wall_seconds": 1.14301153,
+              "user_seconds": 0.773072,
+              "system_seconds": 0.292324,
+              "cpu_seconds": 1.065396,
+              "peak_rss_kib": 165100,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tail_depth/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tail_depth/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-jklvpo0f/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/tail_depth/llvm/program"
+              ],
+              "wall_seconds": 0.003404988,
+              "user_seconds": 0.0009199999999999999,
+              "system_seconds": 0.0021449999999999998,
+              "cpu_seconds": 0.0030649999999999996,
+              "peak_rss_kib": 4296,
+              "exit_code": 1,
+              "timed_out": false,
+              "stdout": "",
+              "stderr": "runtime.capacity-exhausted during evaluation (control frames); cleanup: complete\n",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 1,
+              "valid": false,
+              "failure_phase": "run",
+              "failure": "command"
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "loopback",
+      "workload": "loopback",
+      "title": "Loopback socket open and close",
+      "input": {},
+      "expected_stdout": "(true, true)\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Open a real loopback TCP listener on an OS-selected port, observe the port and close the socket through typed native calls. It does not test concurrent HTTP progress.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/loopback.ash",
+              "sha256": "d9b47e7079c6b74ffda36d52a0d9d20f80263c8e2ea70b0a2cf65b66f922ad18"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/loopback/core/program",
+            "sha256": "fd4a9736dc8678998009503f8668a0bdd0e426e0b8df180db08202dde758a3a3"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/loopback/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/loopback.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-ixbnejgz/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/loopback/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/loopback.ash"
+              ],
+              "wall_seconds": 0.513912385,
+              "user_seconds": 0.226762,
+              "system_seconds": 0.24570699999999998,
+              "cpu_seconds": 0.472469,
+              "peak_rss_kib": 143112,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/loopback/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/loopback/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-hbcdnjr8/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/loopback/core/program"
+              ],
+              "wall_seconds": 0.003865444,
+              "user_seconds": 0.0018679999999999999,
+              "system_seconds": 0.001627,
+              "cpu_seconds": 0.003495,
+              "peak_rss_kib": 4952,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "(true, true)\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/loopback.ash",
+              "sha256": "d9b47e7079c6b74ffda36d52a0d9d20f80263c8e2ea70b0a2cf65b66f922ad18"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/loopback/llvm/program",
+            "sha256": "b334f40dc86551bce962df7470d4d13441acdd4d4ba9a942f057b35c88e169d1"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/loopback/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/loopback.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-_sb3gqj4/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/loopback/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/loopback.ash"
+              ],
+              "wall_seconds": 1.190666509,
+              "user_seconds": 0.819384,
+              "system_seconds": 0.283298,
+              "cpu_seconds": 1.102682,
+              "peak_rss_kib": 166376,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/loopback/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/loopback/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-z_l14ywl/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/loopback/llvm/program"
+              ],
+              "wall_seconds": 0.005236515,
+              "user_seconds": 0.001281,
+              "system_seconds": 0.0025399999999999997,
+              "cpu_seconds": 0.0038209999999999997,
+              "peak_rss_kib": 4604,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "(true, true)\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "native_remainder",
+      "workload": "native_remainder",
+      "title": "Linked U32 remainder alternative",
+      "input": {},
+      "expected_stdout": "3\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "purpose": "Compute the same nonzero-divisor control through a typed C remainder call. Zero and other canonical operation alternatives are outside this probe.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/native_remainder.ash",
+              "sha256": "891742a265e542df89e31bba8360dfbce9b6a53ac313a77fc8be6011e8152137"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/native_remainder/core/program",
+            "sha256": "e4eaba1f388079aaaa11328061342c603ad7d6871bd92006cfb4b69f332882fc"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/native_remainder/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/native_remainder.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-x33cj31_/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/native_remainder/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/native_remainder.ash"
+              ],
+              "wall_seconds": 0.494341564,
+              "user_seconds": 0.21287699999999998,
+              "system_seconds": 0.23909799999999998,
+              "cpu_seconds": 0.45197499999999996,
+              "peak_rss_kib": 142952,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/native_remainder/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/native_remainder/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-791yijo5/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/native_remainder/core/program"
+              ],
+              "wall_seconds": 0.003568145,
+              "user_seconds": 0.001116,
+              "system_seconds": 0.002173,
+              "cpu_seconds": 0.0032890000000000003,
+              "peak_rss_kib": 5144,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "3\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/probes/native_remainder.ash",
+              "sha256": "891742a265e542df89e31bba8360dfbce9b6a53ac313a77fc8be6011e8152137"
+            },
+            {
+              "path": "target/bench-suite-probes-final/libprobe.a",
+              "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-probes-final/native_remainder/llvm/program",
+            "sha256": "a02a6eec01272d768dac99e29e965398503eb03caf56107e3b54902a0863dc19"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/native_remainder/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/native_remainder.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-qfml7qgz/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/native_remainder/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "--native-static",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/libprobe.a",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/probes/native_remainder.ash"
+              ],
+              "wall_seconds": 1.185921406,
+              "user_seconds": 0.780859,
+              "system_seconds": 0.31446399999999997,
+              "cpu_seconds": 1.095323,
+              "peak_rss_kib": 166396,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/native_remainder/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/native_remainder/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-a8_z79j7/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-probes-final/native_remainder/llvm/program"
+              ],
+              "wall_seconds": 0.005067316,
+              "user_seconds": 0.001218,
+              "system_seconds": 0.0024289999999999997,
+              "cpu_seconds": 0.0036469999999999996,
+              "peak_rss_kib": 4600,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "3\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    }
+  ],
+  "arguments": {
+    "profile": "probes",
+    "output": "target/bench-suite-probes-final",
+    "case": null,
+    "seed": 591721,
+    "repeats": 1,
+    "warmups": 0,
+    "timeout": 120,
+    "build_timeout": 1200,
+    "cache": "/home/dikini/Projects/ash-lang/target",
+    "python": "/home/dikini/miniforge3/bin/python3",
+    "node": "node",
+    "tsc": "/home/dikini/Projects/ash-lang/benchmarks/suite/toolchain/node_modules/typescript/lib/tsc.js",
+    "ash_revision": "33b18b815e32533f1a7179a1f696c5dfe319e828"
+  },
+  "compiler_inputs_sha256": "9836e40c03ba93e34efe8301dc7aa4149f1bb51c128da99a6f013b9ad3607d5a",
+  "runner": [
+    {
+      "path": "benchmarks/suite/run_suite.py",
+      "sha256": "307af706a8d53c2dcdf9d4421cfd194ef6efa1d32e5388b77d33cae9ee3fcd32"
+    },
+    {
+      "path": "benchmarks/pure/run.py",
+      "sha256": "72068ae22ef15a61dcf7db79322b2574c415a6d2819ea76bc8962d472e5c2154"
+    },
+    {
+      "path": "benchmarks/search/run.py",
+      "sha256": "14d6a75ef3ab1696ce584eee2c330f3733a381ec44f92d9575e33083c63e37dc"
+    },
+    {
+      "path": "benchmarks/suite/reference.json",
+      "sha256": "605cdfc864e7e7cb96143998ebb4fe491bf5d098866ecd57876de646ee90b97a"
+    },
+    {
+      "path": "benchmarks/suite/probes/cases.json",
+      "sha256": "12fd193ff030c9237e1b380e075221c2eb4478b4ba6969771a0d73b4f54ad19d"
+    },
+    {
+      "path": "benchmarks/suite/probes/provider.c",
+      "sha256": "60e72eb1dad11409b91f81df549f032978b49526bd2b16f1d7b70656c47d845b"
+    },
+    {
+      "path": "libraries/cabi/linux-x64/float_status.c",
+      "sha256": "3ed2e3f679c46d838a11f81884d04c9aa3b24853b87c135aacb29c2ad85cbc53"
+    }
+  ],
+  "complete": true,
+  "provider": {
+    "sources": [
+      {
+        "path": "libraries/cabi/linux-x64/float_status.c",
+        "sha256": "3ed2e3f679c46d838a11f81884d04c9aa3b24853b87c135aacb29c2ad85cbc53"
+      },
+      {
+        "path": "benchmarks/suite/probes/provider.c",
+        "sha256": "60e72eb1dad11409b91f81df549f032978b49526bd2b16f1d7b70656c47d845b"
+      }
+    ],
+    "archive": {
+      "path": "target/bench-suite-probes-final/libprobe.a",
+      "sha256": "4106d531b183f24c5fd0523d0e1e40b9fc1488129033b717a456a5a3d099f445"
+    }
+  },
+  "all_oracles_passed": false,
+  "finished_at": "2026-11-29T06:11:45.525109+00:00"
+}

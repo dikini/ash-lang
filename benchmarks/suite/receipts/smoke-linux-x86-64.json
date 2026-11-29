@@ -1,0 +1,1593 @@
+{
+  "schema_version": 1,
+  "kind": "measurement",
+  "id": "smoke-1b047ec49e53",
+  "profile": "smoke",
+  "started_at": "2026-11-29T06:11:07.186697+00:00",
+  "ash_revision": "33b18b815e32533f1a7179a1f696c5dfe319e828",
+  "upstream_revision": "ad18b203dd1769724f4eea94fc3ac1e99f6593e0",
+  "seed": 591721,
+  "repeats": 2,
+  "warmups": 0,
+  "tools": {
+    "clang": {
+      "path": "/usr/lib/llvm-21/bin/clang",
+      "version": "Ubuntu clang version 21.1.8 (6ubuntu1)\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/lib/llvm-21/bin",
+      "sha256": "412bbe8c60571a1eb06f48fde89635033621caeb01a9b4ee76d46711bae8e932",
+      "pin": "21.1.8"
+    },
+    "opt": {
+      "path": "/usr/lib/llvm-21/bin/opt",
+      "version": "Ubuntu LLVM version 21.1.8\n  Optimized build.\n  Default target: x86_64-pc-linux-gnu\n  Host CPU: znver3",
+      "sha256": "f3a0c71473eb573797c003382bbe096e6a6468f4da5caf406246f2dbb5e86531",
+      "pin": "21.1.8"
+    },
+    "ar": {
+      "path": "/usr/lib/llvm-21/bin/llvm-ar",
+      "version": "Ubuntu LLVM version 21.1.8\n  Optimized build.",
+      "sha256": "50c8bca73777c6e0543faa844627b893c37d4ced22294bc56ea51ed472002c87",
+      "pin": "21.1.8"
+    },
+    "rustc": {
+      "path": "/home/dikini/.rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin/rustc",
+      "version": "rustc 1.97.1 (8bab26f4f 2026-07-14)",
+      "sha256": "d3a664c970a9fd8361b64194861bebc1ae37b9054e5ee3400dc1c9e691797eea",
+      "pin": "1.97.1"
+    },
+    "cargo": {
+      "path": "/home/dikini/.rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin/cargo",
+      "version": "cargo 1.97.1 (c980f4866 2026-06-30)",
+      "sha256": "828980723df339d62434390e9fb8ef8831036583343ae2316b7ab5646b5c1953",
+      "pin": "1.97.1"
+    },
+    "python": {
+      "path": "/home/dikini/miniforge3/bin/python3.12",
+      "version": "Python 3.12.9",
+      "sha256": "1fd6c4acf910da2c2538614ef38a54f793fd72f8bcf2f08f0bf8ca4be4420ae8",
+      "pin": "3.12.9"
+    },
+    "node": {
+      "path": "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+      "version": "v24.0.1",
+      "sha256": "d65fe5f3d660b985cea2d1fe428ffdc7b4d74f3ac1e3c5152357072e3e72d376",
+      "pin": "v24.0.1"
+    },
+    "tsc": {
+      "path": "/home/dikini/Projects/ash-lang/benchmarks/suite/toolchain/node_modules/typescript/lib/tsc.js",
+      "version": "Version 5.9.3",
+      "sha256": "2cffde0b8c6760dfb0b5b0382bbb7e00ba6a8b2d981b9205b256a700a481d983",
+      "pin": "5.9.3",
+      "implementation": {
+        "path": "benchmarks/suite/toolchain/node_modules/typescript/lib/_tsc.js",
+        "sha256": "e8f349eabd48486bdb2bf9dc1a00c89d58297270c54b745838879e2859194419"
+      }
+    },
+    "gnu_time": {
+      "path": "/usr/bin/time",
+      "version": "time (GNU Time) UNKNOWN\nCopyright (C) 2018 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by David Keppel, David MacKenzie, and Assaf Gordon.",
+      "sha256": "34ba90f8199989d88f2f02d40ddcee60be27a7f361db9fb7c100578cc8d7bf1e",
+      "pin": null
+    },
+    "ash": {
+      "path": "/home/dikini/Projects/ash-lang/target/release/ash",
+      "version": "33b18b815e32533f1a7179a1f696c5dfe319e828",
+      "sha256": "2bc38c44ed7b92a9c9f97ec2f36c0f08f9d132ea6ad7454d70c0ae9a118ee92f"
+    }
+  },
+  "machine": {
+    "system": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+    "architecture": "x86_64",
+    "libc": [
+      "glibc",
+      "2.43"
+    ],
+    "target": "x86_64-unknown-linux-gnu",
+    "cpu_model": "AMD Ryzen 7 7435HS",
+    "memory": "24276820 kB",
+    "logical_cpus": 16,
+    "affinity": [
+      4
+    ],
+    "scaling_governors": [
+      "powersave"
+    ]
+  },
+  "setup": [
+    {
+      "argv": [
+        "/home/dikini/.rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--offline",
+        "--locked",
+        "--release",
+        "--bin",
+        "ash",
+        "--jobs",
+        "1",
+        "--target-dir",
+        "/home/dikini/Projects/ash-lang/target"
+      ],
+      "monitor_argv": [
+        "/usr/bin/time",
+        "-f",
+        "%M",
+        "-o",
+        "/tmp/ash-benchmark-tat0rfvi/rss.txt",
+        "--",
+        "/home/dikini/.rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin/cargo",
+        "build",
+        "--offline",
+        "--locked",
+        "--release",
+        "--bin",
+        "ash",
+        "--jobs",
+        "1",
+        "--target-dir",
+        "/home/dikini/Projects/ash-lang/target"
+      ],
+      "wall_seconds": 0.128241723,
+      "user_seconds": 0.047064999999999996,
+      "system_seconds": 0.072319,
+      "cpu_seconds": 0.11938399999999999,
+      "peak_rss_kib": 36112,
+      "exit_code": 0,
+      "timed_out": false,
+      "stdout": "",
+      "stderr": "    Finished `release` profile [optimized] target(s) in 0.11s\n",
+      "phase": "compiler-setup",
+      "round": null,
+      "position": null,
+      "returncode": 0,
+      "valid": true
+    }
+  ],
+  "cases": [
+    {
+      "id": "fibonacci",
+      "workload": "fibonacci",
+      "title": "Recursive Fibonacci",
+      "input": {
+        "start": 0,
+        "exclusive_end": 22
+      },
+      "expected_stdout": "17711\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/pure/fibonacci.ash",
+              "sha256": "b0d4e5216dc7a7fe3e5cef2847407531bfa636008bbcf8aa65d9c3e23f016a46"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-smoke-retained/fibonacci/core/program",
+            "sha256": "d04ec051eb47937ec36dbab5148c7a6345880134fa97a399f18f701e92b7c86d"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/fibonacci.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-az2scxo7/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/fibonacci.ash"
+              ],
+              "wall_seconds": 0.461806801,
+              "user_seconds": 0.19130799999999998,
+              "system_seconds": 0.241495,
+              "cpu_seconds": 0.43280299999999994,
+              "peak_rss_kib": 140764,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-wm91stp3/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/core/program"
+              ],
+              "wall_seconds": 0.011607094,
+              "user_seconds": 0.0069489999999999994,
+              "system_seconds": 0.003169,
+              "cpu_seconds": 0.010117999999999999,
+              "peak_rss_kib": 4928,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "17711\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 4,
+              "returncode": 0,
+              "valid": true
+            },
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-hootl7hk/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/core/program"
+              ],
+              "wall_seconds": 0.010410732,
+              "user_seconds": 0.00673,
+              "system_seconds": 0.0029749999999999998,
+              "cpu_seconds": 0.009705,
+              "peak_rss_kib": 4796,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "17711\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 1,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/pure/fibonacci.ash",
+              "sha256": "b0d4e5216dc7a7fe3e5cef2847407531bfa636008bbcf8aa65d9c3e23f016a46"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-smoke-retained/fibonacci/llvm/program",
+            "sha256": "08af46e9d80eaf6b613bcaff25d137b01428b6d4c460bf627aaa3dd0859e4dca"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/fibonacci.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-xe_7lyx9/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/fibonacci.ash"
+              ],
+              "wall_seconds": 1.184916737,
+              "user_seconds": 0.7819389999999999,
+              "system_seconds": 0.30259199999999997,
+              "cpu_seconds": 1.084531,
+              "peak_rss_kib": 165128,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-7xgm73j5/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/llvm/program"
+              ],
+              "wall_seconds": 0.004913787,
+              "user_seconds": 0.002069,
+              "system_seconds": 0.002264,
+              "cpu_seconds": 0.004333,
+              "peak_rss_kib": 4472,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "17711\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 5,
+              "returncode": 0,
+              "valid": true
+            },
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-isdzyc18/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/llvm/program"
+              ],
+              "wall_seconds": 0.006590052,
+              "user_seconds": 0.002035,
+              "system_seconds": 0.002087,
+              "cpu_seconds": 0.004122,
+              "peak_rss_kib": 4476,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "17711\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 1,
+              "position": 4,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "c": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/programs/fibonacci.c",
+              "sha256": "25369847fa59b7ea3a5f6564fff5f4eac4b44c921dce6c8ef213133e745d48d9"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-smoke-retained/fibonacci/c/program",
+            "sha256": "784e94953b399360c5588604d08e368321dd7f9afe269105dc007be77c852011"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/usr/lib/llvm-21/bin/clang",
+                "-O3",
+                "-std=c17",
+                "-ffp-contract=off",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/programs/fibonacci.c",
+                "-o",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/c/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-ql9u6mon/rss.txt",
+                "--",
+                "/usr/lib/llvm-21/bin/clang",
+                "-O3",
+                "-std=c17",
+                "-ffp-contract=off",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/programs/fibonacci.c",
+                "-o",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/c/program"
+              ],
+              "wall_seconds": 0.087247895,
+              "user_seconds": 0.040128,
+              "system_seconds": 0.042052,
+              "cpu_seconds": 0.08218,
+              "peak_rss_kib": 94084,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/c/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-zq5n2bwe/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/c/program"
+              ],
+              "wall_seconds": 0.002980199,
+              "user_seconds": 0.0,
+              "system_seconds": 0.002208,
+              "cpu_seconds": 0.002208,
+              "peak_rss_kib": 1748,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "17711\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            },
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/c/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-uda4ylg6/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/c/program"
+              ],
+              "wall_seconds": 0.003381674,
+              "user_seconds": 0.0,
+              "system_seconds": 0.00226,
+              "cpu_seconds": 0.00226,
+              "peak_rss_kib": 1748,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "17711\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 1,
+              "position": 3,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "rust": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/programs/fibonacci.rs",
+              "sha256": "326b325f5d00c468ae00b2cfbedcd1ca4cc7952a70f5f8593f63865edbf6bf2e"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-smoke-retained/fibonacci/rust/program",
+            "sha256": "974ea659088c3d84f2efa32cc7719de79e79ba6ffef6dcb9b6f1879a0d698c62"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/.rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin/rustc",
+                "--edition",
+                "2024",
+                "-C",
+                "opt-level=3",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/programs/fibonacci.rs",
+                "-o",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/rust/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-hlld4k7b/rss.txt",
+                "--",
+                "/home/dikini/.rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin/rustc",
+                "--edition",
+                "2024",
+                "-C",
+                "opt-level=3",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/programs/fibonacci.rs",
+                "-o",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/rust/program"
+              ],
+              "wall_seconds": 0.094627503,
+              "user_seconds": 0.041169,
+              "system_seconds": 0.046978,
+              "cpu_seconds": 0.088147,
+              "peak_rss_kib": 94144,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/rust/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-18jra0tl/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/rust/program"
+              ],
+              "wall_seconds": 0.00439973,
+              "user_seconds": 0.00114,
+              "system_seconds": 0.0010299999999999999,
+              "cpu_seconds": 0.00217,
+              "peak_rss_kib": 2264,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "17711\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 2,
+              "returncode": 0,
+              "valid": true
+            },
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/rust/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-ax8qfdvn/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/rust/program"
+              ],
+              "wall_seconds": 0.002712144,
+              "user_seconds": 0.0,
+              "system_seconds": 0.0023929999999999997,
+              "cpu_seconds": 0.0023929999999999997,
+              "peak_rss_kib": 2136,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "17711\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 1,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "python": {
+          "sources": [
+            {
+              "path": "benchmarks/pure/fibonacci.py",
+              "sha256": "6f0be86415041fa1bf2e43b3cac68cea76ad7a520b6a528c350a9047f66b8347"
+            }
+          ],
+          "artifact": {
+            "path": "/home/dikini/miniforge3/bin/python3.12",
+            "sha256": "1fd6c4acf910da2c2538614ef38a54f793fd72f8bcf2f08f0bf8ca4be4420ae8"
+          },
+          "builds": [],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/miniforge3/bin/python3.12",
+                "-I",
+                "-B",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/fibonacci.py"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-scjufdvk/rss.txt",
+                "--",
+                "/home/dikini/miniforge3/bin/python3.12",
+                "-I",
+                "-B",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/fibonacci.py"
+              ],
+              "wall_seconds": 0.02010733,
+              "user_seconds": 0.014679,
+              "system_seconds": 0.00428,
+              "cpu_seconds": 0.018959,
+              "peak_rss_kib": 9304,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "17711\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 3,
+              "returncode": 0,
+              "valid": true
+            },
+            {
+              "argv": [
+                "/home/dikini/miniforge3/bin/python3.12",
+                "-I",
+                "-B",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/fibonacci.py"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-6_p70jkr/rss.txt",
+                "--",
+                "/home/dikini/miniforge3/bin/python3.12",
+                "-I",
+                "-B",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/fibonacci.py"
+              ],
+              "wall_seconds": 0.019775686,
+              "user_seconds": 0.013776,
+              "system_seconds": 0.0050089999999999996,
+              "cpu_seconds": 0.018785,
+              "peak_rss_kib": 9188,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "17711\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 1,
+              "position": 5,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "Interpreter startup and Python compilation are part of execution."
+        },
+        "typescript": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/programs/fibonacci.ts",
+              "sha256": "8232635647666cf22d8c27ffe809dbfc8e3210e3e495b38d9f46a0bf63dc94ca"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-smoke-retained/fibonacci/typescript/fibonacci.js",
+            "sha256": "9723b10844222a7386ba3855d3c8bae8b06f7e8b0e8b8da69bdf1e353042c878"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/toolchain/node_modules/typescript/lib/tsc.js",
+                "--strict",
+                "--target",
+                "ES2022",
+                "--module",
+                "commonjs",
+                "--outDir",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/typescript",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/programs/fibonacci.ts"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-_0fmirnj/rss.txt",
+                "--",
+                "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/toolchain/node_modules/typescript/lib/tsc.js",
+                "--strict",
+                "--target",
+                "ES2022",
+                "--module",
+                "commonjs",
+                "--outDir",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/typescript",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/programs/fibonacci.ts"
+              ],
+              "wall_seconds": 2.115634682,
+              "user_seconds": 1.725166,
+              "system_seconds": 0.232502,
+              "cpu_seconds": 1.957668,
+              "peak_rss_kib": 269856,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "",
+              "stderr": "",
+              "phase": "transpile",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/typescript/fibonacci.js"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-6u3ggmzl/rss.txt",
+                "--",
+                "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/typescript/fibonacci.js"
+              ],
+              "wall_seconds": 0.032568862,
+              "user_seconds": 0.018399,
+              "system_seconds": 0.011082999999999999,
+              "cpu_seconds": 0.029481999999999998,
+              "peak_rss_kib": 54428,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "17711\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            },
+            {
+              "argv": [
+                "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/typescript/fibonacci.js"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-fxbk6bzo/rss.txt",
+                "--",
+                "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/fibonacci/typescript/fibonacci.js"
+              ],
+              "wall_seconds": 0.031664641,
+              "user_seconds": 0.019014,
+              "system_seconds": 0.010092,
+              "cpu_seconds": 0.029106,
+              "peak_rss_kib": 54316,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "17711\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 1,
+              "position": 2,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    },
+    {
+      "id": "boolean_map_fold",
+      "workload": "boolean_map_fold",
+      "title": "Boolean linked-list map/fold",
+      "input": {
+        "elements": 400
+      },
+      "expected_stdout": "false\n",
+      "oracle": "Exact stdout bytes (UTF-8), successful exit and no timeout.",
+      "boundary": "Fresh process from spawn through exit, including startup, workload, result output and teardown. Oracle checked afterward.",
+      "lanes": {
+        "core": {
+          "sources": [
+            {
+              "path": "benchmarks/pure/boolean_map_fold.ash",
+              "sha256": "9296b9762c5d03f2e6a8e55c87a851c316e5e6205c61ad81e4426e156d20e8e4"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-smoke-retained/boolean_map_fold/core/program",
+            "sha256": "d609139a680dbae3f6c03cc629f5418627df049afa89e84d890cd3d8f836d050"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/boolean_map_fold.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-_kkrs6rf/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "evaluator",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/core/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/boolean_map_fold.ash"
+              ],
+              "wall_seconds": 0.476171743,
+              "user_seconds": 0.198936,
+              "system_seconds": 0.239724,
+              "cpu_seconds": 0.43866,
+              "peak_rss_kib": 140692,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/core/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-chz64ayn/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/core/program"
+              ],
+              "wall_seconds": 0.009556054,
+              "user_seconds": 0.003446,
+              "system_seconds": 0.00284,
+              "cpu_seconds": 0.006286,
+              "peak_rss_kib": 5548,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "false\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 3,
+              "returncode": 0,
+              "valid": true
+            },
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/core/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-6n57avmm/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/core/program"
+              ],
+              "wall_seconds": 0.00663115,
+              "user_seconds": 0.0050149999999999995,
+              "system_seconds": 0.001009,
+              "cpu_seconds": 0.006024,
+              "peak_rss_kib": 5720,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "false\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 1,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "llvm": {
+          "sources": [
+            {
+              "path": "benchmarks/pure/boolean_map_fold.ash",
+              "sha256": "9296b9762c5d03f2e6a8e55c87a851c316e5e6205c61ad81e4426e156d20e8e4"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-smoke-retained/boolean_map_fold/llvm/program",
+            "sha256": "bc311b1b11d04370a1a4532b634d0532b2b3204f85d8ce83e3a1db5c36ab01c5"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/boolean_map_fold.ash"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-r9xb7yxe/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/release/ash",
+                "build",
+                "--message-format",
+                "json",
+                "--backend",
+                "llvm",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--output",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/llvm/program",
+                "--cargo-target-dir",
+                "/home/dikini/Projects/ash-lang/target",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/boolean_map_fold.ash"
+              ],
+              "wall_seconds": 1.213205707,
+              "user_seconds": 0.831407,
+              "system_seconds": 0.29115199999999997,
+              "cpu_seconds": 1.1225589999999999,
+              "peak_rss_kib": 165228,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/llvm/program\n",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-pxhyqbps/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/llvm/program"
+              ],
+              "wall_seconds": 0.006801139,
+              "user_seconds": 0.001544,
+              "system_seconds": 0.004445999999999999,
+              "cpu_seconds": 0.00599,
+              "peak_rss_kib": 5300,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "false\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            },
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/llvm/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-or8tfxtb/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/llvm/program"
+              ],
+              "wall_seconds": 0.007627875,
+              "user_seconds": 0.0018499999999999999,
+              "system_seconds": 0.004,
+              "cpu_seconds": 0.00585,
+              "peak_rss_kib": 5436,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "false\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 1,
+              "position": 5,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "c": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/programs/boolean_map_fold.c",
+              "sha256": "5aa3101136d0bffeffc678d60ae8a833ceed3ee512dea4eb714d7c4dfecf6411"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-smoke-retained/boolean_map_fold/c/program",
+            "sha256": "1b2f3c85524b84e4d28567e6fe885f784a77eebd25494ef42c4d61e39c54eca3"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/usr/lib/llvm-21/bin/clang",
+                "-O3",
+                "-std=c17",
+                "-ffp-contract=off",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/programs/boolean_map_fold.c",
+                "-o",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/c/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-wros0bwe/rss.txt",
+                "--",
+                "/usr/lib/llvm-21/bin/clang",
+                "-O3",
+                "-std=c17",
+                "-ffp-contract=off",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/programs/boolean_map_fold.c",
+                "-o",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/c/program"
+              ],
+              "wall_seconds": 0.100251316,
+              "user_seconds": 0.048684,
+              "system_seconds": 0.044909,
+              "cpu_seconds": 0.093593,
+              "peak_rss_kib": 95492,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/c/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-g4wfz51c/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/c/program"
+              ],
+              "wall_seconds": 0.002418521,
+              "user_seconds": 0.000896,
+              "system_seconds": 0.001217,
+              "cpu_seconds": 0.002113,
+              "peak_rss_kib": 1620,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "false\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 2,
+              "returncode": 0,
+              "valid": true
+            },
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/c/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-hqbafwa8/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/c/program"
+              ],
+              "wall_seconds": 0.002870332,
+              "user_seconds": 0.0,
+              "system_seconds": 0.001914,
+              "cpu_seconds": 0.001914,
+              "peak_rss_kib": 1616,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "false\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 1,
+              "position": 0,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "rust": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/programs/boolean_map_fold.rs",
+              "sha256": "3752911286b454a73e97a2dee237f0c8612a1a1db4f51f1c90439a5c47b664be"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-smoke-retained/boolean_map_fold/rust/program",
+            "sha256": "c292ee932aac5e71fafa03675f130cdfa5851b15715a5149145c0c62bc283050"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/.rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin/rustc",
+                "--edition",
+                "2024",
+                "-C",
+                "opt-level=3",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/programs/boolean_map_fold.rs",
+                "-o",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/rust/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-0ny28hec/rss.txt",
+                "--",
+                "/home/dikini/.rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin/rustc",
+                "--edition",
+                "2024",
+                "-C",
+                "opt-level=3",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/programs/boolean_map_fold.rs",
+                "-o",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/rust/program"
+              ],
+              "wall_seconds": 0.13586592,
+              "user_seconds": 0.064399,
+              "system_seconds": 0.060677999999999996,
+              "cpu_seconds": 0.125077,
+              "peak_rss_kib": 108072,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "",
+              "stderr": "",
+              "phase": "build",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/rust/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-el4gtmjf/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/rust/program"
+              ],
+              "wall_seconds": 0.003300953,
+              "user_seconds": 0.001227,
+              "system_seconds": 0.00139,
+              "cpu_seconds": 0.002617,
+              "peak_rss_kib": 2404,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "false\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 5,
+              "returncode": 0,
+              "valid": true
+            },
+            {
+              "argv": [
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/rust/program"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-5jirgk6x/rss.txt",
+                "--",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/rust/program"
+              ],
+              "wall_seconds": 0.002786313,
+              "user_seconds": 0.000598,
+              "system_seconds": 0.001816,
+              "cpu_seconds": 0.002414,
+              "peak_rss_kib": 2320,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "false\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 1,
+              "position": 4,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        },
+        "python": {
+          "sources": [
+            {
+              "path": "benchmarks/pure/boolean_map_fold.py",
+              "sha256": "53fbbd85bd7e477462349aabef6b1b3d03f75a8c0222614b80e93c603e7c1743"
+            }
+          ],
+          "artifact": {
+            "path": "/home/dikini/miniforge3/bin/python3.12",
+            "sha256": "1fd6c4acf910da2c2538614ef38a54f793fd72f8bcf2f08f0bf8ca4be4420ae8"
+          },
+          "builds": [],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/miniforge3/bin/python3.12",
+                "-I",
+                "-B",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/boolean_map_fold.py"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-rsd_67_j/rss.txt",
+                "--",
+                "/home/dikini/miniforge3/bin/python3.12",
+                "-I",
+                "-B",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/boolean_map_fold.py"
+              ],
+              "wall_seconds": 0.017286211,
+              "user_seconds": 0.01049,
+              "system_seconds": 0.005601999999999999,
+              "cpu_seconds": 0.016092,
+              "peak_rss_kib": 9424,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "false\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 4,
+              "returncode": 0,
+              "valid": true
+            },
+            {
+              "argv": [
+                "/home/dikini/miniforge3/bin/python3.12",
+                "-I",
+                "-B",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/boolean_map_fold.py"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-jsu7nehj/rss.txt",
+                "--",
+                "/home/dikini/miniforge3/bin/python3.12",
+                "-I",
+                "-B",
+                "/home/dikini/Projects/ash-lang/benchmarks/pure/boolean_map_fold.py"
+              ],
+              "wall_seconds": 0.019023961,
+              "user_seconds": 0.010884999999999999,
+              "system_seconds": 0.005323,
+              "cpu_seconds": 0.016208,
+              "peak_rss_kib": 9368,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "false\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 1,
+              "position": 3,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "Interpreter startup and Python compilation are part of execution."
+        },
+        "typescript": {
+          "sources": [
+            {
+              "path": "benchmarks/suite/programs/boolean_map_fold.ts",
+              "sha256": "21f7f77a76bed2fba4420c89b26437a5bba2c1bd277cf52781e44ebcbfec64a0"
+            }
+          ],
+          "artifact": {
+            "path": "target/bench-suite-smoke-retained/boolean_map_fold/typescript/boolean_map_fold.js",
+            "sha256": "55dbfc632257cce104abbdc0284658a9ef85bf86355e57e2a5b47db6f9e9a913"
+          },
+          "builds": [
+            {
+              "argv": [
+                "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/toolchain/node_modules/typescript/lib/tsc.js",
+                "--strict",
+                "--target",
+                "ES2022",
+                "--module",
+                "commonjs",
+                "--outDir",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/typescript",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/programs/boolean_map_fold.ts"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-9pcdw172/rss.txt",
+                "--",
+                "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/toolchain/node_modules/typescript/lib/tsc.js",
+                "--strict",
+                "--target",
+                "ES2022",
+                "--module",
+                "commonjs",
+                "--outDir",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/typescript",
+                "/home/dikini/Projects/ash-lang/benchmarks/suite/programs/boolean_map_fold.ts"
+              ],
+              "wall_seconds": 2.097449907,
+              "user_seconds": 1.715849,
+              "system_seconds": 0.231366,
+              "cpu_seconds": 1.947215,
+              "peak_rss_kib": 227764,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "",
+              "stderr": "",
+              "phase": "transpile",
+              "round": null,
+              "position": null,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "samples": [
+            {
+              "argv": [
+                "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/typescript/boolean_map_fold.js"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-jfw6b5q7/rss.txt",
+                "--",
+                "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/typescript/boolean_map_fold.js"
+              ],
+              "wall_seconds": 0.030879934,
+              "user_seconds": 0.018977,
+              "system_seconds": 0.009798,
+              "cpu_seconds": 0.028775000000000002,
+              "peak_rss_kib": 49452,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "false\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 0,
+              "position": 1,
+              "returncode": 0,
+              "valid": true
+            },
+            {
+              "argv": [
+                "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/typescript/boolean_map_fold.js"
+              ],
+              "monitor_argv": [
+                "/usr/bin/time",
+                "-f",
+                "%M",
+                "-o",
+                "/tmp/ash-benchmark-5p830k_9/rss.txt",
+                "--",
+                "/home/dikini/.nvm/versions/node/v24.0.1/bin/node",
+                "/home/dikini/Projects/ash-lang/target/bench-suite-smoke-retained/boolean_map_fold/typescript/boolean_map_fold.js"
+              ],
+              "wall_seconds": 0.030625515,
+              "user_seconds": 0.016129,
+              "system_seconds": 0.012228,
+              "cpu_seconds": 0.028357,
+              "peak_rss_kib": 49392,
+              "exit_code": 0,
+              "timed_out": false,
+              "stdout": "false\n",
+              "stderr": "",
+              "phase": "run",
+              "round": 1,
+              "position": 2,
+              "returncode": 0,
+              "valid": true
+            }
+          ],
+          "build_boundary": "One process for source-to-executable build or TypeScript emit. Includes compiler startup, linking where applicable, and teardown."
+        }
+      }
+    }
+  ],
+  "arguments": {
+    "profile": "smoke",
+    "output": "target/bench-suite-smoke-retained",
+    "case": null,
+    "seed": 591721,
+    "repeats": 2,
+    "warmups": 0,
+    "timeout": 120,
+    "build_timeout": 1200,
+    "cache": "/home/dikini/Projects/ash-lang/target",
+    "python": "/home/dikini/miniforge3/bin/python3",
+    "node": "node",
+    "tsc": "/home/dikini/Projects/ash-lang/benchmarks/suite/toolchain/node_modules/typescript/lib/tsc.js",
+    "ash_revision": "33b18b815e32533f1a7179a1f696c5dfe319e828"
+  },
+  "compiler_inputs_sha256": "9836e40c03ba93e34efe8301dc7aa4149f1bb51c128da99a6f013b9ad3607d5a",
+  "runner": [
+    {
+      "path": "benchmarks/suite/run_suite.py",
+      "sha256": "307af706a8d53c2dcdf9d4421cfd194ef6efa1d32e5388b77d33cae9ee3fcd32"
+    },
+    {
+      "path": "benchmarks/pure/run.py",
+      "sha256": "72068ae22ef15a61dcf7db79322b2574c415a6d2819ea76bc8962d472e5c2154"
+    },
+    {
+      "path": "benchmarks/search/run.py",
+      "sha256": "14d6a75ef3ab1696ce584eee2c330f3733a381ec44f92d9575e33083c63e37dc"
+    },
+    {
+      "path": "benchmarks/suite/reference.json",
+      "sha256": "605cdfc864e7e7cb96143998ebb4fe491bf5d098866ecd57876de646ee90b97a"
+    },
+    {
+      "path": "benchmarks/suite/toolchain/package-lock.json",
+      "sha256": "3e519d01009380071b2a50273b6181705122d7f3d6b0cad699ef8fa852119d2c"
+    },
+    {
+      "path": "benchmarks/suite/nsieve-oracles.json",
+      "sha256": "c4f970a0797a32e70abd9a2c7b3a82843a95caa79b66aafc7f8044caccf52359"
+    },
+    {
+      "path": "benchmarks/suite/oracles.py",
+      "sha256": "2e13bfb87636587246861b6977a78cae8e8bf4aa16dd6279c9dcf33cf3d82fb8"
+    }
+  ],
+  "complete": true,
+  "all_oracles_passed": true,
+  "finished_at": "2026-11-29T06:11:15.976453+00:00"
+}

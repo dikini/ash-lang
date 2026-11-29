@@ -1,0 +1,146 @@
+[
+  {
+    "id": "argv",
+    "title": "GNU startup argv via narrow FFI",
+    "source": "benchmarks/suite/probes/argv.ash",
+    "expected_stdout": "84\n",
+    "purpose": "Expose one byte from the live runtime argument T_T. The Ash Unit entry stays unchanged.",
+    "native": true,
+    "argv": [
+      "T_T"
+    ],
+    "extra_sources": []
+  },
+  {
+    "id": "output",
+    "title": "Native byte output plus host observation",
+    "source": "benchmarks/suite/probes/output.ash",
+    "expected_stdout": "ab\n()\n",
+    "purpose": "Write two Ash-owned bytes through a real typed bridge and observe whether the host adds its own result line.",
+    "native": true,
+    "argv": [],
+    "extra_sources": []
+  },
+  {
+    "id": "file",
+    "title": "File input via linked provider",
+    "source": "benchmarks/suite/probes/file.ash",
+    "expected_stdout": "90\n",
+    "purpose": "Return one byte through a scalar result from an actual file read. Does not test bulk transfer or EOF handling.",
+    "native": true,
+    "argv": [],
+    "extra_sources": [
+      "benchmarks/suite/probes/input.txt"
+    ]
+  },
+  {
+    "id": "buffer",
+    "title": "Native byte-buffer boundary",
+    "source": "benchmarks/suite/probes/buffer.ash",
+    "expected_stdout": "173\n",
+    "purpose": "Allocate 40,960,000 zeroed bytes, read the last byte, write it, read it again and release. Does not run the full capacity or index workload.",
+    "native": true,
+    "argv": [],
+    "extra_sources": []
+  },
+  {
+    "id": "bytes",
+    "title": "Managed bytes and UTF-8",
+    "source": "benchmarks/suite/probes/bytes.ash",
+    "expected_stdout": "(3, true, 169)\n",
+    "purpose": "Round-trip non-ASCII UTF-8, append one byte, and check byte index and count.",
+    "native": false,
+    "argv": [],
+    "extra_sources": []
+  },
+  {
+    "id": "remainder",
+    "title": "Unsigned machine remainder",
+    "source": "benchmarks/suite/probes/remainder.ash",
+    "expected_stdout": "3\n",
+    "purpose": "Compute 4294967295 modulo seven through the canonical builtin. Tests one operation and width.",
+    "native": false,
+    "argv": [],
+    "extra_sources": []
+  },
+  {
+    "id": "depth",
+    "title": "Non-tail recursion depth",
+    "source": "benchmarks/suite/probes/depth.ash",
+    "expected_stdout": "600\n",
+    "purpose": "Call recursively 600 times with work after each return. Tests linear call depth, not runtime work at large inputs.",
+    "native": false,
+    "argv": [],
+    "extra_sources": []
+  },
+  {
+    "id": "tree",
+    "title": "Depth-19 tree materialization",
+    "source": "benchmarks/suite/probes/tree.ash",
+    "expected_stdout": "1048575\n",
+    "purpose": "Construct and recursively count one complete binary stretch tree for the depth-18 reference size. Does not reproduce the full repeated allocation schedule.",
+    "native": false,
+    "argv": [],
+    "extra_sources": []
+  },
+  {
+    "id": "lazy_stream",
+    "title": "Layered delayed producers",
+    "source": "benchmarks/suite/probes/lazy_stream.ash",
+    "expected_stdout": "5\n",
+    "purpose": "Compose two dynamically constructed filters with captured resumptions, then pull the next candidate. Tests delayed state and closure invocation, not prime sieving at size.",
+    "native": false,
+    "argv": [],
+    "extra_sources": []
+  },
+  {
+    "id": "float",
+    "title": "Linked IEEE arithmetic helper",
+    "source": "benchmarks/suite/probes/float.ash",
+    "expected_stdout": "0.1\n",
+    "purpose": "Pass 1.0 and 10.0 through the repository's by-value F64 provider, perform one division and observe the result. Other floating operations and full kernels are separate.",
+    "native": true,
+    "argv": [],
+    "extra_sources": []
+  },
+  {
+    "id": "bigint",
+    "title": "Mathematical integer multiplication",
+    "source": "benchmarks/pure/factorial.ash",
+    "expected_stdout": "64034522846623895262347970319503005850702583026002959458684445942802397169186831436278478647463264676294350575035856810848298162883517435228961988646802997937341654150838162426461942352307046244325015114448670890662773914918117331955996440709549671345290477020322434911210797593280795101545372667251627877890009349763765710326350331533965349868386831339352024373788157786791506311858702618270169819740062983025308591298346162272304558339520759611505302236086810433297255194852674432232438669948422404232599805551610635942376961399231917134063858996537970147827206606320217379472010321356624613809077942304597360699567595836096158715129913822286578579549361617654480453222007825818400848436415591229454275384803558374518022675900061399560145595206127211192918105032491008000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n",
+    "purpose": "Compute 400! and check its exact decimal output. Does not test arbitrary-precision quotient or the digit workloads.",
+    "native": false,
+    "argv": [],
+    "extra_sources": []
+  },
+  {
+    "id": "tail_depth",
+    "title": "Tail recursion depth",
+    "source": "benchmarks/suite/probes/tail_depth.ash",
+    "expected_stdout": "600\n",
+    "purpose": "Count down 600 steps in tail position. Compare against the non-tail recursion control.",
+    "native": false,
+    "argv": [],
+    "extra_sources": []
+  },
+  {
+    "id": "loopback",
+    "title": "Loopback socket open and close",
+    "source": "benchmarks/suite/probes/loopback.ash",
+    "expected_stdout": "(true, true)\n",
+    "purpose": "Open a real loopback TCP listener on an OS-selected port, observe the port and close the socket through typed native calls. It does not test concurrent HTTP progress.",
+    "native": true,
+    "argv": [],
+    "extra_sources": []
+  },
+  {
+    "id": "native_remainder",
+    "title": "Linked U32 remainder alternative",
+    "source": "benchmarks/suite/probes/native_remainder.ash",
+    "expected_stdout": "3\n",
+    "purpose": "Compute the same nonzero-divisor control through a typed C remainder call. Zero and other canonical operation alternatives are outside this probe.",
+    "native": true,
+    "argv": [],
+    "extra_sources": []
+  }
+]
