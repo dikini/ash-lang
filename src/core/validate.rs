@@ -26781,6 +26781,98 @@ machine_one () = match M.i32_from_int 1 {
     }
 
     #[test]
+    fn standalone_build_stops_on_independent_core_validation_refusals() {
+        use crate::{
+            build::{BuildBackend, BuildConfiguration, build_compiled_path},
+            driver::{RunConfiguration, compile_path_with_effect_validation_for_test},
+            types::{EffectRowVariable, TypeVariableId},
+        };
+
+        let fixture = method_evidence_validation_fixture();
+        let entry = fixture.directory.0.join("entry.ash");
+        let output = fixture.directory.write("program", "previous executable");
+        for case in ["dialect", "type", "row", "recursive", "evidence"] {
+            let mut rejection = None;
+            let compiled = compile_path_with_effect_validation_for_test(
+                RunConfiguration {
+                    entry: entry.clone(),
+                    roots: ModuleRoots::empty(),
+                },
+                |mut raw, sources, modules, linked| {
+                    let root = raw.root.index().unwrap();
+                    match case {
+                        "dialect" => raw.nodes[root].dialect = DialectId::PURE,
+                        "type" => raw.nodes[root].ty = Type::Bool,
+                        "row" => {
+                            raw.nodes[root].effects = EffectRow::open(
+                                EffectRowVariable::rigid(TypeVariableId::new(u32::MAX)),
+                                Box::new([]),
+                            )
+                        }
+                        "recursive" => {
+                            let group = raw
+                                .nodes
+                                .iter_mut()
+                                .find_map(|node| {
+                                    if let EffectExprKind::Pure(PureExprKind::Computation(
+                                        PureComputation::RecursiveBind(group),
+                                    )) = &mut node.kind
+                                    {
+                                        Some(group)
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .expect("linked recursive definitions");
+                            let mut members = group.members().to_vec();
+                            members.push(members[0].clone());
+                            *group = crate::core::RecursiveBindingNode::new(members, group.body());
+                        }
+                        "evidence" => {
+                            let anchor = raw
+                                .method_evidence_anchors
+                                .iter_mut()
+                                .find(|anchor| {
+                                    matches!(
+                                        anchor.role,
+                                        MethodEvidenceAnchorRole::Application { .. }
+                                    )
+                                })
+                                .expect("retained method application");
+                            anchor.node = raw.root;
+                        }
+                        _ => unreachable!("listed validation case"),
+                    }
+                    let result = validate_effect_modules_linked_with_work(
+                        raw,
+                        sources,
+                        modules,
+                        linked,
+                        &mut TypeWorkBudget::with_limit(core_validation_type_work_limit()),
+                    );
+                    let Err(error) = &result else {
+                        panic!("accepted corrupted Core: {case}");
+                    };
+                    let reason = error.reason();
+                    assert_ne!(reason, ValidationReason::Resource, "{case}");
+                    rejection = Some(reason);
+                    result
+                },
+            );
+            let mut configuration = BuildConfiguration::new(output.clone());
+            configuration.backend = BuildBackend::Standalone;
+            let failure = build_compiled_path(compiled, configuration).unwrap_err();
+            assert_eq!(
+                failure.source_failure().unwrap().reason_code(),
+                rejection.expect(case).to_string(),
+                "{case}"
+            );
+            assert_eq!(fs::read(&output).unwrap(), b"previous executable", "{case}");
+            assert!(!fixture.directory.0.join(".ash-build").exists(), "{case}");
+        }
+    }
+
+    #[test]
     fn independent_validation_rejects_a_conversion_without_a_canonical_relation() {
         let file = source();
         let owner = crate::types::NominalTypeId::new(file.id(), 0);

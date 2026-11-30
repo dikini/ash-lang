@@ -42,7 +42,9 @@ type Locals = HashMap<BinderId, Reg>;
 
 #[cfg(test)]
 pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageResult<Program> {
-    lower_effect(core, &[], work)
+    let mut program = lower_effect(core, &[], work)?;
+    normalize(&mut program, work)?;
+    Ok(program)
 }
 
 pub fn lower_effect(
@@ -194,10 +196,14 @@ fn lower_checked(
         .into_iter()
         .map(|body| body.ok_or(Failure::Unsupported("unfinished function")))
         .collect::<StageResult<_>>()?;
-    super::verify::program(&lower.program, lower.work)?;
-    if !lower.program.uses_deferred {
+    Ok(lower.program)
+}
+
+pub(super) fn normalize(program: &mut Program, work: &mut TypeWorkBudget) -> StageResult<()> {
+    super::verify::program(program, work)?;
+    if !program.uses_deferred {
         let mut rewritten = false;
-        for function in &mut lower.program.functions {
+        for function in &mut program.functions {
             for block in &mut function.blocks {
                 if let Some(End::Invoke {
                     operation: Invoke::Instantiate(value),
@@ -205,7 +211,7 @@ fn lower_checked(
                     ..
                 }) = block.end
                     && matches!(
-                        lower.program.types[function.registers[value]],
+                        program.types[function.registers[value]],
                         Repr::Closure { .. }
                     )
                 {
@@ -218,10 +224,10 @@ fn lower_checked(
             }
         }
         if rewritten {
-            super::verify::program(&lower.program, lower.work)?;
+            super::verify::program(program, work)?;
         }
     }
-    Ok(lower.program)
+    Ok(())
 }
 
 struct PendingBody {
@@ -365,29 +371,34 @@ impl<'a> Lowering<'a> {
         ty
     }
 
-    fn constructor_value(&self, id: NodeId) -> StageResult<Option<ConstructorId>> {
-        let node = self.core.node(id).ok_or("missing expression")?;
-        let NodeKind::Pure(kind) = node.kind else {
-            return Ok(None);
-        };
-        match kind {
-            PureExprKind::Value(PureValue::Constructor(node)) => Ok(Some(node.constructor())),
-            PureExprKind::Computation(PureComputation::TypeApplication(application))
-                if application.row_arguments().is_empty() =>
-            {
-                let applied = self
-                    .core
-                    .node(application.function())
-                    .ok_or("missing type application operand")?;
-                if let NodeKind::Pure(PureExprKind::Value(PureValue::Constructor(node))) =
-                    applied.kind
-                {
-                    Ok(Some(node.constructor()))
-                } else {
-                    Ok(None)
-                }
+    fn constructor_value(&mut self, mut id: NodeId) -> StageResult<Option<ConstructorId>> {
+        let mut pending = 0_usize;
+        loop {
+            self.pay(1)?;
+            if self.quote_guards.contains(&id) {
+                return Ok(None);
             }
-            _ => Ok(None),
+            let node = self.core.node(id).ok_or("missing expression")?;
+            match node.kind {
+                NodeKind::Pure(PureExprKind::Value(PureValue::Constructor(constructor))) => {
+                    return Ok(Some(constructor.constructor()));
+                }
+                NodeKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+                    application,
+                ))) => {
+                    pending = pending.checked_add(1).ok_or(Failure::Resource)?;
+                    id = application.function();
+                }
+                NodeKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+                    abstraction,
+                ))) if pending > 0 => {
+                    // Type-only wrappers around a checked constructor do not
+                    // have term captures or execute any prerequisite terms.
+                    pending -= 1;
+                    id = abstraction.body();
+                }
+                _ => return Ok(None),
+            }
         }
     }
 

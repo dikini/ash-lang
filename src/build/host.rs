@@ -919,24 +919,27 @@ pub fn build_path(
     source: RunConfiguration,
     configuration: BuildConfiguration,
 ) -> Result<BuiltProgram, BuildFailure> {
-    let (program, fixed) = if configuration.backend == BuildBackend::Llvm {
-        let (program, linkage) = crate::driver::compile_path_with_linkage(
-            source,
-            super::llvm::FixedHandler::from_linked,
-        )
-        .map_err(|error| BuildFailure(Failure::Source(error)))?;
-        let fixed = linkage
-            .transpose()
-            .map_err(|error| BuildFailure(Failure::Llvm(error)))?
-            .flatten();
-        (program, fixed)
-    } else {
-        let program = compile_path(source).map_err(|error| BuildFailure(Failure::Source(error)))?;
-        (program, None)
-    };
+    if configuration.backend != BuildBackend::Llvm {
+        return build_compiled_path(compile_path(source), configuration);
+    }
+    let (program, linkage) =
+        crate::driver::compile_path_with_linkage(source, super::llvm::FixedHandler::from_linked)
+            .map_err(|error| BuildFailure(Failure::Source(error)))?;
+    let fixed = linkage
+        .transpose()
+        .map_err(|error| BuildFailure(Failure::Llvm(error)))?
+        .flatten();
     build_prepared(prepare_program_with_linkage(
         &program,
         configuration,
         fixed,
     )?)
+}
+
+pub(crate) fn build_compiled_path(
+    compiled: Result<CompiledProgram, FileFailure>,
+    configuration: BuildConfiguration,
+) -> Result<BuiltProgram, BuildFailure> {
+    let program = compiled.map_err(|error| BuildFailure(Failure::Source(error)))?;
+    build_prepared(prepare_program(&program, configuration)?)
 }

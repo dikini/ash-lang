@@ -50,6 +50,69 @@ fn standalone_preparation_rejects_invalid_return_types() {
 }
 
 #[test]
+fn standalone_preparation_rejects_an_unknown_callee_before_tail_lowering() {
+    let mut function = ir::Function::new(ir::UNIT, ir::UNIT);
+    let mut block = 0;
+    let result = function.invoke(
+        &mut block,
+        ir::UNIT,
+        ir::Invoke::Call {
+            callee: ir::Callee::Direct(usize::MAX),
+            arguments: ir::Arguments::Value(0),
+        },
+    );
+    function.end(block, ir::End::Return(result));
+    assert!(matches!(
+        super::prepare(control_fixture(function), &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_tail_lowering_preserves_native_cleanup_after_a_call() {
+    let mut entry = ir::Function::new(ir::UNIT, ir::UNIT);
+    let mut block = 0;
+    let result = entry.invoke(
+        &mut block,
+        ir::UNIT,
+        ir::Invoke::Call {
+            callee: ir::Callee::Direct(1),
+            arguments: ir::Arguments::Value(0),
+        },
+    );
+    entry.emit(
+        block,
+        ir::UNIT,
+        ir::Instruction::NativeCall {
+            import: 0,
+            arguments: Vec::new(),
+            backing: None,
+        },
+    );
+    entry.end(block, ir::End::Return(result));
+    let mut program = control_fixture(entry);
+    let mut target = ir::Function::new(ir::UNIT, ir::UNIT);
+    target.end(0, ir::End::Return(0));
+    program.functions.push(target);
+    program.imports.push(ir::NativeImport {
+        name: "fixture_release".to_owned(),
+        arguments: Vec::new(),
+        result: ir::NativeReturn::Void,
+    });
+    let mut work = TypeWorkBudget::unbounded();
+    lower::normalize(&mut program, &mut work).unwrap();
+    super::tail::lower(&mut program, &mut work).unwrap();
+    super::verify::program(&program, &mut work).unwrap();
+    assert!(
+        matches!(program.functions[0].blocks[0].end, Some(ir::End::Invoke { operation: ir::Invoke::Call { .. }, success, .. }) if success == block)
+    );
+    assert!(matches!(
+        program.functions[0].blocks[block].instructions.as_slice(),
+        [(_, ir::Instruction::NativeCall { import: 0, .. })]
+    ));
+}
+
+#[test]
 fn standalone_verifier_rejects_values_outside_their_success_path() {
     let mut function = ir::Function::new(ir::UNIT, ir::UNIT);
     let test = function.emit(0, ir::BOOL, ir::Instruction::Bool(true));
@@ -374,6 +437,8 @@ fn standalone_verifier_checks_the_owner_of_a_recursive_slot() {
     let owner = program.types.len();
     program.types.extend([ir::Repr::Nominal, ir::Repr::Nominal]);
     let slot_layout = program.recursive_slot_layout(owner);
+    let variant_layout = program.layout(false, Some((owner, 0)), vec![]);
+    program.recursive_data = true;
     program.recursive_groups.push(vec![slot_layout]);
     let mut block = 0;
     let function = &mut program.functions[0];
@@ -392,6 +457,29 @@ fn standalone_verifier_checks_the_owner_of_a_recursive_slot() {
         },
     );
     let reference = function.emit(block, owner, ir::Instruction::RecursiveRef(slot));
+    let record = function.invoke(
+        &mut block,
+        ir::STORAGE,
+        ir::Invoke::Reserve {
+            layout: variant_layout,
+            work: 1,
+            site: ir::Reservation::Nullary,
+        },
+    );
+    let value = function.emit(
+        block,
+        owner,
+        ir::Instruction::Initialize {
+            record,
+            layout: variant_layout,
+            fields: Vec::new(),
+        },
+    );
+    function.emit(
+        block,
+        ir::UNIT,
+        ir::Instruction::SetRecursive { slot, value },
+    );
     function.end(block, ir::End::Return(0));
     super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
 
@@ -399,6 +487,120 @@ fn standalone_verifier_checks_the_owner_of_a_recursive_slot() {
     assert!(matches!(
         super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
         Err(ir::Failure::Invalid(_))
+    ));
+    program.functions[0].registers[reference] = owner;
+    program.functions[0].blocks[block].instructions[1].1 = ir::Instruction::SetRecursive {
+        slot,
+        value: reference,
+    };
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+    program.functions[0].blocks[block].instructions.pop();
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+
+    let function = &mut program.functions[0];
+    let return_to_caller = function.blocks[block].end.take().unwrap();
+    let forwarded = function.block(Some(owner));
+    function.end(
+        block,
+        ir::End::Jump {
+            block: forwarded,
+            value: reference,
+        },
+    );
+    let alias = function.parameter(forwarded);
+    function.emit(
+        forwarded,
+        ir::UNIT,
+        ir::Instruction::SetRecursive { slot, value: alias },
+    );
+    function.end(forwarded, return_to_caller);
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+
+    let function = &mut program.functions[0];
+    function.blocks[forwarded].instructions[0].1 = ir::Instruction::SetRecursive { slot, value };
+    let before_write = function
+        .blocks
+        .iter()
+        .position(|block| block.instructions.iter().any(|(reg, _)| *reg == reference))
+        .unwrap();
+    let initialize = function.blocks[before_write].end.take().unwrap();
+    let selected = function.block(None);
+    let skipped = function.block(None);
+    let branch = function.emit(before_write, ir::BOOL, ir::Instruction::Bool(false));
+    function.end(
+        before_write,
+        ir::End::Branch {
+            test: branch,
+            yes: selected,
+            no: skipped,
+        },
+    );
+    function.end(selected, initialize);
+    function.emit(
+        skipped,
+        ir::BOOL,
+        ir::Instruction::TagIs {
+            record: reference,
+            layout: variant_layout,
+        },
+    );
+    function.end(skipped, ir::End::Unreachable);
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+    let skipped_body = &mut program.functions[0].blocks[skipped];
+    skipped_body.instructions.clear();
+    skipped_body.end = Some(ir::End::Return(0));
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+
+    let function = &mut program.functions[0];
+    let initialize = function.blocks[selected]
+        .end
+        .replace(ir::End::Unreachable)
+        .unwrap();
+    function.blocks[skipped].end = Some(ir::End::Unreachable);
+    function.blocks[before_write].end = None;
+    let mut call = before_write;
+    let tested = function.invoke(
+        &mut call,
+        ir::BOOL,
+        ir::Invoke::Call {
+            callee: ir::Callee::Direct(1),
+            arguments: ir::Arguments::Value(reference),
+        },
+    );
+    function.end(call, initialize);
+    function.result = ir::BOOL;
+    function.blocks[forwarded].end = Some(ir::End::Return(tested));
+    let mut reader = ir::Function::new(owner, ir::BOOL);
+    let tag = reader.emit(
+        0,
+        ir::BOOL,
+        ir::Instruction::TagIs {
+            record: 0,
+            layout: variant_layout,
+        },
+    );
+    reader.end(0, ir::End::Return(tag));
+    program.functions.push(reader);
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(
+            "standalone recursive record is read before initialization"
+        ))
     ));
 }
 
@@ -447,6 +649,52 @@ fn standalone_verifier_requires_the_native_pair_reply_reservation() {
         unreachable!("expected the native reply reservation");
     };
     *site = ir::Reservation::Ordinary;
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+
+    let Some(ir::End::Invoke {
+        operation: ir::Invoke::Reserve { site, work, .. },
+        ..
+    }) = &mut program.functions[0].blocks[0].end
+    else {
+        unreachable!("expected reservation");
+    };
+    *site = ir::Reservation::NativePair(0);
+    *work = 2;
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+
+    let Some(ir::End::Invoke {
+        operation: ir::Invoke::Reserve { work, .. },
+        ..
+    }) = &mut program.functions[0].blocks[0].end
+    else {
+        unreachable!("expected reservation");
+    };
+    *work = 3;
+    program.imports.push(ir::NativeImport {
+        name: "fixture_trace".into(),
+        arguments: vec![],
+        result: ir::NativeReturn::Void,
+    });
+    let function = &mut program.functions[0];
+    let trace = function.registers.len();
+    function.registers.push(ir::UNIT);
+    function.blocks[block].instructions.insert(
+        0,
+        (
+            trace,
+            ir::Instruction::NativeCall {
+                import: 1,
+                arguments: vec![],
+                backing: None,
+            },
+        ),
+    );
     assert!(matches!(
         super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
         Err(ir::Failure::Invalid(_))
@@ -1016,6 +1264,7 @@ fn checked_core_admission() {
         assert_eq!(observed.value_display(), expected);
         let mut work = TypeWorkBudget::unbounded();
         let mut graph = lower::lower_pure(core, &mut work).unwrap();
+        lower::normalize(&mut graph, &mut work).unwrap();
         super::tail::lower(&mut graph, &mut work).unwrap();
         assert!(!graph.uses_deferred);
         if graph.display.is_some() {
@@ -2164,6 +2413,77 @@ fn nominal_results() {
 
 #[test]
 #[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn standalone_recursive_reads_share_forwarding_paths() {
+    use std::fmt::Write as _;
+
+    const JOINS: usize = 24;
+    let mut source = String::from(
+        r#"type Stream = End
+    | Next(Stream)
+
+read : Stream -> Bool
+read stream = match stream {
+    End => false
+    Next(_) => true
+}
+
+choose : Bool -> Bool
+choose flag = {
+    let stream0 = match flag {
+        true => {
+            let rec cycle : Stream = Next(cycle)
+            cycle
+        }
+        false => End
+    }
+"#,
+    );
+    for index in 0..JOINS {
+        writeln!(
+            source,
+            "    let stream{} = match flag {{\n        true => stream{index}\n        false => stream{index}\n    }}",
+            index + 1
+        )
+        .unwrap();
+    }
+    writeln!(
+        source,
+        "    read stream{JOINS}\n}}\n\nmain : Unit -> (Bool, Bool)\nmain () = (choose true, choose false)"
+    )
+    .unwrap();
+
+    let directory = env::temp_dir().join(format!("ash-recursive-joins-{}", std::process::id()));
+    fs::create_dir_all(&directory).unwrap();
+    let entry = directory.join("entry.ash");
+    fs::write(&entry, source).unwrap();
+    let compiled = compile(entry);
+    let expected = crate::driver::execute(&compiled).unwrap();
+    assert_eq!(expected.value_display(), "(true, false)");
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let mut work = TypeWorkBudget::default();
+    let mut graph = lower::lower(core, &mut work).expect("lower repeated shared joins");
+    super::tail::lower(&mut graph, &mut work).unwrap();
+    super::verify::program(&graph, &mut work).unwrap();
+    assert_eq!(
+        execute::execute_display(&graph),
+        Ok(expected.value_display())
+    );
+    let native = publish(&compiled, directory.join("program"), &[]);
+    let output = command(Command::new(native).env_clear());
+    assert_eq!(
+        output.stdout,
+        format!(
+            "{} : {}\n",
+            expected.value_display(),
+            expected.type_display()
+        )
+        .as_bytes()
+    );
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
 fn ordinary_data() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let directory = env::var_os("ASH_DN0072_OUTPUT")
@@ -2187,16 +2507,52 @@ fn ordinary_data() {
     ];
     for (name, source) in [
         (
+            "branch-local-recursion",
+            r#"type Stream = End
+    | Next(Stream)
+
+choose : Bool -> Bool
+choose flag = {
+    let stream = match flag {
+        true => {
+            let rec cycle : Stream = Next(cycle)
+            cycle
+        }
+        false => End
+    }
+    match stream {
+        End => false
+        Next(_) => true
+    }
+}
+
+main : Unit -> (Bool, Bool)
+main () = (choose true, choose false)
+"#,
+        ),
+        (
             "mutual-data",
             r#"type Stream = Next(Int, Stream)
 
-main : Unit -> (Int, Stream, Stream)
-main () = {
+head : Stream -> Int
+head stream = {
+    let Next(value, _) = stream
+    value
+}
+
+observe : Bool -> (Int, Stream, Stream)
+observe flag = {
     let rec ones : Stream = Next(1, twos)
     and twos : Stream = Next(2, ones)
-    let Next(value, _) = twos
-    (value, ones, ones)
+    let selected = match flag {
+        true => ones
+        false => twos
+    }
+    (head selected + head selected + head twos, ones, ones)
 }
+
+main : Unit -> (Int, Stream, Stream)
+main () = observe true
 "#,
         ),
         (

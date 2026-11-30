@@ -431,6 +431,28 @@ new observer for these representations. Existing nominal renderers resolve
 erased generic fields and toolchain probes cover recursive and
 higher-kinded observations.
 
+The standalone build preserves independent Core refusals for wrong dialect,
+type, row, duplicate recursive binders, and altered method evidence. The
+boundary fixture preserves an existing output and creates no native build
+directory. Standalone preparation checks its input graph before either
+rewrite. The verifier checks the work and placement of native pair reply
+reservations and rejects recursive backing that can reach a normal exit
+without initialization. Tag and field reads of tracked recursive references
+require an initialized reference. Jump arguments preserve which edge carried
+the reference, so a branch that contributes another value needs no write to
+the recursive slot. Calls verify reachable captures and arguments. A slot
+stores the concrete record produced by its guarded constructor. A tail-transfer
+fixture retains native completion in the ordinary call continuation.
+
+Content checks follow the constructor written to each reachable recursive
+slot. Each value has one node per kind of check, including values in guarded
+cycles. When a write does not dominate the use, the verifier follows origins
+back to the use and stops at jumps that prove the write. A route that reaches
+the use without such a jump fails the check.
+Dominated uses can reuse completed slot checks that required no incoming-edge
+assumption and checks that covered every alternative of a forwarded value.
+Repeated joins share nodes while retaining their distinct incoming edges.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline

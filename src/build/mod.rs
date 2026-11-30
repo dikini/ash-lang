@@ -15,6 +15,9 @@ mod stage0;
 
 pub(crate) use image::AdmittedImageEffectProgram;
 
+#[cfg(test)]
+pub(crate) use host::build_compiled_path;
+
 pub use host::{
     BuildBackend, BuildConfiguration, BuildFailure, BuiltProgram, NATIVE_TARGET, NativeLinkInput,
     PreparedProgramBuild, build_path, build_prepared, prepare_program,

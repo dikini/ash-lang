@@ -90,6 +90,7 @@ pub(super) fn prepare_pure(
 }
 
 fn prepare(mut program: ir::Program, work: &mut TypeWorkBudget) -> Result<PreparedCode, Failure> {
+    lower::normalize(&mut program, work)?;
     tail::lower(&mut program, work)?;
     verify::program(&program, work)?;
     Ok(PreparedCode {
