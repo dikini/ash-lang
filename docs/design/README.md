@@ -153,6 +153,9 @@ and exclusions remain at their linked owners.
 
 ### Compiler transformations and backends
 
+- [DN-0077: Standalone LLVM parity with Core and retirement of hosted LLVM](DN-0077-standalone-llvm-core-parity.md)
+  defines the Core admission and execution parity target and the evidence
+  required before retiring hosted LLVM.
 - [DN-0076: Core continuation resumption](DN-0076-core-continuation-resumption.md)
   sets the profiling and retention criteria for a bounded evaluator experiment
   on ordinary match resumption.

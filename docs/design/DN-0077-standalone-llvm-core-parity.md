@@ -1,81 +1,198 @@
 # DN-0077: Standalone LLVM parity with Core and retirement of hosted LLVM
 
 - ID: `DN-0077`
-- Status: exploring
+- Status: accepted
 - Related: [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md),
   [TASK-0077](../tasks/TASK-0077-standalone-llvm-builds.md),
   [DN-0072](DN-0072-stage-0-native-executable-requirements.md),
   [DN-0071](DN-0071-block-lowering-experiment.md)
 
-> This design note is informative. It does not define current Ash or accept an architecture.
+The scope of this note is the parity target for standalone LLVM and the
+evidence required to establish parity and retire hosted LLVM. The qualified
+standalone profile is implemented. Full parity, the remaining implementation
+choices below, and retirement are pending.
+[AD-0018](../decisions/AD-0018-standalone-llvm-builds.md) governs current build
+behavior, including the availability of hosted LLVM. The specification governs
+Core admission and execution.
 
-## Question
+## Parity target
 
-What work remains to bring standalone LLVM (`BuildBackend::Standalone` under `src/build/stage0`) to feature parity with checked Core and its evaluator (`src/core/` and `src/eval/`), assuming hosted LLVM (`BuildBackend::Llvm`, `src/build/llvm.rs`, `--backend llvm`) is deprecated and will be removed with no new work done solely for it?
+On the supported x86-64 GNU target, every independently validated executable
+Pure or Effect Core program must be accepted for standalone lowering. Every
+program that fails Core validation must be rejected before standalone lowering.
+Reuse the independent Core validation boundary for both dialects. A lowering or
+representation limitation on a validated program is a parity defect. When Core
+admits a new executable form, its standalone lowering and differential evidence
+belong in the same delivery.
+[Core validation](../../spec/elaboration.md#validation-boundary)
 
-## Context
+For the same admitted native bindings, standalone must preserve the result
+and its displayed type, or the terminal failure at the corresponding point
+in execution. Compare which work completed, the order of native calls and
+releases, and the outcome of managed teardown. A valid program can fail when
+the build or runtime resolves a required native binding. Compare binding
+failures under the same binding mode and report them at the point of
+resolution.
+[Core execution and native-binding admission](../../spec/dynamic-semantics.md#initial-configuration)
 
-Ash currently builds native executables through three variants of `BuildBackend` in [host.rs](../../src/build/host.rs):
+Use equivalent target, toolchain, and provider conditions when comparing builds.
+Record tool, linker, loader, and host resource failures at their own boundaries.
+Keep standalone executables free of Rust runtime dependencies and embedded
+Core images. Compiler-host transformer invocation is a separate entry contract
+from executable Pure and Effect Core.
+[DN-0072](DN-0072-stage-0-native-executable-requirements.md)
 
-- `Evaluator`: embeds a serialized Core image into a generated Rust host that runs the Rust evaluator ([emit.rs](../../src/build/emit.rs)).
-- `Llvm` (hosted LLVM): lowers Effect Core to LLVM IR inside a generated Rust host that calls back into `eval::LlvmRuntime` via `%step` ([llvm.rs](../../src/build/llvm.rs)). It refuses `Pure` Core, quote guards, `NewtypeConversion`, `IntegerSplit256`, machine `Mul`/`Div`/`Rem` and comparisons, `CheckedSub`/`CheckedDiv`/`CheckedRem`, local `TypeAbstraction`s inside `RecursiveBind`, AST depth `>= 128`, and calls deeper than `LLVM_NATIVE_CALL_DEPTH_LIMIT = 512`. It also prints only `{value}` and exits with `1` on runtime failure.
-- `Standalone` (stage-0 LLVM): lowers both `Pure` and `Effect` Core to typed SSA IR, emits LLVM IR plus C runtime helpers, and links an executable directly with `clang-21`, `llvm-objcopy-21`, and declared native inputs on `x86_64-unknown-linux-gnu` ([stage0/mod.rs](../../src/build/stage0/mod.rs)).
+## Current evidence and remaining work
 
-[TASK-0077](../tasks/TASK-0077-standalone-llvm-builds.md) records parity across the 304-entry fixture sweep, the valid corpus, machine scalars, checked `I32` arithmetic, interface-backed effects, scoped native calls, tail-call transfers, and explicit control spilling beyond 512 frames.
+[TASK-0077](../tasks/TASK-0077-standalone-llvm-builds.md#core-parity-checks)
+records a 304-entry sweep of fixtures that returned results, a valid-corpus
+comparison, and separate linked probes for effects, scalars, native completion,
+tail transfers, and explicit control. Full parity also requires evidence for
+Core validation refusals and terminal failures.
 
-Five parity gaps and one cleanup obligation remain between Core and standalone LLVM:
+### Confirm lowering and observation gaps against validated Core
 
-1. **Non-closure deferred `TypeAbstraction`s.** Core validation ([validate.rs](../../src/core/validate.rs)) and the Effect Core evaluator ([machine.rs](../../src/eval/machine.rs)) allow `TypeAbstraction` over any well-typed body. In `Effect` Core lowering ([expression.rs](../../src/build/stage0/lower/expression.rs)), `direct_scheme` handles syntactic `Function`, `Variable`, payload `Constructor`, and `TypeApplication` chains over them; any other `TypeAbstraction` falls back to `deferred_scheme` ([scheme.rs](../../src/build/stage0/lower/scheme.rs)), which requires `Repr::Closure` because it encodes deferred recipes with a low-bit tag on a closure pointer and rejects non-closure types with `"deferred evidence must produce a callable"`. Under [current static semantics](../../spec/static-semantics.md), source elaboration only generalizes function-typed globals, interface methods, and anonymous-function local bindings, so this is a Core IR gap today rather than a source-Ash rejection; future polymorphic values or Core transforms producing non-closure `TypeAbstraction`s in Effect Core would expose it.
-2. **Multi-layer `TypeAbstraction` in local `RecursiveBind`.** Core evaluation strips an arbitrary chain of `TypeAbstraction` nodes in `enter_recursive_binding` ([machine.rs](../../src/eval/machine.rs)). Standalone [recursive.rs](../../src/build/stage0/lower/recursive.rs) unwraps at most one `TypeAbstraction` and requires the inner node to be `PureValue::Function` or `PureValue::Intrinsic` (with cyclic data limited to `Repr::Nominal`, matching Core's `guarded_data_root`).
-3. **Result observation completeness and preparation cost.** Standalone [lower.rs](../../src/build/stage0/lower.rs) rejects `Repr::Erased` entry results, and `schedule_display` in [observe.rs](../../src/build/stage0/lower/observe.rs) checks `ty.function_view().is_some()`, which returns `None` on `Type::Forall`, causing `Forall`-typed composite fields to fail lowering. In addition, [TASK-0077](../tasks/TASK-0077-standalone-llvm-builds.md) notes that recursive edges expanding a higher-kinded observer recipe can exhaust preparation work before observing a finite value.
-4. **Runtime work budgets, control-stack bounds, and diagnostics.** Standalone emission ([stage0/llvm.rs](../../src/build/stage0/llvm.rs)) defaults to `runtime_work = u64::MAX`, and [control.rs](../../src/build/stage0/llvm/control.rs) initializes `@__ash_s0_control_limit_value = -1` (unbounded beyond `malloc`). Core tracks finite runtime work and bounded frame storage. On failure, standalone executables write a bare `runtime.*` or `internal.*` reason code to `stderr` ([observe.rs](../../src/build/stage0/llvm/observe.rs)), without cleanup/resource details or the formatting and localization options in [render.rs](../../src/render.rs).
-5. **Foreign link-symbol collisions.** Core resolves foreign requests through Rust host callback tables, so Ash-declared C names cannot clash with runtime internals. Standalone links user declarations in the flat C namespace and rejects imports colliding with `main`, `_start`, `stdin`/`stdout`/`stderr`, variadic `printf`/`fprintf`/`snprintf`/`strtold`, or incompatible signatures for libc functions used by the runtime (`malloc`, `free`, `puts`, `fputs`, `fflush`, `open_memstream`, `fclose`, `memcpy`, `memset`, `fwrite`, `calloc`, `bcmp`/`memcmp`, `fputc`, `strchr`, `strtof`, `strtod`, `strtol`, `newlocale`, `uselocale`, `freelocale`) in [native_symbols.rs](../../src/build/stage0/native_symbols.rs).
-6. **Post-Core IR validation and target/ABI scope.** [DN-0072](DN-0072-stage-0-native-executable-requirements.md) specifies an Ash-owned validator over the lowered post-Core IR (SSA dominance, block-parameter types, layout/tag refinements, and cleanup edges) before LLVM emission; today only tail lowering performs a local check ([tail.rs](../../src/build/stage0/tail.rs)). Both Core FFI and standalone are pinned to `x86_64-unknown-linux-gnu` and passive pointer/void/scalar/pointer-pair calls; any [trajectory](../../docs/trajectory.md) expansion (new targets, richer C ABIs, `Float` operations, filesystem, network, concurrency) must land in `stage0` alongside Core.
+Effect Core admits function materialization, inert constructor values and
+variables, transparent type-operation wrappers, and authenticated method adapters
+with restricted bodies. It rejects arbitrary tuple and nominal construction
+inside a type abstraction. Recursive polymorphic function initializers require
+one abstraction directly over a function or intrinsic. Ordinary composite fields
+and entry results cannot contain nested schemes. Use the
+[abstraction rules](../../spec/elaboration.md#explicit-rank-1-operations)
+and [validation rules](../../spec/elaboration.md#validation-boundary) to qualify
+fixtures before changing the representation.
 
-## Constraints
+Audit admitted abstraction and instantiation forms against
+[standalone scheme lowering](../../src/build/stage0/lower/scheme.rs). If an
+admitted form needs a new representation, use the smallest one that preserves
+capture retention, evaluation at each deferred instantiation, and failure
+order. For each entry representation excluded in
+[lowering](../../src/build/stage0/lower.rs), show why Core validation rules
+it out or retain a validated example that standalone must support.
 
-- **No hosted-LLVM investment:** Do not add features, fixes, or parity shims to `src/build/llvm.rs` or `LLVM_HOST_MAIN`. Hosted LLVM stays frozen until retired and removed.
-- **Core remains semantic truth:** For every admitted program, standalone executables must preserve Core's result value and type rendering, terminal failure point, and observable native call/release order ([AD-0018](../decisions/AD-0018-standalone-llvm-builds.md)).
-- **No Rust runtime in standalone binaries:** Standalone outputs must continue to link without Rust crates or embedded Core images ([DN-0072](DN-0072-stage-0-native-executable-requirements.md)).
-- **Closed-world vs. interactive separation:** The evaluator path (`ash run` and `--backend evaluator`) remains the reference for interactive execution, compiler-syntax host callbacks, and JSON/localized compiler diagnostics unless explicitly brought into standalone.
-- **`__ash_` namespace reservation:** All Ash runtime internal symbols use the `__ash_` name prefix. User foreign declarations with a resolved C symbol name starting with `__ash_` are rejected at link preparation. This prevents collisions with current and future runtime helpers without a per-symbol exclusion list. The existing `__ash_s0_*` convention across C helpers (`integer.c`, `packed.c`, `machine.c`, `render_path.c`) is already consistent with this reservation; the [native_symbols.rs](../../src/build/stage0/native_symbols.rs) validator must enforce it in place of expanding the per-symbol list.
-- **Full runtime diagnostic parity:** Standalone executables must produce the same structured runtime failure output as the evaluator path: localized human-readable messages (en-US and Bulgarian), cleanup/teardown detail, and JSON format (`--format json`). They reuse `PreparedRuntimeMessages`, `Message::runtime_*()`, `Catalogue`, and the embedded FTL bundles in `locales/`. Locale selection follows the same `LC_ALL` / `LC_MESSAGES` / `LANG` environment variable precedence as the CLI. Pre-preparing all messages before execution satisfies the constraint that failure reporting must not allocate or format after the fault point.
+The [current observer](../../src/build/stage0/lower/observe.rs) shares one worker
+per nominal declaration and passes renderer arguments at runtime. The
+[observation probe](../../src/build/stage0/probe/generic_observation.rs) covers
+recursive higher-kinded arguments that expand, higher-kinded newtypes, and deep
+values. Use these as controls. A preparation exhaustion claim needs a reproducer
+against the current implementation and a measurement of which phase spends
+the work.
 
-## Candidate directions
+### Preserve native binding identity and ABI
 
-### 1. Retire `BuildBackend::Llvm` cleanly
+The evaluator dispatches through bindings associated with original checked
+symbols. Standalone emits native references in the platform link namespace.
+Its [current collision checks](../../src/build/stage0/native_symbols.rs)
+protect process entry points, C stream objects, and runtime ABI signatures, and
+allow compatible libc declarations. The build renames and localizes generated
+helpers before linking providers. Existing
+[linked tests](../../tests/program_build_native.rs) exercise provider symbols
+with names that overlap generated helpers.
 
-Remove `--backend llvm`, `BuildBackend::Llvm`, `src/build/llvm.rs`, `FixedHandler` linkage plumbing in [host.rs](../../src/build/host.rs), and `LLVM_HOST_MAIN` in [emit.rs](../../src/build/emit.rs). Port any coverage in [program_build_llvm.rs](../../tests/program_build_llvm.rs) not already covered by `stage0` probes to `--backend standalone` (or delete hosted-only internal invariants such as `LlvmRuntime` `%step` hooks in [machine.rs](../../src/eval/machine.rs) once no caller uses them).
+Keep the process and libc ABI checks while finding a way to admit valid Core
+bindings that cannot be represented safely by a direct reference. Compare direct
+references with isolated bindings or typed indirection where needed. Check
+selected provider identity as well as the ABI. Include static and shared inputs,
+interposition, compatible libc imports, and conflicting names and signatures.
+A blanket helper-prefix reservation would reject currently supported providers
+and would leave the libc and process collisions to solve.
 
-### 2. Generalize deferred schemes and observation in `stage0`
+Static linking reports an unresolved required symbol at link time and preserves
+any existing executable. An explicitly loaded library reports failure when the
+runtime opens it or resolves its required symbols, before any call through
+that binding. Shared dependencies of a built executable use the platform
+loader. A missing dependency can stop the process before Ash execution.
+[Native deployment](DN-0072-stage-0-native-executable-requirements.md#native-bindings-and-deployment)
+[Native link inputs](../tools/ash.md#native-link-inputs)
 
-- **Non-closure `TypeAbstraction`s:** Compare two representations in `stage0`:
-  - *Boxed/tagged universal thunk:* represent a deferred `TypeAbstraction` of any `Repr` as a tagged thunk slot or 1-word handle whose `Invoke::Instantiate` evaluates the recipe once and unboxes/recovers the `Repr` result. This preserves zero-overhead `direct_scheme` for functions and constructors while lifting the `Repr::Closure` check in [scheme.rs](../../src/build/stage0/lower/scheme.rs).
-  - *Value-only specialization:* if source Ash continues to restrict `TypeAbstraction` bodies to functions/adapters, document the `Repr::Closure` precondition at Core lowering instead of adding runtime thunking for non-closures.
-- **Observer coverage and memoization:** Add `Type::Forall` handling in `schedule_display` (`DisplayForm::Function` when `scheme_body` is a function, or generic observer handling otherwise), unwrap arbitrary `TypeAbstraction` chains in [recursive.rs](../../src/build/stage0/lower/recursive.rs), and memoize specialized higher-kinded observer instantiations in [observe.rs](../../src/build/stage0/lower/observe.rs) to prevent preparation-budget exhaustion on recursive HKT types.
+The [explicit native-binding evaluator entry](../../src/driver.rs) admits a
+caller-supplied table with missing entries. If execution reaches one, Core
+evaluates the request operand and selects the exact symbol before reporting
+`runtime.foreign-binding`. A local probe with an empty table returned Unit on
+the skipped branch and reported this failure on the reached branch. With a
+direct reference and no provider, standalone reported an undefined
+`fixture_touch` symbol at link time. These outcomes follow their respective
+binding modes.
 
-### 3. Align resource accounting and failure reporting
+### Align runtime resource behavior and diagnostics
 
-- **Runtime work and control bounds:** Define explicit production defaults for `runtime_work` and `@__ash_s0_control_limit_value` instead of `u64::MAX` / `-1`, or expose build/runtime configuration that matches Core's failure semantics (`runtime.work-budget-exhausted`, `runtime.capacity-exhausted`, `runtime.storage-reservation-failed`, `runtime.heap-capacity`).
-- **Diagnostics implementation:** Standalone executables embed the same `locales/en-US.ftl` and `locales/bg.ftl` FTL bundles as the CLI. At startup, before execution begins, they run `PreparedRuntimeMessages::new(catalogue)` using the same `LC_ALL` / `LC_MESSAGES` / `LANG` locale-selection logic, then call `write_runtime_diagnostic()` / `write_runtime_report()` on failure. The [observe.rs](../../src/build/stage0/llvm/observe.rs) failure-emission path must be replaced with this logic; the current bare `runtime.*` reason code output on `stderr` does not meet the parity constraint.
+Ordinary Pure and Effect evaluation start with an unbounded work meter and
+check actual frame reservations. Standalone also starts with a maximal work
+meter and has no finite default for explicit control storage.
+[AD-0018](../decisions/AD-0018-standalone-llvm-builds.md) calls for bounded
+producer work and bounded explicit activation storage. Resolve the default
+limit policy in the build decision before changing defaults. Work and storage
+limits that affect whether execution completes belong in the comparison
+contract. The [evaluator](../../src/eval/machine.rs) and
+[standalone emitters](../../src/build/stage0/llvm.rs) use different storage
+representations, so match injected refusals at corresponding operations.
+Compare refusal before publication, including reservation before a native
+call, completed effects before refusal, and failure during observation.
 
-### 4. Reserve `__ash_` as the runtime symbol namespace
+The source CLI supplies the structured diagnostic reference. Generated
+evaluator hosts print plain errors. Both standalone entry paths currently
+print bare reason codes, including for output-write failure. Cover the
+[scalar entry](../../src/build/stage0/llvm.rs) and
+[compound entry](../../src/build/stage0/llvm/observe.rs) with the same reporting
+contract. Preserve the primary reason, phase, resource facts, cleanup status
+and any teardown failure. Match the source CLI's human, short, and JSON
+formats, English and Bulgarian wording, and locale selection. Specify how a
+built executable selects those settings, including explicit locale and
+environment precedence. Use the canonical catalogue and JSON schema, with
+preparation before execution and allocation-independent reporting on failure.
+One candidate is to generate localized message data at build time for a small
+native writer.
+[AD-0010](../decisions/AD-0010-human-diagnostic-presentation-and-localization.md)
 
-Replace the per-symbol exclusion list in [native_symbols.rs](../../src/build/stage0/native_symbols.rs) with a prefix rule: reject any user foreign declaration whose resolved C symbol name starts with `__ash_`. Retain the existing rejections for `main` and `_start`. All C helpers already use `__ash_s0_*` names, so no helper renames are required. The `validate_imports` function shrinks to two checks (prefix and reserved entry-point names) and no longer needs to enumerate libc symbol signatures.
+### Validate post-Core IR at each consumer boundary
 
-### 5. Add a standalone post-Core IR validator and gate new Core features on `stage0`
+Establish the initial graph contract by construction or validate it before
+the first transform. Validate each transform's output before its next
+consumer. Check termination, SSA dominance, block argument types, call
+signatures, layout and tag refinements, success-only values, and lifetime and
+cleanup obligations on transfers. Include the instantiation rewrite performed
+during [lowering](../../src/build/stage0/lower.rs) and the
+[tail rewrite](../../src/build/stage0/tail.rs).
+[DN-0072 validator contract](DN-0072-stage-0-native-executable-requirements.md#validator-and-llvm-boundary)
 
-Implement a dedicated verifier over `stage0::ir::Program` checking block termination, SSA dominance, register-type agreement, layout/tag refinements on `Field` reads, and valid tail transfers before `llvm::emit` runs. Require every new Core feature, ABI extension, or target added on the [trajectory](../../docs/trajectory.md) to ship with `stage0` lowering and differential checks against Core in `standalone_matches_core_on_the_valid_corpus` ([corpus.rs](../../tests/corpus.rs)).
+### Retire hosted LLVM
 
-## Evidence and experiments
+Retire hosted LLVM after the replacement passes the parity and retained
+coverage gates below and the build decision records the retirement. Audit
+the CLI and Rust build API, including fixed-handler linkage, generated-host
+entry points, and evaluator hooks. Move the 512-frame spill threshold to an
+owner used by standalone before removing its hosted definition. Preserve
+behavioral coverage for handler replies, native completion, scalars, and
+provider binding. Remove tests for retired implementation details after
+checking their remaining callers.
 
-- **Retirement readiness check:** Audit [program_build_llvm.rs](../../tests/program_build_llvm.rs), [foreign_pointer_pair.rs](../../tests/foreign_pointer_pair.rs), [program_build_native.rs](../../tests/program_build_native.rs), and [machine_numerics.rs](../../tests/machine_numerics.rs) to verify every test case on `--backend llvm` has an equivalent `--backend standalone` test before removing `src/build/llvm.rs`.
-- **Non-closure `TypeAbstraction` probe:** Construct a validated Effect Core test with `TypeAbstraction` over a `Tuple` and a `Nominal` value, confirm Core evaluation succeeds, and verify a candidate `stage0` representation matches Core on value, type display, and injected work/storage refusals.
-- **Recursive HKT observer benchmark:** Measure preparation work and emitted IR size on deeply nested expanding higher-kinded data with and without observer-specialization memoization.
-- **Post-Core IR validator check:** Mutate lowered `ir::Program` graphs (missing dominance, mismatched block-parameter `Ty`, untagged `Field` access) and verify the IR verifier rejects them before `llvm::emit`.
+Migrate the [suite benchmark](../../benchmarks/suite/run_suite.py) and the
+[search benchmark](../../benchmarks/search/run.py), including their tool and
+output expectations. Update the tool documentation, localized usage and
+diagnostics, and architectural decisions as part of retirement. Existing
+benchmark receipts describe their recorded backend and revision.
 
-## Open questions
+## Evidence required
 
-1. Which non-Core capabilities of `LlvmRuntime` (if any) still depend on `src/build/llvm.rs` tests, or can `LlvmRuntime` and its `%step` dispatcher in [machine.rs](../../src/eval/machine.rs) be deleted together with `BuildBackend::Llvm`?
-2. Should standalone executables expose configurable `runtime_work` / control-stack bounds (or CLI flags), or should they remain unbounded by default in release binaries while retaining failure paths?
-3. Will source Ash add polymorphic non-function bindings (requiring non-closure `deferred_scheme`), or should Effect Core restrict `TypeAbstraction` or require thunking for all `Repr`s?
+- Compare validated Pure and Effect Core inputs through Core execution,
+  the lowered graph where applicable, and the linked standalone executable.
+  Keep the [valid corpus](../../tests/corpus.rs) as a standing check and
+  add qualified Core fixtures when source cases cannot reach an admitted form.
+- Test the independent Core validator with wrong dialect, forged authority or
+  evidence, and invalid type, row, or recursive-binding structure. At the build
+  entry boundary, verify that Core refusal stops standalone lowering and
+  emission. The standalone preparation API takes checked Core.
+- Check missing required symbols at static link time and missing shared
+  dependencies at load time. For explicit dynamic binding, check library-open
+  and required-symbol failures when the binding is resolved. For a mode that
+  accepts incomplete callback tables, check reached and skipped requests.
+- Compare terminal failures across evaluation, reservation, observation,
+  output and teardown. Check reason, failure point, result publication,
+  process status, and external call and release traces as applicable. Include
+  both entry paths for diagnostic format and output-write failures.
+- Mutate post-Core graphs at the transform boundaries to check rejection of
+  invalid dominance, edge arguments, call signatures, unrefined field reads,
+  leaked success-only values, and invalid lifetime or cleanup transfers.
+- Audit the final link and exercise the replacement build and benchmark
+  commands before retiring the hosted option. Confirm that preserved
+  behavioral tests reach the actual standalone executable.
