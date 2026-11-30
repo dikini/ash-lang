@@ -649,7 +649,8 @@ impl Invocation {
                     // The reference executor keeps the semantic payload.
                     Instruction::Erase(value)
                     | Instruction::Recover(value)
-                    | Instruction::Retag(value) => values[*value],
+                    | Instruction::Retag(value)
+                    | Instruction::ConstructorScheme(value) => values[*value],
                     Instruction::Deferred(value) => {
                         let Value::Closure(function, environment) = values[*value] else {
                             unreachable!("checked deferred recipe");

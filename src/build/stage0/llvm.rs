@@ -176,6 +176,7 @@ fn register_type(program: &Program, ty: Ty) -> &'static str {
         | Repr::Address
         | Repr::Bytes
         | Repr::String
+        | Repr::ValueScheme(_)
         | Repr::Closure { .. } => "ptr",
     }
 }
@@ -409,7 +410,13 @@ fn emit_function(
                     Invoke::Instantiate(value) => {
                         writeln!(ir, "  %scheme_word{block_id} = ptrtoint ptr %r{value} to i64\n  %scheme_tag{block_id} = and i64 %scheme_word{block_id}, 1\n  %deferred{block_id} = icmp ne i64 %scheme_tag{block_id}, 0\n  br i1 %deferred{block_id}, label %materialize{block_id}, label %instantiated{block_id}\nmaterialize{block_id}:").unwrap();
                         emit_call_depth(ir, block_id);
-                        writeln!(ir, "  %scheme_address{block_id} = and i64 %scheme_word{block_id}, -2\n  %scheme{block_id} = inttoptr i64 %scheme_address{block_id} to ptr\n  %entry{block_id} = load ptr, ptr %scheme{block_id}\n  %scheme_reply{block_id} = call {{ i1, i64 }} %entry{block_id}(ptr %ctx, i64 0, ptr %scheme{block_id}, i32 %depth{block_id})\n  %scheme_ok{block_id} = extractvalue {{ i1, i64 }} %scheme_reply{block_id}, 0\n  %scheme_value{block_id} = extractvalue {{ i1, i64 }} %scheme_reply{block_id}, 1\n  %callable{block_id} = inttoptr i64 %scheme_value{block_id} to ptr\n  br label %instantiated{block_id}\ninstantiated{block_id}:\n  %result{block_id} = phi ptr [ %r{value}, %b{block_id} ], [ %callable{block_id}, %call_body{block_id} ]\n  %test{block_id} = phi i1 [ true, %b{block_id} ], [ %scheme_ok{block_id}, %call_body{block_id} ]").unwrap();
+                        writeln!(ir, "  %scheme_address{block_id} = and i64 %scheme_word{block_id}, -2\n  %scheme{block_id} = inttoptr i64 %scheme_address{block_id} to ptr\n  %entry{block_id} = load ptr, ptr %scheme{block_id}\n  %scheme_reply{block_id} = call {{ i1, i64 }} %entry{block_id}(ptr %ctx, i64 0, ptr %scheme{block_id}, i32 %depth{block_id})\n  %scheme_ok{block_id} = extractvalue {{ i1, i64 }} %scheme_reply{block_id}, 0\n  %scheme_value{block_id} = extractvalue {{ i1, i64 }} %scheme_reply{block_id}, 1\n  br label %instantiated{block_id}\ninstantiated{block_id}:\n  %scheme_result{block_id} = phi i64 [ %scheme_word{block_id}, %b{block_id} ], [ %scheme_value{block_id}, %call_body{block_id} ]\n  %test{block_id} = phi i1 [ true, %b{block_id} ], [ %scheme_ok{block_id}, %call_body{block_id} ]").unwrap();
+                        recover_word(
+                            ir,
+                            &format!("result{block_id}"),
+                            &format!("scheme_result{block_id}"),
+                            ty(function.parameter(*success)),
+                        );
                     }
                     Invoke::Call {
                         callee: Callee::Direct(target),
@@ -531,7 +538,7 @@ fn emit_instructions(
             Instruction::Recover(value) => {
                 recover_word(ir, &format!("r{reg}"), &format!("r{value}"), ty(*reg))
             }
-            Instruction::Retag(value) => {
+            Instruction::Retag(value) | Instruction::ConstructorScheme(value) => {
                 writeln!(ir, "  %r{reg} = getelementptr i8, ptr %r{value}, i64 0").unwrap();
             }
             Instruction::Deferred(value) => {

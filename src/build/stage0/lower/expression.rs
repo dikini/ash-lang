@@ -388,12 +388,22 @@ impl<'a> Expression<'a, '_> {
                 lower.coerce(value, ty, self.body, self.block)?
             } else {
                 let (layout, _) = lower.constructor(constructor)?;
-                if !matches!(lower.program.types[ty], Repr::Nominal)
+                let result = match lower.program.types[ty] {
+                    Repr::ValueScheme(result) => result,
+                    _ => ty,
+                };
+                if !matches!(lower.program.types[result], Repr::Nominal)
                     || !lower.program.layouts[layout].fields.is_empty()
                 {
                     return Err("constructor type does not match its layout".into());
                 }
-                Lowering::construct(self.body, &mut self.block, ty, layout, None)
+                let record = Lowering::construct(self.body, &mut self.block, result, layout, None);
+                if result == ty {
+                    record
+                } else {
+                    self.body
+                        .emit(self.block, ty, Instruction::ConstructorScheme(record))
+                }
             };
             return self.value(reg);
         }
@@ -457,7 +467,9 @@ impl<'a> Expression<'a, '_> {
                 PureComputation::TypeAbstraction(scheme) => {
                     if matches!(lower.core, CheckedCore::Pure(_)) {
                         self.push(Task::Visit(scheme.body(), locals))
-                    } else if let Some(value) = lower.direct_scheme(scheme.body())? {
+                    } else if !matches!(lower.program.types[ty], Repr::ValueScheme(_))
+                        && let Some(value) = lower.direct_scheme(scheme.body())?
+                    {
                         self.push(Task::Coerce(ty))?;
                         self.push(Task::Visit(value, locals))
                     } else {
@@ -474,20 +486,6 @@ impl<'a> Expression<'a, '_> {
                 }
                 PureComputation::TypeApplication(application) => {
                     self.push(Task::Coerce(ty))?;
-                    if matches!(lower.core, CheckedCore::Effect(_))
-                        && !matches!(lower.program.types[ty], Repr::Closure { .. })
-                        && let Ok(PureExprKind::Computation(PureComputation::TypeAbstraction(
-                            scheme,
-                        ))) = lower.kind(application.function())
-                        && lower
-                            .core
-                            .type_abstraction_capture_binders(application.function())
-                            .is_some_and(<[_]>::is_empty)
-                    {
-                        // This abstraction has no environment to retain. Evaluate
-                        // its value body here, at the checked instantiation site.
-                        return self.push(Task::Visit(scheme.body(), locals));
-                    }
                     self.push(Task::Instantiate)?;
                     self.push(Task::Visit(application.function(), locals))
                 }
@@ -605,7 +603,14 @@ impl<'a> Expression<'a, '_> {
             application,
         ))) = function.kind
         {
-            return self.generic_call(lower, application, argument, ty, locals);
+            let scheme = lower
+                .core
+                .node(application.function())
+                .ok_or("missing scheme")?;
+            let signature = lower.ty(scheme.ty)?;
+            if !matches!(lower.program.types[signature], Repr::ValueScheme(_)) {
+                return self.generic_call(lower, application, signature, argument, ty, locals);
+            }
         }
         let direct = if let NodeKind::Pure(PureExprKind::Variable(variable)) = function.kind {
             lower.globals.get(&variable.binder()).copied()
@@ -653,12 +658,12 @@ impl<'a> Expression<'a, '_> {
         &mut self,
         lower: &mut Lowering<'a>,
         application: &TypeApplicationNode,
+        generic: Ty,
         argument: NodeId,
         result: Ty,
         locals: Scope,
     ) -> StageResult<()> {
         let function = application.function();
-        let generic = lower.ty(lower.core.node(function).ok_or("missing scheme")?.ty)?;
         let Repr::Closure {
             domain,
             result: returned,

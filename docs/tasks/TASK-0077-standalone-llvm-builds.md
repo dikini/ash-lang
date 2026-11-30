@@ -416,6 +416,21 @@ The repaired candidate passed 10 preparation and verifier tests, 20 linked
 standalone probes, six native-interpretation validation tests, both source
 corpus checks, the linked static and shared provider check, and Clippy.
 
+The lowering delivery keeps explicit Effect value abstractions in managed
+recipes. Instantiation runs the recipe with the checked captures, then
+converts the result to the instantiated representation. A raw nullary
+constructor scheme allocates its record when evaluated and forwards the
+same record through a type application. The Core evaluator now recognizes
+this value through a local alias, as specified by the constructor
+instantiation rule.
+
+Executable results are closed monotypes. The graph-only storage and
+machine-operation result types have no Core source form, and erased root
+types require an open type variable. Ordinary results therefore need no
+new observer for these representations. Existing nominal renderers resolve
+erased generic fields and toolchain probes cover recursive and
+higher-kinded observations.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline

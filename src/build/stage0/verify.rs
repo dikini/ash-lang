@@ -38,6 +38,19 @@ pub(super) fn program(program: &Program, work: &mut TypeWorkBudget) -> StageResu
     {
         return Err(Failure::Invalid("invalid standalone entry"));
     }
+    pay(work, program.types.len())?;
+    for repr in &program.types {
+        if let Repr::ValueScheme(result) = *repr
+            && matches!(
+                program.types.get(result),
+                None | Some(Repr::Storage | Repr::MachineResult)
+            )
+        {
+            return Err(Failure::Invalid(
+                "standalone value scheme requires a one-word result",
+            ));
+        }
+    }
     let mut variants = HashSet::new();
     pay(work, program.layouts.len())?;
     variants
@@ -493,17 +506,33 @@ impl Context<'_> {
             Instruction::Retag(value) => {
                 matches!(
                     (self.repr(program, value)?, repr),
-                    (Repr::Tuple(_), Repr::Tuple(_)) | (Repr::Closure { .. }, Repr::Closure { .. })
+                    (Repr::Tuple(_), Repr::Tuple(_))
+                        | (Repr::Closure { .. }, Repr::Closure { .. })
+                        | (Repr::ValueScheme(_), Repr::ValueScheme(_))
                 ) && program.compatible_word_view(self.ty(value)?, ty, work)?
             }
             Instruction::Deferred(value) => {
+                let result = match repr {
+                    Repr::Closure { .. } => ty,
+                    Repr::ValueScheme(result) => result,
+                    _ => {
+                        return Err(Failure::Invalid(
+                            "standalone deferred value has no scheme layout",
+                        ));
+                    }
+                };
                 program.uses_deferred
-                    && matches!(repr, Repr::Closure { .. })
                     && self.repr(program, value)?
                         == (Repr::Closure {
                             domain: UNIT,
-                            result: ty,
+                            result,
                         })
+            }
+            Instruction::ConstructorScheme(value) => {
+                self.repr(program, value)? == Repr::Nominal
+                    && repr == Repr::ValueScheme(self.ty(value)?)
+                    && matches!(self.definition(value), Some(Instruction::Initialize { layout, fields, .. })
+                        if fields.is_empty() && program.layouts.get(*layout).is_some_and(|layout| layout.tag.is_some()))
             }
             Instruction::RecursivePart {
                 record,
@@ -829,10 +858,11 @@ impl Context<'_> {
         Ok(match *operation {
             Invoke::ForeignBindingFailure => true,
             Invoke::PrepareArguments(_) => result == UNIT,
-            Invoke::Instantiate(value) => {
-                matches!(self.repr(program, value)?, Repr::Closure { .. })
-                    && self.ty(value)? == result
-            }
+            Invoke::Instantiate(value) => match self.repr(program, value)? {
+                Repr::Closure { .. } => self.ty(value)? == result,
+                Repr::ValueScheme(body) => body == result,
+                _ => false,
+            },
             Invoke::IntegerLiteral(literal) => {
                 result == INT && literal < program.integer_literals.len()
             }

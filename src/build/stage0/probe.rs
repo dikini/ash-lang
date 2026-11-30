@@ -454,6 +454,55 @@ fn standalone_verifier_requires_the_native_pair_reply_reservation() {
 }
 
 #[test]
+fn standalone_verifier_rejects_a_two_word_scheme_result() {
+    let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
+    program
+        .types
+        .extend([ir::Repr::Erased, ir::Repr::Address, ir::Repr::Int]);
+    let result = program.types.len();
+    program.types.push(ir::Repr::MachineResult);
+    let recipe = program.types.len();
+    program.types.push(ir::Repr::Closure {
+        domain: ir::UNIT,
+        result,
+    });
+    let scheme = program.types.len();
+    program.types.push(ir::Repr::ValueScheme(result));
+    program.uses_deferred = true;
+
+    let mut function = ir::Function::new(ir::UNIT, result);
+    let value = function.emit(0, ir::INT, ir::Instruction::SmallInt(1));
+    let aggregate = function.emit(
+        0,
+        result,
+        ir::Instruction::MachineConstruct {
+            kind: crate::machine_scalar::ScalarKind::I32,
+            value,
+        },
+    );
+    function.end(0, ir::End::Return(aggregate));
+    program.functions.push(function);
+
+    let entry = &mut program.functions[0];
+    let callable = entry.emit(
+        0,
+        recipe,
+        ir::Instruction::Closure {
+            function: 1,
+            environment: None,
+        },
+    );
+    let value = entry.emit(0, scheme, ir::Instruction::Deferred(callable));
+    let mut block = 0;
+    entry.invoke(&mut block, result, ir::Invoke::Instantiate(value));
+    entry.end(block, ir::End::Return(0));
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
 #[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
 fn standalone_lowers_checked_nullary_constructor_schemes() {
     use crate::{
@@ -518,46 +567,119 @@ fn standalone_lowers_checked_nullary_constructor_schemes() {
         Box::new([(formal, Kind::Type)]),
         Box::new(marker(Type::Variable(formal))),
     );
-    for (name, expected_value, expected_output) in [
-        ("instantiated-abstraction", "Mark", "Mark : Marker<Bool>\n"),
-        ("unused-constructor-binding", "()", "() : Unit\n"),
+    for (name, expected_value, expected_type, cells) in [
+        ("instantiated-abstraction", "Mark", "Marker<Bool>", 1),
+        ("stored-abstraction", "Mark", "Marker<Bool>", 1),
+        ("captured-abstraction", "Mark", "Marker<Bool>", 1),
+        ("unused-abstraction", "()", "Unit", 0),
+        (
+            "reused-abstraction",
+            "(Mark, Mark)",
+            "(Marker<Bool>, Marker<Bool>)",
+            3,
+        ),
+        ("constructor-alias", "Mark", "Marker<Bool>", 1),
+        ("unused-constructor-binding", "()", "Unit", 1),
     ] {
         let mut builder = EffectCoreBuilder::with_effect_registry(Arc::clone(&registry));
         let value = builder
             .constructor(constructor, constructor_type.clone(), origin.clone())
             .unwrap();
-        let root = if name == "instantiated-abstraction" {
-            let result = marker(Type::Bool);
+        let result = marker(Type::Bool);
+        let root = if name.ends_with("abstraction") {
             let body = builder
                 .type_application(value, vec![Type::Bool], result.clone(), origin.clone())
                 .unwrap();
+            let (body, capture) = if name == "captured-abstraction" {
+                let binder = builder.binder(result.clone(), origin.clone()).unwrap();
+                let variable = builder
+                    .variable(binder.id(), result.clone(), origin.clone())
+                    .unwrap();
+                (variable, Some((binder, body)))
+            } else {
+                (body, None)
+            };
             let parameters = vec![(TypeVariableId::new(0), Kind::Type)];
+            let scheme_type = Type::Forall(
+                parameters.clone().into_boxed_slice(),
+                Box::new(result.clone()),
+            );
             let scheme = builder
-                .type_abstraction(
-                    parameters.clone(),
-                    body,
-                    Type::Forall(parameters.into_boxed_slice(), Box::new(result.clone())),
-                    origin.clone(),
-                )
+                .type_abstraction(parameters, body, scheme_type.clone(), origin.clone())
                 .unwrap();
-            builder
-                .type_application(scheme, vec![Type::Unit], result, origin.clone())
-                .unwrap()
+            let root = if name == "instantiated-abstraction" {
+                builder
+                    .type_application(scheme, vec![Type::Unit], result.clone(), origin.clone())
+                    .unwrap()
+            } else {
+                let binder = builder.binder(scheme_type.clone(), origin.clone()).unwrap();
+                let mut instantiate = |argument| {
+                    let variable = builder
+                        .variable(binder.id(), scheme_type.clone(), origin.clone())
+                        .unwrap();
+                    builder
+                        .type_application(variable, vec![argument], result.clone(), origin.clone())
+                        .unwrap()
+                };
+                let (body, body_type) = match name {
+                    "unused-abstraction" => (
+                        builder.unit(Type::Unit, origin.clone()).unwrap(),
+                        Type::Unit,
+                    ),
+                    "reused-abstraction" => {
+                        let values = vec![instantiate(Type::Unit), instantiate(Type::Int)];
+                        let pair = Type::Tuple(Box::new([result.clone(), result.clone()]));
+                        (
+                            builder.tuple(values, pair.clone(), origin.clone()).unwrap(),
+                            pair,
+                        )
+                    }
+                    _ => (instantiate(Type::Unit), result.clone()),
+                };
+                builder
+                    .binding(binder, scheme, body, body_type, origin.clone())
+                    .unwrap()
+            };
+            if let Some((binder, initializer)) = capture {
+                builder
+                    .binding(binder, initializer, root, result, origin.clone())
+                    .unwrap()
+            } else {
+                root
+            }
         } else {
             let binder = builder
                 .binder(constructor_type.clone(), origin.clone())
                 .unwrap();
-            let unit = builder.unit(Type::Unit, origin.clone()).unwrap();
+            let (body, result) = if name == "constructor-alias" {
+                let variable = builder
+                    .variable(binder.id(), constructor_type.clone(), origin.clone())
+                    .unwrap();
+                (
+                    builder
+                        .type_application(
+                            variable,
+                            vec![Type::Bool],
+                            result.clone(),
+                            origin.clone(),
+                        )
+                        .unwrap(),
+                    result,
+                )
+            } else {
+                (
+                    builder.unit(Type::Unit, origin.clone()).unwrap(),
+                    Type::Unit,
+                )
+            };
             builder
-                .binding(binder, value, unit, Type::Unit, origin.clone())
+                .binding(binder, value, body, result, origin.clone())
                 .unwrap()
         };
         let core = validate_effect(builder.finish(root).unwrap(), &[&source]).unwrap();
-        assert_eq!(
-            evaluate_effect(&core).unwrap().value.to_string(),
-            expected_value,
-            "{name}"
-        );
+        let evaluation = evaluate_effect(&core).unwrap();
+        assert_eq!(evaluation.value.to_string(), expected_value, "{name}");
+        assert_eq!(evaluation.retained_heap_cells(), cells, "{name}");
         let mut work = TypeWorkBudget::unbounded();
         let graph = lower::lower(&core, &mut work).unwrap();
         assert_eq!(
@@ -568,7 +690,96 @@ fn standalone_lowers_checked_nullary_constructor_schemes() {
         let prepared = super::prepare_effect(&core, &[], &mut work).unwrap();
         let binary = link_ir(&directory, name, &graph, &[], &prepared.llvm);
         let output = command(Command::new(binary).env_clear());
+        let expected_output = format!("{expected_value} : {expected_type}\n");
         assert_eq!(output.stdout, expected_output.as_bytes(), "{name}");
+        assert!(output.stderr.is_empty(), "{name}");
+        if matches!(
+            name,
+            "unused-abstraction" | "stored-abstraction" | "captured-abstraction"
+        ) {
+            let site = if name == "captured-abstraction" {
+                ir::Reservation::Ordinary
+            } else {
+                ir::Reservation::Nullary
+            };
+            let native = link(
+                &directory,
+                &format!("{name}-reservation"),
+                &graph,
+                Some(site),
+                false,
+                &[],
+            );
+            let output = Command::new(native).env_clear().output().unwrap();
+            if site == ir::Reservation::Nullary {
+                machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
+                let evaluation = evaluate_effect(&core);
+                let remaining = machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.replace(false);
+                if name == "unused-abstraction" {
+                    assert!(remaining);
+                    assert_eq!(evaluation.unwrap().value.to_string(), expected_value);
+                } else {
+                    assert!(!remaining);
+                    assert_eq!(
+                        evaluation.unwrap_err().reason_code(),
+                        super::STORAGE_REFUSED
+                    );
+                }
+            }
+            if name == "unused-abstraction" {
+                assert!(output.status.success());
+                assert_eq!(output.stdout, expected_output.as_bytes());
+            } else {
+                assert_eq!(output.status.code(), Some(2));
+                assert!(output.stdout.is_empty());
+                assert_eq!(
+                    output.stderr,
+                    format!("{}\n", super::STORAGE_REFUSED).as_bytes()
+                );
+            }
+        }
+    }
+
+    let mut builder = EffectCoreBuilder::with_effect_registry(registry);
+    let binder = builder.binder(Type::Bool, origin.clone()).unwrap();
+    let initial = builder.boolean(true, Type::Bool, origin.clone()).unwrap();
+    let captured = builder
+        .variable(binder.id(), Type::Bool, origin.clone())
+        .unwrap();
+    let parameters = vec![(TypeVariableId::new(0), Kind::Type)];
+    let scheme = builder
+        .type_abstraction(
+            parameters.clone(),
+            captured,
+            Type::Forall(parameters.into_boxed_slice(), Box::new(Type::Bool)),
+            origin.clone(),
+        )
+        .unwrap();
+    let body = builder
+        .type_application(scheme, vec![Type::Unit], Type::Bool, origin.clone())
+        .unwrap();
+    let root = builder
+        .binding(binder, initial, body, Type::Bool, origin)
+        .unwrap();
+    let core = validate_effect(builder.finish(root).unwrap(), &[&source]).unwrap();
+    assert_eq!(evaluate_effect(&core).unwrap().value.to_string(), "true");
+    let mut work = TypeWorkBudget::unbounded();
+    let graph = lower::lower(&core, &mut work).unwrap();
+    assert_eq!(execute::execute(&graph, false).0, Ok(true));
+    let prepared = super::prepare_effect(&core, &[], &mut work).unwrap();
+    let threshold = format!(
+        "icmp ult i32 %depth, {}",
+        crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT
+    );
+    assert!(prepared.llvm.contains(&threshold));
+    let explicit = prepared.llvm.replace(&threshold, "icmp ult i32 %depth, 0");
+    for (name, llvm) in [
+        ("scalar-recipe", prepared.llvm.as_str()),
+        ("explicit-scalar-recipe", explicit.as_str()),
+    ] {
+        let executable = link_ir(&directory, name, &graph, &[], llvm);
+        let output = command(Command::new(executable).env_clear());
+        assert_eq!(output.stdout, b"true : Bool\n", "{name}");
         assert!(output.stderr.is_empty(), "{name}");
     }
 }

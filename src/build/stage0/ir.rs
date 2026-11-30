@@ -52,6 +52,8 @@ pub enum Repr {
     Tuple(LayoutId),
     Nominal,
     Closure { domain: Ty, result: Ty },
+    // A tagged recipe or an already constructed, aligned nullary record.
+    ValueScheme(Ty),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -231,6 +233,7 @@ pub enum Instruction {
     Recover(Reg),
     Retag(Reg),
     Deferred(Reg),
+    ConstructorScheme(Reg),
     RecursivePart {
         record: Reg,
         group: usize,
@@ -515,6 +518,10 @@ impl Program {
                     pairs.push((*b, *y));
                     pairs.push((*a, *x));
                 }
+                (Some(Repr::ValueScheme(from)), Some(Repr::ValueScheme(to))) => {
+                    pairs.try_reserve(1).map_err(|_| Failure::Resource)?;
+                    pairs.push((*from, *to));
+                }
                 (Some(Repr::Tuple(from)), Some(Repr::Tuple(to))) => {
                     let (Some(from), Some(to)) = (self.layouts.get(*from), self.layouts.get(*to))
                     else {
@@ -618,6 +625,7 @@ pub(super) fn instruction_operands(op: &Instruction, mut visit: impl FnMut(Reg))
         | Instruction::Recover(value)
         | Instruction::Retag(value)
         | Instruction::Deferred(value)
+        | Instruction::ConstructorScheme(value)
         | Instruction::RecursivePart { record: value, .. }
         | Instruction::RecursiveRef(value)
         | Instruction::PackedLength(value)

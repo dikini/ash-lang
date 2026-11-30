@@ -3346,24 +3346,24 @@ fn instantiated_control(
         return Err(RuntimeFailure::InvalidControlState);
     };
     if let Value::Location(location) = &value {
-        // The validated constructor node, registry fact and returned cell
-        // must agree before a nullary constructor can erase its arguments.
+        // A checked operand can forward the same constructor through a
+        // variable. Authenticate the returned value against its scheme.
         charge_runtime_work(work, 3, RuntimePhase::Evaluation)?;
-        if let PureExprKind::Value(PureValue::Constructor(constructor)) =
-            pure_expression(program, application.function())?
-        {
-            let identity = constructor.constructor();
-            if !program
+        let operand = program
+            .node(application.function())
+            .ok_or(RuntimeFailure::MissingNode)?;
+        if let ExecutableNode::Effect(operand) = operand
+            && let Type::Forall(_, result) = operand.ty.unqualified_shape()
+            && let Some((identity, None)) =
+                heap.get(*location).and_then(HeapCell::constructor_fields)
+            && program
                 .registry()
                 .constructor(identity)
-                .is_some_and(|fact| fact.payload.is_none())
-                || !matches!(
-                    heap.get(*location).and_then(HeapCell::constructor_fields),
-                    Some((found, None)) if found == identity
-                )
-            {
-                return Err(RuntimeFailure::InvalidControlState);
-            }
+                .is_some_and(|fact| {
+                    fact.payload.is_none()
+                        && result.unqualified_shape().outer_nominal() == Some(fact.owner)
+                })
+        {
             return Ok(Control::Return(value));
         }
     }

@@ -204,6 +204,10 @@ fn lower_checked(
                     success,
                     ..
                 }) = block.end
+                    && matches!(
+                        lower.program.types[function.registers[value]],
+                        Repr::Closure { .. }
+                    )
                 {
                     rewritten = true;
                     block.end = Some(End::Jump {
@@ -336,6 +340,14 @@ impl<'a> Lowering<'a> {
                     return Ok(node.ty.function_view().is_some().then_some(value));
                 }
                 PureExprKind::Computation(PureComputation::TypeApplication(application)) => {
+                    let operand = self
+                        .core
+                        .node(application.function())
+                        .ok_or("missing scheme operand")?;
+                    let operand = self.ty(operand.ty)?;
+                    if matches!(self.program.types[operand], Repr::ValueScheme(_)) {
+                        return Ok(None);
+                    }
                     value = application.function();
                 }
                 _ => return Ok(None),

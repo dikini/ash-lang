@@ -346,7 +346,9 @@ entry:
         );
         if let Invoke::Instantiate(value) = operation {
             writeln!(ir, "  %recipe = ptrtoint ptr %r{value} to i64\n  %mark = and i64 %recipe, 1\n  %deferred = icmp ne i64 %mark, 0\n  br i1 %deferred, label %materialize, label %ready\nready:").unwrap();
-            self.store(ir, self.function.parameter(success), &format!("r{value}"));
+            let result = self.function.parameter(success);
+            recover_word(ir, "ready_value", "recipe", self.ty(result));
+            self.store(ir, result, "ready_value");
             self.step(ir, success);
             ir.push_str("materialize:\n  %address = and i64 %recipe, -2\n  %environment = inttoptr i64 %address to ptr\n");
         }
