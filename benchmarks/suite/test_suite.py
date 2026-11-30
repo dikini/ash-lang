@@ -18,6 +18,14 @@ class ResultValidation(unittest.TestCase):
         self.assertFalse(validate_sample(sample, "payload"))
         self.assertTrue(validate_sample(sample, "payload", trim_end=True))
 
+    def test_standalone_usage_requires_the_actual_diagnostic_and_empty_stdout(self):
+        sample = {"exit_code": 2, "timed_out": False, "stdout": "",
+                  "stderr": '{"reason":"invocation.usage"}\n'}
+        self.assertTrue(validate_sample(sample, "", expected_reason="invocation.usage"))
+        self.assertFalse(validate_sample(sample, "", expected_reason="internal.output-write"))
+        self.assertFalse(validate_sample({**sample, "stdout": "45 : Int\n"}, "",
+                                         expected_reason="invocation.usage"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,6 +51,8 @@ pub fn write_runtime_report(
     writer.flush()
 }
 
+pub(crate) const DIAGNOSTIC_SCHEMA_VERSION: u8 = 1;
+
 /// Writes one locale-independent JSON v1 runtime diagnostic.
 ///
 /// This path reads only the existing fixed-size failure data. It constructs no
@@ -66,7 +68,9 @@ pub fn write_runtime_json(
     failure: crate::eval::RuntimeFailure,
 ) -> std::io::Result<()> {
     use crate::eval::{CleanupStatus, RuntimeFailure};
-    fragment(writer, b"{\"schema_version\":1,\"reason\":")?;
+    fragment(writer, b"{\"schema_version\":")?;
+    decimal(writer, usize::from(DIAGNOSTIC_SCHEMA_VERSION))?;
+    fragment(writer, b",\"reason\":")?;
     runtime_json_string(writer, failure.reason_code())?;
     fragment(
         writer,

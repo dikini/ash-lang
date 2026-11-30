@@ -19,13 +19,13 @@ it instead searches for an isolated vertex and requires `Miss`.
 
 ```sh
 RUSTC_WRAPPER= cargo build --offline --locked --release --bin ash
-RUSTC_WRAPPER= python3 -B benchmarks/search/run.py
+RUSTC_WRAPPER= python3 -B benchmarks/search/run.py --standalone
 ```
 
-Use `--depth` repeatedly to select sizes, `--source-only` to measure a frozen
-interpreter without building hosts, or `--llvm` to add a hosted LLVM lane.
-Use `--standalone` to measure Core, hosted LLVM, standalone LLVM, and
-CPython in one run. Use
+Use `--depth` repeatedly to select sizes and `--source-only` to measure a
+frozen interpreter and CPython. The default adds a built evaluator.
+`--standalone` also builds and measures standalone LLVM and checks the
+displayed result type. It requires Clang, Opt and LLVM objcopy 21.1.8. Use
 `--ash` when the release compiler is in a target-specific directory. For a
 compiler built in a different checkout, pass that checkout with
 `--compiler-source-root` to fingerprint its runtime sources.
@@ -36,4 +36,5 @@ lowering, and evaluation. The built evaluator lane loads embedded Core and
 evaluates it. The Python lane starts CPython and runs the equivalent script.
 Wall time, CPU time, and peak RSS use the [pure benchmark's measurement method](../pure/README.md#measurement-boundaries).
 Generated inputs and the raw receipt are written to a new directory under
-`target/search-benchmark` by default.
+`target/search-benchmark` by default. Existing hosted LLVM measurements
+remain tied to the compiler revision and backend in their receipts.

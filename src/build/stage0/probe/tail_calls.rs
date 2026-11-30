@@ -76,10 +76,7 @@ fn mutual_and_captured_tail_calls_keep_one_live_activation() {
     let output = Command::new(full).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert_eq!(
-        output.stderr,
-        format!("{}\n", super::super::CALL_DEPTH_EXHAUSTED).as_bytes()
-    );
+    super::assert_runtime_reason(&output.stderr, super::super::CONTROL_CAPACITY);
 
     super::super::tail::lower(&mut graph, &mut work).unwrap();
     let mut direct = 0;

@@ -471,23 +471,31 @@ fn every_valid_corpus_presentation_has_its_exact_library_and_cli_observation() {
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
-#[test]
-#[ignore = "requires the qualified standalone LLVM toolchain"]
-fn standalone_matches_core_on_the_valid_corpus() {
-    struct BuildDirectory(PathBuf);
+struct StandaloneBuildDirectory(PathBuf);
 
-    impl Drop for BuildDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+impl Drop for StandaloneBuildDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
+}
 
-    let directory = BuildDirectory(std::env::temp_dir().join(format!(
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+fn standalone_build_directory() -> StandaloneBuildDirectory {
+    let directory = StandaloneBuildDirectory(std::env::temp_dir().join(format!(
         "ash-corpus-standalone-{}-{}",
         std::process::id(),
         TEMP_IDS.fetch_add(1, Ordering::Relaxed)
     )));
     fs::create_dir(&directory.0).expect("create standalone build directory");
+    directory
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain"]
+fn standalone_matches_core_on_the_valid_corpus() {
+    let directory = standalone_build_directory();
     let executable = directory.0.join("program");
     for case in VALID_CASES {
         let input = Path::new(case.path);
@@ -510,6 +518,41 @@ fn standalone_matches_core_on_the_valid_corpus() {
             "{}",
             case.id,
         );
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+fn standalone_matches_core_rejections_without_creating_build_artifacts() {
+    let directory = standalone_build_directory();
+    let executable = directory.0.join("program");
+    let previous = b"previous output";
+    fs::write(&executable, previous).unwrap();
+    for case in INVALID_CASES {
+        let input = Path::new(case.path);
+        let core = ash(input);
+        assert_eq!(core.status.code(), Some(1), "{}: {core:?}", case.id);
+        let build = Command::new(env!("CARGO_BIN_EXE_ash"))
+            .args([
+                "--message-format",
+                "json",
+                "build",
+                "--backend",
+                "standalone",
+                "--output",
+            ])
+            .arg(&executable)
+            .arg(input)
+            .output()
+            .expect("run standalone build with a rejected input");
+        assert_eq!(
+            (build.status, build.stdout, build.stderr),
+            (core.status, core.stdout, core.stderr),
+            "{}",
+            case.id
+        );
+        assert_eq!(fs::read(&executable).unwrap(), previous, "{}", case.id);
+        assert!(!directory.0.join(".ash-build").exists(), "{}", case.id);
     }
 }
 

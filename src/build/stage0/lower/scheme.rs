@@ -6,10 +6,10 @@ use super::{Locals, Lowering, NodeId, Reg};
 impl Lowering<'_> {
     pub(super) fn instantiate(&self, value: Reg, body: &mut Function, block: &mut BlockId) -> Reg {
         let ty = body.registers[value];
-        if matches!(self.program.types[ty], Repr::Closure { .. }) {
-            body.invoke(block, ty, Invoke::Instantiate(value))
-        } else {
-            value
+        match self.program.types[ty] {
+            Repr::Closure { .. } => body.invoke(block, ty, Invoke::Instantiate(value)),
+            Repr::ValueScheme(result) => body.invoke(block, result, Invoke::Instantiate(value)),
+            _ => value,
         }
     }
 
@@ -21,14 +21,16 @@ impl Lowering<'_> {
         &mut self,
         id: NodeId,
         expression: NodeId,
-        result: Ty,
+        scheme: Ty,
         parent: &mut Function,
         site: &mut BlockId,
         locals: &Locals,
     ) -> StageResult<Reg> {
-        if !matches!(self.program.types[result], Repr::Closure { .. }) {
-            return Err("deferred evidence must produce a callable".into());
-        }
+        let result = match self.program.types[scheme] {
+            Repr::Closure { .. } => scheme,
+            Repr::ValueScheme(result) => result,
+            _ => return Err("deferred abstraction has no scheme layout".into()),
+        };
         self.program.uses_deferred = true;
         let shared = self.core;
         let captures = shared
@@ -52,12 +54,12 @@ impl Lowering<'_> {
             self.code.push(None);
             self.definitions.insert(key, function);
             let mut body = Function::new(UNIT, result);
-            body.has_captures = !captures.is_empty();
             let mut locals = Locals::new();
             if !captures.is_empty() {
                 let layout = self
                     .program
                     .capture_layout(captures.iter().map(|&(_, ty, _)| ty).collect());
+                body.capture_layout = Some(layout);
                 for (index, &(binder, ty, _)) in captures.iter().enumerate() {
                     let field = body.emit(
                         0,
@@ -79,6 +81,6 @@ impl Lowering<'_> {
             result,
         });
         let recipe = self.materialize_closure(function, ty, captures, parent, site);
-        Ok(parent.emit(*site, result, Instruction::Deferred(recipe)))
+        Ok(parent.emit(*site, scheme, Instruction::Deferred(recipe)))
     }
 }

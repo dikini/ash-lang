@@ -77,7 +77,7 @@ impl Lowering<'_> {
                 }
                 Repr::Nominal => {
                     self.program.recursive_data = true;
-                    let layout = self.program.layout(false, None, vec![STORAGE]);
+                    let layout = self.program.recursive_slot_layout(ty);
                     let index = layouts.len();
                     layouts.push(layout);
                     pending.push((binder, ty, initializer, index));

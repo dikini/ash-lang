@@ -2,13 +2,14 @@
 
 use std::{collections::BTreeSet, fmt::Write};
 
+use super::super::NATIVE_STACK_FRAME_SPILL_DEPTH;
 use super::{
     Arguments, emit_instructions, emit_simple_invoke, erase_word, load_field, machine,
     recover_word, register_type,
 };
 use crate::build::stage0::ir::{
-    Block, BlockId, Callee, End, Function, FunctionId, Instruction, Invoke, Program, Reg, Repr,
-    Reservation,
+    Block, BlockId, Callee, End, Function, FunctionId, Invoke, Program, Reg, Repr, Reservation,
+    end_operands, instruction_operands,
 };
 
 pub(super) fn runtime(ir: &mut String) {
@@ -17,9 +18,7 @@ pub(super) fn runtime(ir: &mut String) {
 }
 
 pub(super) fn shallow_entry(ir: &mut String, id: FunctionId, arguments: &str, result: &str) {
-    use crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT;
-
-    writeln!(ir, "entry:\n  %shallow = icmp ult i32 %depth, {LLVM_NATIVE_CALL_DEPTH_LIMIT}\n  br i1 %shallow, label %b0, label %explicit\nexplicit:\n  %reply = alloca {{ i1, i64 }}\n  store {{ i1, i64 }} zeroinitializer, ptr %reply\n  %frame = call ptr @__ash_s0_push{id}(ptr %ctx, ptr null, ptr %reply, ptr null, ptr %r1, {arguments})\n  call void @__ash_s0_run_control(ptr %ctx, ptr %frame)\n  %answer = load {{ i1, i64 }}, ptr %reply\n  %status = extractvalue {{ i1, i64 }} %answer, 0\n  %word = extractvalue {{ i1, i64 }} %answer, 1").unwrap();
+    writeln!(ir, "entry:\n  %shallow = icmp ult i32 %depth, {NATIVE_STACK_FRAME_SPILL_DEPTH}\n  br i1 %shallow, label %b0, label %explicit\nexplicit:\n  %reply = alloca {{ i1, i64 }}\n  store {{ i1, i64 }} zeroinitializer, ptr %reply\n  %frame = call ptr @__ash_s0_push{id}(ptr %ctx, ptr null, ptr %reply, ptr null, ptr %r1, {arguments})\n  call void @__ash_s0_run_control(ptr %ctx, ptr %frame)\n  %answer = load {{ i1, i64 }}, ptr %reply\n  %status = extractvalue {{ i1, i64 }} %answer, 0\n  %word = extractvalue {{ i1, i64 }} %answer, 1").unwrap();
     recover_word(ir, "value", "word", result);
     writeln!(ir, "  %tagged = insertvalue {{ i1, {result} }} zeroinitializer, i1 %status, 0\n  %result = insertvalue {{ i1, {result} }} %tagged, {result} %value, 1\n  ret {{ i1, {result} }} %result").unwrap();
 }
@@ -346,7 +345,9 @@ entry:
         );
         if let Invoke::Instantiate(value) = operation {
             writeln!(ir, "  %recipe = ptrtoint ptr %r{value} to i64\n  %mark = and i64 %recipe, 1\n  %deferred = icmp ne i64 %mark, 0\n  br i1 %deferred, label %materialize, label %ready\nready:").unwrap();
-            self.store(ir, self.function.parameter(success), &format!("r{value}"));
+            let result = self.function.parameter(success);
+            recover_word(ir, "ready_value", "recipe", self.ty(result));
+            self.store(ir, result, "ready_value");
             self.step(ir, success);
             ir.push_str("materialize:\n  %address = and i64 %recipe, -2\n  %environment = inttoptr i64 %address to ptr\n");
         }
@@ -392,99 +393,15 @@ entry:
 fn block_inputs(block: &Block) -> BTreeSet<Reg> {
     let mut inputs = BTreeSet::new();
     for (_, op) in &block.instructions {
-        instruction_inputs(op, &mut inputs);
+        instruction_operands(op, |reg| {
+            inputs.insert(reg);
+        });
     }
-    end_inputs(block.end.as_ref().expect("sealed block"), &mut inputs);
+    end_operands(block.end.as_ref().expect("sealed block"), |reg| {
+        inputs.insert(reg);
+    });
     for (defined, _) in &block.instructions {
         inputs.remove(defined);
     }
     inputs
-}
-
-fn instruction_inputs(op: &Instruction, inputs: &mut BTreeSet<Reg>) {
-    match op {
-        Instruction::Bool(_)
-        | Instruction::Unit
-        | Instruction::SmallInt(_)
-        | Instruction::MachineBits(_)
-        | Instruction::PackedLiteral(_)
-        | Instruction::NullAddress => (),
-        Instruction::MachineConstruct { value, .. }
-        | Instruction::MachineTagged { value, .. }
-        | Instruction::MachinePayload(value)
-        | Instruction::IntegerSplitNegative(value)
-        | Instruction::IntegerLowByte(value)
-        | Instruction::Erase(value)
-        | Instruction::Recover(value)
-        | Instruction::Retag(value)
-        | Instruction::Deferred(value)
-        | Instruction::RecursivePart { record: value, .. }
-        | Instruction::RecursiveRef(value)
-        | Instruction::PackedLength(value)
-        | Instruction::IsNull(value)
-        | Instruction::Field { record: value, .. }
-        | Instruction::TagIs { record: value, .. } => inputs.extend([*value]),
-        Instruction::MachineBinary { left, right, .. }
-        | Instruction::AddressEqual(left, right)
-        | Instruction::SetRecursive {
-            slot: left,
-            value: right,
-        }
-        | Instruction::PackedByte {
-            source: left,
-            index: right,
-        } => inputs.extend([*left, *right]),
-        Instruction::NativeCall {
-            arguments, backing, ..
-        } => {
-            inputs.extend(arguments);
-            inputs.extend(backing.map(|(record, _)| record));
-        }
-        Instruction::Initialize { record, fields, .. } => {
-            inputs.insert(*record);
-            inputs.extend(fields);
-        }
-        Instruction::Closure { environment, .. } => inputs.extend(environment),
-    }
-}
-
-fn end_inputs(end: &End, inputs: &mut BTreeSet<Reg>) {
-    match end {
-        End::Branch { test, .. } => inputs.extend([*test]),
-        End::Jump { value, .. } | End::Return(value) => inputs.extend([*value]),
-        End::TailSelf { arguments, .. } => inputs.extend(arguments.registers()),
-        End::TailCall {
-            callee, arguments, ..
-        } => call_inputs(*callee, *arguments, inputs),
-        End::Failure | End::Unreachable => (),
-        End::Invoke { operation, .. } => match operation {
-            Invoke::ForeignBindingFailure
-            | Invoke::PrepareArguments(_)
-            | Invoke::IntegerLiteral(_)
-            | Invoke::Reserve { .. }
-            | Invoke::ReserveRecursive { .. } => (),
-            Invoke::Instantiate(value)
-            | Invoke::IntegerSplit256(value)
-            | Invoke::DemandI32(value)
-            | Invoke::MachineInspect { value, .. } => inputs.extend([*value]),
-            Invoke::Integer { left, right, .. } => inputs.extend([*left, *right]),
-            Invoke::PackedCopy { source, suffix }
-            | Invoke::PackedTest {
-                source,
-                other: suffix,
-                ..
-            } => {
-                inputs.insert(*source);
-                inputs.extend(suffix);
-            }
-            Invoke::Call { callee, arguments } => call_inputs(*callee, *arguments, inputs),
-        },
-    }
-}
-
-fn call_inputs(callee: Callee, arguments: Arguments, inputs: &mut BTreeSet<Reg>) {
-    if let Callee::Closure(reg) | Callee::CheckedHandler(reg) = callee {
-        inputs.insert(reg);
-    }
-    inputs.extend(arguments.registers());
 }

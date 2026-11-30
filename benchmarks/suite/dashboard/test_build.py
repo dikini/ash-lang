@@ -1,8 +1,9 @@
 """Check that wall-time comparisons only use valid, paired execution samples."""
 
 import unittest
+from pathlib import Path
 
-from build import median_metric, paired_speedup, valid_runs
+from build import median_metric, paired_speedup, receipt_lanes, render_case, valid_runs
 
 
 def sample(round_number, wall, *, phase="run", valid=True, exit_code=0, timed_out=False):
@@ -13,6 +14,31 @@ def sample(round_number, wall, *, phase="run", valid=True, exit_code=0, timed_ou
 
 
 class DashboardMeasurements(unittest.TestCase):
+    def test_receipt_lanes_preserve_historical_backend_identity(self):
+        lanes = [{"id": "core", "title": "Ash Core"}, {"id": "llvm", "title": "Ash LLVM"}]
+        self.assertEqual(receipt_lanes({}, lanes)[1],
+                         {"id": "llvm", "title": "Ash hosted LLVM"})
+        self.assertEqual(receipt_lanes({"ash_backends": {"standalone": "standalone"}}, lanes)[1],
+                         {"id": "standalone", "title": "Ash standalone LLVM"})
+
+    def test_measurement_displays_the_recorded_standalone_stdout_oracle(self):
+        lanes = [{"id": "core", "title": "Ash Core"}, {"id": "llvm", "title": "Ash LLVM"}]
+        case = {
+            "id": "fibonacci", "title": "Fibonacci", "input": {}, "boundary": "Fresh process",
+            "expected_stdout": "17711\n",
+            "lanes": {"core": {}, "standalone": {"expected_stdout": "17711 : Int\n"}},
+        }
+        receipt = {"id": "current", "_file": Path("receipt.json"),
+                   "ash_backends": {"standalone": "standalone"}}
+        html = render_case(case, receipt, lanes, Path("."))
+        self.assertIn("<dt>Expected stdout for other lanes</dt><dd>17711\n</dd>", html)
+        self.assertIn("<dt>Ash standalone LLVM expected stdout</dt><dd>17711 : Int\n</dd>", html)
+
+        legacy = {**case, "lanes": {"core": {}, "llvm": {}}}
+        html = render_case(legacy, {"id": "legacy", "_file": Path("legacy.json")}, lanes, Path("."))
+        self.assertIn("<dt>Expected stdout</dt><dd>17711\n</dd>", html)
+        self.assertIn("Ash hosted LLVM", html)
+
     def test_only_successful_runs_contribute_to_median(self):
         lane = {"samples": [
             sample(-1, 120, phase="warmup"),

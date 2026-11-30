@@ -18,8 +18,10 @@ GNU. Foreign calls support Address/Bytes pointer arguments, Address or flat
 Address-pair results, Unit as C void, and by-value machine scalars.
 
 ```text
-ash build --output ./program [--backend evaluator|llvm|standalone] \
+ash build --output ./program [--backend evaluator|standalone] \
     [--target TARGET] [--cargo-target-dir PATH] \
+    [--native-static-for LIBRARY=PATH]... \
+    [--native-shared-for LIBRARY=PATH]... \
     [--native-static PATH]... [--native-shared PATH]... entry.ash
 ./program
 ```
@@ -27,15 +29,15 @@ ash build --output ./program [--backend evaluator|llvm|standalone] \
 The target is `x86_64-unknown-linux-gnu`. Repeatable `--root name=path` options
 configure imports as in ordinary execution. Diagnostic options may precede
 `build` or follow it, before the entry path.
-Build options must precede the entry path; `--output` is required exactly once.
-Success prints the executable's absolute path. The resulting program prints its
-result value on one line. It can run after the original Ash source files are
-removed.
+Build options must precede the entry path. Supply `--output` exactly once.
+Success prints the executable's absolute path. The executable runs without
+the original Ash sources. An evaluator executable prints the result value.
+A standalone executable prints the result value and its type.
 
-Evaluator and hosted LLVM builds package independently checked Core. Their
-startup reconstructs it with fresh identities using the compiler's validation.
-Building either host requires the matching Ash checkout, Rust toolchain and
-cached Cargo dependencies. Native tools run offline with one build job.
+Evaluator builds package independently checked Core and reconstruct it
+with fresh identities at startup. Building an evaluator host requires the
+matching Ash checkout, Rust toolchain and cached Cargo dependencies.
+Cargo runs offline with one build job.
 `--cargo-target-dir`
 selects a reusable build cache; otherwise the tool uses `CARGO_TARGET_DIR` or a
 cache inside the generated project. Generated Rust, its manifest and the native
@@ -53,8 +55,10 @@ startup checks compatibility again.
 
 The Rust API separates `driver::compile_path`, `build::prepare_program` and
 `build::build_prepared`. The prepared phase owns generated inputs and is
-consumed by linking. Reusable compiled programs retain their original source
-provenance; preparation does not reopen those source paths.
+consumed by linking. Reusable compiled programs retain the source provenance
+needed by preparation. Set `BuildConfiguration::backend` to
+`BuildBackend::Evaluator` or `BuildBackend::Standalone`. Use
+`build::build_path` to run all three phases in one call.
 
 `BuiltProgram::generated_source` and `BuiltProgram::build_log` still return
 retained working records. Callers own their lifetime: keep useful records while
@@ -62,41 +66,6 @@ a PR or checkpoint is live, then preserve lasting conclusions and scoped results
 in documentation and discard obsolete build/review history when the PR closes.
 Keep records needed by another live PR or checkpoint until that need ends.
 The generator does not infer PR closure or delete published executables.
-
-### LLVM builds
-
-Select the opt-in LLVM backend with `ash build --backend llvm`. The profile
-takes closed programs with `Bool`, `Unit`, `Int`, `Bytes`, `String`, tuple
-and nominal data results. It supports direct recursive calls, ordinary
-function values with captures, calls through function arguments, construction
-and structural matching, and guarded recursive data in local bindings.
-Linked rank-1 instantiations and selected interface evidence use the checked
-lexical environment. Managed byte and string operations use the existing
-runtime. Integer addition, multiplication, and equality use mathematical
-integers. The host prepares runtime state before invoking the compiled entry.
-The backend supports authenticated checked I32 add and multiply inside
-`i32_handle`, including nested boundaries, and the conversions used by the
-checked I32 profile. The ordinary call path supports checked fixed handler
-routes across source modules and nested handlers, including separate slots
-for keys that become equal. The standard `with`, `try`, and `catch` forms
-use this path for resume, decline, and forwarding to enclosing handlers.
-Stored callables keep the checked environments used by standard search and
-qualified continuation protocols. The compiled call path has a depth limit
-of 512 ordinary calls and instantiation bodies. The default backend is
-`evaluator`.
-
-The LLVM path uses `clang-21` 21.1.8 and `opt-21` on the supported GNU target.
-It retains the input IR and object beside the generated host in
-`.ash-build`. Static archives and shared libraries support authenticated
-native calls with by-value machine scalars, opaque addresses, and readonly
-`Bytes` arguments. Whole `Unit` passes no C arguments. C replies can be
-scalar, address, flat address-pair or void. The host reserves pair backing
-before calling C. Scoped calls use the exact lexical native boundary and
-preserve checked authority through explicit release. Unsupported programs
-fail during preparation.
-Build diagnostics and publication follow the same rules as evaluator builds.
-Rust callers can use `build::build_path` to compile a fixed handler with its
-checked linkage and lower it to LLVM in one build.
 
 ### Standalone LLVM builds
 
@@ -109,7 +78,39 @@ The profile supports recursion, higher-order calls with captures, and guarded
 recursive data. Recursive data renderers accept reusable renderer closures for
 type arguments, including partially applied type constructors. Observation
 tracks active value identities and renders a repeated value on that path as
-`<cycle>`. The build uses the same pinned Clang and Opt as hosted LLVM.
+`<cycle>`. The build uses `clang-21` version 21.1.8, `opt-21`,
+`llvm-objcopy-21`, and the GNU platform startup and linker.
+
+A built executable accepts the following startup options, in either order.
+
+```text
+./program [--message-format human|short|json] [--locale NAME]
+```
+
+The default format is `human`. Human and short reports use the same English
+and Bulgarian catalogue as the source CLI. JSON emits one schema-versioned
+object per diagnostic and is independent of locale. The executable contains
+the prepared messages.
+
+An explicit locale overrides the first nonempty value of `LC_ALL`,
+`LC_MESSAGES`, and `LANG`, in that order. Locale selection accepts POSIX
+spelling and tries the requested locale, then its supported parent.
+`C`, `POSIX`, missing, unsupported, or malformed names select English.
+An empty explicit locale also selects English.
+
+Unknown or repeated options, a missing option value, an invalid format, and
+positional arguments are usage errors. They produce `invocation.usage` on
+standard error and exit with status `2` before evaluating the program. A usage
+error honors exactly one valid format supplied before the first unexpected
+positional argument. Otherwise it uses human output. Locale selection proceeds
+independently, and a repeated or missing locale option uses the environment.
+
+A runtime failure exits with status `2`. The report retains the primary
+reason and available resource details, the cleanup outcome, and the first
+secondary teardown failure. Evaluation or observation failure publishes no
+result. A failed result write can produce one `internal.output-write`
+diagnostic. Result writes retry interruptions. Diagnostic writes stop at the
+first failed write to standard error, including an interruption.
 
 Nested calls and result rendering switch to compiled steps with explicit
 frames at depth 512. Explicit control storage grows with checked native
@@ -161,9 +162,9 @@ input options below. The executable entry and process ABI names retain
 their platform roles. Generated helpers use names distinct from checked
 provider symbols. The build uses `llvm-objcopy-21` to localize the helpers
 after joining its generated objects and before linking provider objects.
-ABI-compatible declarations can share
-the fixed signatures of C runtime functions such as `malloc` and `free`.
-References use normal native linker binding, including symbol interposition.
+Direct imports can share the fixed signatures of C runtime functions such as
+`malloc` and `free` when their checked ABIs are compatible. They use normal
+native linker binding, including symbol interposition.
 A callable with a latent native request can be observed without a linked
 provider when the program never installs an interpretation for the request.
 
@@ -171,10 +172,10 @@ Preparation lowers validated Core to typed blocks. The executable starts
 through the platform C startup, runs generated code, and prints its result
 with its type. Compound results use renderers generated for the checked
 type. The executable finishes rendering before writing the result to stdout.
-It links with the platform C library and each declared native input. The
+It links with the platform C library and the declared linker inputs. The
 build retains `ash-module.ll`, `ash-module.o`, the localized
 `ash-program.o`, the native link map, and the native build log in
-`.ash-build`. The Cargo cache option applies to hosted builds.
+`.ash-build`. The Cargo cache option applies to evaluator builds.
 
 Preparation accepts retained checked Pure Core and Effect Core. A retained
 compiler quotation guard reports `runtime.foreign-binding` if execution
@@ -241,10 +242,44 @@ contract facts or prove that a binary follows the authored signature and foreign
 assumptions. The generated host sets up the linked bridge registrations and their
 compiler-established associations before Ash execution.
 
-Shared dependencies use the system loader. The build emits no automatic rpath
-and provides no runtime library-name resolver. Install dependencies in the
-loader's search path or set `LD_LIBRARY_PATH` explicitly for the generated
-process. A missing shared dependency can prevent the host from starting.
+Ordinary shared dependencies use the system loader. The build emits no
+automatic rpath. Install dependencies in the loader's search path or set
+`LD_LIBRARY_PATH` explicitly for the generated process. A missing shared
+dependency can prevent the host from starting.
+
+#### Standalone provider assignments
+
+Use `--native-static-for LIBRARY=PATH` or `--native-shared-for LIBRARY=PATH`
+to assign one provider to a defining Ash `foreign library`. Use
+`SOURCE#LIBRARY` in place of `LIBRARY` when multiple required libraries share
+that declaration name. `SOURCE` uses the defining file's UTF-8 canonical path,
+which can be written relative to the build working directory. The Rust API
+matches the retained path even after the source file has been removed. It
+exposes the same assignments as
+`NativeLinkInput::StaticProvider` and `NativeLinkInput::SharedProvider`.
+Assignments apply to the original checked library, including operations imported
+through aliases or re-exports.
+
+ABI-compatible direct imports with the same link name share the ordinary
+linker binding. Use explicit assignments to distinguish providers for that
+name. One selected provider can supply an export to multiple
+checked operations when their ABIs agree. This also applies when paths refer to
+the same archive or open the same shared object.
+
+A static assignment resolves each required symbol within the specified archive
+during linking. Unambiguous C exports from selected archives remain available
+as weak symbols for ordinary native dependencies. Checked calls use the selected
+definition. The final link preserves native input order. A failure preserves an
+existing output. The build retains each selected archive's adapter and partial
+link map alongside the final link map.
+
+A shared assignment records the provider's absolute pathname. The executable
+opens that file and resolves its required exports before running Ash. The
+provider's dependencies use the platform loader search rules. A failure to open
+the file, load its dependencies, or resolve a callable owned by that file exits
+with status 2 and reports `runtime.foreign-binding`. A dependency export at a
+different address owner cannot supply the checked binding. Ordinary
+`--native-shared` inputs still use platform startup and interposition.
 
 ### Supported foreign execution
 

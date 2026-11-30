@@ -17,8 +17,1037 @@ use crate::{
 
 mod deep_execution;
 mod generic_observation;
+mod native_binding;
 mod remaining_data;
 mod tail_calls;
+
+fn control_fixture(function: ir::Function) -> ir::Program {
+    ir::Program {
+        helper_namespace: None,
+        types: vec![ir::Repr::Bool, ir::Repr::Unit, ir::Repr::Storage],
+        layouts: Vec::new(),
+        functions: vec![function],
+        imports: Vec::new(),
+        display: None,
+        uses_integers: false,
+        integer_literals: Vec::new(),
+        recursive_data: false,
+        recursive_groups: Vec::new(),
+        uses_packed: false,
+        uses_machine: false,
+        uses_deferred: false,
+        packed_literals: Vec::new(),
+    }
+}
+
+#[test]
+fn standalone_preparation_rejects_invalid_return_types() {
+    let mut function = ir::Function::new(ir::UNIT, ir::BOOL);
+    function.end(0, ir::End::Return(0));
+    assert!(matches!(
+        super::prepare(
+            control_fixture(function),
+            &[],
+            &mut TypeWorkBudget::unbounded()
+        ),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_preparation_rejects_an_unknown_callee_before_tail_lowering() {
+    let mut function = ir::Function::new(ir::UNIT, ir::UNIT);
+    let mut block = 0;
+    let result = function.invoke(
+        &mut block,
+        ir::UNIT,
+        ir::Invoke::Call {
+            callee: ir::Callee::Direct(usize::MAX),
+            arguments: ir::Arguments::Value(0),
+        },
+    );
+    function.end(block, ir::End::Return(result));
+    assert!(matches!(
+        super::prepare(
+            control_fixture(function),
+            &[],
+            &mut TypeWorkBudget::unbounded()
+        ),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_tail_lowering_preserves_native_cleanup_after_a_call() {
+    let mut entry = ir::Function::new(ir::UNIT, ir::UNIT);
+    let mut block = 0;
+    let result = entry.invoke(
+        &mut block,
+        ir::UNIT,
+        ir::Invoke::Call {
+            callee: ir::Callee::Direct(1),
+            arguments: ir::Arguments::Value(0),
+        },
+    );
+    entry.emit(
+        block,
+        ir::UNIT,
+        ir::Instruction::NativeCall {
+            import: 0,
+            arguments: Vec::new(),
+            backing: None,
+        },
+    );
+    entry.end(block, ir::End::Return(result));
+    let mut program = control_fixture(entry);
+    let mut target = ir::Function::new(ir::UNIT, ir::UNIT);
+    target.end(0, ir::End::Return(0));
+    program.functions.push(target);
+    program.imports.push(ir::NativeImport {
+        name: "fixture_release".to_owned(),
+        arguments: Vec::new(),
+        result: ir::NativeReturn::Void,
+        library: None,
+        target: Default::default(),
+    });
+    let mut work = TypeWorkBudget::unbounded();
+    lower::normalize(&mut program, &mut work).unwrap();
+    super::tail::lower(&mut program, &mut work).unwrap();
+    super::verify::program(&program, &mut work).unwrap();
+    assert!(
+        matches!(program.functions[0].blocks[0].end, Some(ir::End::Invoke { operation: ir::Invoke::Call { .. }, success, .. }) if success == block)
+    );
+    assert!(matches!(
+        program.functions[0].blocks[block].instructions.as_slice(),
+        [(_, ir::Instruction::NativeCall { import: 0, .. })]
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_values_outside_their_success_path() {
+    let mut function = ir::Function::new(ir::UNIT, ir::UNIT);
+    let test = function.emit(0, ir::BOOL, ir::Instruction::Bool(true));
+    let mut taken = function.block(None);
+    let skipped = function.block(None);
+    function.end(
+        0,
+        ir::End::Branch {
+            test,
+            yes: taken,
+            no: skipped,
+        },
+    );
+    let result = function.invoke(&mut taken, ir::UNIT, ir::Invoke::PrepareArguments(1));
+    function.end(taken, ir::End::Return(result));
+    function.end(skipped, ir::End::Return(0));
+    let mut program = control_fixture(function);
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+    program.functions[0].blocks[skipped].end = Some(ir::End::Return(result));
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(
+            "standalone operand has no dominating definition"
+        ))
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_wrong_variant_layout() {
+    let mut entry = ir::Function::new(ir::UNIT, ir::UNIT);
+    entry.end(0, ir::End::Return(0));
+    let mut program = control_fixture(entry);
+    let nominal = program.types.len();
+    program.types.push(ir::Repr::Nominal);
+    let other_nominal = program.types.len();
+    program.types.push(ir::Repr::Nominal);
+    let selected = program.layout(false, Some((nominal, 0)), vec![ir::UNIT]);
+    let unrelated = program.layout(false, Some((other_nominal, 0)), vec![ir::UNIT]);
+
+    let mut function = ir::Function::new(nominal, ir::UNIT);
+    let test = function.emit(
+        0,
+        ir::BOOL,
+        ir::Instruction::TagIs {
+            record: 0,
+            layout: selected,
+        },
+    );
+    let yes = function.block(None);
+    let no = function.block(None);
+    function.end(0, ir::End::Branch { test, yes, no });
+    let result = function.emit(
+        yes,
+        ir::UNIT,
+        ir::Instruction::Field {
+            record: 0,
+            layout: selected,
+            index: 0,
+        },
+    );
+    function.end(yes, ir::End::Return(result));
+    let unit = function.emit(no, ir::UNIT, ir::Instruction::Unit);
+    function.end(no, ir::End::Return(unit));
+    program.functions.push(function);
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+    program.functions[1].blocks[yes].instructions[0].1 = ir::Instruction::Field {
+        record: 0,
+        layout: unrelated,
+        index: 0,
+    };
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(
+            "standalone field lacks a matching layout refinement"
+        ))
+    ));
+    program.functions[1].blocks[0].instructions[0].1 = ir::Instruction::TagIs {
+        record: 0,
+        layout: unrelated,
+    };
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_false_producer_signatures() {
+    let invalid = |program| {
+        assert!(matches!(
+            super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+            Err(ir::Failure::Invalid(_))
+        ));
+    };
+
+    let mut entry = ir::Function::new(ir::UNIT, ir::UNIT);
+    let reg = entry.emit(0, ir::UNIT, ir::Instruction::Bool(true));
+    entry.end(0, ir::End::Return(reg));
+    invalid(control_fixture(entry));
+
+    let mut entry = ir::Function::new(ir::UNIT, ir::UNIT);
+    let test = entry.emit(0, ir::BOOL, ir::Instruction::Bool(true));
+    let returned = entry.block(None);
+    entry.end(
+        0,
+        ir::End::Branch {
+            test,
+            yes: returned,
+            no: 1,
+        },
+    );
+    entry.end(returned, ir::End::Return(0));
+    invalid(control_fixture(entry));
+
+    let mut entry = ir::Function::new(ir::UNIT, ir::BOOL);
+    let mut block = 0;
+    let result = entry.invoke(
+        &mut block,
+        ir::BOOL,
+        ir::Invoke::PackedTest {
+            test: ir::PackedTest::Equal,
+            source: 0,
+            other: None,
+        },
+    );
+    entry.end(block, ir::End::Return(result));
+    invalid(control_fixture(entry));
+
+    let mut entry = ir::Function::new(ir::UNIT, ir::UNIT);
+    let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
+    let closure = program.types.len();
+    program.types.push(ir::Repr::Closure {
+        domain: ir::UNIT,
+        result: ir::UNIT,
+    });
+    entry.emit(
+        0,
+        closure,
+        ir::Instruction::Closure {
+            function: 1,
+            environment: None,
+        },
+    );
+    entry.end(0, ir::End::Return(0));
+    program.functions[0] = entry;
+    invalid(program);
+}
+
+#[test]
+fn standalone_verifier_rejects_reinitializing_a_published_record() {
+    let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
+    let layout = program.layout(true, None, vec![ir::BOOL]);
+    let tuple = program.types.len();
+    program.types.push(ir::Repr::Tuple(layout));
+
+    let function = &mut program.functions[0];
+    function.result = tuple;
+    let mut block = 0;
+    let record = function.invoke(
+        &mut block,
+        ir::STORAGE,
+        ir::Invoke::Reserve {
+            layout,
+            work: 1,
+            site: ir::Reservation::Ordinary,
+        },
+    );
+    let yes = function.emit(block, ir::BOOL, ir::Instruction::Bool(true));
+    let no = function.emit(block, ir::BOOL, ir::Instruction::Bool(false));
+    let original = function.emit(
+        block,
+        tuple,
+        ir::Instruction::Initialize {
+            record,
+            layout,
+            fields: vec![yes],
+        },
+    );
+    function.end(block, ir::End::Return(original));
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+
+    let function = &mut program.functions[0];
+    let end = function.blocks[block].end.take().unwrap();
+    function.emit(
+        block,
+        tuple,
+        ir::Instruction::Initialize {
+            record,
+            layout,
+            fields: vec![no],
+        },
+    );
+    function.end(block, end);
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_replacing_a_capture_entry() {
+    let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
+    let layout = program.capture_layout(vec![ir::UNIT]);
+    let closure = program.types.len();
+    program.types.push(ir::Repr::Closure {
+        domain: ir::UNIT,
+        result: ir::UNIT,
+    });
+    for _ in 0..2 {
+        let mut target = ir::Function::new(ir::UNIT, ir::UNIT);
+        target.capture_layout = Some(layout);
+        target.end(0, ir::End::Return(0));
+        program.functions.push(target);
+    }
+    let body = &mut program.functions[0];
+    let mut block = 0;
+    let reserved = body.invoke(
+        &mut block,
+        ir::STORAGE,
+        ir::Invoke::Reserve {
+            layout,
+            work: 1,
+            site: ir::Reservation::Ordinary,
+        },
+    );
+    let environment = body.emit(
+        block,
+        ir::STORAGE,
+        ir::Instruction::Initialize {
+            record: reserved,
+            layout,
+            fields: vec![0],
+        },
+    );
+    body.emit(
+        block,
+        closure,
+        ir::Instruction::Closure {
+            function: 1,
+            environment: Some(environment),
+        },
+    );
+    body.end(block, ir::End::Return(0));
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+
+    let body = &mut program.functions[0];
+    let end = body.blocks[block].end.take().unwrap();
+    body.emit(
+        block,
+        closure,
+        ir::Instruction::Closure {
+            function: 2,
+            environment: Some(environment),
+        },
+    );
+    body.end(block, end);
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_a_cycle_of_ordinary_branches() {
+    let mut body = ir::Function::new(ir::UNIT, ir::UNIT);
+    let test = body.emit(0, ir::BOOL, ir::Instruction::Bool(true));
+    let next = body.block(None);
+    let done = body.block(None);
+    body.end(
+        0,
+        ir::End::Branch {
+            test,
+            yes: next,
+            no: done,
+        },
+    );
+    body.end(next, ir::End::Return(0));
+    body.end(done, ir::End::Return(0));
+    let mut program = control_fixture(body);
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+
+    program.functions[0].blocks[next].end = Some(ir::End::Branch {
+        test,
+        yes: next,
+        no: done,
+    });
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_retagging_to_a_wider_tuple() {
+    let mut entry = ir::Function::new(ir::UNIT, ir::UNIT);
+    entry.end(0, ir::End::Return(0));
+    let mut program = control_fixture(entry);
+    program.types.push(ir::Repr::Erased);
+    let source_layout = program.layout(true, None, vec![ir::BOOL, ir::BOOL]);
+    let destination_layout = program.layout(true, None, vec![ir::ERASED, ir::BOOL]);
+    let source = program.types.len();
+    program.types.push(ir::Repr::Tuple(source_layout));
+    let destination = program.types.len();
+    program.types.push(ir::Repr::Tuple(destination_layout));
+
+    let mut function = ir::Function::new(source, destination);
+    let result = function.emit(0, destination, ir::Instruction::Retag(0));
+    function.end(0, ir::End::Return(result));
+    program.functions.push(function);
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+
+    program.layouts[destination_layout].fields.push(ir::BOOL);
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_checks_the_owner_of_a_recursive_slot() {
+    let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
+    let owner = program.types.len();
+    program.types.extend([ir::Repr::Nominal, ir::Repr::Nominal]);
+    let slot_layout = program.recursive_slot_layout(owner);
+    let variant_layout = program.layout(false, Some((owner, 0)), vec![]);
+    program.recursive_data = true;
+    program.recursive_groups.push(vec![slot_layout]);
+    let mut block = 0;
+    let function = &mut program.functions[0];
+    let record = function.invoke(
+        &mut block,
+        ir::STORAGE,
+        ir::Invoke::ReserveRecursive { group: 0, work: 2 },
+    );
+    let slot = function.emit(
+        block,
+        ir::STORAGE,
+        ir::Instruction::RecursivePart {
+            record,
+            group: 0,
+            index: 0,
+        },
+    );
+    let reference = function.emit(block, owner, ir::Instruction::RecursiveRef(slot));
+    let record = function.invoke(
+        &mut block,
+        ir::STORAGE,
+        ir::Invoke::Reserve {
+            layout: variant_layout,
+            work: 1,
+            site: ir::Reservation::Nullary,
+        },
+    );
+    let value = function.emit(
+        block,
+        owner,
+        ir::Instruction::Initialize {
+            record,
+            layout: variant_layout,
+            fields: Vec::new(),
+        },
+    );
+    function.emit(
+        block,
+        ir::UNIT,
+        ir::Instruction::SetRecursive { slot, value },
+    );
+    function.end(block, ir::End::Return(0));
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+
+    program.functions[0].registers[reference] = owner + 1;
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+    program.functions[0].registers[reference] = owner;
+    program.functions[0].blocks[block].instructions[1].1 = ir::Instruction::SetRecursive {
+        slot,
+        value: reference,
+    };
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+    program.functions[0].blocks[block].instructions.pop();
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+
+    let function = &mut program.functions[0];
+    let return_to_caller = function.blocks[block].end.take().unwrap();
+    let forwarded = function.block(Some(owner));
+    function.end(
+        block,
+        ir::End::Jump {
+            block: forwarded,
+            value: reference,
+        },
+    );
+    let alias = function.parameter(forwarded);
+    function.emit(
+        forwarded,
+        ir::UNIT,
+        ir::Instruction::SetRecursive { slot, value: alias },
+    );
+    function.end(forwarded, return_to_caller);
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+
+    let function = &mut program.functions[0];
+    function.blocks[forwarded].instructions[0].1 = ir::Instruction::SetRecursive { slot, value };
+    let before_write = function
+        .blocks
+        .iter()
+        .position(|block| block.instructions.iter().any(|(reg, _)| *reg == reference))
+        .unwrap();
+    let initialize = function.blocks[before_write].end.take().unwrap();
+    let selected = function.block(None);
+    let skipped = function.block(None);
+    let branch = function.emit(before_write, ir::BOOL, ir::Instruction::Bool(false));
+    function.end(
+        before_write,
+        ir::End::Branch {
+            test: branch,
+            yes: selected,
+            no: skipped,
+        },
+    );
+    function.end(selected, initialize);
+    function.emit(
+        skipped,
+        ir::BOOL,
+        ir::Instruction::TagIs {
+            record: reference,
+            layout: variant_layout,
+        },
+    );
+    function.end(skipped, ir::End::Unreachable);
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+    let skipped_body = &mut program.functions[0].blocks[skipped];
+    skipped_body.instructions.clear();
+    skipped_body.end = Some(ir::End::Return(0));
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+
+    let function = &mut program.functions[0];
+    let initialize = function.blocks[selected]
+        .end
+        .replace(ir::End::Unreachable)
+        .unwrap();
+    function.blocks[skipped].end = Some(ir::End::Unreachable);
+    function.blocks[before_write].end = None;
+    let mut call = before_write;
+    let tested = function.invoke(
+        &mut call,
+        ir::BOOL,
+        ir::Invoke::Call {
+            callee: ir::Callee::Direct(1),
+            arguments: ir::Arguments::Value(reference),
+        },
+    );
+    function.end(call, initialize);
+    function.result = ir::BOOL;
+    function.blocks[forwarded].end = Some(ir::End::Return(tested));
+    let mut reader = ir::Function::new(owner, ir::BOOL);
+    let tag = reader.emit(
+        0,
+        ir::BOOL,
+        ir::Instruction::TagIs {
+            record: 0,
+            layout: variant_layout,
+        },
+    );
+    reader.end(0, ir::End::Return(tag));
+    program.functions.push(reader);
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(
+            "standalone recursive record is read before initialization"
+        ))
+    ));
+}
+
+#[test]
+fn standalone_verifier_requires_the_native_pair_reply_reservation() {
+    let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
+    program.types.extend([ir::Repr::Erased, ir::Repr::Address]);
+    program.imports.push(ir::NativeImport {
+        name: "fixture_pair".to_owned(),
+        arguments: Vec::new(),
+        result: ir::NativeReturn::PointerPair,
+        library: None,
+        target: Default::default(),
+    });
+    let layout = program.layout(true, None, vec![ir::ADDRESS, ir::ADDRESS]);
+    let tuple = program.types.len();
+    program.types.push(ir::Repr::Tuple(layout));
+
+    let function = &mut program.functions[0];
+    function.result = tuple;
+    let mut block = 0;
+    let record = function.invoke(
+        &mut block,
+        ir::STORAGE,
+        ir::Invoke::Reserve {
+            layout,
+            work: 3,
+            site: ir::Reservation::NativePair(0),
+        },
+    );
+    let reply = function.emit(
+        block,
+        tuple,
+        ir::Instruction::NativeCall {
+            import: 0,
+            arguments: Vec::new(),
+            backing: Some((record, layout)),
+        },
+    );
+    function.end(block, ir::End::Return(reply));
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+
+    let Some(ir::End::Invoke {
+        operation: ir::Invoke::Reserve { site, .. },
+        ..
+    }) = &mut program.functions[0].blocks[0].end
+    else {
+        unreachable!("expected the native reply reservation");
+    };
+    *site = ir::Reservation::Ordinary;
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+
+    let Some(ir::End::Invoke {
+        operation: ir::Invoke::Reserve { site, work, .. },
+        ..
+    }) = &mut program.functions[0].blocks[0].end
+    else {
+        unreachable!("expected reservation");
+    };
+    *site = ir::Reservation::NativePair(0);
+    *work = 2;
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+
+    let Some(ir::End::Invoke {
+        operation: ir::Invoke::Reserve { work, .. },
+        ..
+    }) = &mut program.functions[0].blocks[0].end
+    else {
+        unreachable!("expected reservation");
+    };
+    *work = 3;
+    program.imports.push(ir::NativeImport {
+        name: "fixture_trace".into(),
+        arguments: vec![],
+        result: ir::NativeReturn::Void,
+        library: None,
+        target: Default::default(),
+    });
+    let function = &mut program.functions[0];
+    let trace = function.registers.len();
+    function.registers.push(ir::UNIT);
+    function.blocks[block].instructions.insert(
+        0,
+        (
+            trace,
+            ir::Instruction::NativeCall {
+                import: 1,
+                arguments: vec![],
+                backing: None,
+            },
+        ),
+    );
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_a_two_word_scheme_result() {
+    let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
+    program
+        .types
+        .extend([ir::Repr::Erased, ir::Repr::Address, ir::Repr::Int]);
+    let result = program.types.len();
+    program.types.push(ir::Repr::MachineResult);
+    let recipe = program.types.len();
+    program.types.push(ir::Repr::Closure {
+        domain: ir::UNIT,
+        result,
+    });
+    let scheme = program.types.len();
+    program.types.push(ir::Repr::ValueScheme(result));
+    program.uses_deferred = true;
+
+    let mut function = ir::Function::new(ir::UNIT, result);
+    let value = function.emit(0, ir::INT, ir::Instruction::SmallInt(1));
+    let aggregate = function.emit(
+        0,
+        result,
+        ir::Instruction::MachineConstruct {
+            kind: crate::machine_scalar::ScalarKind::I32,
+            value,
+        },
+    );
+    function.end(0, ir::End::Return(aggregate));
+    program.functions.push(function);
+
+    let entry = &mut program.functions[0];
+    let callable = entry.emit(
+        0,
+        recipe,
+        ir::Instruction::Closure {
+            function: 1,
+            environment: None,
+        },
+    );
+    let value = entry.emit(0, scheme, ir::Instruction::Deferred(callable));
+    let mut block = 0;
+    entry.invoke(&mut block, result, ir::Invoke::Instantiate(value));
+    entry.end(block, ir::End::Return(0));
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn standalone_lowers_checked_nullary_constructor_schemes() {
+    use crate::{
+        core::{EffectCoreBuilder, validate_effect},
+        module::ModuleId,
+        resolved::{
+            ResolvedConstructor, ResolvedNominalDeclarationKind, ResolvedNominalType,
+            ResolvedRegistry, ResolvedTypeVariable,
+        },
+        source::{ByteRange, Origin, SourceFile},
+        types::{ConstructorId, Kind, NominalTypeId, Type, TypeVariableId, ValueUsage},
+    };
+    use std::sync::Arc;
+
+    let source = SourceFile::new("constructor-abstraction.ash", "type Marker<A> = Mark\n").unwrap();
+    let declaration = Origin::Source(source.span(ByteRange::new(0, 21).unwrap()).unwrap());
+    let origin = Origin::Source(source.span(ByteRange::new(17, 21).unwrap()).unwrap());
+    let module = ModuleId::from(source.id());
+    let nominal = NominalTypeId::new(module, 0);
+    let constructor = ConstructorId::new(nominal, 0);
+    let formal = TypeVariableId::resolved(module, 0);
+    let registry = Arc::new(
+        ResolvedRegistry::new(
+            vec![ResolvedNominalType {
+                id: nominal,
+                declaration_kind: ResolvedNominalDeclarationKind::Data,
+                usage: ValueUsage::Unrestricted,
+                support: None,
+                spelling: "Marker".to_owned(),
+                constructors: Box::new([constructor]),
+                representation: None,
+                representation_provenance: None,
+                origin: declaration,
+            }],
+            vec![ResolvedConstructor {
+                id: constructor,
+                owner: nominal,
+                spelling: "Mark".to_owned(),
+                payload: None,
+                origin: origin.clone(),
+            }],
+        )
+        .with_type_parameters(vec![(
+            nominal,
+            vec![ResolvedTypeVariable {
+                id: formal,
+                spelling: "A".to_owned(),
+                kind: Kind::Type,
+                origin: Origin::Source(source.span(ByteRange::new(12, 13).unwrap()).unwrap()),
+            }],
+        )]),
+    );
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-scheme-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("value-scheme");
+    fs::create_dir_all(&directory).unwrap();
+    let marker = |argument| Type::Application(Box::new(Type::Nominal(nominal)), Box::new(argument));
+    let constructor_type = Type::Forall(
+        Box::new([(formal, Kind::Type)]),
+        Box::new(marker(Type::Variable(formal))),
+    );
+    for (name, expected_value, expected_type, cells) in [
+        ("instantiated-abstraction", "Mark", "Marker<Bool>", 1),
+        ("stored-abstraction", "Mark", "Marker<Bool>", 1),
+        ("captured-abstraction", "Mark", "Marker<Bool>", 1),
+        ("unused-abstraction", "()", "Unit", 0),
+        (
+            "reused-abstraction",
+            "(Mark, Mark)",
+            "(Marker<Bool>, Marker<Bool>)",
+            3,
+        ),
+        ("constructor-alias", "Mark", "Marker<Bool>", 1),
+        ("unused-constructor-binding", "()", "Unit", 1),
+    ] {
+        let mut builder = EffectCoreBuilder::with_effect_registry(Arc::clone(&registry));
+        let value = builder
+            .constructor(constructor, constructor_type.clone(), origin.clone())
+            .unwrap();
+        let result = marker(Type::Bool);
+        let root = if name.ends_with("abstraction") {
+            let body = builder
+                .type_application(value, vec![Type::Bool], result.clone(), origin.clone())
+                .unwrap();
+            let (body, capture) = if name == "captured-abstraction" {
+                let binder = builder.binder(result.clone(), origin.clone()).unwrap();
+                let variable = builder
+                    .variable(binder.id(), result.clone(), origin.clone())
+                    .unwrap();
+                (variable, Some((binder, body)))
+            } else {
+                (body, None)
+            };
+            let parameters = vec![(TypeVariableId::new(0), Kind::Type)];
+            let scheme_type = Type::Forall(
+                parameters.clone().into_boxed_slice(),
+                Box::new(result.clone()),
+            );
+            let scheme = builder
+                .type_abstraction(parameters, body, scheme_type.clone(), origin.clone())
+                .unwrap();
+            let root = if name == "instantiated-abstraction" {
+                builder
+                    .type_application(scheme, vec![Type::Unit], result.clone(), origin.clone())
+                    .unwrap()
+            } else {
+                let binder = builder.binder(scheme_type.clone(), origin.clone()).unwrap();
+                let mut instantiate = |argument| {
+                    let variable = builder
+                        .variable(binder.id(), scheme_type.clone(), origin.clone())
+                        .unwrap();
+                    builder
+                        .type_application(variable, vec![argument], result.clone(), origin.clone())
+                        .unwrap()
+                };
+                let (body, body_type) = match name {
+                    "unused-abstraction" => (
+                        builder.unit(Type::Unit, origin.clone()).unwrap(),
+                        Type::Unit,
+                    ),
+                    "reused-abstraction" => {
+                        let values = vec![instantiate(Type::Unit), instantiate(Type::Int)];
+                        let pair = Type::Tuple(Box::new([result.clone(), result.clone()]));
+                        (
+                            builder.tuple(values, pair.clone(), origin.clone()).unwrap(),
+                            pair,
+                        )
+                    }
+                    _ => (instantiate(Type::Unit), result.clone()),
+                };
+                builder
+                    .binding(binder, scheme, body, body_type, origin.clone())
+                    .unwrap()
+            };
+            if let Some((binder, initializer)) = capture {
+                builder
+                    .binding(binder, initializer, root, result, origin.clone())
+                    .unwrap()
+            } else {
+                root
+            }
+        } else {
+            let binder = builder
+                .binder(constructor_type.clone(), origin.clone())
+                .unwrap();
+            let (body, result) = if name == "constructor-alias" {
+                let variable = builder
+                    .variable(binder.id(), constructor_type.clone(), origin.clone())
+                    .unwrap();
+                (
+                    builder
+                        .type_application(
+                            variable,
+                            vec![Type::Bool],
+                            result.clone(),
+                            origin.clone(),
+                        )
+                        .unwrap(),
+                    result,
+                )
+            } else {
+                (
+                    builder.unit(Type::Unit, origin.clone()).unwrap(),
+                    Type::Unit,
+                )
+            };
+            builder
+                .binding(binder, value, body, result, origin.clone())
+                .unwrap()
+        };
+        let core = validate_effect(builder.finish(root).unwrap(), &[&source]).unwrap();
+        let evaluation = evaluate_effect(&core).unwrap();
+        assert_eq!(evaluation.value.to_string(), expected_value, "{name}");
+        assert_eq!(evaluation.retained_heap_cells(), cells, "{name}");
+        let mut work = TypeWorkBudget::unbounded();
+        let graph = lower::lower(&core, &mut work).unwrap();
+        assert_eq!(
+            execute::execute_display(&graph).unwrap(),
+            expected_value,
+            "{name}"
+        );
+        let prepared = super::prepare_effect(&core, &[], &[], &mut work).unwrap();
+        let binary = link_ir(&directory, name, &graph, &[], &prepared.llvm);
+        let output = command(Command::new(binary).env_clear());
+        let expected_output = format!("{expected_value} : {expected_type}\n");
+        assert_eq!(output.stdout, expected_output.as_bytes(), "{name}");
+        assert!(output.stderr.is_empty(), "{name}");
+        if matches!(
+            name,
+            "unused-abstraction" | "stored-abstraction" | "captured-abstraction"
+        ) {
+            let site = if name == "captured-abstraction" {
+                ir::Reservation::Ordinary
+            } else {
+                ir::Reservation::Nullary
+            };
+            let native = link(
+                &directory,
+                &format!("{name}-reservation"),
+                &graph,
+                Some(site),
+                false,
+                &[],
+            );
+            let output = Command::new(native).env_clear().output().unwrap();
+            if site == ir::Reservation::Nullary {
+                machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
+                let evaluation = evaluate_effect(&core);
+                let remaining = machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.replace(false);
+                if name == "unused-abstraction" {
+                    assert!(remaining);
+                    assert_eq!(evaluation.unwrap().value.to_string(), expected_value);
+                } else {
+                    assert!(!remaining);
+                    assert_eq!(
+                        evaluation.unwrap_err().reason_code(),
+                        super::STORAGE_REFUSED
+                    );
+                }
+            }
+            if name == "unused-abstraction" {
+                assert!(output.status.success());
+                assert_eq!(output.stdout, expected_output.as_bytes());
+            } else {
+                assert_eq!(output.status.code(), Some(2));
+                assert!(output.stdout.is_empty());
+                let reason = if name == "captured-abstraction" {
+                    "runtime.environment-capacity"
+                } else {
+                    super::STORAGE_REFUSED
+                };
+                assert_runtime_reason(&output.stderr, reason);
+            }
+        }
+    }
+
+    let mut builder = EffectCoreBuilder::with_effect_registry(registry);
+    let binder = builder.binder(Type::Bool, origin.clone()).unwrap();
+    let initial = builder.boolean(true, Type::Bool, origin.clone()).unwrap();
+    let captured = builder
+        .variable(binder.id(), Type::Bool, origin.clone())
+        .unwrap();
+    let parameters = vec![(TypeVariableId::new(0), Kind::Type)];
+    let scheme = builder
+        .type_abstraction(
+            parameters.clone(),
+            captured,
+            Type::Forall(parameters.into_boxed_slice(), Box::new(Type::Bool)),
+            origin.clone(),
+        )
+        .unwrap();
+    let body = builder
+        .type_application(scheme, vec![Type::Unit], Type::Bool, origin.clone())
+        .unwrap();
+    let root = builder
+        .binding(binder, initial, body, Type::Bool, origin)
+        .unwrap();
+    let core = validate_effect(builder.finish(root).unwrap(), &[&source]).unwrap();
+    assert_eq!(evaluate_effect(&core).unwrap().value.to_string(), "true");
+    let mut work = TypeWorkBudget::unbounded();
+    let graph = lower::lower(&core, &mut work).unwrap();
+    assert_eq!(execute::execute(&graph, false).0, Ok(true));
+    let prepared = super::prepare_effect(&core, &[], &[], &mut work).unwrap();
+    let threshold = format!(
+        "icmp ult i32 %depth, {}",
+        super::NATIVE_STACK_FRAME_SPILL_DEPTH
+    );
+    assert!(prepared.llvm.contains(&threshold));
+    let explicit = prepared.llvm.replace(&threshold, "icmp ult i32 %depth, 0");
+    for (name, llvm) in [
+        ("scalar-recipe", prepared.llvm.as_str()),
+        ("explicit-scalar-recipe", explicit.as_str()),
+    ] {
+        let executable = link_ir(&directory, name, &graph, &[], llvm);
+        let output = command(Command::new(executable).env_clear());
+        assert_eq!(output.stdout, b"true : Bool\n", "{name}");
+        assert!(output.stderr.is_empty(), "{name}");
+    }
+}
 
 const CAPTURED_SCHEME: &str = r#"main : Unit -> ((Bool, Int), (Int, Int))
 main () = {
@@ -40,6 +1069,43 @@ fn command(command: &mut Command) -> Output {
         String::from_utf8_lossy(&output.stderr)
     );
     output
+}
+
+fn assert_runtime_reason(stderr: &[u8], reason: &str) {
+    let report = std::str::from_utf8(stderr).expect("runtime diagnostic is UTF-8");
+    let mut lines = report.lines();
+    assert!(
+        lines
+            .next()
+            .is_some_and(|line| line.ends_with(&format!(" [{reason}]"))),
+        "{report}"
+    );
+    assert!(
+        lines
+            .last()
+            .is_some_and(|line| line.starts_with("Cleanup status: ")),
+        "{report}"
+    );
+}
+
+fn runtime_failure(failed: &crate::driver::FileFailure) -> crate::eval::RuntimeFailure {
+    let Some(crate::driver::PipelineFailure::Runtime(failure)) = failed.pipeline_failure() else {
+        panic!("expected a Core failure: {failed:?}");
+    };
+    *failure
+}
+
+fn runtime_report(
+    failure: crate::eval::RuntimeFailure,
+    format: crate::diagnostic_options::MessageFormat,
+    locale: crate::message::Locale,
+) -> Vec<u8> {
+    let catalogue = crate::message::Catalogue::new(locale).unwrap();
+    let messages = crate::render::PreparedRuntimeMessages::new(&catalogue).unwrap();
+    let mut diagnostic = Vec::new();
+    crate::render::write_runtime_diagnostic(&mut diagnostic, failure, format, Some(&messages))
+        .unwrap();
+    diagnostic
 }
 
 fn compile(entry: PathBuf) -> CompiledProgram {
@@ -116,32 +1182,21 @@ fn link_ir(
             .arg(&object),
     );
     let mut inputs = archives.to_vec();
-    let integers = program.uses_integers || program.uses_packed || program.uses_machine;
-    let render = program.recursive_data && program.display.is_some();
-    if integers || render {
-        let source = stem.with_extension("runtime.c");
-        let object = stem.with_extension("runtime.o");
-        fs::write(
-            &source,
-            super::native_runtime_source(
-                integers,
-                program.uses_packed,
-                program.uses_machine,
-                render,
-                program.helper_namespace,
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-        command(
-            Command::new("clang-21")
-                .args(["-std=gnu11", "-O2", "-c"])
-                .arg(source)
-                .arg("-o")
-                .arg(&object),
-        );
-        inputs.push(object);
-    }
+    let source = stem.with_extension("runtime.c");
+    let runtime_object = stem.with_extension("runtime.o");
+    fs::write(
+        &source,
+        super::NativeRuntime::for_program(program).source(program.helper_namespace),
+    )
+    .unwrap();
+    command(
+        Command::new("clang-21")
+            .args(["-std=gnu11", "-O2", "-c"])
+            .arg(source)
+            .arg("-o")
+            .arg(&runtime_object),
+    );
+    inputs.push(runtime_object);
     command(
         Command::new("clang-21")
             .arg(&object)
@@ -183,6 +1238,8 @@ fn audit(executable: &Path, map: &Path, object: &Path, native_inputs: &[PathBuf]
                             | "libgcc.a"
                             | "libgcc_s.so"
                             | "libgcc_s.so.1"
+                            | "libdl.a"
+                            | "libdl.so"
                             | "libc.so"
                             | "libc.so.6"
                             | "libc_nonshared.a"
@@ -252,6 +1309,7 @@ fn checked_core_admission() {
         assert_eq!(observed.value_display(), expected);
         let mut work = TypeWorkBudget::unbounded();
         let mut graph = lower::lower_pure(core, &mut work).unwrap();
+        lower::normalize(&mut graph, &mut work).unwrap();
         super::tail::lower(&mut graph, &mut work).unwrap();
         assert!(!graph.uses_deferred);
         if graph.display.is_some() {
@@ -322,7 +1380,7 @@ main () = choose(false)
             assert_eq!(result, Err(reason));
             assert_eq!(output.status.code(), Some(2), "{output:?}");
             assert!(output.stdout.is_empty());
-            assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+            assert_runtime_reason(&output.stderr, reason);
         } else {
             let expected = core_result.unwrap().value_display();
             assert_eq!(expected, "42");
@@ -431,10 +1489,7 @@ fn boolean_map_fold() {
                 .unwrap();
             assert_eq!(output.status.code(), Some(2));
             assert!(output.stdout.is_empty());
-            assert_eq!(
-                String::from_utf8_lossy(&output.stderr),
-                format!("{reason}\n")
-            );
+            assert_runtime_reason(&output.stderr, reason);
         }
     }
     eprintln!("DN-0072 artifacts: {}", directory.display());
@@ -518,6 +1573,186 @@ mod scoped {
         callback(&import.name)(arguments)
     }
 
+    fn assert_linked_failure(
+        executable: &Path,
+        failure: crate::eval::RuntimeFailure,
+        events: &[&str],
+        shim: Option<(&Path, &str)>,
+    ) {
+        use crate::{diagnostic_options::MessageFormat, message::Locale};
+        for (arguments, format, locale) in [
+            (&[][..], MessageFormat::Human, Locale::English),
+            (
+                &["--locale", "bg_BG.UTF-8"][..],
+                MessageFormat::Human,
+                Locale::Bulgarian,
+            ),
+            (
+                &["--message-format", "short"][..],
+                MessageFormat::Short,
+                Locale::English,
+            ),
+            (
+                &["--message-format", "short", "--locale", "bg"][..],
+                MessageFormat::Short,
+                Locale::Bulgarian,
+            ),
+            (
+                &["--message-format", "json", "--locale", "en"][..],
+                MessageFormat::Json,
+                Locale::English,
+            ),
+            (
+                &["--message-format", "json", "--locale", "bg"][..],
+                MessageFormat::Json,
+                Locale::Bulgarian,
+            ),
+        ] {
+            let mut run = Command::new(executable);
+            run.env_clear().args(arguments);
+            if let Some((library, operation)) = shim {
+                run.env("LD_PRELOAD", library)
+                    .env("ASH_TEST_OBSERVATION_FAILURE", operation);
+            }
+            let output = run.output().unwrap();
+            assert_eq!(output.status.code(), Some(2), "{arguments:?}, {output:?}");
+            assert!(output.stdout.is_empty(), "{arguments:?}, {output:?}");
+            let mut diagnostic = Vec::new();
+            for event in events {
+                diagnostic.extend_from_slice(event.as_bytes());
+                diagnostic.push(b'\n');
+            }
+            diagnostic.extend(runtime_report(failure, format, locale));
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&diagnostic),
+                "{arguments:?}"
+            );
+        }
+    }
+
+    fn observation_failures(
+        compiled: &CompiledProgram,
+        bindings: &mut SourceNativeBindings,
+        executable: &Path,
+        shim: &Path,
+    ) {
+        use crate::eval::{
+            CleanupStatus, ResourceFailure, ResourceFailureCause, RuntimeFailure, RuntimePhase,
+            RuntimeResource,
+        };
+
+        let expected = ["acquire", "read", "release"];
+        FAIL.set(false);
+        machine_test_hooks::FAIL_OBSERVATION_OWNER.set(true);
+        let failed = execute_with_source_native_bindings(compiled, bindings).unwrap_err();
+        assert!(!machine_test_hooks::FAIL_OBSERVATION_OWNER.get());
+        assert_eq!(EVENTS.with(|events| events.take()), expected);
+        let failure = runtime_failure(&failed);
+        assert_linked_failure(executable, failure, &expected, Some((shim, "open")));
+
+        let observation = execute_with_source_native_bindings(compiled, bindings).unwrap();
+        assert_eq!(observation.value_display(), "(true, false)");
+        assert_eq!(EVENTS.with(|events| events.take()), expected);
+        // Core's structural disposal and the memstream close have different
+        // resources. Use the source runtime writer as the presentation oracle
+        // for the standalone operation's own facts.
+        let teardown = ResourceFailure::new(
+            ResourceFailureCause::StorageReservationFailed,
+            RuntimePhase::Teardown,
+            RuntimeResource::ResultHeapCells,
+            None,
+            None,
+        );
+        let mut failure = RuntimeFailure::resource(teardown);
+        if let RuntimeFailure::Report(report) = &mut failure {
+            report.cleanup = CleanupStatus::Incomplete;
+        }
+        assert_linked_failure(executable, failure, &expected, Some((shim, "close")));
+
+        let observation = RuntimeFailure::HeapCapacity.with_resource_details(ResourceFailure::new(
+            ResourceFailureCause::StorageReservationFailed,
+            RuntimePhase::Evaluation,
+            RuntimeResource::ResultHeapCells,
+            None,
+            None,
+        ));
+        assert_linked_failure(
+            executable,
+            observation.with_teardown_failure(teardown, CleanupStatus::Incomplete),
+            &expected,
+            Some((shim, "write-close")),
+        );
+    }
+
+    const OBSERVATION_SHIM: &str = r#"
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FILE *observing;
+static unsigned close_attempts;
+
+/* The open refusal leaves the allocator unavailable through reporting. */
+static int allocation_forbidden;
+extern void *__libc_malloc(size_t);
+extern void *__libc_calloc(size_t, size_t);
+extern void *__libc_realloc(void *, size_t);
+
+void *malloc(size_t bytes) {
+    if (allocation_forbidden)
+        _Exit(91);
+    return __libc_malloc(bytes);
+}
+
+void *calloc(size_t count, size_t bytes) {
+    if (allocation_forbidden)
+        _Exit(92);
+    return __libc_calloc(count, bytes);
+}
+
+void *realloc(void *old, size_t bytes) {
+    if (allocation_forbidden)
+        _Exit(93);
+    return __libc_realloc(old, bytes);
+}
+
+FILE *open_memstream(char **buffer, size_t *length) {
+    FILE *(*open_real)(char **, size_t *) = dlsym(RTLD_NEXT, "open_memstream");
+    if (strcmp(getenv("ASH_TEST_OBSERVATION_FAILURE"), "open") == 0) {
+        allocation_forbidden = 1;
+        errno = ENOMEM;
+        return NULL;
+    }
+    observing = open_real(buffer, length);
+    return observing;
+}
+
+int fputs(const char *text, FILE *stream) {
+    int (*put_real)(const char *, FILE *) = dlsym(RTLD_NEXT, "fputs");
+    if (stream == observing && strcmp(getenv("ASH_TEST_OBSERVATION_FAILURE"), "write-close") == 0) {
+        errno = ENOMEM;
+        return EOF;
+    }
+    return put_real(text, stream);
+}
+
+int fclose(FILE *stream) {
+    int (*close_real)(FILE *) = dlsym(RTLD_NEXT, "fclose");
+    if (stream == observing && close_attempts++ != 0)
+        abort();
+    int status = close_real(stream);
+    if (stream == observing) {
+        errno = ENOMEM;
+        return EOF;
+    }
+    return status;
+}
+"#;
+
     #[test]
     #[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
     fn native_resources() {
@@ -541,8 +1776,37 @@ mod scoped {
         let archive = directory.join("libscoped_provider.a");
         command(Command::new("ar").arg("crs").arg(&archive).arg(&object));
 
-        for fixture in ["scoped_call", "scoped_effects", "argument_order"] {
-            let compiled = compile(root.join(format!("{fixture}.ash")));
+        let source = directory.join("observer-shim.c");
+        let shim = directory.join("observer-shim.so");
+        fs::write(&source, OBSERVATION_SHIM).unwrap();
+        command(
+            Command::new("clang-21")
+                .args(["-shared", "-fPIC"])
+                .arg(source)
+                .arg("-o")
+                .arg(&shim),
+        );
+        let compound = directory.join("scoped_compound.ash");
+        fs::copy(
+            root.join("scoped_native.ash"),
+            directory.join("scoped_native.ash"),
+        )
+        .unwrap();
+        let scoped = fs::read_to_string(root.join("scoped_call.ash")).unwrap();
+        fs::write(
+            &compound,
+            scoped.replace("main", "read")
+                + "\nmain : Unit -> (Bool, Bool)\nmain () = (read (), false)\n",
+        )
+        .unwrap();
+
+        for (fixture, source) in [
+            ("scoped_call", root.join("scoped_call.ash")),
+            ("scoped_effects", root.join("scoped_effects.ash")),
+            ("argument_order", root.join("argument_order.ash")),
+            ("scoped_compound", compound),
+        ] {
+            let compiled = compile(source);
             let (core, _) = compiled.effect_build_input().unwrap();
             let graph =
                 lower::lower(core, &mut TypeWorkBudget::unbounded()).expect("lower scoped program");
@@ -570,6 +1834,15 @@ mod scoped {
                 directory.join(fixture),
                 std::slice::from_ref(&archive),
             );
+            let invalid = Command::new(&executable)
+                .env_clear()
+                .args(["--message-format", "json", "--locale"])
+                .output()
+                .unwrap();
+            assert_eq!(invalid.status.code(), Some(2));
+            assert!(invalid.stdout.is_empty());
+            let diagnostic: serde_json::Value = serde_json::from_slice(&invalid.stderr).unwrap();
+            assert_eq!(diagnostic["reason"], "invocation.usage");
             let mut refusals = vec![
                 (Some((0, "dn0072_acquire")), &[][..]),
                 (Some((1, "dn0072_read")), &["acquire"][..]),
@@ -620,17 +1893,15 @@ mod scoped {
                     false,
                     std::slice::from_ref(&archive),
                 );
-                let output = Command::new(refusing).env_clear().output().unwrap();
-                assert_eq!(output.status.code(), Some(2));
-                assert!(output.stdout.is_empty());
-                let mut diagnostics = events.join("\n");
-                if !events.is_empty() {
-                    diagnostics.push('\n');
-                }
-                diagnostics.push_str(&reason);
-                diagnostics.push('\n');
-                assert_eq!(output.stderr, diagnostics.as_bytes());
+                assert_linked_failure(&refusing, runtime_failure(&failed), events, None);
             }
+
+            if fixture == "scoped_compound" {
+                assert!(graph.display.is_some());
+                observation_failures(&compiled, &mut bindings, &executable, &shim);
+                continue;
+            }
+            assert!(graph.display.is_none());
 
             for fails in [false, true] {
                 FAIL.set(fails);
@@ -991,7 +2262,7 @@ main () = match probe (Both(false, true)) {
         "(true, 42)"
     );
     let (core, _) = compiled.effect_build_input().unwrap();
-    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    let mut graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
     assert!(graph.uses_deferred);
     assert_eq!(execute::execute_display(&graph).unwrap(), "(true, 42)");
     let native = publish(&compiled, directory.join("deferred"), &[]);
@@ -999,6 +2270,11 @@ main () = match probe (Both(false, true)) {
         command(Command::new(native).env_clear()).stdout,
         b"(true, 42) : (Bool, Int)\n"
     );
+    graph.uses_deferred = false;
+    assert!(matches!(
+        super::verify::program(&graph, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
 }
 
 #[test]
@@ -1075,7 +2351,7 @@ fn generic_list_search() {
             assert_eq!(reason, super::STORAGE_REFUSED);
             assert_eq!(refusal.0, Err(reason));
             assert_eq!(native.status.code(), Some(2));
-            assert_eq!(native.stderr, format!("{reason}\n").as_bytes());
+            assert_runtime_reason(&native.stderr, reason);
             assert!(native.stdout.is_empty());
         } else {
             assert!(injected_guard);
@@ -1145,7 +2421,8 @@ fn direct_arguments() {
     for (budget, work_refuses) in [(4, true), (6, false)] {
         machine_test_hooks::TUPLE_PREPARATION_WORK.set(Some(budget));
         machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
-        let reason = evaluate_effect(core).unwrap_err().reason_code();
+        let failure = evaluate_effect(core).unwrap_err();
+        let reason = failure.reason_code();
         assert!(machine_test_hooks::TUPLE_PREPARATION_WORK.get().is_none());
         assert_eq!(
             machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.replace(false),
@@ -1175,7 +2452,12 @@ fn direct_arguments() {
         let output = Command::new(native).env_clear().output().unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
-        assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+        let expected = runtime_report(
+            failure,
+            crate::diagnostic_options::MessageFormat::Human,
+            crate::message::Locale::English,
+        );
+        assert_eq!(output.stderr, expected);
     }
 }
 
@@ -1235,7 +2517,7 @@ fn binary_callbacks() {
     let result = Command::new(native).env_clear().output().unwrap();
     assert_eq!(result.status.code(), Some(2));
     assert!(result.stdout.is_empty());
-    assert_eq!(result.stderr, format!("{reason}\n").as_bytes());
+    assert_runtime_reason(&result.stderr, reason);
 }
 
 fn backtracking_source(directory: &Path, depth: usize, goal: usize, check_route: bool) -> PathBuf {
@@ -1364,7 +2646,7 @@ fn nominal_results() {
     let output = Command::new(refusing).env_clear().output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+    assert_runtime_reason(&output.stderr, reason);
 
     let source = directory.join("observation-refusal.ash");
     fs::write(
@@ -1387,10 +2669,78 @@ fn nominal_results() {
     let output = Command::new(refusing).env_clear().output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert_eq!(
-        output.stderr,
-        format!("{}\n", super::WORK_EXHAUSTED).as_bytes()
+    assert_runtime_reason(&output.stderr, super::WORK_EXHAUSTED);
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn standalone_recursive_reads_share_forwarding_paths() {
+    use std::fmt::Write as _;
+
+    const JOINS: usize = 24;
+    let mut source = String::from(
+        r#"type Stream = End
+    | Next(Stream)
+
+read : Stream -> Bool
+read stream = match stream {
+    End => false
+    Next(_) => true
+}
+
+choose : Bool -> Bool
+choose flag = {
+    let stream0 = match flag {
+        true => {
+            let rec cycle : Stream = Next(cycle)
+            cycle
+        }
+        false => End
+    }
+"#,
     );
+    for index in 0..JOINS {
+        writeln!(
+            source,
+            "    let stream{} = match flag {{\n        true => stream{index}\n        false => stream{index}\n    }}",
+            index + 1
+        )
+        .unwrap();
+    }
+    writeln!(
+        source,
+        "    read stream{JOINS}\n}}\n\nmain : Unit -> (Bool, Bool)\nmain () = (choose true, choose false)"
+    )
+    .unwrap();
+
+    let directory = env::temp_dir().join(format!("ash-recursive-joins-{}", std::process::id()));
+    fs::create_dir_all(&directory).unwrap();
+    let entry = directory.join("entry.ash");
+    fs::write(&entry, source).unwrap();
+    let compiled = compile(entry);
+    let expected = crate::driver::execute(&compiled).unwrap();
+    assert_eq!(expected.value_display(), "(true, false)");
+    let (core, _) = compiled.effect_build_input().unwrap();
+    let mut work = TypeWorkBudget::default();
+    let mut graph = lower::lower(core, &mut work).expect("lower repeated shared joins");
+    super::tail::lower(&mut graph, &mut work).unwrap();
+    super::verify::program(&graph, &mut work).unwrap();
+    assert_eq!(
+        execute::execute_display(&graph),
+        Ok(expected.value_display())
+    );
+    let native = publish(&compiled, directory.join("program"), &[]);
+    let output = command(Command::new(native).env_clear());
+    assert_eq!(
+        output.stdout,
+        format!(
+            "{} : {}\n",
+            expected.value_display(),
+            expected.type_display()
+        )
+        .as_bytes()
+    );
+    assert!(output.stderr.is_empty());
 }
 
 #[test]
@@ -1418,16 +2768,52 @@ fn ordinary_data() {
     ];
     for (name, source) in [
         (
+            "branch-local-recursion",
+            r#"type Stream = End
+    | Next(Stream)
+
+choose : Bool -> Bool
+choose flag = {
+    let stream = match flag {
+        true => {
+            let rec cycle : Stream = Next(cycle)
+            cycle
+        }
+        false => End
+    }
+    match stream {
+        End => false
+        Next(_) => true
+    }
+}
+
+main : Unit -> (Bool, Bool)
+main () = (choose true, choose false)
+"#,
+        ),
+        (
             "mutual-data",
             r#"type Stream = Next(Int, Stream)
 
-main : Unit -> (Int, Stream, Stream)
-main () = {
+head : Stream -> Int
+head stream = {
+    let Next(value, _) = stream
+    value
+}
+
+observe : Bool -> (Int, Stream, Stream)
+observe flag = {
     let rec ones : Stream = Next(1, twos)
     and twos : Stream = Next(2, ones)
-    let Next(value, _) = twos
-    (value, ones, ones)
+    let selected = match flag {
+        true => ones
+        false => twos
+    }
+    (head selected + head selected + head twos, ones, ones)
 }
+
+main : Unit -> (Int, Stream, Stream)
+main () = observe true
 "#,
         ),
         (
@@ -1563,7 +2949,37 @@ main () = {
             let output = Command::new(refusing).env_clear().output().unwrap();
             assert_eq!(output.status.code(), Some(2));
             assert!(output.stdout.is_empty());
-            assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+            assert_runtime_reason(&output.stderr, reason);
+
+            let (registers, instructions, position) = graph
+                .functions
+                .iter_mut()
+                .find_map(|body| {
+                    body.blocks
+                        .iter_mut()
+                        .find_map(|block| {
+                            let position =
+                                block.instructions.iter().position(|(_, instruction)| {
+                                    matches!(instruction, ir::Instruction::PackedByte { .. })
+                                })?;
+                            Some((&mut block.instructions, position))
+                        })
+                        .map(|(instructions, position)| {
+                            (&mut body.registers, instructions, position)
+                        })
+                })
+                .expect("packed read in the checked fixture");
+            let unchecked = registers.len();
+            registers.push(ir::INT);
+            let ir::Instruction::PackedByte { index, .. } = &mut instructions[position].1 else {
+                unreachable!("selected the packed read");
+            };
+            *index = unchecked;
+            instructions.insert(position, (unchecked, ir::Instruction::SmallInt(0)));
+            assert!(matches!(
+                super::verify::program(&graph, &mut TypeWorkBudget::unbounded()),
+                Err(ir::Failure::Invalid(_))
+            ));
         }
     }
 
@@ -1590,10 +3006,7 @@ main () = {
     let output = Command::new(refusing).env_clear().output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert_eq!(
-        output.stderr,
-        format!("{}\n", super::WORK_EXHAUSTED).as_bytes()
-    );
+    assert_runtime_reason(&output.stderr, super::WORK_EXHAUSTED);
 }
 
 #[test]
@@ -1660,7 +3073,7 @@ main () = match M.i32_from_int 42 {
     .unwrap();
     for (name, entry) in [
         (
-            "hosted-i32",
+            "checked-i32",
             fixtures.join("program-build-llvm/checked-i32.ash"),
         ),
         ("checked", fixtures.join("machine-numerics/checked.ash")),
@@ -1723,7 +3136,7 @@ main () = match M.i32_from_int 42 {
             let output = Command::new(refusing).env_clear().output().unwrap();
             assert_eq!(output.status.code(), Some(2));
             assert!(output.stdout.is_empty());
-            assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+            assert_runtime_reason(&output.stderr, reason);
         }
     }
 }

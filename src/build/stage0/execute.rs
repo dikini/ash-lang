@@ -649,7 +649,8 @@ impl Invocation {
                     // The reference executor keeps the semantic payload.
                     Instruction::Erase(value)
                     | Instruction::Recover(value)
-                    | Instruction::Retag(value) => values[*value],
+                    | Instruction::Retag(value)
+                    | Instruction::ConstructorScheme(value) => values[*value],
                     Instruction::Deferred(value) => {
                         let Value::Closure(function, environment) = values[*value] else {
                             unreachable!("checked deferred recipe");
@@ -751,10 +752,11 @@ impl Invocation {
                         layout,
                         index,
                     } => self.record_view(program, values[*record], *layout).fields[*index],
-                    Instruction::TagIs { record, tag } => {
+                    Instruction::TagIs { record, layout } => {
+                        let tag = program.layouts[*layout].tag.expect("variant layout");
                         let record = &self.records[self.resolved_record(values[*record])];
                         assert!(record.published);
-                        Value::Bool(program.layouts[record.layout].tag == Some(*tag))
+                        Value::Bool(program.layouts[record.layout].tag == Some(tag))
                     }
                     Instruction::Initialize {
                         record,

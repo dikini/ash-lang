@@ -104,26 +104,17 @@ fn build_case(
     for (file, text) in std::iter::once(("entry.ash", source)).chain(modules.iter().copied()) {
         fs::write(directory.join(file), text).unwrap();
     }
-    if matches!(backend, BuildBackend::Llvm | BuildBackend::Standalone) {
-        let backend_option = if backend == BuildBackend::Llvm {
-            "llvm"
-        } else {
-            "standalone"
-        };
+    if backend == BuildBackend::Standalone {
         let (option, library) = match &native {
             NativeLinkInput::StaticArchive(path) => ("--native-static", path),
             NativeLinkInput::SharedLibrary(path) => ("--native-shared", path),
+            _ => unreachable!("whole-program fixture input"),
         };
-        let cache = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
         let output = directory.join("program");
         checked_tool(
             Command::new(env!("CARGO_BIN_EXE_ash"))
-                .args(["build", "--backend", backend_option, option])
+                .args(["build", "--backend", "standalone", option])
                 .arg(library)
-                .arg("--cargo-target-dir")
-                .arg(cache.join("ffi-native-hosts"))
                 .arg("--output")
                 .arg(&output)
                 .arg(directory.join("entry.ash")),
@@ -131,7 +122,17 @@ fn build_case(
         for file in std::iter::once("entry.ash").chain(modules.iter().map(|(file, _)| *file)) {
             fs::remove_file(directory.join(file)).unwrap();
         }
-        fs::remove_dir_all(directory.join(".ash-build")).unwrap();
+        let ledger = directory.join(".ash-build");
+        let project = fs::read_dir(&ledger)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(project.join("ash-module.ll").is_file());
+        assert!(project.join("native-link.map").is_file());
+        assert!(!project.join("Cargo.toml").exists());
+        fs::remove_dir_all(ledger).unwrap();
         return output;
     }
     let compiled = compile_path(RunConfiguration {
@@ -314,15 +315,6 @@ fn check_binding_hosts(backend: BuildBackend) {
         assert_eq!(output.stdout, expected);
         assert!(output.stderr.is_empty(), "{linkage}: {output:?}");
         assert_eq!(calls, b"merfbebb", "{linkage}: native call count/order");
-    }
-}
-
-#[test]
-#[ignore = "requires the qualified LLVM toolchain and native build cache"]
-fn llvm_pointer_and_binding_hosts_match_core_with_both_linkages() {
-    for backend in [BuildBackend::Evaluator, BuildBackend::Llvm] {
-        check_pointer_hosts(backend);
-        check_binding_hosts(backend);
     }
 }
 
@@ -695,8 +687,8 @@ fn standalone_isolates_compiler_helpers_from_checked_provider_names() {
     fs::write(
         &provider,
         r#"static int marker;
-void *__ash_s0_release(void) { return &marker; }
-void *__ash_s0_0_release(void) { return &marker; }
+void *__ash_s0_start(void) { return &marker; }
+void *__ash_s0_0_start(void) { return &marker; }
 void *__ash_s0_integer_equal(void) { return &marker; }
 int __ash_s0_1_integer_equal(void) { return 0; }
 "#,
@@ -712,8 +704,8 @@ int __ash_s0_1_integer_equal(void) { return 0; }
     let source = r#"import @builtin.foreign as F
 foreign library Fixture {
     profile "x86_64-unknown-linux-gnu"
-    symbol Make : Unit -> F.Address { name "__ash_s0_release" callable make }
-    symbol Another : Unit -> F.Address { name "__ash_s0_0_release" callable another }
+    symbol Make : Unit -> F.Address { name "__ash_s0_start" callable make }
+    symbol Another : Unit -> F.Address { name "__ash_s0_0_start" callable another }
     symbol Other : Unit -> F.Address { name "__ash_s0_integer_equal" callable other }
 }
 main : Unit -> (Bool, Bool, Bool, Int) ! {Make, Another, Other}
@@ -744,7 +736,7 @@ main () = (F.is_null(make(())), F.is_null(another(())), F.is_null(other(())), 20
     let quoted_entry = fixture.0.join("quoted.ash");
     fs::write(
         &quoted_entry,
-        source.replace("__ash_s0_0_release", "foreign@__ash_s0_release"),
+        source.replace("__ash_s0_0_start", "foreign@__ash_s0_start"),
     )
     .unwrap();
     let quoted = compile_path(RunConfiguration {
@@ -756,6 +748,130 @@ main () = (F.is_null(make(())), F.is_null(another(())), F.is_null(other(())), 20
     configuration.backend = BuildBackend::Standalone;
     let prepared = prepare_program(&quoted, configuration).unwrap();
     let ir = prepared.generated_llvm().unwrap();
-    assert!(ir.contains(r#"@"\01foreign\40__ash_s0_release""#));
-    assert!(ir.contains("@__ash_s0_0_release("));
+    assert!(ir.contains(r#"@"\01foreign\40__ash_s0_start""#));
+    assert!(ir.contains("@__ash_s0_0_start("));
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain"]
+fn standalone_startup_and_reporting_keep_provider_write_on_the_source_path() {
+    let fixture = Fixture::new();
+    let provider = fixture.0.join("provider.c");
+    let object = fixture.0.join("provider.o");
+    let archive = fixture.0.join("provider.a");
+    fs::write(
+        &provider,
+        r#"#define _GNU_SOURCE
+#include <stdio.h>
+#include <unistd.h>
+
+__attribute__((constructor))
+static void selected(void) {
+    fputs("archive member initialized\n", stderr);
+}
+
+ssize_t write(int fd, const void *value, size_t count) {
+    if (fd == 39 && !value && count == 0) {
+        fputs("provider write\n", stderr);
+        return 0;
+    }
+    return -1;
+}
+
+FILE *open_memstream(char **buffer, size_t *length) {
+    (void)buffer;
+    (void)length;
+    return NULL;
+}
+"#,
+    )
+    .unwrap();
+    checked_tool(
+        Command::new("cc")
+            .arg("-c")
+            .arg(provider)
+            .arg("-o")
+            .arg(&object),
+    );
+    checked_tool(Command::new("ar").arg("crs").arg(&archive).arg(object));
+    for (name, source, expected) in [
+        (
+            "bool",
+            "main : Unit -> Bool\nmain () = true\n",
+            "true : Bool\n",
+        ),
+        (
+            "small-int",
+            "main : Unit -> Int\nmain () = 42\n",
+            "42 : Int\n",
+        ),
+        (
+            "large-int",
+            "main : Unit -> Int\nmain () = 123456789012345678901234567890\n",
+            "123456789012345678901234567890 : Int\n",
+        ),
+    ] {
+        let idle = build_case(
+            &fixture,
+            name,
+            source,
+            &[],
+            NativeLinkInput::StaticArchive(archive.clone()),
+            BuildBackend::Standalone,
+        );
+        let output = Command::new(&idle).env_clear().output().unwrap();
+        assert!(output.status.success(), "{name}: {output:?}");
+        assert_eq!(output.stdout, expected.as_bytes(), "{name}");
+        assert!(output.stderr.is_empty(), "{name}: {output:?}");
+    }
+
+    let active = build_case(
+        &fixture,
+        "active",
+        r#"import @builtin.foreign as F
+import @builtin.machine as M
+
+foreign library Provider {
+    profile "x86_64-unknown-linux-gnu"
+    symbol SourceWrite : (M.I32, F.Address, M.USize) -> M.ISize {
+        name "write"
+        callable source_write
+    }
+}
+
+main : Unit -> Bool ! {SourceWrite}
+main () = match (M.i32_from_int 39, M.usize_from_int 0) {
+    (M.I32Converted(fd), M.USizeConverted(size)) => {
+        let _ = source_write((fd, F.null(()), size))
+        true
+    }
+    _ => false
+}
+"#,
+        &[],
+        NativeLinkInput::StaticArchive(archive),
+        BuildBackend::Standalone,
+    );
+    let output = Command::new(&active).env_clear().output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"true : Bool\n");
+    assert_eq!(
+        output.stderr,
+        b"archive member initialized\nprovider write\n"
+    );
+
+    let output = Command::new(&active)
+        .env_clear()
+        .args(["--message-format", "json", "--unknown"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let report = output
+        .stderr
+        .strip_prefix(b"archive member initialized\n")
+        .expect("GNU startup initialized the linked archive");
+    let report: serde_json::Value = serde_json::from_slice(report).unwrap();
+    assert_eq!(report["reason"], "invocation.usage");
 }

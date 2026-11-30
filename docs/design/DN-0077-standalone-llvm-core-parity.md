@@ -7,12 +7,12 @@
   [DN-0072](DN-0072-stage-0-native-executable-requirements.md),
   [DN-0071](DN-0071-block-lowering-experiment.md)
 
-The scope of this note is the parity target for standalone LLVM and the
-evidence required to establish parity and retire hosted LLVM. The qualified
-standalone profile is implemented. Full parity, the remaining implementation
-choices below, and retirement are pending.
+This note records the parity target for standalone LLVM, the implementation
+questions that governed the work, and the evidence required for retirement.
 [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md) governs current build
-behavior, including the availability of hosted LLVM. The specification governs
+behavior and records the retirement of hosted LLVM.
+[TASK-0077](../tasks/TASK-0077-standalone-llvm-builds.md#dn-0077-delivery)
+records the implementation and verification evidence. The specification governs
 Core admission and execution.
 
 ## Parity target
@@ -42,13 +42,13 @@ Core images. Compiler-host transformer invocation is a separate entry contract
 from executable Pure and Effect Core.
 [DN-0072](DN-0072-stage-0-native-executable-requirements.md)
 
-## Current evidence and remaining work
+## Parity work and evidence
 
 [TASK-0077](../tasks/TASK-0077-standalone-llvm-builds.md#core-parity-checks)
 records a 304-entry sweep of fixtures that returned results, a valid-corpus
 comparison, and separate linked probes for effects, scalars, native completion,
-tail transfers, and explicit control. Full parity also requires evidence for
-Core validation refusals and terminal failures.
+tail transfers, and explicit control. The delivery also checks Core validation
+refusals and terminal failures.
 
 ### Confirm lowering and observation gaps against validated Core
 
@@ -120,18 +120,17 @@ Ordinary Pure and Effect evaluation start with an unbounded work meter and
 check actual frame reservations. Standalone also starts with a maximal work
 meter and has no finite default for explicit control storage.
 [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md) calls for bounded
-producer work and bounded explicit activation storage. Resolve the default
-limit policy in the build decision before changing defaults. Work and storage
-limits that affect whether execution completes belong in the comparison
-contract. The [evaluator](../../src/eval/machine.rs) and
+producer work and checked explicit activation storage under Core's default
+runtime limits. Compare work and storage refusals in equivalent conditions.
+The [evaluator](../../src/eval/machine.rs) and
 [standalone emitters](../../src/build/stage0/llvm.rs) use different storage
 representations, so match injected refusals at corresponding operations.
 Compare refusal before publication, including reservation before a native
 call, completed effects before refusal, and failure during observation.
 
 The source CLI supplies the structured diagnostic reference. Generated
-evaluator hosts print plain errors. Both standalone entry paths currently
-print bare reason codes, including for output-write failure. Cover the
+evaluator hosts print plain errors. Both standalone entry paths initially
+printed bare reason codes, including for output-write failure. Cover the
 [scalar entry](../../src/build/stage0/llvm.rs) and
 [compound entry](../../src/build/stage0/llvm/observe.rs) with the same reporting
 contract. Preserve the primary reason, phase, resource facts, cleanup status

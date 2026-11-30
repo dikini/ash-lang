@@ -174,69 +174,6 @@ fn native_pair_actual_field_and_heap_reservations_refuse_before_callback() {
 }
 
 #[test]
-fn llvm_pair_reservations_refuse_before_callback_and_match_core() {
-    let entry =
-        std::env::temp_dir().join(format!("ash-llvm-pair-result-{}.ash", std::process::id()));
-    std::fs::write(&entry, concat!(
-        "import @builtin.foreign as F\n",
-        "foreign library C {\nprofile \"x86_64-unknown-linux-gnu\"\n",
-        "symbol Pair : Unit -> (F.Address, F.Address) { name \"fixture_pair\" callable pair }\n}\n",
-        "main : Unit -> (F.Address, F.Address) ! {Pair}\nmain () = pair ()\n",
-    )).unwrap();
-    let compiled = crate::driver::compile_path(crate::driver::RunConfiguration {
-        entry: entry.clone(),
-        roots: crate::module::ModuleRoots::empty(),
-    });
-    std::fs::remove_file(entry).unwrap();
-    let compiled = compiled.unwrap();
-    let (program, _) = compiled.effect_build_input().unwrap();
-    let (symbol, bindings) = pair_binding(program);
-    let request = (0..u32::try_from(program.node_count()).unwrap())
-        .find(|&coordinate| {
-            let node = program
-                .node(program.node_id_at(coordinate).unwrap())
-                .unwrap();
-            matches!(&node.kind, EffectExprKind::Operation(EffectOperation::Request(request))
-                if request.operation() == symbol.operation())
-        })
-        .expect("checked request for the native pair");
-    for successful_admissions in [0, 1] {
-        let requested = if successful_admissions == 0 { 2 } else { 1 };
-        let core_failure = (0..64)
-            .find_map(|after| {
-                let mut core = Machine::new_effect(program);
-                core.source_bindings = Some(&bindings);
-                CALLS.set(0);
-                machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(after));
-                let failure = core.run().err();
-                machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
-                failure.filter(|&failure| {
-                    matches!(failure, RuntimeFailure::Report(report) if report.primary.resource().is_some_and(
-                        |resource| resource.resource == RuntimeResource::ResultHeapCells
-                            && resource.requested == Some(requested)
-                    ))
-                })
-            })
-            .expect("Core refusal of the same reply preparation");
-        assert_eq!(CALLS.get(), 0);
-        let llvm_failure = run_llvm_effect(program, Some(&bindings), |runtime| {
-            // The LLVM ABI reserves its handle before the shared pair preparation.
-            machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(successful_admissions + 1));
-            let heap_cells = runtime.heap.len();
-            let handles = runtime.values.len();
-            let status = runtime.step(21, request, 2);
-            assert_eq!(runtime.heap.len(), heap_cells);
-            assert_eq!(runtime.values.len(), handles);
-            status
-        })
-        .unwrap_err();
-        machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
-        assert_eq!(CALLS.get(), 0);
-        assert_eq!(llvm_failure, core_failure);
-    }
-}
-
-#[test]
 fn native_pair_terminal_callback_failure_never_publishes_its_pending_fields() {
     fn invalid(arguments: &[NativeArgument]) -> Result<NativeReply, NativeCallError> {
         assert!(arguments.is_empty());

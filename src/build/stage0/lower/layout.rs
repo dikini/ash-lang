@@ -7,13 +7,15 @@ use crate::{
 };
 
 use super::{
-    ADDRESS, BOOL, BYTES, ERASED, Failure, INT, Lowering, Repr, STRING, StageResult, Ty, UNIT,
+    ADDRESS, BOOL, BYTES, CheckedCore, ERASED, Failure, INT, Lowering, Repr, STRING, StageResult,
+    Ty, UNIT,
 };
 
 enum Task<'a> {
     Borrowed(&'a Type),
     Derived(IterativeTypeOwner),
     Closure,
+    ValueScheme,
     Tuple(usize),
 }
 
@@ -34,6 +36,11 @@ impl Lowering<'_> {
                     layouts.push(self.intern(Repr::Closure { domain, result }));
                     continue;
                 }
+                Task::ValueScheme => {
+                    let result = layouts.pop().expect("scheduled scheme layout");
+                    layouts.push(self.intern(Repr::ValueScheme(result)));
+                    continue;
+                }
                 Task::Tuple(count) => {
                     let mut fields = Vec::new();
                     fields
@@ -51,7 +58,13 @@ impl Lowering<'_> {
                     tasks.try_reserve(3).map_err(|_| Failure::Resource)?;
                     tasks.push(Task::Closure);
                 }
-                Type::Forall(_, _) => tasks.try_reserve(1).map_err(|_| Failure::Resource)?,
+                Type::Forall(_, body) => {
+                    tasks.try_reserve(2).map_err(|_| Failure::Resource)?;
+                    if matches!(self.core, CheckedCore::Effect(_)) && body.function_view().is_none()
+                    {
+                        tasks.push(Task::ValueScheme);
+                    }
+                }
                 Type::Tuple(fields) => {
                     tasks
                         .try_reserve(fields.len() + 1)

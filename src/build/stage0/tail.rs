@@ -62,7 +62,7 @@ fn matches_signature(
     match (callee, arguments) {
         (Callee::Direct(target), arguments) => {
             let target = &program.functions[target];
-            !target.has_captures
+            target.capture_layout.is_none()
                 && source.result == target.result
                 && arguments
                     .registers()
@@ -149,7 +149,9 @@ fn validate(program: &Program, id: usize, incoming: &[usize]) -> StageResult<()>
     let function = &program.functions[id];
     for (block, &edges) in function.blocks.iter().zip(incoming) {
         if edges == 0 && block.parameter.is_some() {
-            return Err("tail transfer left a block parameter without inputs".into());
+            return Err(Failure::Invalid(
+                "tail transfer left a block parameter without inputs",
+            ));
         }
         let valid = match block.end {
             Some(End::TailSelf { arguments, failure }) => {
@@ -167,7 +169,9 @@ fn validate(program: &Program, id: usize, incoming: &[usize]) -> StageResult<()>
             _ => true,
         };
         if !valid {
-            return Err("tail transfer changed the call signature or failure path".into());
+            return Err(Failure::Invalid(
+                "tail transfer changed the call signature or failure path",
+            ));
         }
     }
     Ok(())

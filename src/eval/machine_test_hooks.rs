@@ -46,6 +46,7 @@ std::thread_local! {
     pub(crate) static TUPLE_PREPARATION_WORK: Cell<Option<usize>> = const { Cell::new(None) };
     pub(crate) static FAIL_NULLARY_CONSTRUCTION: Cell<bool> = const { Cell::new(false) };
     pub(crate) static FAIL_RUNTIME_RESERVATION_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
+    pub(crate) static FAIL_BYTE_LOOKUP_RESERVATION: Cell<bool> = const { Cell::new(false) };
     pub(crate) static FAIL_OBSERVATION_OWNER: Cell<bool> = const { Cell::new(false) };
     pub(crate) static FAIL_CONTROL_RESERVATION: Cell<Option<crate::eval::ResourceFailureCause>> = const { Cell::new(None) };
     pub(crate) static TRANSFORMER_DROPS: Cell<usize> = const { Cell::new(0) };
@@ -65,6 +66,7 @@ std::thread_local! {
 
 pub(crate) fn reset() {
     FAIL_OBSERVATION_OWNER.set(false);
+    FAIL_BYTE_LOOKUP_RESERVATION.set(false);
     FAIL_NATIVE_PAIR_RESERVATION_AFTER.set(None);
     TUPLE_PREPARATION_WORK.set(None);
     FAIL_NULLARY_CONSTRUCTION.set(false);

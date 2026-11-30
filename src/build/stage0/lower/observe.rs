@@ -9,8 +9,8 @@ use crate::{
 };
 
 use super::super::ir::{
-    DisplayCase, DisplayForm, DisplayNode, DisplayTarget, ERASED, Failure, Repr, ResultDisplay,
-    StageResult, Ty,
+    ADDRESS, DisplayCase, DisplayForm, DisplayNode, DisplayTarget, ERASED, Failure, Repr,
+    ResultDisplay, StageResult, Ty,
 };
 use super::Lowering;
 
@@ -216,6 +216,9 @@ impl Lowering<'_> {
                 }
                 Some((DisplayTarget::Parameter(index), incoming))
             }
+            Type::Nominal(nominal) if is_builtin_address(*nominal) => {
+                return Ok(Some(graph.node(ADDRESS, DisplayForm::Address)));
+            }
             Type::Nominal(nominal) => {
                 if let Some(kind) = ScalarKind::from_nominal(*nominal) {
                     let repr = self.machine_type(kind);
@@ -241,17 +244,14 @@ impl Lowering<'_> {
                         }
                     }
                     Some((DisplayTarget::Worker(graph.worker(*nominal)), incoming))
-                } else if !is_builtin_address(*nominal)
-                    && declaration.is_some_and(|declaration| {
-                        declaration.declaration_kind
-                            == ResolvedNominalDeclarationKind::ForeignAbstract
-                            && !declaration
-                                .representation
-                                .as_ref()
-                                .and_then(|ty| ty.unqualified_shape().outer_nominal())
-                                .is_some_and(is_builtin_address)
-                    })
-                {
+                } else if declaration.is_some_and(|declaration| {
+                    declaration.declaration_kind == ResolvedNominalDeclarationKind::ForeignAbstract
+                        && !declaration
+                            .representation
+                            .as_ref()
+                            .and_then(|ty| ty.unqualified_shape().outer_nominal())
+                            .is_some_and(is_builtin_address)
+                }) {
                     // Only the authenticated opaque Address ABI can provide a value.
                     return Ok(Some(graph.node(ERASED, DisplayForm::Uninhabited)));
                 } else {

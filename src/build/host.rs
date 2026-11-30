@@ -1,6 +1,7 @@
-//! Native tool invocation for matching-compiler evaluator hosts.
+//! Preparation and native tool invocation for program builds.
 
 use std::{
+    collections::{HashMap, HashSet},
     error::Error,
     fmt, fs, io,
     io::Read,
@@ -17,7 +18,7 @@ use crate::{
 
 use super::{
     artifacts::{ArtifactFailure, GeneratedArtifacts},
-    emit, image,
+    emit, image, stage0,
 };
 
 /// The single native target supported by the first program-build slice.
@@ -29,8 +30,6 @@ pub enum BuildBackend {
     /// Package checked Core with the evaluator.
     #[default]
     Evaluator,
-    /// Lower the admitted program to LLVM.
-    Llvm,
     /// Link generated LLVM code with the platform startup and native inputs.
     Standalone,
 }
@@ -44,10 +43,10 @@ pub struct BuildConfiguration {
     pub target: String,
     /// Selected execution backend.
     pub backend: BuildBackend,
-    /// Optional shared Cargo cache. No cache is copied into a generated project.
+    /// Optional shared Cargo cache for evaluator builds.
     pub cargo_target_directory: Option<PathBuf>,
-    /// Ordered whole-program linker dependencies; these grant no native dispatch authority.
-    /// Shared libraries use the caller's ordinary loader configuration; no rpath is added.
+    /// Ordered linker inputs and optional standalone provider assignments.
+    /// Native files supply implementations of already checked operations.
     pub native_inputs: Vec<NativeLinkInput>,
 }
 
@@ -65,9 +64,9 @@ impl BuildConfiguration {
     }
 }
 
-/// Explicit native linker files for the bounded GNU64 target.
+/// Native link inputs and provider assignments for the bounded GNU64 target.
 ///
-/// Order is preserved for the native linker, including archive dependency order.
+/// Whole-program inputs preserve native linker order, including archive dependencies.
 /// File-kind checks do not certify exported symbols, headers or binary behavior.
 #[derive(Clone, Debug)]
 pub enum NativeLinkInput {
@@ -75,18 +74,58 @@ pub enum NativeLinkInput {
     StaticArchive(PathBuf),
     /// An ordinary ELF64 little-endian x86_64 shared object.
     SharedLibrary(PathBuf),
+    /// An archive supplying the required symbols of one checked standalone library.
+    StaticProvider {
+        /// Defining library name, optionally qualified as `SOURCE#LIBRARY`.
+        library: String,
+        /// Existing regular archive.
+        path: PathBuf,
+    },
+    /// A standalone provider opened by pathname at executable startup.
+    SharedProvider {
+        /// Defining library name, optionally qualified as `SOURCE#LIBRARY`.
+        library: String,
+        /// Provider path, interpreted relative to the build working directory.
+        path: PathBuf,
+    },
 }
 impl NativeLinkInput {
     fn path(&self) -> &Path {
         match self {
-            Self::StaticArchive(path) | Self::SharedLibrary(path) => path,
+            Self::StaticArchive(path)
+            | Self::SharedLibrary(path)
+            | Self::StaticProvider { path, .. }
+            | Self::SharedProvider { path, .. } => path,
         }
     }
     fn replace_path(&mut self, replacement: PathBuf) {
         match self {
-            Self::StaticArchive(path) | Self::SharedLibrary(path) => *path = replacement,
+            Self::StaticArchive(path)
+            | Self::SharedLibrary(path)
+            | Self::StaticProvider { path, .. }
+            | Self::SharedProvider { path, .. } => *path = replacement,
         }
     }
+}
+
+type ArchiveIdentity = (u64, u64);
+
+#[cfg(unix)]
+fn archive_identity(path: &Path) -> io::Result<ArchiveIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(path)?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn archive_identity(_path: &Path) -> io::Result<ArchiveIdentity> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+#[derive(Default)]
+struct StandaloneProviders<'a> {
+    selections: Vec<stage0::Selection<'a>>,
+    archive_files: Vec<(usize, ArchiveIdentity)>,
 }
 
 /// Completed private Core preparation, generated Rust and any exact encoded
@@ -100,23 +139,22 @@ pub struct PreparedProgramBuild {
     generated_rust: String,
     native_payloads: Option<emit::NativePayloads>,
     llvm: Option<String>,
-    integer_runtime: bool,
-    packed_runtime: bool,
-    machine_runtime: bool,
-    render_runtime: bool,
+    standalone_runtime: Option<stage0::NativeRuntime>,
+    archive_bindings: Vec<stage0::ArchiveBinding>,
+    archive_files: Vec<(usize, ArchiveIdentity)>,
     helper_namespace: Option<usize>,
     preparation_work: usize,
     compilation_work: CompilationWork,
 }
 
 impl PreparedProgramBuild {
-    /// Borrows generated Rust for hosted builds. Standalone builds return an empty string.
+    /// Borrows generated Rust for evaluator builds. Standalone builds return an empty string.
     #[must_use]
     pub fn generated_rust(&self) -> &str {
         &self.generated_rust
     }
 
-    /// Borrows the generated LLVM IR for a build that uses LLVM.
+    /// Borrows the generated LLVM IR for a standalone build.
     #[must_use]
     pub fn generated_llvm(&self) -> Option<&str> {
         self.llvm.as_deref()
@@ -182,10 +220,10 @@ enum Failure {
     UnsupportedCompilerConfiguration,
     UnsupportedProgram,
     UnsupportedLlvm,
-    Llvm(super::llvm::Failure),
     Standalone(super::stage0::Failure),
     InvalidOutput,
     InvalidNativeInput(usize),
+    ChangedArchive(usize),
     PreparationResource,
     Bridge(super::bridge::ForeignBridgeFailure),
     Image(image::ImageFailure),
@@ -205,15 +243,13 @@ impl BuildFailure {
             Failure::UnsupportedCompilerConfiguration => "build.unsupported-compiler-configuration",
             Failure::UnsupportedProgram => "build.unsupported-program",
             Failure::UnsupportedLlvm => "build.llvm-toolchain",
-            Failure::Llvm(super::llvm::Failure::Unsupported) => "build.llvm-unsupported-program",
-            Failure::Llvm(super::llvm::Failure::Resource) => "build.preparation-resource",
-            Failure::Llvm(super::llvm::Failure::Invalid) => "build.llvm-validation",
             Failure::Standalone(super::stage0::Failure::Unsupported(_)) => {
                 "build.standalone-unsupported-program"
             }
             Failure::Standalone(super::stage0::Failure::Resource) => "build.preparation-resource",
+            Failure::Standalone(super::stage0::Failure::Invalid(_)) => "build.llvm-validation",
             Failure::InvalidOutput => "build.invalid-output",
-            Failure::InvalidNativeInput(_) => "build.native-input",
+            Failure::InvalidNativeInput(_) | Failure::ChangedArchive(_) => "build.native-input",
             Failure::PreparationResource => "build.preparation-resource",
             Failure::Bridge(_) => "build.bridge-preparation",
             Failure::Image(_) => "build.core-preparation",
@@ -231,17 +267,13 @@ impl BuildFailure {
             | Failure::UnsupportedCompilerConfiguration
             | Failure::UnsupportedProgram
             | Failure::UnsupportedLlvm
-            | Failure::Llvm(super::llvm::Failure::Unsupported)
             | Failure::Standalone(super::stage0::Failure::Unsupported(_))
             | Failure::InvalidOutput => "invocation",
-            Failure::InvalidNativeInput(_) => "input",
+            Failure::InvalidNativeInput(_) | Failure::ChangedArchive(_) => "input",
             Failure::PreparationResource | Failure::Bridge(_) => "compiler",
             Failure::Io(_) | Failure::NativeTool(_) => "input",
             Failure::Source(_) => "source",
-            Failure::Image(_)
-            | Failure::Emission(_)
-            | Failure::Llvm(_)
-            | Failure::Standalone(_) => "compiler",
+            Failure::Image(_) | Failure::Emission(_) | Failure::Standalone(_) => "compiler",
         }
     }
 
@@ -279,16 +311,7 @@ impl fmt::Display for BuildFailure {
                 "native program build requires retained supported Pure or scalar/void Effect Core",
             ),
             Failure::UnsupportedLlvm => {
-                formatter.write_str("the LLVM backend requires clang-21 version 21.1.8 and opt-21")
-            }
-            Failure::Llvm(super::llvm::Failure::Unsupported) => {
-                formatter.write_str("program is outside the admitted LLVM profile")
-            }
-            Failure::Llvm(super::llvm::Failure::Resource) => {
-                formatter.write_str("LLVM lowering work or storage admission refused")
-            }
-            Failure::Llvm(super::llvm::Failure::Invalid) => {
-                formatter.write_str("independent LLVM block validation failed")
+                formatter.write_str("standalone LLVM requires clang-21 version 21.1.8 and opt-21")
             }
             Failure::Standalone(super::stage0::Failure::Unsupported(reason)) => {
                 write!(
@@ -299,6 +322,12 @@ impl fmt::Display for BuildFailure {
             Failure::Standalone(super::stage0::Failure::Resource) => {
                 formatter.write_str("standalone LLVM preparation work exhausted")
             }
+            Failure::Standalone(super::stage0::Failure::Invalid(reason)) => {
+                write!(
+                    formatter,
+                    "independent LLVM block validation failed: {reason}"
+                )
+            }
             Failure::InvalidOutput => {
                 formatter.write_str("native program output must name an executable file")
             }
@@ -306,6 +335,12 @@ impl fmt::Display for BuildFailure {
                 formatter,
                 "native input {index} is not a supported regular archive/shared object"
             ),
+            Failure::ChangedArchive(index) => {
+                write!(
+                    formatter,
+                    "native provider archive {index} changed after preparation"
+                )
+            }
             Failure::PreparationResource => {
                 formatter.write_str("native program preparation work or storage admission refused")
             }
@@ -343,28 +378,18 @@ impl From<io::Error> for BuildFailure {
     }
 }
 
-/// Prepares one checked program for the supported native host.
+/// Prepares retained checked Pure or Effect Core for the selected backend.
 ///
-/// Accepts the established monomorphic Pure subset and the admitted closed
-/// native Effect profile, including declared source owners, initialized bytes,
-/// dependent lifecycles and sealed copying windows. Unsupported metadata
-/// remains an explicit refusal.
-/// Source provenance comes from the admitted program;
-/// preparation never reopens its Ash source paths.
+/// Evaluator builds encode private Core and prepare typed Rust bridges.
+/// Standalone LLVM builds lower the checked program to native code and
+/// prepare its selected native providers. Preparation uses retained source
+/// provenance without reopening the Ash source paths.
 ///
 /// # Errors
 /// Refuses unsupported targets/Core, exhausted work or storage admission.
 pub fn prepare_program(
     program: &CompiledProgram,
     configuration: BuildConfiguration,
-) -> Result<PreparedProgramBuild, BuildFailure> {
-    prepare_program_with_linkage(program, configuration, None)
-}
-
-fn prepare_program_with_linkage(
-    program: &CompiledProgram,
-    configuration: BuildConfiguration,
-    fixed: Option<super::llvm::FixedHandler>,
 ) -> Result<PreparedProgramBuild, BuildFailure> {
     if configuration.target != NATIVE_TARGET
         || !cfg!(all(
@@ -389,10 +414,16 @@ fn prepare_program_with_linkage(
         // The established non-native Pure path keeps its existing policy.
         TypeWorkBudget::default()
     };
-    let mut llvm = None;
-    // Native filesystem inputs are checked before emission/tool execution. This
-    // check grants no source contract authority and performs no Ash checking.
+    // Whole-program files and archives are checked before emission. Explicit
+    // shared providers are opened by the executable.
     for (index, input) in configuration.native_inputs.iter_mut().enumerate() {
+        let explicit = matches!(
+            input,
+            NativeLinkInput::StaticProvider { .. } | NativeLinkInput::SharedProvider { .. }
+        );
+        if explicit && configuration.backend != BuildBackend::Standalone {
+            return Err(BuildFailure(Failure::UnsupportedProgram));
+        }
         work.charge(
             input
                 .path()
@@ -403,18 +434,29 @@ fn prepare_program_with_linkage(
                 .ok_or(BuildFailure(Failure::PreparationResource))?,
         )
         .map_err(|()| BuildFailure(Failure::PreparationResource))?;
-        let path = fs::canonicalize(input.path())?;
+        let path = if matches!(input, NativeLinkInput::SharedProvider { .. }) {
+            std::path::absolute(input.path())?
+        } else {
+            fs::canonicalize(input.path())?
+        };
         work.charge(path.as_os_str().as_encoded_bytes().len())
             .map_err(|()| BuildFailure(Failure::PreparationResource))?;
         input.replace_path(path);
         validate_native_input(input, index)?;
     }
     if configuration.backend == BuildBackend::Standalone {
+        let mut archive_files = Vec::new();
         let code = if let Some((core, _)) = program.effect_build_input() {
             let guards = program
                 .effect_build_quote_guards()
                 .ok_or(BuildFailure(Failure::UnsupportedProgram))?;
-            super::stage0::prepare_effect(core, guards, &mut work)
+            let providers = provider_selections(
+                &configuration.native_inputs,
+                program.retained_source_paths(),
+                &mut work,
+            )?;
+            archive_files = providers.archive_files;
+            stage0::prepare_effect(core, guards, &providers.selections, &mut work)
         } else if let Some((core, _)) = program.pure_build_input() {
             if !configuration.native_inputs.is_empty() {
                 return Err(BuildFailure(Failure::UnsupportedProgram));
@@ -429,10 +471,9 @@ fn prepare_program_with_linkage(
             generated_rust: String::new(),
             native_payloads: None,
             llvm: Some(code.llvm),
-            integer_runtime: code.integer_runtime,
-            packed_runtime: code.packed_runtime,
-            machine_runtime: code.machine_runtime,
-            render_runtime: code.render_runtime,
+            standalone_runtime: Some(code.runtime),
+            archive_bindings: code.archive_bindings,
+            archive_files,
             helper_namespace: code.helper_namespace,
             preparation_work: work.used(),
             compilation_work: *program.compilation_work(),
@@ -441,11 +482,6 @@ fn prepare_program_with_linkage(
     let (generated_rust, native_payloads) =
         if let Some((core, provenance)) = program.pure_build_input() {
             // Keep the established Pure path unchanged, including its unsafe policy.
-            if configuration.backend == BuildBackend::Llvm {
-                return Err(BuildFailure(Failure::Llvm(
-                    super::llvm::Failure::Unsupported,
-                )));
-            }
             if !configuration.native_inputs.is_empty() {
                 return Err(BuildFailure(Failure::UnsupportedProgram));
             }
@@ -473,24 +509,8 @@ fn prepare_program_with_linkage(
                     image::NativeImageFailure::Bridge(error) => Failure::Bridge(error),
                 })
             })?;
-            if configuration.backend == BuildBackend::Llvm {
-                if !guards.is_empty() {
-                    return Err(BuildFailure(Failure::Llvm(
-                        super::llvm::Failure::Unsupported,
-                    )));
-                }
-                llvm = Some(
-                    super::llvm::compile(core, &image.coordinates, fixed, &mut work)
-                        .map_err(|error| BuildFailure(Failure::Llvm(error)))?,
-                );
-            }
-            let emission = emit::native_host_for_backend(
-                &image,
-                &super::runtime_fingerprint(),
-                &mut work,
-                llvm.is_some(),
-            )
-            .map_err(|error| BuildFailure(Failure::Emission(error)))?;
+            let emission = emit::native_host(&image, &super::runtime_fingerprint(), &mut work)
+                .map_err(|error| BuildFailure(Failure::Emission(error)))?;
             (emission.rust_source, Some(emission.payloads))
         } else {
             return Err(BuildFailure(Failure::UnsupportedProgram));
@@ -499,27 +519,93 @@ fn prepare_program_with_linkage(
         configuration,
         generated_rust,
         native_payloads,
-        llvm,
-        integer_runtime: false,
-        packed_runtime: false,
-        machine_runtime: false,
-        render_runtime: false,
+        llvm: None,
+        standalone_runtime: None,
+        archive_bindings: Vec::new(),
+        archive_files: Vec::new(),
         helper_namespace: None,
         preparation_work: work.used(),
         compilation_work: *program.compilation_work(),
     })
 }
 
+fn provider_selections<'a>(
+    inputs: &'a [NativeLinkInput],
+    source_paths: &[(crate::module::ModuleId, PathBuf)],
+    work: &mut TypeWorkBudget,
+) -> Result<StandaloneProviders<'a>, BuildFailure> {
+    let resource = || BuildFailure(Failure::PreparationResource);
+    let mut providers = StandaloneProviders::default();
+    let mut archives = HashMap::new();
+    for (index, input) in inputs.iter().enumerate() {
+        let (selector, target) = match input {
+            NativeLinkInput::StaticProvider { library, path } => {
+                let archive = archive_identity(path)?;
+                providers
+                    .archive_files
+                    .try_reserve(1)
+                    .map_err(|_| resource())?;
+                providers.archive_files.push((index, archive));
+                archives.try_reserve(1).map_err(|_| resource())?;
+                let input = *archives.entry(archive).or_insert(index);
+                (library, stage0::Target::Archive(input))
+            }
+            NativeLinkInput::SharedProvider { library, path } => {
+                (library, stage0::Target::Shared(path.clone()))
+            }
+            _ => continue,
+        };
+        work.charge(1 + selector.len()).map_err(|_| resource())?;
+        let (module, library) = if let Some((source, library)) = selector.rsplit_once('#') {
+            let source = std::path::absolute(source)?;
+            let mut module = None;
+            for (id, canonical) in source_paths {
+                work.charge(1 + canonical.as_os_str().as_encoded_bytes().len())
+                    .map_err(|_| resource())?;
+                if source == *canonical {
+                    module = Some(*id);
+                    break;
+                }
+            }
+            let module = module.ok_or_else(|| {
+                BuildFailure(Failure::Standalone(
+                    "native provider source selector matches no module".into(),
+                ))
+            })?;
+            (Some(module), library)
+        } else {
+            (None, selector.as_str())
+        };
+        providers
+            .selections
+            .try_reserve(1)
+            .map_err(|_| resource())?;
+        providers.selections.push(stage0::Selection {
+            library,
+            module,
+            target,
+        });
+    }
+    Ok(providers)
+}
+
 // Fixed-size binary-kind check only. It does not parse archive members or
 // supply ABI/contract facts; ordinary linker failures remain native-tool errors.
 fn validate_native_input(input: &NativeLinkInput, index: usize) -> Result<(), BuildFailure> {
     let invalid = || BuildFailure(Failure::InvalidNativeInput(index));
+    if matches!(input, NativeLinkInput::SharedProvider { .. }) {
+        return if input.path().as_os_str().as_encoded_bytes().contains(&0) {
+            Err(invalid())
+        } else {
+            Ok(())
+        };
+    }
     let mut file = fs::File::open(input.path())?;
     if !file.metadata()?.is_file() {
         return Err(invalid());
     }
     match input {
-        NativeLinkInput::StaticArchive(_) => {
+        NativeLinkInput::StaticArchive(_) | NativeLinkInput::StaticProvider { .. } => {
             let mut header = [0; 8];
             file.read_exact(&mut header).map_err(|_| invalid())?;
             if &header != b"!<arch>\n" {
@@ -539,6 +625,7 @@ fn validate_native_input(input: &NativeLinkInput, index: usize) -> Result<(), Bu
                 return Err(invalid());
             }
         }
+        NativeLinkInput::SharedProvider { .. } => unreachable!("validated above"),
     }
     Ok(())
 }
@@ -566,20 +653,20 @@ fn fresh_project(parent: &Path) -> Result<PathBuf, BuildFailure> {
     }
 }
 
-/// Compiles and links a prepared host with one Cargo job.
+/// Compiles and links a prepared native executable.
 ///
-/// Generated source, private compile-time payloads and native logs remain beside
-/// the requested output in a fresh `.ash-build` project. Linking uses the matching
-/// Ash source/toolchain;
-/// the resulting executable reconstructs compiler-validated private Core at
-/// startup without invoking the compiler or reading original source files.
-/// Generated Cargo root artifacts are removed after copying. Shared dependency
-/// caches remain; a private cache inside the generated project is temporary.
+/// Generated inputs and native logs remain in a fresh `.ash-build` directory
+/// beside the requested output. The executable runs without the Ash sources.
+/// Evaluator builds use the matching Ash checkout and Rust toolchain with one
+/// Cargo job. The build retires the generated Cargo root after copying and
+/// keeps shared dependency artifacts. Standalone builds use LLVM and the
+/// platform linker, and retain the final native link map.
 ///
 /// # Errors
 /// Returns native-tool or filesystem failures. Failed linking preserves an
-/// existing destination executable and retains generated inputs and diagnostics,
-/// while retiring partial Cargo root artifacts. Cleanup failure prevents publication.
+/// existing destination and retains generated inputs and diagnostics. Evaluator
+/// builds retire partial Cargo root artifacts and require successful cleanup
+/// before publication.
 pub fn build_prepared(prepared: PreparedProgramBuild) -> Result<BuiltProgram, BuildFailure> {
     if prepared.configuration.backend == BuildBackend::Standalone {
         return build_standalone(prepared);
@@ -649,11 +736,6 @@ pub fn build_prepared(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Bu
     };
     let build_log = project.join("native-build.log");
     let log = fs::File::create(&build_log)?;
-    let llvm_object = if let Some(ir) = prepared.llvm {
-        Some(compile_llvm(&project, &build_log, &log, &ir)?)
-    } else {
-        None
-    };
     let error_log = log.try_clone()?;
     let mut command = Command::new("cargo");
     // cargo rustc scopes native file arguments to this generated binary; no
@@ -678,11 +760,6 @@ pub fn build_prepared(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Bu
             validate_native_input(input, index)?;
         }
         command.arg("--");
-        if let Some(object) = llvm_object {
-            let mut argument = std::ffi::OsString::from("link-arg=");
-            argument.push(object);
-            command.arg("-C").arg(argument);
-        }
         for input in &prepared.configuration.native_inputs {
             let mut argument = std::ffi::OsString::from("link-arg=");
             argument.push(input.path().as_os_str());
@@ -726,6 +803,11 @@ pub fn build_prepared(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Bu
 }
 
 fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, BuildFailure> {
+    for (index, identity) in &prepared.archive_files {
+        if archive_identity(prepared.configuration.native_inputs[*index].path())? != *identity {
+            return Err(BuildFailure(Failure::ChangedArchive(*index)));
+        }
+    }
     let output = std::path::absolute(&prepared.configuration.output)?;
     let parent = output
         .parent()
@@ -736,72 +818,52 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     let ir = prepared
         .llvm
         .expect("standalone preparation produces LLVM IR");
-    let object = compile_llvm(&project, &build_log, &log, &ir)?;
-    let integer_object = if prepared.integer_runtime || prepared.render_runtime {
-        let source = project.join("integer-runtime.c");
-        let object = project.join("integer-runtime.o");
-        fs::write(
-            &source,
-            super::stage0::native_runtime_source(
-                prepared.integer_runtime,
-                prepared.packed_runtime,
-                prepared.machine_runtime,
-                prepared.render_runtime,
-                prepared.helper_namespace,
-            )
-            .as_bytes(),
-        )?;
-        let status = Command::new("clang-21")
-            .arg(format!("--target={NATIVE_TARGET}"))
-            .args([
-                "-std=gnu11",
-                "-O2",
-                "-fPIC",
-                "-fvisibility=hidden",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-c",
-            ])
-            .arg(source)
-            .arg("-o")
-            .arg(&object)
-            .stdout(Stdio::from(log.try_clone()?))
-            .stderr(Stdio::from(log.try_clone()?))
-            .status();
-        if !status.is_ok_and(|status| status.success()) {
-            return Err(BuildFailure(Failure::NativeTool(build_log)));
-        }
-        Some(object)
-    } else {
-        None
-    };
-    let link_object = project.join("ash-program.o");
-    let localize_input = if let Some(runtime) = integer_object {
-        // Resolve generated LLVM and C helper references inside one object
-        // before making the helpers local. User libraries join the final link.
-        let status = Command::new("clang-21")
-            .arg(format!("--target={NATIVE_TARGET}"))
-            .args(["-nostdlib", "-r"])
-            .arg(&object)
-            .arg(&runtime)
-            .arg("-o")
-            .arg(&link_object)
-            .stdout(Stdio::from(log.try_clone()?))
-            .stderr(Stdio::from(log.try_clone()?))
-            .status();
-        if !status.is_ok_and(|status| status.success()) {
-            return Err(BuildFailure(Failure::NativeTool(build_log)));
-        }
-        &link_object
-    } else {
-        &object
-    };
-    let mut localize = Command::new("llvm-objcopy-21");
-    localize.arg("--localize-hidden").arg(localize_input);
-    if localize_input != &link_object {
-        localize.arg(&link_object);
+    let object = compile_llvm(&project, &build_log, &log, "ash-module", &ir)?;
+    let source = project.join("standalone-runtime.c");
+    let runtime = project.join("standalone-runtime.o");
+    let runtime_features = prepared
+        .standalone_runtime
+        .expect("standalone preparation selects native runtime features");
+    fs::write(&source, runtime_features.source(prepared.helper_namespace))?;
+    let status = Command::new("clang-21")
+        .arg(format!("--target={NATIVE_TARGET}"))
+        .args([
+            "-std=gnu11",
+            "-O2",
+            "-fPIC",
+            "-fvisibility=hidden",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+        ])
+        .arg(source)
+        .arg("-o")
+        .arg(&runtime)
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log.try_clone()?))
+        .status();
+    if !status.is_ok_and(|status| status.success()) {
+        return Err(BuildFailure(Failure::NativeTool(build_log)));
     }
+    // Resolve generated LLVM and C helpers before localizing them and
+    // admitting the declared native inputs to the final link.
+    let link_object = project.join("ash-program.o");
+    let status = Command::new("clang-21")
+        .arg(format!("--target={NATIVE_TARGET}"))
+        .args(["-nostdlib", "-r"])
+        .arg(&object)
+        .arg(&runtime)
+        .arg("-o")
+        .arg(&link_object)
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log.try_clone()?))
+        .status();
+    if !status.is_ok_and(|status| status.success()) {
+        return Err(BuildFailure(Failure::NativeTool(build_log)));
+    }
+    let mut localize = Command::new("llvm-objcopy-21");
+    localize.arg("--localize-hidden").arg(&link_object);
     let status = localize
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log.try_clone()?))
@@ -810,19 +872,39 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
         return Err(BuildFailure(Failure::NativeTool(build_log)));
     }
     let staging = project.join("linked-program");
+    let mut archives = HashMap::<_, Vec<_>>::new();
+    for binding in &prepared.archive_bindings {
+        archives.entry(binding.input).or_default().push(binding);
+    }
+    let mut inputs = Vec::new();
     for (index, input) in prepared.configuration.native_inputs.iter().enumerate() {
         validate_native_input(input, index)?;
+        match input {
+            NativeLinkInput::StaticProvider { path, .. } => {
+                if let Some(bindings) = archives.remove(&index) {
+                    inputs.push(bind_archive(
+                        &project,
+                        &build_log,
+                        &log,
+                        index,
+                        path,
+                        &bindings,
+                        prepared.helper_namespace,
+                    )?);
+                }
+            }
+            NativeLinkInput::SharedProvider { .. } => {}
+            _ => inputs.push(input.path().to_owned()),
+        }
     }
-    let status = Command::new("clang-21")
-        .arg(format!("--target={NATIVE_TARGET}"))
+    let mut link = Command::new("clang-21");
+    link.arg(format!("--target={NATIVE_TARGET}"))
         .arg(link_object)
-        .args(
-            prepared
-                .configuration
-                .native_inputs
-                .iter()
-                .map(NativeLinkInput::path),
-        )
+        .args(inputs);
+    if runtime_features.shared {
+        link.arg("-ldl");
+    }
+    let status = link
         .arg("-Xlinker")
         .arg("-Map")
         .arg("-Xlinker")
@@ -850,10 +932,69 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     })
 }
 
+fn bind_archive(
+    project: &Path,
+    build_log: &Path,
+    log: &fs::File,
+    index: usize,
+    archive: &Path,
+    bindings: &[&stage0::ArchiveBinding],
+    namespace: Option<usize>,
+) -> Result<PathBuf, BuildFailure> {
+    let adapter = compile_llvm(
+        project,
+        build_log,
+        log,
+        &format!("native-adapter-{index}"),
+        &stage0::archive_adapter(bindings, namespace),
+    )?;
+    let object = project.join(format!("native-archive-{index}.o"));
+    let mut link = Command::new("clang-21");
+    link.arg(format!("--target={NATIVE_TARGET}"))
+        .args(["-nostdlib", "-r"])
+        .arg(adapter)
+        .args(["-Xlinker", "-Map", "-Xlinker"])
+        .arg(project.join(format!("native-archive-{index}.map")));
+    let mut symbols = HashSet::new();
+    let mut localize = Command::new("llvm-objcopy-21");
+    // Resolve in the selected archive alone, then make the relocations in the
+    // adapter refer to local definitions before combining different providers.
+    for binding in bindings {
+        if symbols.insert(&binding.symbol) {
+            link.args(["-Xlinker", "--require-defined", "-Xlinker"])
+                .arg(&binding.symbol);
+            localize.arg(format!("--localize-symbol={}", binding.symbol));
+            if binding.export {
+                // Keep the checked relocation local. An ordinary dependency can
+                // use a separate weak symbol at the same address.
+                let export = stage0::archive_export_name(namespace, binding.index);
+                link.arg("-Xlinker")
+                    .arg(format!("--defsym={export}=\"{}\"", binding.symbol));
+                localize
+                    .arg(format!("--weaken-symbol={export}"))
+                    .arg(format!("--redefine-sym={export}={}", binding.symbol));
+            }
+        }
+    }
+    link.arg(archive).arg("-o").arg(&object);
+    localize.arg(&object);
+    for mut tool in [link, localize] {
+        let status = tool
+            .stdout(Stdio::from(log.try_clone()?))
+            .stderr(Stdio::from(log.try_clone()?))
+            .status();
+        if !status.is_ok_and(|status| status.success()) {
+            return Err(BuildFailure(Failure::NativeTool(build_log.to_path_buf())));
+        }
+    }
+    Ok(object)
+}
+
 fn compile_llvm(
     project: &Path,
     log_path: &Path,
     log: &fs::File,
+    stem: &str,
     ir: &str,
 ) -> Result<PathBuf, BuildFailure> {
     use io::Write;
@@ -875,8 +1016,8 @@ fn compile_llvm(
     }
     let mut diagnostics = log.try_clone()?;
     diagnostics.write_all(&version.stdout)?;
-    let source = project.join("ash-module.ll");
-    let object = project.join("ash-module.o");
+    let source = project.join(format!("{stem}.ll"));
+    let object = project.join(format!("{stem}.o"));
     fs::write(&source, ir)?;
     let mut verifier = Command::new("opt-21");
     verifier
@@ -912,24 +1053,13 @@ pub fn build_path(
     source: RunConfiguration,
     configuration: BuildConfiguration,
 ) -> Result<BuiltProgram, BuildFailure> {
-    let (program, fixed) = if configuration.backend == BuildBackend::Llvm {
-        let (program, linkage) = crate::driver::compile_path_with_linkage(
-            source,
-            super::llvm::FixedHandler::from_linked,
-        )
-        .map_err(|error| BuildFailure(Failure::Source(error)))?;
-        let fixed = linkage
-            .transpose()
-            .map_err(|error| BuildFailure(Failure::Llvm(error)))?
-            .flatten();
-        (program, fixed)
-    } else {
-        let program = compile_path(source).map_err(|error| BuildFailure(Failure::Source(error)))?;
-        (program, None)
-    };
-    build_prepared(prepare_program_with_linkage(
-        &program,
-        configuration,
-        fixed,
-    )?)
+    build_compiled_path(compile_path(source), configuration)
+}
+
+pub(crate) fn build_compiled_path(
+    compiled: Result<CompiledProgram, FileFailure>,
+    configuration: BuildConfiguration,
+) -> Result<BuiltProgram, BuildFailure> {
+    let program = compiled.map_err(|error| BuildFailure(Failure::Source(error)))?;
+    build_prepared(prepare_program(&program, configuration)?)
 }

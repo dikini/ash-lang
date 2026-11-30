@@ -263,7 +263,6 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
             Some("--backend") => {
                 let value = arguments.next().ok_or(ConfigurationFailure::Usage)?;
                 let value = match value.to_str() {
-                    Some("llvm") => BuildBackend::Llvm,
                     Some("evaluator") => BuildBackend::Evaluator,
                     Some("standalone") => BuildBackend::Standalone,
                     _ => return Err(ConfigurationFailure::Usage),
@@ -293,6 +292,15 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
                     NativeLinkInput::StaticArchive(path)
                 } else {
                     NativeLinkInput::SharedLibrary(path)
+                });
+            }
+            Some("--native-static-for" | "--native-shared-for") => {
+                let (library, path) =
+                    parse_named_path(arguments.next().ok_or(ConfigurationFailure::Usage)?)?;
+                native_inputs.push(if argument == "--native-static-for" {
+                    NativeLinkInput::StaticProvider { library, path }
+                } else {
+                    NativeLinkInput::SharedProvider { library, path }
                 });
             }
             Some("--root") => {
@@ -333,7 +341,7 @@ where
                 return Err(ConfigurationFailure::Usage);
             }
             let specification = arguments.next().ok_or(ConfigurationFailure::Usage)?;
-            roots.push(parse_root_specification(specification)?);
+            roots.push(parse_named_path(specification)?);
         } else if argument.to_string_lossy().starts_with("--") || entry.is_some() {
             return Err(ConfigurationFailure::Usage);
         } else {
@@ -347,9 +355,7 @@ where
 }
 
 #[cfg(unix)]
-fn parse_root_specification(
-    specification: OsString,
-) -> Result<(String, PathBuf), ConfigurationFailure> {
+fn parse_named_path(specification: OsString) -> Result<(String, PathBuf), ConfigurationFailure> {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
     let bytes = specification.as_os_str().as_bytes();
@@ -369,9 +375,7 @@ fn parse_root_specification(
 }
 
 #[cfg(not(unix))]
-fn parse_root_specification(
-    specification: OsString,
-) -> Result<(String, PathBuf), ConfigurationFailure> {
+fn parse_named_path(specification: OsString) -> Result<(String, PathBuf), ConfigurationFailure> {
     let specification = specification
         .into_string()
         .map_err(|_| ConfigurationFailure::Usage)?;
@@ -413,6 +417,7 @@ mod tests {
             .map(|input| match input {
                 ash::build::NativeLinkInput::StaticArchive(path) => ("static", path.as_path()),
                 ash::build::NativeLinkInput::SharedLibrary(path) => ("shared", path.as_path()),
+                _ => unreachable!("whole-program fixture input"),
             })
             .collect();
         assert_eq!(
@@ -453,8 +458,45 @@ mod tests {
                     assert_eq!(flag, "--native-shared");
                     assert_eq!(actual.as_os_str(), path);
                 }
+                _ => unreachable!("whole-program fixture input"),
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standalone_native_provider_flags_preserve_selector_and_path_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let options = ash::diagnostic_options::DiagnosticOptions::parse(
+            [
+                "build".into(),
+                "--backend".into(),
+                "standalone".into(),
+                "--output".into(),
+                "program".into(),
+                "--native-static-for".into(),
+                "native module.ash#First=archive with spaces.a".into(),
+                "--native-shared-for".into(),
+                OsString::from_vec(b"Second=--locale/provider-\xff.so".to_vec()),
+                "--locale".into(),
+                "en".into(),
+                "entry.ash".into(),
+            ],
+            [None, None, None],
+        );
+        assert!(!options.invalid_options);
+        let Invocation::Build(_, build) = invocation(options.program_arguments).unwrap() else {
+            panic!("provider build invocation")
+        };
+        assert!(matches!(&build.native_inputs[..], [
+            NativeLinkInput::StaticProvider { library: first, path: archive },
+            NativeLinkInput::SharedProvider { library: second, path: shared },
+        ] if first == "native module.ash#First"
+            && archive == std::path::Path::new("archive with spaces.a")
+            && second == "Second"
+            && shared.as_os_str().as_encoded_bytes() == b"--locale/provider-\xff.so"
+        ));
     }
 
     #[test]
@@ -724,7 +766,7 @@ mod tests {
 
         let specification = OsString::from_vec(b"std=/tmp/ash-\xff".to_vec());
         let (name, path) =
-            parse_root_specification(specification).expect("the root syntax should be valid");
+            parse_named_path(specification).expect("the root syntax should be valid");
 
         assert_eq!(name, "std");
         assert_eq!(path.as_os_str().as_bytes(), b"/tmp/ash-\xff");

@@ -320,20 +320,29 @@ def result_table(case, lanes, compare):
 
 
 def render_case(case, receipt, lanes, output):
+    lanes = receipt_lanes(receipt, lanes)
     compare = receipt.get("complete", True)
     comparison_note = (
         "Speedup uses the median of paired Core wall time divided by lane wall time."
         if compare else "Speedup is unavailable because receipt collection ended early."
     )
-    expected = case["expected_stdout"]
-    displayed_output = expected if len(expected) <= 500 else (
-        f"{len(expected.encode('utf-8')):,} UTF-8 bytes. The full oracle is in the raw receipt."
-    )
+    lane_outputs = []
+    for lane in lanes:
+        expected = case["lanes"].get(lane["id"], {}).get("expected_stdout")
+        if expected is not None:
+            lane_outputs.append((f'{lane["title"]} expected stdout', expected))
+    common_label = "Expected stdout for other lanes" if lane_outputs else "Expected stdout"
+    outputs = [(common_label, case["expected_stdout"]), *lane_outputs]
+    displayed_outputs = [
+        (label, expected if len(expected) <= 500 else
+         f"{len(expected.encode('utf-8')):,} UTF-8 bytes. The full oracle is in the raw receipt.")
+        for label, expected in outputs
+    ]
     return (
         f'<details class="run-case" id="{escape(case_anchor(case, receipt))}"><summary>{escape(case["title"])}'
         f'<small>{escape(receipt["id"])}</small></summary>'
         + facts([("Input", case["input"]), ("Boundary", case["boundary"]),
-                 ("Oracle", case.get("oracle")), ("Expected stdout", displayed_output),
+                 ("Oracle", case.get("oracle")), *displayed_outputs,
                  ("Adaptation", case.get("adaptation")),
                  ("Implementation", case.get("implementation"))])
         + result_table(case, lanes, compare)
@@ -407,8 +416,8 @@ def run_card(receipt):
 
 
 def outcome(sample):
-    if sample["valid"] and sample["returncode"] == 0:
-        return "passed"
+    if sample["valid"]:
+        return "passed" if sample["returncode"] == 0 else f'expected exit {sample["returncode"]}'
     if sample.get("timed_out"):
         return "timeout"
     failure = sample.get("failure")
@@ -420,7 +429,7 @@ def outcome(sample):
 
 def probe_observation(probe, receipt, lanes, output):
     body = []
-    for lane in lanes:
+    for lane in receipt_lanes(receipt, lanes):
         lane_data = probe["lanes"].get(lane["id"])
         if lane_data is None:
             continue
@@ -432,6 +441,11 @@ def probe_observation(probe, receipt, lanes, output):
             source.extend(source_entries(provider["sources"], output))
         samples = [*lane_data.get("builds", []), *lane_data.get("samples", [])]
         diagnostics = []
+        if "expected_stdout" in lane_data:
+            diagnostics.append(facts([
+                ("Expected stdout", lane_data["expected_stdout"]),
+                ("Expected diagnostic", lane_data.get("expected_reason")),
+            ]))
         if lane_data.get("issue"):
             diagnostics.append(f'<p>{escape(lane_data["issue"])}</p>')
         for sample in samples:
@@ -490,11 +504,18 @@ def prepare_receipts(directory, output):
     return sorted(measurements, key=lambda receipt: receipt.get("started_at", ""), reverse=True), probes
 
 
+def receipt_lanes(receipt, lanes):
+    ash_llvm = ({"id": "standalone", "title": "Ash standalone LLVM"}
+                if receipt.get("ash_backends", {}).get("standalone") == "standalone"
+                else {"id": "llvm", "title": "Ash hosted LLVM"})
+    return [ash_llvm if lane["id"] == "llvm" else lane for lane in lanes]
+
+
 def render(output, receipt_directory):
     reference = read_json(SUITE / "reference.json")
     local = read_json(SUITE / "ash.json")
     assessment = read_json(SUITE / "assessment.json")
-    lanes = assessment["lanes"]
+    lanes = receipt_lanes({}, assessment["lanes"])
     roadmap = {item["id"]: item for item in assessment["roadmap"]}
     statuses = assessment["workloads"]
     workloads = [*local["workloads"], *reference["workloads"]]
@@ -519,7 +540,8 @@ def render(output, receipt_directory):
                 featured = (case, receipt)
                 featured_count = count
     if featured:
-        feature = chart(*featured, lanes)
+        case, receipt = featured
+        feature = chart(case, receipt, receipt_lanes(receipt, lanes))
     else:
         feature = '<div class="feature"><p>No saved measurements.</p></div>'
 
@@ -567,7 +589,7 @@ def render(output, receipt_directory):
         <a class="brand" href="#top">Ash Benchmarks</a>
         <nav aria-label="Primary">
             <a href="#catalog">Catalog</a>
-            <a href="#roadmap">Roadmap</a>
+            <a href="#roadmap">Historical roadmap</a>
             <a href="#receipts">Receipts</a>
         </nav>
     </div>
@@ -578,7 +600,7 @@ def render(output, receipt_directory):
             <div>
                 <p class="kicker">{len(workloads)} workloads / {len(lanes)} lanes</p>
                 <h1>Ash<br>benchmarks</h1>
-                <p class="hero-copy">Compare evaluator and hosted LLVM builds with C, Rust, Python, and TypeScript.</p>
+                <p class="hero-copy">Compare Ash, C, Rust, Python, and TypeScript using saved runs with recorded backends.</p>
                 <a class="hero-link" href="#catalog">Explore the workload catalog</a>
             </div>
             {feature}
@@ -588,7 +610,7 @@ def render(output, receipt_directory):
         <div class="frame">
             <div class="section-heading">
                 <h2>Workload catalog</h2>
-                <p>Reference revision {upstream_link}</p>
+                <p>Reference revision {upstream_link}. Coverage labels come from the historical assessment.</p>
             </div>
             <form class="catalog-tools" id="catalog-filters" hidden>
                 <label>Find a workload<input id="catalog-search" type="search" placeholder="Search by name"></label>
@@ -603,7 +625,10 @@ def render(output, receipt_directory):
     </section>
     <section id="roadmap">
         <div class="frame">
-            <div class="section-heading"><h2>Coverage roadmap</h2></div>
+            <div class="section-heading">
+                <h2>Historical coverage roadmap</h2>
+                <p>The assessment covers evaluator and hosted LLVM builds. Standalone results appear in the run receipts.</p>
+            </div>
             <div class="roadmap">{work}</div>
         </div>
     </section>

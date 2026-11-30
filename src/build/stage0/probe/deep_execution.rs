@@ -159,10 +159,7 @@ main () = {
             let output = Command::new(binary).output().unwrap();
             assert_eq!(output.status.code(), Some(2));
             assert!(output.stdout.is_empty());
-            assert_eq!(
-                output.stderr,
-                format!("{}\n", super::super::CALL_DEPTH_EXHAUSTED).as_bytes()
-            );
+            super::assert_runtime_reason(&output.stderr, super::super::CONTROL_CAPACITY);
         }
     }
 }

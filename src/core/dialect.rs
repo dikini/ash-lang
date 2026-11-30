@@ -2256,21 +2256,10 @@ impl<F: CoreOperationFamily> ValidatedCoreProgram<F> {
         self.0.node_count()
     }
 
+    #[cfg(test)]
     pub(crate) fn node_id_at(&self, index: u32) -> Option<NodeId> {
         let id = NodeId::new(self.0.arena, index);
         self.node(id).map(|_| id)
-    }
-
-    pub(crate) fn activation(
-        &self,
-        body: NodeId,
-        parameter: BinderId,
-    ) -> Option<&super::activation::Activation> {
-        self.0.activation(body, parameter)
-    }
-
-    pub(crate) fn lexical_slot(&self, id: NodeId) -> u8 {
-        self.0.lexical_slot(id)
     }
 
     /// Borrows compiler-validated nodes for paid scans.

@@ -9,7 +9,7 @@
 #include <inttypes.h>
 
 extern bool __ash_s0_charge(void *invocation, uint64_t work);
-extern void *__ash_s0_integer_reserve(void *invocation, uint64_t bytes);
+extern void *__ash_s0_integer_reserve(void *invocation, uint64_t bytes, uint64_t magnitude);
 extern void __ash_s0_integer_failure(void *invocation, uint8_t reason);
 
 struct Integer {
@@ -125,7 +125,7 @@ static Word publish(void *invocation, const uint32_t *digits, size_t count, bool
     if (!__ash_s0_charge(invocation, magnitude + header_work)) {
         return 0;
     }
-    struct Integer *integer = __ash_s0_integer_reserve(invocation, bytes);
+    struct Integer *integer = __ash_s0_integer_reserve(invocation, bytes, magnitude);
     if (!integer) {
         return 0;
     }
@@ -332,14 +332,8 @@ Word __ash_s0_integer_low_byte(Word value) {
     return pack_small(integer->digits[0] & UINT8_MAX);
 }
 
-/* Positive means written, zero means output failure, negative means refusal. */
-static int write_integer(void *invocation, Word value, FILE *stream, bool typed) {
-    if (small(value)) {
-        int written = typed ? printf("%" PRId64 " : Int\n", unpack_small(value))
-                            : fprintf(stream, "%" PRId64, unpack_small(value));
-        return written >= 0;
-    }
-
+/* Format a large value for either observation path before publication. */
+static char *large_integer_text(void *invocation, Word value, char **owned) {
     struct Digits view;
     borrow_digits(value, &view);
     size_t places, work;
@@ -347,20 +341,20 @@ static int write_integer(void *invocation, Word value, FILE *stream, bool typed)
         || __builtin_add_overflow(places, 2, &places)
         || __builtin_mul_overflow(places, view.count, &work)) {
         size_overflow(invocation);
-        return -1;
+        return NULL;
     }
     if (!__ash_s0_charge(invocation, work)) {
-        return -1;
+        return NULL;
     }
     uint32_t *digits = scratch(invocation, view.count);
     if (!digits) {
-        return -1;
+        return NULL;
     }
     char *text = malloc(places);
     if (!text) {
         free(digits);
         __ash_s0_integer_failure(invocation, 2);
-        return -1;
+        return NULL;
     }
     memcpy(digits, view.data, view.count * sizeof *digits);
     size_t count = view.count;
@@ -381,16 +375,44 @@ static int write_integer(void *invocation, Word value, FILE *stream, bool typed)
     if (view.negative) {
         *--end = '-';
     }
-    int written = fputs(end, stream) >= 0 && (!typed || fputs(" : Int\n", stream) >= 0);
-    free(text);
     free(digits);
+    *owned = text;
+    return end;
+}
+
+/* Positive means written, zero means stream failure, negative means refusal. */
+int __ash_s0_integer_write(void *invocation, FILE *stream, Word value) {
+    if (small(value))
+        return fprintf(stream, "%" PRId64, unpack_small(value)) >= 0;
+    char *owned;
+    const char *text = large_integer_text(invocation, value, &owned);
+    if (!text)
+        return -1;
+    int written = fputs(text, stream) >= 0;
+    free(owned);
     return written;
 }
 
-int __ash_s0_integer_print(void *invocation, Word value) {
-    return write_integer(invocation, value, stdout, true);
+#ifdef ASH_SCALAR_INTEGER_OUTPUT
+bool __ash_s0_integer_output(void *invocation, struct AshOutput *output, Word value) {
+    const char *first, *end;
+    if (small(value)) {
+        int64_t number = unpack_small(value);
+        char *limit = output->inline_integer + sizeof output->inline_integer;
+        char *digits = ash_unsigned_decimal(limit, number < 0 ? (uint64_t)-number : (uint64_t)number);
+        if (number < 0)
+            *--digits = '-';
+        first = digits;
+        end = limit;
+    } else {
+        first = large_integer_text(invocation, value, &output->owned);
+        if (!first)
+            return false;
+        end = ash_string_end(first);
+    }
+    output->text = first;
+    output->length = (size_t)(end - first);
+    output->suffix = " : Int\n";
+    return true;
 }
-
-int __ash_s0_integer_write(void *invocation, Word value, FILE *stream) {
-    return write_integer(invocation, value, stream, false);
-}
+#endif

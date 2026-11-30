@@ -23,11 +23,12 @@ ROOT = HERE.parents[1]
 PROGRAMS = HERE / "programs"
 PROBES = HERE / "probes"
 TARGET = "x86_64-unknown-linux-gnu"
-ASH_LANES = {"core": "evaluator", "llvm": "llvm"}
+ASH_LANES = {"core": "evaluator", "standalone": "standalone"}
 LANES = (*ASH_LANES, "c", "rust", "python", "typescript")
 PINS = {
     "clang": ("21.1.8", "clang-21"),
     "opt": ("21.1.8", "opt-21"),
+    "objcopy": ("21.1.8", "llvm-objcopy-21"),
     "ar": ("21.1.8", "llvm-ar-21"),
     "rustc": ("1.97.1", "rustc"),
     "cargo": ("1.97.1", "cargo"),
@@ -74,15 +75,22 @@ def source_record(path, generated=()):
     return record
 
 
-def validate_sample(sample, expected=None, trim_end=False):
-    if sample["exit_code"] != 0 or sample["timed_out"]:
+def validate_sample(sample, expected=None, trim_end=False, expected_reason=None):
+    if sample["exit_code"] != (2 if expected_reason else 0) or sample["timed_out"]:
         return False
+    if expected_reason:
+        try:
+            diagnostic = json.loads(sample["stderr"])
+        except ValueError:
+            return False
+        if not isinstance(diagnostic, dict) or diagnostic.get("reason") != expected_reason:
+            return False
     observed = sample["stdout"].rstrip() if trim_end else sample["stdout"]
     return expected is None or expected == observed
 
 
 def sample_command(argv, phase, timeout, expected=None, trim_end=False,
-                   round_index=None, position=None):
+                   round_index=None, position=None, expected_reason=None):
     try:
         sample = timing.measure(argv, timeout)
     except OSError as error:
@@ -93,7 +101,7 @@ def sample_command(argv, phase, timeout, expected=None, trim_end=False,
             "cpu_seconds": None, "peak_rss_kib": None,
         }
     sample.update(phase=phase, round=round_index, position=position, returncode=sample["exit_code"])
-    sample["valid"] = validate_sample(sample, expected, trim_end)
+    sample["valid"] = validate_sample(sample, expected, trim_end, expected_reason)
     if not sample["valid"]:
         if sample["timed_out"]:
             failure = "timeout"
@@ -125,7 +133,7 @@ def available_tool(name, executable, expected, version_argv=None):
 
 
 def collect_tools(args, mode):
-    names = ("clang", "opt", "ar", "rustc", "cargo") if mode == "probes" else PINS
+    names = ("clang", "opt", "objcopy", "ar", "rustc", "cargo") if mode == "probes" else PINS
     result = {}
     for name in names:
         expected, executable = PINS[name]
@@ -211,9 +219,11 @@ def plan_cases(profile, output):
         ("boolean_map_fold", "Boolean linked-list map/fold", {"elements": 400}),
     ):
         sources = native_case(workload)
-        sources.update(core=[pure / f"{workload}.ash"], llvm=[pure / f"{workload}.ash"],
+        sources.update(core=[pure / f"{workload}.ash"], standalone=[pure / f"{workload}.ash"],
                        python=[pure / f"{workload}.py"])
-        yield base_case(workload, title, inputs, timing.CASES[workload] + "\n"), sources, [], []
+        result_type = "Int" if workload == "fibonacci" else "Bool"
+        yield base_case(workload, title, inputs, timing.CASES[workload] + "\n",
+                        standalone_type=result_type), sources, [], []
 
     if profile == "smoke":
         return
@@ -223,11 +233,12 @@ def plan_cases(profile, output):
             entry = search.prepare_case(output / f"graph-{depth}-{goal}-inputs", depth, goal)
             sources = native_case("graph")
             ash_sources = [entry, entry.with_name("search.ash"), entry.with_name("size.ash")]
-            sources.update(core=ash_sources, llvm=ash_sources, python=[search.HERE / "search.py"])
+            sources.update(core=ash_sources, standalone=ash_sources, python=[search.HERE / "search.py"])
             title = f"Ordered graph backtracking · depth {depth} · {'hit' if goal == 8 else 'miss'}"
             yield base_case("graph", title, {
                 "depth": depth, "goal": goal, "vertices": (1 << depth) + 8 + (goal == 9),
-            }, search.expected_route(goal) + "\n", f"-{depth}-{goal}"), sources, [str(depth), str(goal)], ash_sources
+            }, search.expected_route(goal) + "\n", f"-{depth}-{goal}",
+               standalone_type="Result<Route<Vertex, Int>>"), sources, [str(depth), str(goal)], ash_sources
 
     for name in ("QwQ", "T_T"):
         title = f"Hello world · {name}" + (" · upstream fixture" if name == "T_T" else "")
@@ -239,9 +250,10 @@ def plan_cases(profile, output):
     hello = PROGRAMS / "helloworld.ash"
     yield (base_case("helloworld", "Hello world · fixed Ash input", {"name_in_source": "QwQ"},
                      '"Hello world QwQ!"\n', "-ash-fixed",
-                     adaptation="The input is fixed in source and the host renders a quoted String. "
-                     "The greeting is preformatted. This measures startup and observation alone."),
-           {"core": [hello], "llvm": [hello]}, [], [])
+                     adaptation="The input is fixed in source and the executable renders a quoted String. "
+                     "The greeting is preformatted. This measures startup and observation alone.",
+                     standalone_type="String"),
+           {"core": [hello], "standalone": [hello]}, [], [])
 
     # Independent Eratosthenes counts with odd-only extended slices, outside timing.
     nsieve_oracles = json.loads((HERE / "nsieve-oracles.json").read_text())
@@ -261,16 +273,17 @@ def plan_cases(profile, output):
                native_case("coro-prime-sieve", "coro_prime_sieve"), [str(count)], [])
 
 
-def lane_commands(lane, entry, artifact, run_args, tools, cache, native_archive):
+def lane_commands(lane, entry, artifact, run_args, tools, cache, native_inputs):
     def tool(name):
         return tools[name]["path"]
 
     if lane in ASH_LANES:
         argv = [tool("ash"), "build", "--message-format", "json", "--backend",
-                ASH_LANES[lane], "--target", TARGET, "--output", artifact,
-                "--cargo-target-dir", cache]
-        if native_archive is not None:
-            argv.extend(("--native-static", native_archive))
+                ASH_LANES[lane], "--target", TARGET, "--output", artifact]
+        if lane == "core":
+            argv.extend(("--cargo-target-dir", cache))
+        for flag, path in native_inputs:
+            argv.extend((flag, path))
         argv.append(entry)
         return argv, [artifact, *run_args]
     if lane == "c":
@@ -287,10 +300,10 @@ def lane_commands(lane, entry, artifact, run_args, tools, cache, native_archive)
 
 
 def run_case(case, sources, arguments, generated, tools, args, rng, directory,
-             only=None, native_archive=None):
+             only=None, native_inputs=()):
     lane_tools = {
         "core": ("ash", "cargo", "rustc"),
-        "llvm": ("ash", "cargo", "rustc", "clang", "opt"),
+        "standalone": ("ash", "clang", "opt", "objcopy"),
         "c": ("clang",), "rust": ("rustc",), "python": ("python",),
         "typescript": ("tsc", "node"),
     }
@@ -301,7 +314,7 @@ def run_case(case, sources, arguments, generated, tools, args, rng, directory,
         if lane not in sources or (only is not None and lane not in only):
             continue
         paths = sources[lane]
-        source_paths = paths + ([native_archive] if native_archive else [])
+        source_paths = [*paths, *(path for _, path in native_inputs)]
         record = {
             "sources": [source_record(path, generated) for path in source_paths],
             "artifact": None, "builds": [], "samples": [],
@@ -321,7 +334,10 @@ def run_case(case, sources, arguments, generated, tools, args, rng, directory,
         build_dir.mkdir(parents=True)
         entry = paths[0]
         artifact = build_dir / (entry.stem + ".js" if lane == "typescript" else "program")
-        argv, command = lane_commands(lane, entry, artifact, arguments, tools, args.cache, native_archive)
+        # Ash measurement cases fix their inputs in source. The argv probe
+        # deliberately passes a positional argument to both Ash backends.
+        run_args = () if lane in ASH_LANES and args.profile != "probes" else arguments
+        argv, command = lane_commands(lane, entry, artifact, run_args, tools, args.cache, native_inputs)
         if argv:
             phase = "transpile" if lane == "typescript" else "build"
             build = sample_command(argv, phase, args.build_timeout)
@@ -335,7 +351,7 @@ def run_case(case, sources, arguments, generated, tools, args, rng, directory,
                             diagnostic = json.loads(line)
                         except ValueError:
                             continue
-                        if diagnostic.get("reason") == "build.llvm-unsupported-program":
+                        if diagnostic.get("reason") == "build.standalone-unsupported-program":
                             build["failure_phase"] = "backend-preparation"
                         elif diagnostic.get("responsibility") == "source":
                             build["failure_phase"] = "source-check"
@@ -353,15 +369,29 @@ def run_case(case, sources, arguments, generated, tools, args, rng, directory,
             # For Python retain the actual interpreter hash as the executable.
             artifact = Path(command[0])
         record["artifact"] = source_record(artifact)
-        commands[lane] = command
+        expected = case["expected_stdout"]
+        expected_reason = None
+        if lane == "standalone":
+            expected_reason = case.get("standalone_reason")
+            if expected_reason:
+                command = [command[0], "--message-format", "json", *command[1:]]
+                expected = ""
+                record["expected_reason"] = expected_reason
+            else:
+                payload = expected.removesuffix("\n")
+                expected = f"{payload} : {case['standalone_type']}\n"
+            record["expected_stdout"] = expected
+        commands[lane] = command, expected, expected_reason
 
     for round_index in range(-args.warmups, args.repeats):
         order = list(commands)
         rng.shuffle(order)
         for position, lane in enumerate(order):
             phase = "warmup" if round_index < 0 else "run"
-            sample = sample_command(commands[lane], phase, args.timeout, case["expected_stdout"],
-                                    case.get("trim_end", False), round_index, position)
+            command, expected, expected_reason = commands[lane]
+            sample = sample_command(command, phase, args.timeout, expected,
+                                    case.get("trim_end", False), round_index, position,
+                                    expected_reason)
             case["lanes"][lane]["samples"].append(sample)
             if not sample["valid"]:
                 print(f"  {lane}: {phase} {round_index} failed ({sample['failure']})", flush=True)
@@ -391,16 +421,34 @@ def probe_cases(output, tools, args, receipt):
                     "archive": source_record(archive),
                 }
 
+    libm = None
+    if "issue" not in tools["clang"]:
+        name = subprocess.check_output(
+            [tools["clang"]["path"], "-print-file-name=libm.so.6"], text=True
+        ).strip()
+        path = Path(name)
+        if path.is_absolute() and path.is_file():
+            libm = path.resolve()
     definitions = json.loads((PROBES / "cases.json").read_text())
     for item in definitions:
         case = base_case(item["id"], item["title"], item.get("input", {}), item["expected_stdout"])
         case["purpose"] = item["purpose"]
+        for name in ("standalone_type", "standalone_reason"):
+            if name in item:
+                case[name] = item[name]
         paths = [ROOT / path for path in (item["source"], *item.get("extra_sources", []))]
-        if item.get("native") and not archive.is_file():
-            case["issue"] = "Probe provider unavailable. See setup."
-        yield case, {lane: paths for lane in ASH_LANES}, item.get("argv", []), [], (
-            archive if item.get("native") and archive.is_file() else None
-        )
+        native_inputs = []
+        if item.get("native"):
+            if archive.is_file():
+                native_inputs.append(("--native-static", archive))
+            else:
+                case["issue"] = "Probe provider unavailable. See setup."
+        if item.get("libm"):
+            if libm is None:
+                case["issue"] = "Toolchain: Clang could not locate libm.so.6"
+            else:
+                native_inputs.append(("--native-shared", libm))
+        yield case, {lane: paths for lane in ASH_LANES}, item.get("argv", []), [], native_inputs
 
 
 def successful(case, lane, repeats):
@@ -435,7 +483,7 @@ def main():
     if args.ash_revision and revision != args.ash_revision:
         parser.error(f"HEAD {revision} does not match requested Ash revision {args.ash_revision}")
     compiler_before = compiler_snapshot()
-    # Keep the two generated host builds on the same Rust profile and source tree.
+    # Keep the compiler and generated evaluator on the same Rust profile and source tree.
     for key in tuple(os.environ):
         if key.startswith(("CARGO_PROFILE_RELEASE_", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_")):
             del os.environ[key]
@@ -465,6 +513,7 @@ def main():
         "id": f"{args.profile}-{uuid4().hex[:12]}", "profile": args.profile,
         "started_at": utc_now(), "ash_revision": revision, "upstream_revision": upstream["revision"],
         "seed": args.seed, "repeats": args.repeats, "warmups": args.warmups, "tools": tools,
+        "ash_backends": ASH_LANES,
         "machine": machine(), "setup": [], collection: [],
         "arguments": dict(vars(args)), "compiler_inputs_sha256": compiler_before,
         "runner": [source_record(path) for path in inputs],
@@ -484,7 +533,7 @@ def main():
         if probe_mode:
             jobs = probe_cases(output, tools, args, receipt)
         else:
-            jobs = ((*case, None) for case in plan_cases(args.profile, output))
+            jobs = ((*case, ()) for case in plan_cases(args.profile, output))
         rng = random.Random(args.seed)
         requested = set(args.case or [])
         seen = set()
@@ -497,23 +546,24 @@ def main():
                 frozen[ROOT / artifact["path"]] = artifact["sha256"]
         # Check inputs across the full run, including the constructions from earlier cases.
         jobs = [job for job in jobs if not requested or job[0]["id"] in requested]
-        for case, sources, argv, generated, archive in jobs:
+        for case, sources, argv, generated, native_inputs in jobs:
             seen.add(case["id"])
             for paths in sources.values():
                 for path in paths:
                     frozen[path] = digest(path)
-            if archive:
-                frozen[archive] = digest(archive)
+            for _, path in native_inputs:
+                frozen[path] = digest(path)
         if requested - seen:
             raise ValueError(f"unknown cases: {', '.join(sorted(requested - seen))}")
-        for case, sources, argv, generated, archive in jobs:
+        for case, sources, argv, generated, native_inputs in jobs:
             receipt[collection].append(case)
             if case.get("issue"):
                 case["lanes"] = {lane: {"sources": [source_record(path) for path in paths],
                                         "artifact": None, "builds": [], "samples": [],
                                         "issue": case["issue"]} for lane, paths in sources.items()}
                 continue
-            run_case(case, sources, argv, generated, tools, args, rng, output, native_archive=archive)
+            run_case(case, sources, argv, generated, tools, args, rng, output,
+                     native_inputs=native_inputs)
             for lane in case["lanes"].values():
                 if lane["artifact"]:
                     frozen[ROOT / lane["artifact"]["path"]] = lane["artifact"]["sha256"]

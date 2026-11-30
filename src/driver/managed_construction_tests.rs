@@ -258,7 +258,7 @@ fn opaque_factory_uses_managed_common_construction_and_exact_capture() {
     let compiled = compile_path(fixture.configuration()).unwrap();
     let observed = execute(&compiled).unwrap();
     assert_eq!(observed.value_display(), "(42, 40)");
-    let provenance = &compiled.provenance;
+    let provenance = &compiled.provenance.files;
     let provider = provenance
         .iter()
         .find(|(_, source)| source.text() == PROVIDER)

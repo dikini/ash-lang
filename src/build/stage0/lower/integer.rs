@@ -38,7 +38,14 @@ impl Lowering<'_> {
                 no: parts_block,
             },
         );
-        let rejected = Self::construct(body, &mut negative_block, result, negative, None);
+        let rejected = Self::construct_reserved(
+            body,
+            &mut negative_block,
+            result,
+            negative,
+            None,
+            Reservation::ResultCells(1),
+        );
         body.end(
             negative_block,
             End::Jump {
@@ -48,8 +55,20 @@ impl Lowering<'_> {
         );
 
         // Charge both result cells and both tuple fields before reserving either.
-        let fields = Self::reserve(body, &mut parts_block, tuple, 4, Reservation::Ordinary);
-        let record = Self::reserve(body, &mut parts_block, parts, 0, Reservation::Ordinary);
+        let fields = Self::reserve(
+            body,
+            &mut parts_block,
+            tuple,
+            4,
+            Reservation::ResultCells(2),
+        );
+        let record = Self::reserve(
+            body,
+            &mut parts_block,
+            parts,
+            0,
+            Reservation::ResultCells(2),
+        );
         let remainder = body.emit(parts_block, INT, Instruction::IntegerLowByte(argument));
         let pair = body.emit(
             parts_block,

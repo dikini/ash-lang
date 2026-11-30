@@ -1,12 +1,20 @@
 //! Map checked imports to the x86-64 SysV calling convention.
 
-use std::{collections::HashSet, fmt::Write};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
 
-use crate::{foreign::checked_source::NativeArgument, machine_scalar::ScalarKind};
+use crate::{
+    foreign::checked_source::NativeArgument, machine_scalar::ScalarKind, types::TypeWorkBudget,
+};
 
 use super::super::{
-    ir::{LayoutId, NativeImport, NativeReturn, Program, Reg},
-    native_symbols::{LLVM_RUNTIME_DECLARATIONS, shares_llvm_declaration},
+    ir::{Failure, LayoutId, NativeImport, NativeReturn, Program, Reg, StageResult},
+    native_symbols::{
+        ArchiveBinding, HELPER_PREFIX, LLVM_RUNTIME_DECLARATIONS, Target, helper_prefix,
+        loads_providers, shares_llvm_declaration,
+    },
 };
 use super::link_name;
 
@@ -92,21 +100,134 @@ fn declare(
 
 pub(super) fn declare_imports(ir: &mut String, program: &Program) {
     for &(name, (result, arguments)) in LLVM_RUNTIME_DECLARATIONS {
-        let source_import = program.imports.iter().any(|import| import.name == name);
+        let source_import = program
+            .imports
+            .iter()
+            .any(|import| import.target == Target::Direct && import.name == name);
         declare(ir, &format!("@{name}"), result, arguments, source_import);
     }
+    if loads_providers(program) {
+        ir.push_str("declare hidden ptr @__ash_s0_open_provider(ptr)\ndeclare hidden ptr @__ash_s0_find_provider_symbol(ptr, ptr)\n");
+    }
     let mut declared = HashSet::new();
-    for import in &program.imports {
-        if !shares_llvm_declaration(&import.name) && declared.insert(&import.name) {
-            declare(
-                ir,
-                &link_name(&import.name),
-                import.result,
-                &import.arguments,
-                true,
-            );
+    for (index, import) in program.imports.iter().enumerate() {
+        match &import.target {
+            Target::Direct => {
+                if !shares_llvm_declaration(&import.name) && declared.insert(&import.name) {
+                    declare(
+                        ir,
+                        &link_name(&import.name),
+                        import.result,
+                        &import.arguments,
+                        true,
+                    );
+                }
+            }
+            Target::Archive(_) => {
+                writeln!(
+                    ir,
+                    "@__ash_s0_provider{index} = external hidden constant ptr"
+                )
+                .unwrap();
+            }
+            Target::Shared(path) => {
+                writeln!(ir, "@__ash_s0_provider{index} = private global ptr null").unwrap();
+                foreign_string(ir, "path", index, path.as_os_str().as_encoded_bytes());
+                foreign_string(ir, "symbol", index, import.name.as_bytes());
+            }
         }
     }
+}
+
+fn foreign_string(ir: &mut String, kind: &str, index: usize, bytes: &[u8]) {
+    write!(
+        ir,
+        "@__ash_s0_provider_{kind}{index} = private unnamed_addr constant [{} x i8] c\"",
+        bytes.len() + 1
+    )
+    .unwrap();
+    for byte in bytes {
+        write!(ir, "\\{byte:02X}").unwrap();
+    }
+    writeln!(ir, "\\00\"").unwrap();
+}
+
+pub(super) fn entry_setup(
+    program: &Program,
+    failure: &str,
+    work: &mut TypeWorkBudget,
+) -> StageResult<String> {
+    let mut ir = String::new();
+    let mut opened = HashMap::new();
+    let mut symbols = HashMap::<_, Vec<(_, _, &NativeImport)>>::new();
+    for (index, import) in program.imports.iter().enumerate() {
+        let Target::Shared(path) = &import.target else {
+            continue;
+        };
+        opened.try_reserve(1).map_err(|_| Failure::Resource)?;
+        let handle = *opened.entry(path).or_insert_with(|| {
+            writeln!(ir, "  %provider_handle{index} = call ptr @__ash_s0_open_provider(ptr @__ash_s0_provider_path{index})
+  %provider_open{index} = icmp ne ptr %provider_handle{index}, null
+  br i1 %provider_open{index}, label %provider_lookup{index}, label %provider_failure
+provider_lookup{index}:").unwrap();
+            index
+        });
+        // Distinct paths can open the same loader object. Require a single
+        // checked ABI for each of that object's exported entry points.
+        symbols.try_reserve(1).map_err(|_| Failure::Resource)?;
+        let same_name = symbols.entry(&import.name).or_default();
+        for &(previous, other_handle, other) in &*same_name {
+            work.charge(1 + import.arguments.len())
+                .map_err(|_| Failure::Resource)?;
+            if !import.same_abi(other) {
+                writeln!(ir, "  %provider_distinct{index}_{previous} = icmp ne ptr %provider_handle{handle}, %provider_handle{other_handle}
+  br i1 %provider_distinct{index}_{previous}, label %provider_distinct_ok{index}_{previous}, label %provider_failure
+provider_distinct_ok{index}_{previous}:").unwrap();
+            }
+        }
+        same_name.try_reserve(1).map_err(|_| Failure::Resource)?;
+        same_name.push((index, handle, import));
+        writeln!(ir, "  %provider_address{index} = call ptr @__ash_s0_find_provider_symbol(ptr %provider_handle{handle}, ptr @__ash_s0_provider_symbol{index})
+  %provider_found{index} = icmp ne ptr %provider_address{index}, null
+  br i1 %provider_found{index}, label %provider_save{index}, label %provider_failure
+provider_save{index}:
+  store ptr %provider_address{index}, ptr @__ash_s0_provider{index}").unwrap();
+    }
+    if !opened.is_empty() {
+        writeln!(
+            ir,
+            "  br label %provider_ready
+provider_failure:
+  call void @__ash_s0_record_failure(ptr %ctx, i32 {})
+  br label %{failure}
+provider_ready:",
+            super::super::FOREIGN_BINDING_FAILURE
+        )
+        .unwrap();
+    }
+    Ok(ir)
+}
+
+pub(in crate::build) fn archive_adapter(
+    bindings: &[&ArchiveBinding],
+    namespace: Option<usize>,
+) -> String {
+    let mut ir = String::from("target triple = \"x86_64-unknown-linux-gnu\"\n");
+    let prefix = namespace.map_or_else(|| HELPER_PREFIX.to_owned(), helper_prefix);
+    let mut declared = HashSet::new();
+    for binding in bindings {
+        let name = link_name(&binding.symbol);
+        if declared.insert(&binding.symbol) {
+            writeln!(ir, "declare void {name}()").unwrap();
+        }
+        writeln!(
+            ir,
+            "@{prefix}provider{} = hidden constant ptr {name}",
+            binding.index
+        )
+        .unwrap();
+    }
+    ir
 }
 
 fn operand(ir: &mut String, argument: NativeArgument, value: Reg, name: &str) -> String {
@@ -141,14 +262,22 @@ fn operand(ir: &mut String, argument: NativeArgument, value: Reg, name: &str) ->
 pub(super) fn emit_call(
     ir: &mut String,
     import: &NativeImport,
+    index: usize,
     reg: Reg,
     arguments: &[Reg],
     backing: Option<(Reg, LayoutId)>,
 ) {
-    let name = if shares_llvm_declaration(&import.name) {
-        format!("@{}", import.name)
-    } else {
-        link_name(&import.name)
+    let name = match import.target {
+        Target::Direct if shares_llvm_declaration(&import.name) => format!("@{}", import.name),
+        Target::Direct => link_name(&import.name),
+        Target::Archive(_) | Target::Shared(_) => {
+            writeln!(
+                ir,
+                "  %native_target{reg} = load ptr, ptr @__ash_s0_provider{index}"
+            )
+            .unwrap();
+            format!("%native_target{reg}")
+        }
     };
     let mut operands = Vec::with_capacity(arguments.len());
     for (index, (&value, &argument)) in arguments.iter().zip(&import.arguments).enumerate() {

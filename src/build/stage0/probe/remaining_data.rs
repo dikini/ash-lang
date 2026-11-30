@@ -269,7 +269,7 @@ main () = {
         (
             "split-result-refused",
             complete_work,
-            Some(ir::Reservation::Ordinary),
+            Some(ir::Reservation::ResultCells(2)),
             Err(super::super::STORAGE_REFUSED),
         ),
     ] {
@@ -291,9 +291,114 @@ main () = {
             Err(reason) => {
                 assert_eq!(output.status.code(), Some(2), "{output:?}");
                 assert!(output.stdout.is_empty());
-                assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+                if let Some(ir::Reservation::ResultCells(count)) = refusal {
+                    let failure = core_result_reservation_failure(core, count);
+                    assert_eq!(
+                        output.stderr,
+                        super::runtime_report(
+                            failure,
+                            crate::diagnostic_options::MessageFormat::Human,
+                            crate::message::Locale::English,
+                        )
+                    );
+                } else {
+                    super::assert_runtime_reason(&output.stderr, reason);
+                }
             }
             Ok(false) => unreachable!(),
         }
+    }
+}
+
+fn core_result_reservation_failure(
+    core: &crate::core::ValidatedEffectProgram,
+    requested: usize,
+) -> crate::eval::RuntimeFailure {
+    use crate::eval::{RuntimeFailure, RuntimeResource};
+
+    (0..64)
+        .find_map(|after| {
+            machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(Some(after));
+            let result = evaluate_effect(core);
+            machine_test_hooks::FAIL_RUNTIME_RESERVATION_AFTER.set(None);
+            let failure @ RuntimeFailure::Report(report) = result.err()? else {
+                return None;
+            };
+            report
+                .primary
+                .resource()
+                .filter(|details| {
+                    details.resource == RuntimeResource::ResultHeapCells
+                        && details.requested == Some(requested)
+                })
+                .map(|_| failure)
+        })
+        .expect("Core must reach the operation's result reservation")
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn packed_result_reservations_match_core_before_publication() {
+    use crate::{diagnostic_options::MessageFormat, message::Locale};
+
+    let directory = directory();
+    for (name, expression, result, site) in [
+        (
+            "lookup-hit",
+            "B.at (T.to_utf8 \"a\", 0)",
+            "B.ReadResult",
+            ir::Reservation::ByteLookup,
+        ),
+        (
+            "lookup-miss",
+            "B.at (T.to_utf8 \"a\", 1)",
+            "B.ReadResult",
+            ir::Reservation::ByteLookup,
+        ),
+        (
+            "append-valid",
+            "B.append_byte (B.empty (), 32)",
+            "B.AppendResult",
+            ir::Reservation::ResultCells(2),
+        ),
+        (
+            "append-invalid",
+            "B.append_byte (B.empty (), 256)",
+            "B.AppendResult",
+            ir::Reservation::ResultCells(1),
+        ),
+    ] {
+        let source = directory.join(format!("{name}.ash"));
+        fs::write(
+            &source,
+            format!(
+                "import @builtin.bytes as B\nimport @builtin.string as T\nmain : Unit -> {result}\nmain () = {expression}\n"
+            ),
+        )
+        .unwrap();
+        let compiled = compile(source);
+        let (core, _) = compiled.effect_build_input().unwrap();
+        let failure = if let ir::Reservation::ResultCells(count) = site {
+            core_result_reservation_failure(core, count)
+        } else {
+            machine_test_hooks::FAIL_BYTE_LOOKUP_RESERVATION.set(true);
+            let failure = evaluate_effect(core).unwrap_err();
+            assert!(!machine_test_hooks::FAIL_BYTE_LOOKUP_RESERVATION.get());
+            failure
+        };
+        let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+        let executable = link(&directory, name, &graph, Some(site), false, &[]);
+        let output = Command::new(executable)
+            .env_clear()
+            .args(["--message-format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{name}, {output:?}");
+        assert!(output.stdout.is_empty(), "{name}, {output:?}");
+        assert_eq!(
+            output.stderr,
+            runtime_report(failure, MessageFormat::Json, Locale::English),
+            "{name}"
+        );
     }
 }

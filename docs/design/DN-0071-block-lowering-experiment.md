@@ -8,9 +8,11 @@
   [AD-0007](../decisions/AD-0007-typed-core-dialects.md),
   [AD-0013](../decisions/AD-0013-generated-native-bridges-and-program-builds.md)
 
-> This note records the opt-in production LLVM profile and its
-> experiments. The specification governs current Ash. [AD-0013][production-native-builds]
-> records the production architecture. Tagged returns remain a proposal.
+> This note records the retired hosted LLVM profile and its experiments.
+> Run hosted commands from the recorded compiler revision. The hosted
+> qualification script and tests are available in the tree at `8fe595dc`.
+> [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md) records the
+> retirement. Tagged returns remain a proposal.
 
 ## Production LLVM backend proposal
 
@@ -150,7 +152,7 @@ construction and lifetime, retained ordinary callables, and native libraries.
 
 ### Initial profile qualification
 
-The [native build tests][production-llvm-tests] build both backends from the
+The hosted build tests at `8fe595dc` build both backends from the
 same entry source and compare the executable's output and exit status.
 The scalar test runs after removing the source and generated build
 directory. Malformed startup data and an injected control-frame reservation
@@ -244,8 +246,6 @@ retains its callback, and the combined scalar worker control removes it
 when the target is visible. Removing the production call would require
 exposing its target to LLVM or a verified lowering of the success protocol.
 The release measurements use ordinary calls throughout.
-
-[production-llvm-tests]: ../../tests/program_build_llvm.rs
 
 ### Follow-on production slices
 
@@ -448,7 +448,6 @@ interpreter benefit separately if that execution lane adopts typed blocks.
 The block gain can come from fewer worker activations even where LLVM
 already removes the callback from ordinary native code.
 
-[production-native-builds]: ../decisions/AD-0013-generated-native-bridges-and-program-builds.md#decision
 [production-tool]: ../tools/ash.md#building-an-executable
 [production-core]: ../decisions/AD-0007-typed-core-dialects.md#decision
 [production-observation]: ../../spec/dynamic-semantics.md#observation

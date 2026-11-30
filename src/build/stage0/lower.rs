@@ -42,7 +42,9 @@ type Locals = HashMap<BinderId, Reg>;
 
 #[cfg(test)]
 pub fn lower(core: &ValidatedEffectProgram, work: &mut TypeWorkBudget) -> StageResult<Program> {
-    lower_effect(core, &[], work)
+    let mut program = lower_effect(core, &[], work)?;
+    normalize(&mut program, work)?;
+    Ok(program)
 }
 
 pub fn lower_effect(
@@ -104,6 +106,7 @@ fn lower_checked(
         intrinsic_functions: HashMap::new(),
         nominals: HashMap::new(),
         interpreted,
+        native_imports: HashMap::new(),
         program: Program {
             helper_namespace: None,
             types: vec![
@@ -186,7 +189,6 @@ fn lower_checked(
     if !matches!(result_source.unqualified_shape(), Type::Bool | Type::Int) {
         lower.program.display = Some(lower.observe_result(result_source)?);
     }
-    super::native_symbols::validate_imports(&lower.program)?;
     lower.program.helper_namespace =
         super::native_symbols::helper_namespace(&lower.program, lower.work)?;
     lower.program.functions = lower
@@ -194,15 +196,26 @@ fn lower_checked(
         .into_iter()
         .map(|body| body.ok_or(Failure::Unsupported("unfinished function")))
         .collect::<StageResult<_>>()?;
-    if !lower.program.uses_deferred {
-        for function in &mut lower.program.functions {
+    Ok(lower.program)
+}
+
+pub(super) fn normalize(program: &mut Program, work: &mut TypeWorkBudget) -> StageResult<()> {
+    super::verify::program(program, work)?;
+    if !program.uses_deferred {
+        let mut rewritten = false;
+        for function in &mut program.functions {
             for block in &mut function.blocks {
                 if let Some(End::Invoke {
                     operation: Invoke::Instantiate(value),
                     success,
                     ..
                 }) = block.end
+                    && matches!(
+                        program.types[function.registers[value]],
+                        Repr::Closure { .. }
+                    )
                 {
+                    rewritten = true;
                     block.end = Some(End::Jump {
                         block: success,
                         value,
@@ -210,8 +223,11 @@ fn lower_checked(
                 }
             }
         }
+        if rewritten {
+            super::verify::program(program, work)?;
+        }
     }
-    Ok(lower.program)
+    Ok(())
 }
 
 struct PendingBody {
@@ -234,6 +250,7 @@ struct Lowering<'a> {
     intrinsic_functions: HashMap<NodeId, FunctionId>,
     nominals: HashMap<NominalTypeId, Ty>,
     interpreted: HashSet<OperationId>,
+    native_imports: HashMap<OperationId, usize>,
     program: Program,
 }
 
@@ -330,6 +347,14 @@ impl<'a> Lowering<'a> {
                     return Ok(node.ty.function_view().is_some().then_some(value));
                 }
                 PureExprKind::Computation(PureComputation::TypeApplication(application)) => {
+                    let operand = self
+                        .core
+                        .node(application.function())
+                        .ok_or("missing scheme operand")?;
+                    let operand = self.ty(operand.ty)?;
+                    if matches!(self.program.types[operand], Repr::ValueScheme(_)) {
+                        return Ok(None);
+                    }
                     value = application.function();
                 }
                 _ => return Ok(None),
@@ -347,29 +372,34 @@ impl<'a> Lowering<'a> {
         ty
     }
 
-    fn constructor_value(&self, id: NodeId) -> StageResult<Option<ConstructorId>> {
-        let node = self.core.node(id).ok_or("missing expression")?;
-        let NodeKind::Pure(kind) = node.kind else {
-            return Ok(None);
-        };
-        match kind {
-            PureExprKind::Value(PureValue::Constructor(node)) => Ok(Some(node.constructor())),
-            PureExprKind::Computation(PureComputation::TypeApplication(application))
-                if application.row_arguments().is_empty() =>
-            {
-                let applied = self
-                    .core
-                    .node(application.function())
-                    .ok_or("missing type application operand")?;
-                if let NodeKind::Pure(PureExprKind::Value(PureValue::Constructor(node))) =
-                    applied.kind
-                {
-                    Ok(Some(node.constructor()))
-                } else {
-                    Ok(None)
-                }
+    fn constructor_value(&mut self, mut id: NodeId) -> StageResult<Option<ConstructorId>> {
+        let mut pending = 0_usize;
+        loop {
+            self.pay(1)?;
+            if self.quote_guards.contains(&id) {
+                return Ok(None);
             }
-            _ => Ok(None),
+            let node = self.core.node(id).ok_or("missing expression")?;
+            match node.kind {
+                NodeKind::Pure(PureExprKind::Value(PureValue::Constructor(constructor))) => {
+                    return Ok(Some(constructor.constructor()));
+                }
+                NodeKind::Pure(PureExprKind::Computation(PureComputation::TypeApplication(
+                    application,
+                ))) => {
+                    pending = pending.checked_add(1).ok_or(Failure::Resource)?;
+                    id = application.function();
+                }
+                NodeKind::Pure(PureExprKind::Computation(PureComputation::TypeAbstraction(
+                    abstraction,
+                ))) if pending > 0 => {
+                    // Type-only wrappers around a checked constructor do not
+                    // have term captures or execute any prerequisite terms.
+                    pending -= 1;
+                    id = abstraction.body();
+                }
+                _ => return Ok(None),
+            }
         }
     }
 
@@ -380,6 +410,7 @@ impl<'a> Lowering<'a> {
             .constructor(id)
             .ok_or("missing constructor declaration")?;
         let tag = id.constructor();
+        let owner = self.nominal(declaration.owner);
         let fields = declaration
             .payload
             .as_ref()
@@ -387,7 +418,7 @@ impl<'a> Lowering<'a> {
             .transpose()?;
         Ok((
             self.program
-                .layout(false, Some(tag), fields.into_iter().collect()),
+                .layout(false, Some((owner, tag)), fields.into_iter().collect()),
             tag,
         ))
     }
@@ -404,7 +435,21 @@ impl<'a> Lowering<'a> {
         } else {
             Reservation::Nullary
         };
-        let record = Self::reserve(body, block, layout, 1, site);
+        Self::construct_reserved(body, block, ty, layout, payload, site)
+    }
+
+    fn construct_reserved(
+        body: &mut Function,
+        block: &mut BlockId,
+        ty: Ty,
+        layout: LayoutId,
+        payload: Option<Reg>,
+        site: Reservation,
+    ) -> Reg {
+        // The byte lookup test paid for its complete result before inspecting
+        // the index. Other constructors charge here.
+        let work = usize::from(site != Reservation::ByteLookup);
+        let record = Self::reserve(body, block, layout, work, site);
         body.emit(
             *block,
             ty,
@@ -477,12 +522,12 @@ impl<'a> Lowering<'a> {
         self.code.push(None);
         self.definitions.insert(key, function);
         let mut body = Function::new(domain, result);
-        body.has_captures = !captures.is_empty();
         let mut locals = Locals::from([(node.parameter().id(), 0)]);
         if !captures.is_empty() {
             let layout = self
                 .program
                 .capture_layout(captures.iter().map(|capture| capture.1).collect());
+            body.capture_layout = Some(layout);
             for (index, &(binder, ty)) in captures.iter().enumerate() {
                 let field = body.emit(
                     0,
@@ -716,62 +761,15 @@ impl<'a> Lowering<'a> {
             Instruction::Erase(value)
         } else if actual == ERASED && self.program.word_value(expected) {
             Instruction::Recover(value)
-        } else if self.may_retag_word(actual, expected)? {
+        } else if self
+            .program
+            .compatible_word_view(actual, expected, self.work)?
+        {
             Instruction::Retag(value)
         } else {
             return Err("unsupported conversion between checked executable representations".into());
         };
         Ok(body.emit(block, expected, instruction))
-    }
-
-    fn may_retag_word(&mut self, from: Ty, to: Ty) -> StageResult<bool> {
-        let mut pairs = Vec::new();
-        pairs.try_reserve(1).map_err(|_| Failure::Resource)?;
-        pairs.push((from, to));
-        while let Some((from, to)) = pairs.pop() {
-            self.pay(1)?;
-            if from == to
-                || (from == ERASED && self.program.word_value(to))
-                || (to == ERASED && self.program.word_value(from))
-            {
-                continue;
-            }
-            match (&self.program.types[from], &self.program.types[to]) {
-                (
-                    Repr::Closure {
-                        domain: a,
-                        result: b,
-                    },
-                    Repr::Closure {
-                        domain: x,
-                        result: y,
-                    },
-                ) => {
-                    pairs.try_reserve(2).map_err(|_| Failure::Resource)?;
-                    pairs.push((*b, *y));
-                    pairs.push((*a, *x));
-                }
-                (Repr::Tuple(from), Repr::Tuple(to)) => {
-                    let from = &self.program.layouts[*from];
-                    let to = &self.program.layouts[*to];
-                    if !from.tuple || !to.tuple || from.fields.len() != to.fields.len() {
-                        return Ok(false);
-                    }
-                    pairs
-                        .try_reserve(from.fields.len())
-                        .map_err(|_| Failure::Resource)?;
-                    pairs.extend(
-                        from.fields
-                            .iter()
-                            .copied()
-                            .zip(to.fields.iter().copied())
-                            .rev(),
-                    );
-                }
-                _ => return Ok(false),
-            }
-        }
-        Ok(true)
     }
 
     fn address_call(
@@ -830,31 +828,30 @@ impl<'a> Lowering<'a> {
             }
             _ => return Err("native result does not match the checked ABI".into()),
         };
+        if let Some(&index) = self.native_imports.get(&operation) {
+            return Ok(Some(index));
+        }
         let name = symbol.symbol().native_name();
-        self.pay(name.len())?;
+        let library = symbol.prepared().name();
+        self.pay(name.len() + library.len() + symbol.arguments().len() + 1)?;
         let import = NativeImport {
             name: name.to_owned(),
             arguments: symbol.arguments().to_vec(),
             result,
+            library: Some((symbol.library(), library.to_owned())),
+            target: Default::default(),
         };
-        let mut existing = None;
-        for (index, declaration) in self.program.imports.iter().enumerate() {
-            if declaration.name != name {
-                continue;
-            }
-            if !declaration.same_abi(&import) {
-                return Err("native link name has incompatible checked signatures".into());
-            }
-            if *declaration == import {
-                existing = Some(index);
-                break;
-            }
-        }
-        Ok(Some(existing.unwrap_or_else(|| {
-            let index = self.program.imports.len();
-            self.program.imports.push(import);
-            index
-        })))
+        self.native_imports
+            .try_reserve(1)
+            .map_err(|_| Failure::Resource)?;
+        self.program
+            .imports
+            .try_reserve(1)
+            .map_err(|_| Failure::Resource)?;
+        let index = self.program.imports.len();
+        self.program.imports.push(import);
+        self.native_imports.insert(operation, index);
+        Ok(Some(index))
     }
 
     fn invoke_native(
@@ -1024,8 +1021,15 @@ impl<'a> Lowering<'a> {
                     payload,
                 } => {
                     let value = self.coerce(value, ty, body, *block)?;
-                    let (layout, tag) = self.constructor(*constructor)?;
-                    let test = body.emit(*block, BOOL, Instruction::TagIs { record: value, tag });
+                    let (layout, _) = self.constructor(*constructor)?;
+                    let test = body.emit(
+                        *block,
+                        BOOL,
+                        Instruction::TagIs {
+                            record: value,
+                            layout,
+                        },
+                    );
                     let success = body.block(None);
                     body.end(
                         *block,

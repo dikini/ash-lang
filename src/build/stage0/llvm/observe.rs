@@ -2,14 +2,9 @@
 
 use std::fmt::Write;
 
-use crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT;
-
-use super::super::{
-    FOREIGN_BINDING, FOREIGN_BINDING_FAILURE,
-    ir::{
-        DisplayForm, DisplayTarget, INVALID_OBSERVATION, LayoutId, OBSERVATION_FAILURE, Program,
-        ResultDisplay,
-    },
+use super::super::NATIVE_STACK_FRAME_SPILL_DEPTH;
+use super::super::ir::{
+    DisplayForm, DisplayTarget, LayoutId, OBSERVATION_FAILURE, Program, ResultDisplay,
 };
 use super::{erase_word, load_field, recover_word, register_type};
 
@@ -18,7 +13,7 @@ pub(super) fn emit(
     program: &Program,
     display: &ResultDisplay,
     entry: &str,
-    work: u64,
+    providers: &str,
 ) {
     for (name, text) in [
         ("open", "("),
@@ -30,20 +25,9 @@ pub(super) fn emit(
         ("cycle", "<cycle>"),
         ("function", "<function>"),
         ("address", "<address>"),
-        ("work", "runtime.work-budget-exhausted\n"),
-        ("storage", "runtime.storage-reservation-failed\n"),
-        ("heap", "runtime.heap-capacity\n"),
-        ("depth", "runtime.capacity-exhausted\n"),
-        ("output", "internal.output-write\n"),
     ] {
         string(ir, name, text);
     }
-    string(ir, "foreign_binding", &format!("{FOREIGN_BINDING}\n"));
-    string(
-        ir,
-        "invalid_observation",
-        &format!("{INVALID_OBSERVATION}\n"),
-    );
     string(ir, "suffix", &format!(" : {}\n", display.label));
     for (id, node) in display.nodes.iter().enumerate() {
         if let DisplayForm::Nominal(cases) = &node.form {
@@ -77,80 +61,31 @@ pub(super) fn emit(
     } else {
         ""
     };
-    let mut render = String::new();
-    erase_word(&mut render, "word", "value", result);
-    writeln!(render, "  %shown = call i1 @__ash_s0_show{root}(ptr %ctx, ptr %stream, i64 %word, ptr {path}, ptr null, ptr null, i1 false, i32 0)").unwrap();
+    let mut prepare = String::new();
+    erase_word(&mut prepare, "word", "value", result);
     writeln!(
         ir,
         r#"
-define i32 @main() {{
+define internal i32 @__ash_s0_render_result(ptr %ctx, ptr %stream, i64 %word) {{
 entry:
-  %ctx = alloca %invocation
 {path_init}
-  %buffer = alloca ptr
-  %length = alloca i64
-  store %invocation {{ptr null, i64 {work}, i8 0, i64 0}}, ptr %ctx
-  store ptr null, ptr %buffer
-  %evaluated = call {{ i1, {result} }} @__ash_s0_{entry}(ptr %ctx, i8 0, ptr null, i32 0)
-  %ok = extractvalue {{ i1, {result} }} %evaluated, 0
-  br i1 %ok, label %observe, label %failed
-observe:
-  %stream = call ptr @open_memstream(ptr %buffer, ptr %length)
-  %opened = icmp ne ptr %stream, null
-  br i1 %opened, label %render, label %storage
-render:
-  %value = extractvalue {{ i1, {result} }} %evaluated, 1
-{render}  %closed = call i32 @fclose(ptr %stream)
-  br i1 %shown, label %ready, label %failed
-ready:
-  %closed_ok = icmp eq i32 %closed, 0
-  %text = load ptr, ptr %buffer
-  %has_text = icmp ne ptr %text, null
-  %completed = and i1 %closed_ok, %has_text
-  br i1 %completed, label %publish, label %storage
-publish:
-  %stdout_stream = load ptr, ptr @stdout
-  %wrote = call i32 @fputs(ptr %text, ptr %stdout_stream)
-  %text_ok = icmp sge i32 %wrote, 0
-  br i1 %text_ok, label %suffix, label %output_failure
-suffix:
-  %ended = call i32 @fputs(ptr @__ash_s0_show_suffix, ptr %stdout_stream)
-  %suffix_ok = icmp sge i32 %ended, 0
-  br i1 %suffix_ok, label %flush, label %output_failure
-flush:
-  %flushed = call i32 @fflush(ptr %stdout_stream)
-  %flush_ok = icmp eq i32 %flushed, 0
-  br i1 %flush_ok, label %cleanup, label %output_failure
-storage:
-  call void @__ash_s0_record_failure(ptr %ctx, i8 2)
-  br label %failed
-failed:
-  %reason_slot = getelementptr %invocation, ptr %ctx, i32 0, i32 2
-  %reason = load i8, ptr %reason_slot
-  %is_work = icmp eq i8 %reason, 1
-  %is_depth = icmp eq i8 %reason, 3
-  %is_heap = icmp eq i8 %reason, 4
-  %is_foreign = icmp eq i8 %reason, {FOREIGN_BINDING_FAILURE}
-  %is_observation = icmp eq i8 %reason, {OBSERVATION_FAILURE}
-  %backing = select i1 %is_heap, ptr @__ash_s0_show_heap, ptr @__ash_s0_show_storage
-  %general = select i1 %is_depth, ptr @__ash_s0_show_depth, ptr %backing
-  %runtime = select i1 %is_work, ptr @__ash_s0_show_work, ptr %general
-  %evaluation = select i1 %is_foreign, ptr @__ash_s0_show_foreign_binding, ptr %runtime
-  %message = select i1 %is_observation, ptr @__ash_s0_show_invalid_observation, ptr %evaluation
-  %stderr_stream = load ptr, ptr @stderr
-  call i32 @fputs(ptr %message, ptr %stderr_stream)
-  br label %cleanup
-output_failure:
-  %stderr_output = load ptr, ptr @stderr
-  call i32 @fputs(ptr @__ash_s0_show_output, ptr %stderr_output)
-  br label %cleanup
-cleanup:
-  %status = phi i32 [ 0, %flush ], [ 2, %failed ], [ 2, %output_failure ]
-  %owned = load ptr, ptr %buffer
-  call void @free(ptr %owned)
+  %shown = call i1 @__ash_s0_show{root}(ptr %ctx, ptr %stream, i64 %word, ptr {path}, ptr null, ptr null, i1 false, i32 0)
 {path_cleanup}
-  call void @__ash_s0_release(ptr %ctx)
+  %status = zext i1 %shown to i32
   ret i32 %status
+}}
+
+define internal zeroext i1 @__ash_s0_run(ptr %ctx, ptr %output) {{
+entry:
+{providers}  %evaluated = call {{ i1, {result} }} @__ash_s0_{entry}(ptr %ctx, i8 0, ptr null, i32 0)
+  %ok = extractvalue {{ i1, {result} }} %evaluated, 0
+  br i1 %ok, label %observe, label %failure
+observe:
+  %value = extractvalue {{ i1, {result} }} %evaluated, 1
+{prepare}  %ready = call zeroext i1 @__ash_s0_capture_output(ptr %ctx, ptr %output, i64 %word, ptr @__ash_s0_render_result, ptr @__ash_s0_show_suffix)
+  ret i1 %ready
+failure:
+  ret i1 false
 }}
 "#
     )
@@ -184,9 +119,9 @@ entry:
 define internal ptr @__ash_s0_render{id}(ptr %ctx, ptr %frame) {{").unwrap();
         ir.push_str(
             "entry:
-  %reason = getelementptr %invocation, ptr %ctx, i32 0, i32 2
-  %status = load i8, ptr %reason
-  %ok = icmp eq i8 %status, 0
+  %reason = getelementptr %invocation, ptr %ctx, i32 0, i32 3
+  %status = load i32, ptr %reason
+  %ok = icmp eq i32 %status, 0
   br i1 %ok, label %read, label %fail
 read:
   %data = getelementptr %s0_control, ptr %frame, i64 1
@@ -208,7 +143,7 @@ read:
     } else {
         // Keep wide observer argument lists out of shallow machine frames.
         let depth_limit = if argument_count <= 16 {
-            LLVM_NATIVE_CALL_DEPTH_LIMIT
+            NATIVE_STACK_FRAME_SPILL_DEPTH
         } else {
             0
         };
@@ -220,9 +155,9 @@ entry:
 explicit:
   %frame = call ptr @__ash_s0_push_render{id}(ptr %ctx, ptr null, ptr %stream, i64 %word, ptr %path, ptr %arguments, ptr %incoming, i1 %flat)
   call void @__ash_s0_run_control(ptr %ctx, ptr %frame)
-  %reason = getelementptr %invocation, ptr %ctx, i32 0, i32 2
-  %status = load i8, ptr %reason
-  %ok = icmp eq i8 %status, 0
+  %reason = getelementptr %invocation, ptr %ctx, i32 0, i32 3
+  %status = load i32, ptr %reason
+  %ok = icmp eq i32 %status, 0
   ret i1 %ok
 initialize:
   %next_depth = add i32 %depth, 1").unwrap();
@@ -264,7 +199,7 @@ initialize:
         writeln!(writer.ir, "  %entered = call i32 @__ash_s0_render_enter(ptr %path, ptr %{record})\n  switch i32 %entered, label %path_failure [ i32 1, label %visit i32 0, label %cycle ]\ncycle:").unwrap();
         writer.text("@__ash_s0_show_cycle");
         writer.finish();
-        writer.ir.push_str("path_failure:\n  %negated = sub i32 0, %entered\n  %error = trunc i32 %negated to i8\n  call void @__ash_s0_record_failure(ptr %ctx, i8 %error)\n  br label %fail\nvisit:\n");
+        writer.ir.push_str("path_failure:\n  %negated = sub i32 0, %entered\n  call void @__ash_s0_record_observation(ptr %ctx, i32 %negated)\n  br label %fail\nvisit:\n");
     }
     match &node.form {
         DisplayForm::Parameter(index) => {
@@ -332,12 +267,12 @@ initialize:
         }
         DisplayForm::Unit => writer.text("@__ash_s0_show_unit"),
         DisplayForm::Int => {
-            writer.ir.push_str("  %wrote = call i32 @__ash_s0_integer_write(ptr %ctx, i64 %value, ptr %stream)\n  %formatted = icmp sge i32 %wrote, 0\n  br i1 %formatted, label %check_write, label %fail\ncheck_write:\n  %accepted = icmp eq i32 %wrote, 1\n  br i1 %accepted, label %done, label %storage\ndone:\n");
+            writer.ir.push_str("  %wrote = call i32 @__ash_s0_integer_write(ptr %ctx, ptr %stream, i64 %value)\n  %formatted = icmp sge i32 %wrote, 0\n  br i1 %formatted, label %check_write, label %fail\ncheck_write:\n  %accepted = icmp eq i32 %wrote, 1\n  br i1 %accepted, label %done, label %storage\ndone:\n");
         }
         DisplayForm::Function => writer.text("@__ash_s0_show_function"),
         DisplayForm::Address => writer.text("@__ash_s0_show_address"),
         DisplayForm::Uninhabited => {
-            writeln!(writer.ir, "  call void @__ash_s0_record_failure(ptr %ctx, i8 {OBSERVATION_FAILURE})\n  br label %fail").unwrap();
+            writeln!(writer.ir, "  call void @__ash_s0_record_failure(ptr %ctx, i32 {OBSERVATION_FAILURE})\n  br label %fail").unwrap();
         }
         DisplayForm::Machine(kind) => {
             writeln!(writer.ir, "  %scalar_write = call i32 @__ash_s0_scalar_write(ptr %stream, i64 %value, i32 {}, i32 {}, i32 {})\n  %scalar_written = icmp ne i32 %scalar_write, 0\n  br i1 %scalar_written, label %scalar_done, label %storage\nscalar_done:", kind.width(), i32::from(kind.signed()), i32::from(kind.float())).unwrap();
@@ -394,7 +329,7 @@ initialize:
         writer.finish();
     }
     writer.ir.push_str(
-        "storage:\n  call void @__ash_s0_record_failure(ptr %ctx, i8 2)\n  br label %fail\nfail:\n",
+        "storage:\n  call void @__ash_s0_record_observation(ptr %ctx, i32 2)\n  br label %fail\nfail:\n",
     );
     if explicit {
         writer.finish();
@@ -418,7 +353,7 @@ fn observer_entry(node: usize, explicit: bool) -> String {
     }
 }
 
-fn string(ir: &mut String, name: &str, text: &str) {
+pub(super) fn string(ir: &mut String, name: &str, text: &str) {
     write!(
         ir,
         "@__ash_s0_show_{name} = private unnamed_addr constant [{} x i8] c\"",

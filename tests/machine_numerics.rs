@@ -133,14 +133,6 @@ fn linked_scalar_calls_and_libm_match_the_c_reference() {
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
-#[test]
-#[ignore = "requires the qualified LLVM toolchain and native build cache"]
-fn llvm_scalar_calls_and_libm_match_core_and_c() {
-    check_linked_scalar_calls_and_libm(BuildBackend::Evaluator);
-    check_linked_scalar_calls_and_libm(BuildBackend::Llvm);
-}
-
-#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
 fn check_linked_scalar_calls_and_libm(backend: BuildBackend) {
     use ash::build::{BuildConfiguration, NativeLinkInput, build_prepared, prepare_program};
     use std::process::Command;
@@ -168,30 +160,6 @@ fn check_linked_scalar_calls_and_libm(backend: BuildBackend) {
             .arg(&reference),
     );
     let golden = succeeds(&mut Command::new(&reference));
-    if backend == BuildBackend::Llvm {
-        let output = fixture.0.join("program");
-        succeeds(
-            Command::new(env!("CARGO_BIN_EXE_ash"))
-                .args(["build", "--backend", "llvm", "--root"])
-                .arg(format!(
-                    "cabi={}",
-                    project_root().join("libraries/cabi/linux-x64").display()
-                ))
-                .arg("--native-static")
-                .arg(&archive)
-                .arg("--native-shared")
-                .arg(system_libm())
-                .arg("--cargo-target-dir")
-                .arg(native_host_cache())
-                .arg("--output")
-                .arg(&output)
-                .arg(fixture.0.join("entry.ash")),
-        );
-        fs::remove_file(fixture.0.join("entry.ash")).unwrap();
-        fs::remove_dir_all(fixture.0.join(".ash-build")).unwrap();
-        assert_eq!(succeeds(&mut Command::new(output)), golden);
-        return;
-    }
     let mut config = fixture.configuration();
     config.roots =
         ModuleRoots::new([("cabi", project_root().join("libraries/cabi/linux-x64"))]).unwrap();

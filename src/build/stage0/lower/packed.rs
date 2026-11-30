@@ -257,11 +257,18 @@ impl Lowering<'_> {
                         suffix: other,
                     },
                 );
-                Self::construct(body, &mut yes, result, present, Some(payload))
+                Self::construct_reserved(
+                    body,
+                    &mut yes,
+                    result,
+                    present,
+                    Some(payload),
+                    Reservation::ResultCells(2),
+                )
             }
             PackedTest::ContainsIndex => {
                 // The result slot is reserved before the checked read.
-                let record = Self::reserve(body, &mut yes, present, 1, Reservation::Ordinary);
+                let record = Self::reserve(body, &mut yes, present, 0, Reservation::ByteLookup);
                 let index = other.expect("checked index");
                 let value = body.emit(yes, INT, Instruction::PackedByte { source, index });
                 body.emit(
@@ -277,7 +284,11 @@ impl Lowering<'_> {
             PackedTest::Equal => unreachable!("equality does not construct an alternative"),
         };
         body.end(yes, End::Jump { block: join, value });
-        let value = Self::construct(body, &mut no, result, absent, None);
+        let absent_site = match test {
+            PackedTest::ContainsIndex => Reservation::ByteLookup,
+            _ => Reservation::ResultCells(1),
+        };
+        let value = Self::construct_reserved(body, &mut no, result, absent, None, absent_site);
         body.end(no, End::Jump { block: join, value });
         *block = join;
         Ok(body.parameter(join))
