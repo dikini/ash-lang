@@ -212,6 +212,7 @@ impl BuildFailure {
                 "build.standalone-unsupported-program"
             }
             Failure::Standalone(super::stage0::Failure::Resource) => "build.preparation-resource",
+            Failure::Standalone(super::stage0::Failure::Invalid(_)) => "build.llvm-validation",
             Failure::InvalidOutput => "build.invalid-output",
             Failure::InvalidNativeInput(_) => "build.native-input",
             Failure::PreparationResource => "build.preparation-resource",
@@ -298,6 +299,12 @@ impl fmt::Display for BuildFailure {
             }
             Failure::Standalone(super::stage0::Failure::Resource) => {
                 formatter.write_str("standalone LLVM preparation work exhausted")
+            }
+            Failure::Standalone(super::stage0::Failure::Invalid(reason)) => {
+                write!(
+                    formatter,
+                    "independent LLVM block validation failed: {reason}"
+                )
             }
             Failure::InvalidOutput => {
                 formatter.write_str("native program output must name an executable file")

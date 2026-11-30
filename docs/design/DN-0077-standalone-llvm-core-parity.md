@@ -120,10 +120,9 @@ Ordinary Pure and Effect evaluation start with an unbounded work meter and
 check actual frame reservations. Standalone also starts with a maximal work
 meter and has no finite default for explicit control storage.
 [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md) calls for bounded
-producer work and bounded explicit activation storage. Resolve the default
-limit policy in the build decision before changing defaults. Work and storage
-limits that affect whether execution completes belong in the comparison
-contract. The [evaluator](../../src/eval/machine.rs) and
+producer work and checked explicit activation storage under Core's default
+runtime limits. Compare work and storage refusals in equivalent conditions.
+The [evaluator](../../src/eval/machine.rs) and
 [standalone emitters](../../src/build/stage0/llvm.rs) use different storage
 representations, so match injected refusals at corresponding operations.
 Compare refusal before publication, including reservation before a native

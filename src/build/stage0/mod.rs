@@ -9,6 +9,7 @@ mod native_symbols;
 #[cfg(test)]
 mod probe;
 mod tail;
+mod verify;
 
 const STORAGE_REFUSED: &str = "runtime.storage-reservation-failed";
 const HEAP_CAPACITY: &str = "runtime.heap-capacity";
@@ -90,6 +91,7 @@ pub(super) fn prepare_pure(
 
 fn prepare(mut program: ir::Program, work: &mut TypeWorkBudget) -> Result<PreparedCode, Failure> {
     tail::lower(&mut program, work)?;
+    verify::program(&program, work)?;
     Ok(PreparedCode {
         llvm: llvm::emit(&program, None, false, work)?,
         helper_namespace: program.helper_namespace,

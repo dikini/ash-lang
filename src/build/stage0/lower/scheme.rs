@@ -52,12 +52,12 @@ impl Lowering<'_> {
             self.code.push(None);
             self.definitions.insert(key, function);
             let mut body = Function::new(UNIT, result);
-            body.has_captures = !captures.is_empty();
             let mut locals = Locals::new();
             if !captures.is_empty() {
                 let layout = self
                     .program
                     .capture_layout(captures.iter().map(|&(_, ty, _)| ty).collect());
+                body.capture_layout = Some(layout);
                 for (index, &(binder, ty, _)) in captures.iter().enumerate() {
                     let field = body.emit(
                         0,

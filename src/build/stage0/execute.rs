@@ -751,10 +751,11 @@ impl Invocation {
                         layout,
                         index,
                     } => self.record_view(program, values[*record], *layout).fields[*index],
-                    Instruction::TagIs { record, tag } => {
+                    Instruction::TagIs { record, layout } => {
+                        let tag = program.layouts[*layout].tag.expect("variant layout");
                         let record = &self.records[self.resolved_record(values[*record])];
                         assert!(record.published);
-                        Value::Bool(program.layouts[record.layout].tag == Some(*tag))
+                        Value::Bool(program.layouts[record.layout].tag == Some(tag))
                     }
                     Instruction::Initialize {
                         record,

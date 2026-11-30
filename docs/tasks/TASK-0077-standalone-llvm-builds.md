@@ -3,7 +3,8 @@
 - ID: `TASK-0077`
 - Status: active
 - Related: [AD-0018][decision],
-  [DN-0072](../design/DN-0072-stage-0-native-executable-requirements.md)
+  [DN-0072](../design/DN-0072-stage-0-native-executable-requirements.md),
+  [DN-0077](../design/DN-0077-standalone-llvm-core-parity.md)
 
 ## Dependencies
 
@@ -358,6 +359,62 @@ merged its exact tree at `fd062aa0`. The fixture sweep matched Core on all
 304 entries that returned results under the sweep configuration. The
 standalone probes, valid corpus, linked scalar and provider checks, and
 combined effects and native resource gate passed again on the merge.
+
+## DN-0077 delivery
+
+The starting tree is `2abfda64`. Verify the linked build and Core with the
+same target and native providers. The full delivery requires the positive
+and negative checks in [DN-0077](../design/DN-0077-standalone-llvm-core-parity.md#evidence-required),
+independent review, and the workspace gate on the integration candidate.
+
+- **IR.** Validate the lowered graph before the first rewrite and after each
+  rewrite. Reject graph mutations through standalone preparation. Compare
+  the linked valid corpus, the source rejection corpus, and standalone probes.
+- **Lowering.** Audit admitted Core forms and fix reproduced lowering or
+  observation gaps. Check each affected form with a validated input and the
+  linked executable.
+- **Native binding.** Resolve symbol and ABI conflicts for both static
+  archives and shared providers. Compare provider identity, native call order,
+  and binding refusals under the same binding mode.
+- **Runtime.** Preserve Core's resource defaults and decide the standalone
+  diagnostic invocation contract. Compare injected refusals, publication,
+  cleanup, and both entry emitters.
+- **Retirement.** Preserve replacement coverage and migrate benchmarks, then
+  apply the retirement decision and verify the workspace and final link.
+
+The graph validator is the first production slice. The Core validator still
+owns source admission. The standalone IR producer passes its graph to the
+rewrites and emitter under a shared preparation meter. [AD-0018][decision]
+records the resource defaults. Retirement requires its own disposition in
+the build decision. Estimates depend on the binding and reporting designs.
+
+The pre-change return-type mutation reached LLVM emission. The candidate
+rejects it, a leaked success value, a mismatched variant layout, and invalid
+instruction, closure, packed-test, and failure-edge shapes. Clippy, all 19
+standalone probes, the linked valid corpus, and the paired source-rejection
+corpus passed on the local candidate. The paired rejection check preserves
+the previous output and creates no native build directory. Independent
+Core graph refusal and full capture, storage lifetime, and cleanup evidence
+remain open.
+
+The verifier rejects a wider tuple view, a mismatched recursive slot owner,
+unchecked packed indexing, the wrong native reply reservation, and a
+deferred recipe whose feature flag is missing. It rejects a second write to
+raw backing or a capture entry before LLVM emission. The two writes that
+initialize a recursive capture must finish in the same block. Ordinary
+reachable control edges are acyclic. Tail transfers keep their dedicated
+representation. Independent re-review found no blocking issue in these
+repairs.
+
+Independently validated Effect Core exposed a lowering refusal for an
+immediately applied, capture-free abstraction returning a nullary
+constructor. Standalone now enters that body at the instantiation site.
+Core, the graph executor, and linked LLVM agree on both this case and a
+directly bound, unused canonical constructor scheme. The general treatment
+of stored or captured noncallable abstractions remains in the lowering audit.
+The repaired candidate passed 10 preparation and verifier tests, 20 linked
+standalone probes, six native-interpretation validation tests, both source
+corpus checks, the linked static and shared provider check, and Clippy.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run

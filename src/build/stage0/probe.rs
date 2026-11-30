@@ -20,6 +20,559 @@ mod generic_observation;
 mod remaining_data;
 mod tail_calls;
 
+fn control_fixture(function: ir::Function) -> ir::Program {
+    ir::Program {
+        helper_namespace: None,
+        types: vec![ir::Repr::Bool, ir::Repr::Unit, ir::Repr::Storage],
+        layouts: Vec::new(),
+        functions: vec![function],
+        imports: Vec::new(),
+        display: None,
+        uses_integers: false,
+        integer_literals: Vec::new(),
+        recursive_data: false,
+        recursive_groups: Vec::new(),
+        uses_packed: false,
+        uses_machine: false,
+        uses_deferred: false,
+        packed_literals: Vec::new(),
+    }
+}
+
+#[test]
+fn standalone_preparation_rejects_invalid_return_types() {
+    let mut function = ir::Function::new(ir::UNIT, ir::BOOL);
+    function.end(0, ir::End::Return(0));
+    assert!(matches!(
+        super::prepare(control_fixture(function), &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_values_outside_their_success_path() {
+    let mut function = ir::Function::new(ir::UNIT, ir::UNIT);
+    let test = function.emit(0, ir::BOOL, ir::Instruction::Bool(true));
+    let mut taken = function.block(None);
+    let skipped = function.block(None);
+    function.end(
+        0,
+        ir::End::Branch {
+            test,
+            yes: taken,
+            no: skipped,
+        },
+    );
+    let result = function.invoke(&mut taken, ir::UNIT, ir::Invoke::PrepareArguments(1));
+    function.end(taken, ir::End::Return(result));
+    function.end(skipped, ir::End::Return(0));
+    let mut program = control_fixture(function);
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+    program.functions[0].blocks[skipped].end = Some(ir::End::Return(result));
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(
+            "standalone operand has no dominating definition"
+        ))
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_wrong_variant_layout() {
+    let mut entry = ir::Function::new(ir::UNIT, ir::UNIT);
+    entry.end(0, ir::End::Return(0));
+    let mut program = control_fixture(entry);
+    let nominal = program.types.len();
+    program.types.push(ir::Repr::Nominal);
+    let other_nominal = program.types.len();
+    program.types.push(ir::Repr::Nominal);
+    let selected = program.layout(false, Some((nominal, 0)), vec![ir::UNIT]);
+    let unrelated = program.layout(false, Some((other_nominal, 0)), vec![ir::UNIT]);
+
+    let mut function = ir::Function::new(nominal, ir::UNIT);
+    let test = function.emit(
+        0,
+        ir::BOOL,
+        ir::Instruction::TagIs {
+            record: 0,
+            layout: selected,
+        },
+    );
+    let yes = function.block(None);
+    let no = function.block(None);
+    function.end(0, ir::End::Branch { test, yes, no });
+    let result = function.emit(
+        yes,
+        ir::UNIT,
+        ir::Instruction::Field {
+            record: 0,
+            layout: selected,
+            index: 0,
+        },
+    );
+    function.end(yes, ir::End::Return(result));
+    let unit = function.emit(no, ir::UNIT, ir::Instruction::Unit);
+    function.end(no, ir::End::Return(unit));
+    program.functions.push(function);
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+    program.functions[1].blocks[yes].instructions[0].1 = ir::Instruction::Field {
+        record: 0,
+        layout: unrelated,
+        index: 0,
+    };
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(
+            "standalone field lacks a matching layout refinement"
+        ))
+    ));
+    program.functions[1].blocks[0].instructions[0].1 = ir::Instruction::TagIs {
+        record: 0,
+        layout: unrelated,
+    };
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_false_producer_signatures() {
+    let invalid = |program| {
+        assert!(matches!(
+            super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+            Err(ir::Failure::Invalid(_))
+        ));
+    };
+
+    let mut entry = ir::Function::new(ir::UNIT, ir::UNIT);
+    let reg = entry.emit(0, ir::UNIT, ir::Instruction::Bool(true));
+    entry.end(0, ir::End::Return(reg));
+    invalid(control_fixture(entry));
+
+    let mut entry = ir::Function::new(ir::UNIT, ir::UNIT);
+    let test = entry.emit(0, ir::BOOL, ir::Instruction::Bool(true));
+    let returned = entry.block(None);
+    entry.end(
+        0,
+        ir::End::Branch {
+            test,
+            yes: returned,
+            no: 1,
+        },
+    );
+    entry.end(returned, ir::End::Return(0));
+    invalid(control_fixture(entry));
+
+    let mut entry = ir::Function::new(ir::UNIT, ir::BOOL);
+    let mut block = 0;
+    let result = entry.invoke(
+        &mut block,
+        ir::BOOL,
+        ir::Invoke::PackedTest {
+            test: ir::PackedTest::Equal,
+            source: 0,
+            other: None,
+        },
+    );
+    entry.end(block, ir::End::Return(result));
+    invalid(control_fixture(entry));
+
+    let mut entry = ir::Function::new(ir::UNIT, ir::UNIT);
+    let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
+    let closure = program.types.len();
+    program.types.push(ir::Repr::Closure {
+        domain: ir::UNIT,
+        result: ir::UNIT,
+    });
+    entry.emit(
+        0,
+        closure,
+        ir::Instruction::Closure {
+            function: 1,
+            environment: None,
+        },
+    );
+    entry.end(0, ir::End::Return(0));
+    program.functions[0] = entry;
+    invalid(program);
+}
+
+#[test]
+fn standalone_verifier_rejects_reinitializing_a_published_record() {
+    let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
+    let layout = program.layout(true, None, vec![ir::BOOL]);
+    let tuple = program.types.len();
+    program.types.push(ir::Repr::Tuple(layout));
+
+    let function = &mut program.functions[0];
+    function.result = tuple;
+    let mut block = 0;
+    let record = function.invoke(
+        &mut block,
+        ir::STORAGE,
+        ir::Invoke::Reserve {
+            layout,
+            work: 1,
+            site: ir::Reservation::Ordinary,
+        },
+    );
+    let yes = function.emit(block, ir::BOOL, ir::Instruction::Bool(true));
+    let no = function.emit(block, ir::BOOL, ir::Instruction::Bool(false));
+    let original = function.emit(
+        block,
+        tuple,
+        ir::Instruction::Initialize {
+            record,
+            layout,
+            fields: vec![yes],
+        },
+    );
+    function.end(block, ir::End::Return(original));
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+
+    let function = &mut program.functions[0];
+    let end = function.blocks[block].end.take().unwrap();
+    function.emit(
+        block,
+        tuple,
+        ir::Instruction::Initialize {
+            record,
+            layout,
+            fields: vec![no],
+        },
+    );
+    function.end(block, end);
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_replacing_a_capture_entry() {
+    let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
+    let layout = program.capture_layout(vec![ir::UNIT]);
+    let closure = program.types.len();
+    program.types.push(ir::Repr::Closure {
+        domain: ir::UNIT,
+        result: ir::UNIT,
+    });
+    for _ in 0..2 {
+        let mut target = ir::Function::new(ir::UNIT, ir::UNIT);
+        target.capture_layout = Some(layout);
+        target.end(0, ir::End::Return(0));
+        program.functions.push(target);
+    }
+    let body = &mut program.functions[0];
+    let mut block = 0;
+    let reserved = body.invoke(
+        &mut block,
+        ir::STORAGE,
+        ir::Invoke::Reserve {
+            layout,
+            work: 1,
+            site: ir::Reservation::Ordinary,
+        },
+    );
+    let environment = body.emit(
+        block,
+        ir::STORAGE,
+        ir::Instruction::Initialize {
+            record: reserved,
+            layout,
+            fields: vec![0],
+        },
+    );
+    body.emit(
+        block,
+        closure,
+        ir::Instruction::Closure {
+            function: 1,
+            environment: Some(environment),
+        },
+    );
+    body.end(block, ir::End::Return(0));
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+
+    let body = &mut program.functions[0];
+    let end = body.blocks[block].end.take().unwrap();
+    body.emit(
+        block,
+        closure,
+        ir::Instruction::Closure {
+            function: 2,
+            environment: Some(environment),
+        },
+    );
+    body.end(block, end);
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_a_cycle_of_ordinary_branches() {
+    let mut body = ir::Function::new(ir::UNIT, ir::UNIT);
+    let test = body.emit(0, ir::BOOL, ir::Instruction::Bool(true));
+    let next = body.block(None);
+    let done = body.block(None);
+    body.end(
+        0,
+        ir::End::Branch {
+            test,
+            yes: next,
+            no: done,
+        },
+    );
+    body.end(next, ir::End::Return(0));
+    body.end(done, ir::End::Return(0));
+    let mut program = control_fixture(body);
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+
+    program.functions[0].blocks[next].end = Some(ir::End::Branch {
+        test,
+        yes: next,
+        no: done,
+    });
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_rejects_retagging_to_a_wider_tuple() {
+    let mut entry = ir::Function::new(ir::UNIT, ir::UNIT);
+    entry.end(0, ir::End::Return(0));
+    let mut program = control_fixture(entry);
+    program.types.push(ir::Repr::Erased);
+    let source_layout = program.layout(true, None, vec![ir::BOOL, ir::BOOL]);
+    let destination_layout = program.layout(true, None, vec![ir::ERASED, ir::BOOL]);
+    let source = program.types.len();
+    program.types.push(ir::Repr::Tuple(source_layout));
+    let destination = program.types.len();
+    program.types.push(ir::Repr::Tuple(destination_layout));
+
+    let mut function = ir::Function::new(source, destination);
+    let result = function.emit(0, destination, ir::Instruction::Retag(0));
+    function.end(0, ir::End::Return(result));
+    program.functions.push(function);
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+
+    program.layouts[destination_layout].fields.push(ir::BOOL);
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_checks_the_owner_of_a_recursive_slot() {
+    let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
+    let owner = program.types.len();
+    program.types.extend([ir::Repr::Nominal, ir::Repr::Nominal]);
+    let slot_layout = program.recursive_slot_layout(owner);
+    program.recursive_groups.push(vec![slot_layout]);
+    let mut block = 0;
+    let function = &mut program.functions[0];
+    let record = function.invoke(
+        &mut block,
+        ir::STORAGE,
+        ir::Invoke::ReserveRecursive { group: 0, work: 2 },
+    );
+    let slot = function.emit(
+        block,
+        ir::STORAGE,
+        ir::Instruction::RecursivePart {
+            record,
+            group: 0,
+            index: 0,
+        },
+    );
+    let reference = function.emit(block, owner, ir::Instruction::RecursiveRef(slot));
+    function.end(block, ir::End::Return(0));
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+
+    program.functions[0].registers[reference] = owner + 1;
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+fn standalone_verifier_requires_the_native_pair_reply_reservation() {
+    let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
+    program.types.extend([ir::Repr::Erased, ir::Repr::Address]);
+    program.imports.push(ir::NativeImport {
+        name: "fixture_pair".to_owned(),
+        arguments: Vec::new(),
+        result: ir::NativeReturn::PointerPair,
+    });
+    let layout = program.layout(true, None, vec![ir::ADDRESS, ir::ADDRESS]);
+    let tuple = program.types.len();
+    program.types.push(ir::Repr::Tuple(layout));
+
+    let function = &mut program.functions[0];
+    function.result = tuple;
+    let mut block = 0;
+    let record = function.invoke(
+        &mut block,
+        ir::STORAGE,
+        ir::Invoke::Reserve {
+            layout,
+            work: 3,
+            site: ir::Reservation::NativePair(0),
+        },
+    );
+    let reply = function.emit(
+        block,
+        tuple,
+        ir::Instruction::NativeCall {
+            import: 0,
+            arguments: Vec::new(),
+            backing: Some((record, layout)),
+        },
+    );
+    function.end(block, ir::End::Return(reply));
+    super::verify::program(&program, &mut TypeWorkBudget::unbounded()).unwrap();
+
+    let Some(ir::End::Invoke {
+        operation: ir::Invoke::Reserve { site, .. },
+        ..
+    }) = &mut program.functions[0].blocks[0].end
+    else {
+        unreachable!("expected the native reply reservation");
+    };
+    *site = ir::Reservation::Ordinary;
+    assert!(matches!(
+        super::verify::program(&program, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
+}
+
+#[test]
+#[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
+fn standalone_lowers_checked_nullary_constructor_schemes() {
+    use crate::{
+        core::{EffectCoreBuilder, validate_effect},
+        module::ModuleId,
+        resolved::{
+            ResolvedConstructor, ResolvedNominalDeclarationKind, ResolvedNominalType,
+            ResolvedRegistry, ResolvedTypeVariable,
+        },
+        source::{ByteRange, Origin, SourceFile},
+        types::{ConstructorId, Kind, NominalTypeId, Type, TypeVariableId, ValueUsage},
+    };
+    use std::sync::Arc;
+
+    let source = SourceFile::new("constructor-abstraction.ash", "type Marker<A> = Mark\n").unwrap();
+    let declaration = Origin::Source(source.span(ByteRange::new(0, 21).unwrap()).unwrap());
+    let origin = Origin::Source(source.span(ByteRange::new(17, 21).unwrap()).unwrap());
+    let module = ModuleId::from(source.id());
+    let nominal = NominalTypeId::new(module, 0);
+    let constructor = ConstructorId::new(nominal, 0);
+    let formal = TypeVariableId::resolved(module, 0);
+    let registry = Arc::new(
+        ResolvedRegistry::new(
+            vec![ResolvedNominalType {
+                id: nominal,
+                declaration_kind: ResolvedNominalDeclarationKind::Data,
+                usage: ValueUsage::Unrestricted,
+                support: None,
+                spelling: "Marker".to_owned(),
+                constructors: Box::new([constructor]),
+                representation: None,
+                representation_provenance: None,
+                origin: declaration,
+            }],
+            vec![ResolvedConstructor {
+                id: constructor,
+                owner: nominal,
+                spelling: "Mark".to_owned(),
+                payload: None,
+                origin: origin.clone(),
+            }],
+        )
+        .with_type_parameters(vec![(
+            nominal,
+            vec![ResolvedTypeVariable {
+                id: formal,
+                spelling: "A".to_owned(),
+                kind: Kind::Type,
+                origin: Origin::Source(source.span(ByteRange::new(12, 13).unwrap()).unwrap()),
+            }],
+        )]),
+    );
+    let directory = env::var_os("ASH_DN0072_OUTPUT")
+        .map_or_else(
+            || env::temp_dir().join(format!("ash-dn0072-scheme-{}", std::process::id())),
+            PathBuf::from,
+        )
+        .join("value-scheme");
+    fs::create_dir_all(&directory).unwrap();
+    let marker = |argument| Type::Application(Box::new(Type::Nominal(nominal)), Box::new(argument));
+    let constructor_type = Type::Forall(
+        Box::new([(formal, Kind::Type)]),
+        Box::new(marker(Type::Variable(formal))),
+    );
+    for (name, expected_value, expected_output) in [
+        ("instantiated-abstraction", "Mark", "Mark : Marker<Bool>\n"),
+        ("unused-constructor-binding", "()", "() : Unit\n"),
+    ] {
+        let mut builder = EffectCoreBuilder::with_effect_registry(Arc::clone(&registry));
+        let value = builder
+            .constructor(constructor, constructor_type.clone(), origin.clone())
+            .unwrap();
+        let root = if name == "instantiated-abstraction" {
+            let result = marker(Type::Bool);
+            let body = builder
+                .type_application(value, vec![Type::Bool], result.clone(), origin.clone())
+                .unwrap();
+            let parameters = vec![(TypeVariableId::new(0), Kind::Type)];
+            let scheme = builder
+                .type_abstraction(
+                    parameters.clone(),
+                    body,
+                    Type::Forall(parameters.into_boxed_slice(), Box::new(result.clone())),
+                    origin.clone(),
+                )
+                .unwrap();
+            builder
+                .type_application(scheme, vec![Type::Unit], result, origin.clone())
+                .unwrap()
+        } else {
+            let binder = builder
+                .binder(constructor_type.clone(), origin.clone())
+                .unwrap();
+            let unit = builder.unit(Type::Unit, origin.clone()).unwrap();
+            builder
+                .binding(binder, value, unit, Type::Unit, origin.clone())
+                .unwrap()
+        };
+        let core = validate_effect(builder.finish(root).unwrap(), &[&source]).unwrap();
+        assert_eq!(
+            evaluate_effect(&core).unwrap().value.to_string(),
+            expected_value,
+            "{name}"
+        );
+        let mut work = TypeWorkBudget::unbounded();
+        let graph = lower::lower(&core, &mut work).unwrap();
+        assert_eq!(
+            execute::execute_display(&graph).unwrap(),
+            expected_value,
+            "{name}"
+        );
+        let prepared = super::prepare_effect(&core, &[], &mut work).unwrap();
+        let binary = link_ir(&directory, name, &graph, &[], &prepared.llvm);
+        let output = command(Command::new(binary).env_clear());
+        assert_eq!(output.stdout, expected_output.as_bytes(), "{name}");
+        assert!(output.stderr.is_empty(), "{name}");
+    }
+}
+
 const CAPTURED_SCHEME: &str = r#"main : Unit -> ((Bool, Int), (Int, Int))
 main () = {
     let captured = 42
@@ -991,7 +1544,7 @@ main () = match probe (Both(false, true)) {
         "(true, 42)"
     );
     let (core, _) = compiled.effect_build_input().unwrap();
-    let graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
+    let mut graph = lower::lower(core, &mut TypeWorkBudget::unbounded()).unwrap();
     assert!(graph.uses_deferred);
     assert_eq!(execute::execute_display(&graph).unwrap(), "(true, 42)");
     let native = publish(&compiled, directory.join("deferred"), &[]);
@@ -999,6 +1552,11 @@ main () = match probe (Both(false, true)) {
         command(Command::new(native).env_clear()).stdout,
         b"(true, 42) : (Bool, Int)\n"
     );
+    graph.uses_deferred = false;
+    assert!(matches!(
+        super::verify::program(&graph, &mut TypeWorkBudget::unbounded()),
+        Err(ir::Failure::Invalid(_))
+    ));
 }
 
 #[test]
@@ -1564,6 +2122,36 @@ main () = {
             assert_eq!(output.status.code(), Some(2));
             assert!(output.stdout.is_empty());
             assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+
+            let (registers, instructions, position) = graph
+                .functions
+                .iter_mut()
+                .find_map(|body| {
+                    body.blocks
+                        .iter_mut()
+                        .find_map(|block| {
+                            let position =
+                                block.instructions.iter().position(|(_, instruction)| {
+                                    matches!(instruction, ir::Instruction::PackedByte { .. })
+                                })?;
+                            Some((&mut block.instructions, position))
+                        })
+                        .map(|(instructions, position)| {
+                            (&mut body.registers, instructions, position)
+                        })
+                })
+                .expect("packed read in the checked fixture");
+            let unchecked = registers.len();
+            registers.push(ir::INT);
+            let ir::Instruction::PackedByte { index, .. } = &mut instructions[position].1 else {
+                unreachable!("selected the packed read");
+            };
+            *index = unchecked;
+            instructions.insert(position, (unchecked, ir::Instruction::SmallInt(0)));
+            assert!(matches!(
+                super::verify::program(&graph, &mut TypeWorkBudget::unbounded()),
+                Err(ir::Failure::Invalid(_))
+            ));
         }
     }
 

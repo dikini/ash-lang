@@ -474,6 +474,20 @@ impl<'a> Expression<'a, '_> {
                 }
                 PureComputation::TypeApplication(application) => {
                     self.push(Task::Coerce(ty))?;
+                    if matches!(lower.core, CheckedCore::Effect(_))
+                        && !matches!(lower.program.types[ty], Repr::Closure { .. })
+                        && let Ok(PureExprKind::Computation(PureComputation::TypeAbstraction(
+                            scheme,
+                        ))) = lower.kind(application.function())
+                        && lower
+                            .core
+                            .type_abstraction_capture_binders(application.function())
+                            .is_some_and(<[_]>::is_empty)
+                    {
+                        // This abstraction has no environment to retain. Evaluate
+                        // its value body here, at the checked instantiation site.
+                        return self.push(Task::Visit(scheme.body(), locals));
+                    }
                     self.push(Task::Instantiate)?;
                     self.push(Task::Visit(application.function(), locals))
                 }

@@ -19,12 +19,18 @@ Use the existing managed construction rules. Preserve ordered tuple preparation,
 variant publication, and backing lifetimes. Charge bounded producer work and
 check actual backing before publication. Use the existing compiled depth
 limit for machine-stack frames, then continue through compiled steps with
-bounded explicit activation storage. A proven ordinary tail transfer uses
+checked explicit activation storage. A proven ordinary tail transfer uses
 a compatible native tail call or replaces the active explicit frame
 without adding a suspended caller. Discharge each scope's native resource
 obligations on normal return. A terminal failure transfers to the invocation
 owner for reporting and managed teardown. Core's terminal failure rules
 govern which source calls have run at that point.
+
+Keep the evaluator's runtime defaults for standalone. Normal execution has
+no configured work or control limit below the representation and allocation
+limits of the target. Producer checks remain bounded and reservations remain
+fallible. For injected limits, compare refusals at corresponding Core
+operations because the two backends have different storage representations.
 
 The backend admits the qualified Core profile at preparation. Expansion of
 that profile follows the gates in [TASK-0077][task]. Core remains the semantic

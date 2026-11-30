@@ -2,6 +2,7 @@
 
 use crate::foreign::checked_source::NativeArgument;
 use crate::machine_scalar::{MachineOperation, ScalarKind};
+use crate::types::TypeWorkBudget;
 
 pub type Ty = usize;
 pub type Reg = usize;
@@ -12,6 +13,7 @@ pub type LayoutId = usize;
 #[derive(Debug)]
 pub enum Failure {
     Unsupported(&'static str),
+    Invalid(&'static str),
     Resource,
 }
 
@@ -56,6 +58,7 @@ pub enum Repr {
 pub struct Layout {
     pub tuple: bool,
     pub tag: Option<u32>,
+    pub nominal: Option<Ty>,
     // A capture record starts with the indirect call entry, then its fields.
     pub captures: bool,
     pub fields: Vec<Ty>,
@@ -186,7 +189,7 @@ impl NativeImport {
 #[derive(Debug)]
 pub struct Function {
     pub result: Ty,
-    pub has_captures: bool,
+    pub capture_layout: Option<LayoutId>,
     // Register 0 describes the source domain. Register 1 is the environment.
     // A field entry receives its arguments in registers after those two.
     pub parameters: Vec<Reg>,
@@ -259,7 +262,7 @@ pub enum Instruction {
     },
     TagIs {
         record: Reg,
-        tag: u32,
+        layout: LayoutId,
     },
     Initialize {
         record: Reg,
@@ -389,7 +392,7 @@ impl Function {
     pub fn new(domain: Ty, result: Ty) -> Self {
         Self {
             result,
-            has_captures: false,
+            capture_layout: None,
             parameters: vec![0],
             registers: vec![domain, STORAGE],
             blocks: vec![
@@ -477,6 +480,66 @@ impl Function {
 }
 
 impl Program {
+    pub(super) fn compatible_word_view(
+        &self,
+        from: Ty,
+        to: Ty,
+        work: &mut TypeWorkBudget,
+    ) -> StageResult<bool> {
+        let mut pairs = Vec::new();
+        pairs.try_reserve(1).map_err(|_| Failure::Resource)?;
+        pairs.push((from, to));
+        while let Some((from, to)) = pairs.pop() {
+            work.charge(1).map_err(|()| Failure::Resource)?;
+            if from >= self.types.len() || to >= self.types.len() {
+                return Ok(false);
+            }
+            if from == to
+                || (from == ERASED && self.word_value(to))
+                || (to == ERASED && self.word_value(from))
+            {
+                continue;
+            }
+            match (self.types.get(from), self.types.get(to)) {
+                (
+                    Some(Repr::Closure {
+                        domain: a,
+                        result: b,
+                    }),
+                    Some(Repr::Closure {
+                        domain: x,
+                        result: y,
+                    }),
+                ) => {
+                    pairs.try_reserve(2).map_err(|_| Failure::Resource)?;
+                    pairs.push((*b, *y));
+                    pairs.push((*a, *x));
+                }
+                (Some(Repr::Tuple(from)), Some(Repr::Tuple(to))) => {
+                    let (Some(from), Some(to)) = (self.layouts.get(*from), self.layouts.get(*to))
+                    else {
+                        return Ok(false);
+                    };
+                    if !from.tuple || !to.tuple || from.fields.len() != to.fields.len() {
+                        return Ok(false);
+                    }
+                    pairs
+                        .try_reserve(from.fields.len())
+                        .map_err(|_| Failure::Resource)?;
+                    pairs.extend(
+                        from.fields
+                            .iter()
+                            .copied()
+                            .zip(to.fields.iter().copied())
+                            .rev(),
+                    );
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
     pub fn word_value(&self, ty: Ty) -> bool {
         matches!(
             self.types[ty],
@@ -494,10 +557,11 @@ impl Program {
         )
     }
 
-    pub fn layout(&mut self, tuple: bool, tag: Option<u32>, fields: Vec<Ty>) -> LayoutId {
+    pub fn layout(&mut self, tuple: bool, variant: Option<(Ty, u32)>, fields: Vec<Ty>) -> LayoutId {
         self.intern_layout(Layout {
             tuple,
-            tag,
+            tag: variant.map(|(_, tag)| tag),
+            nominal: variant.map(|(owner, _)| owner),
             captures: false,
             fields,
         })
@@ -507,8 +571,19 @@ impl Program {
         self.intern_layout(Layout {
             tuple: false,
             tag: None,
+            nominal: None,
             captures: true,
             fields,
+        })
+    }
+
+    pub(super) fn recursive_slot_layout(&mut self, owner: Ty) -> LayoutId {
+        self.intern_layout(Layout {
+            tuple: false,
+            tag: None,
+            nominal: Some(owner),
+            captures: false,
+            fields: vec![STORAGE],
         })
     }
 
@@ -524,4 +599,92 @@ impl Program {
         self.layouts.push(layout);
         index
     }
+}
+
+pub(super) fn instruction_operands(op: &Instruction, mut visit: impl FnMut(Reg)) {
+    match op {
+        Instruction::Bool(_)
+        | Instruction::Unit
+        | Instruction::SmallInt(_)
+        | Instruction::MachineBits(_)
+        | Instruction::PackedLiteral(_)
+        | Instruction::NullAddress => (),
+        Instruction::MachineConstruct { value, .. }
+        | Instruction::MachineTagged { value, .. }
+        | Instruction::MachinePayload(value)
+        | Instruction::IntegerSplitNegative(value)
+        | Instruction::IntegerLowByte(value)
+        | Instruction::Erase(value)
+        | Instruction::Recover(value)
+        | Instruction::Retag(value)
+        | Instruction::Deferred(value)
+        | Instruction::RecursivePart { record: value, .. }
+        | Instruction::RecursiveRef(value)
+        | Instruction::PackedLength(value)
+        | Instruction::IsNull(value)
+        | Instruction::Field { record: value, .. }
+        | Instruction::TagIs { record: value, .. } => visit(*value),
+        Instruction::MachineBinary { left, right, .. }
+        | Instruction::AddressEqual(left, right)
+        | Instruction::SetRecursive {
+            slot: left,
+            value: right,
+        }
+        | Instruction::PackedByte {
+            source: left,
+            index: right,
+        } => [*left, *right].into_iter().for_each(visit),
+        Instruction::NativeCall {
+            arguments, backing, ..
+        } => {
+            arguments.iter().copied().for_each(&mut visit);
+            backing.iter().for_each(|&(record, _)| visit(record));
+        }
+        Instruction::Initialize { record, fields, .. } => {
+            visit(*record);
+            fields.iter().copied().for_each(visit);
+        }
+        Instruction::Closure { environment, .. } => environment.iter().copied().for_each(visit),
+    }
+}
+
+pub(super) fn end_operands(end: &End, mut visit: impl FnMut(Reg)) {
+    match end {
+        End::Branch { test, .. } => visit(*test),
+        End::Jump { value, .. } | End::Return(value) => visit(*value),
+        End::TailSelf { arguments, .. } => arguments.registers().iter().copied().for_each(visit),
+        End::TailCall {
+            callee, arguments, ..
+        } => call_operands(*callee, *arguments, visit),
+        End::Failure | End::Unreachable => (),
+        End::Invoke { operation, .. } => match operation {
+            Invoke::ForeignBindingFailure
+            | Invoke::PrepareArguments(_)
+            | Invoke::IntegerLiteral(_)
+            | Invoke::Reserve { .. }
+            | Invoke::ReserveRecursive { .. } => (),
+            Invoke::Instantiate(value)
+            | Invoke::IntegerSplit256(value)
+            | Invoke::DemandI32(value)
+            | Invoke::MachineInspect { value, .. } => visit(*value),
+            Invoke::Integer { left, right, .. } => [*left, *right].into_iter().for_each(visit),
+            Invoke::PackedCopy { source, suffix }
+            | Invoke::PackedTest {
+                source,
+                other: suffix,
+                ..
+            } => {
+                visit(*source);
+                suffix.iter().copied().for_each(visit);
+            }
+            Invoke::Call { callee, arguments } => call_operands(*callee, *arguments, visit),
+        },
+    }
+}
+
+fn call_operands(callee: Callee, arguments: Arguments, mut visit: impl FnMut(Reg)) {
+    if let Callee::Closure(reg) | Callee::CheckedHandler(reg) = callee {
+        visit(reg);
+    }
+    arguments.registers().iter().copied().for_each(visit);
 }

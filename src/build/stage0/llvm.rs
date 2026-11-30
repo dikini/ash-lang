@@ -109,7 +109,7 @@ pub(super) fn emit_with_runtime_work(
         control::runtime(&mut ir);
     }
     for (id, function) in program.functions.iter().enumerate() {
-        if callable[id] && !function.has_captures {
+        if callable[id] && function.capture_layout.is_none() {
             writeln!(
                 ir,
                 "@__ash_s0_code{id} = private constant ptr @__ash_s0_closure{id}"
@@ -608,7 +608,8 @@ fn emit_instructions(
                 };
                 load_field(ir, program, *layout, *index, &record, &format!("r{reg}"));
             }
-            Instruction::TagIs { record, tag } => {
+            Instruction::TagIs { record, layout } => {
+                let tag = program.layouts[*layout].tag.expect("variant layout");
                 let record = if program.recursive_data {
                     writeln!(
                         ir,

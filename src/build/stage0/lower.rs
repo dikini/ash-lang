@@ -194,7 +194,9 @@ fn lower_checked(
         .into_iter()
         .map(|body| body.ok_or(Failure::Unsupported("unfinished function")))
         .collect::<StageResult<_>>()?;
+    super::verify::program(&lower.program, lower.work)?;
     if !lower.program.uses_deferred {
+        let mut rewritten = false;
         for function in &mut lower.program.functions {
             for block in &mut function.blocks {
                 if let Some(End::Invoke {
@@ -203,12 +205,16 @@ fn lower_checked(
                     ..
                 }) = block.end
                 {
+                    rewritten = true;
                     block.end = Some(End::Jump {
                         block: success,
                         value,
                     });
                 }
             }
+        }
+        if rewritten {
+            super::verify::program(&lower.program, lower.work)?;
         }
     }
     Ok(lower.program)
@@ -380,6 +386,7 @@ impl<'a> Lowering<'a> {
             .constructor(id)
             .ok_or("missing constructor declaration")?;
         let tag = id.constructor();
+        let owner = self.nominal(declaration.owner);
         let fields = declaration
             .payload
             .as_ref()
@@ -387,7 +394,7 @@ impl<'a> Lowering<'a> {
             .transpose()?;
         Ok((
             self.program
-                .layout(false, Some(tag), fields.into_iter().collect()),
+                .layout(false, Some((owner, tag)), fields.into_iter().collect()),
             tag,
         ))
     }
@@ -477,12 +484,12 @@ impl<'a> Lowering<'a> {
         self.code.push(None);
         self.definitions.insert(key, function);
         let mut body = Function::new(domain, result);
-        body.has_captures = !captures.is_empty();
         let mut locals = Locals::from([(node.parameter().id(), 0)]);
         if !captures.is_empty() {
             let layout = self
                 .program
                 .capture_layout(captures.iter().map(|capture| capture.1).collect());
+            body.capture_layout = Some(layout);
             for (index, &(binder, ty)) in captures.iter().enumerate() {
                 let field = body.emit(
                     0,
@@ -716,62 +723,15 @@ impl<'a> Lowering<'a> {
             Instruction::Erase(value)
         } else if actual == ERASED && self.program.word_value(expected) {
             Instruction::Recover(value)
-        } else if self.may_retag_word(actual, expected)? {
+        } else if self
+            .program
+            .compatible_word_view(actual, expected, self.work)?
+        {
             Instruction::Retag(value)
         } else {
             return Err("unsupported conversion between checked executable representations".into());
         };
         Ok(body.emit(block, expected, instruction))
-    }
-
-    fn may_retag_word(&mut self, from: Ty, to: Ty) -> StageResult<bool> {
-        let mut pairs = Vec::new();
-        pairs.try_reserve(1).map_err(|_| Failure::Resource)?;
-        pairs.push((from, to));
-        while let Some((from, to)) = pairs.pop() {
-            self.pay(1)?;
-            if from == to
-                || (from == ERASED && self.program.word_value(to))
-                || (to == ERASED && self.program.word_value(from))
-            {
-                continue;
-            }
-            match (&self.program.types[from], &self.program.types[to]) {
-                (
-                    Repr::Closure {
-                        domain: a,
-                        result: b,
-                    },
-                    Repr::Closure {
-                        domain: x,
-                        result: y,
-                    },
-                ) => {
-                    pairs.try_reserve(2).map_err(|_| Failure::Resource)?;
-                    pairs.push((*b, *y));
-                    pairs.push((*a, *x));
-                }
-                (Repr::Tuple(from), Repr::Tuple(to)) => {
-                    let from = &self.program.layouts[*from];
-                    let to = &self.program.layouts[*to];
-                    if !from.tuple || !to.tuple || from.fields.len() != to.fields.len() {
-                        return Ok(false);
-                    }
-                    pairs
-                        .try_reserve(from.fields.len())
-                        .map_err(|_| Failure::Resource)?;
-                    pairs.extend(
-                        from.fields
-                            .iter()
-                            .copied()
-                            .zip(to.fields.iter().copied())
-                            .rev(),
-                    );
-                }
-                _ => return Ok(false),
-            }
-        }
-        Ok(true)
     }
 
     fn address_call(
@@ -1024,8 +984,15 @@ impl<'a> Lowering<'a> {
                     payload,
                 } => {
                     let value = self.coerce(value, ty, body, *block)?;
-                    let (layout, tag) = self.constructor(*constructor)?;
-                    let test = body.emit(*block, BOOL, Instruction::TagIs { record: value, tag });
+                    let (layout, _) = self.constructor(*constructor)?;
+                    let test = body.emit(
+                        *block,
+                        BOOL,
+                        Instruction::TagIs {
+                            record: value,
+                            layout,
+                        },
+                    );
                     let success = body.block(None);
                     body.end(
                         *block,
