@@ -198,7 +198,7 @@ provider_save{index}:
             ir,
             "  br label %provider_ready
 provider_failure:
-  call void @__ash_s0_record_failure(ptr %ctx, i8 {})
+  call void @__ash_s0_record_failure(ptr %ctx, i32 {})
   br label %{failure}
 provider_ready:",
             super::super::FOREIGN_BINDING_FAILURE

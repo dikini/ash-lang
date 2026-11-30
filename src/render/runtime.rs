@@ -224,6 +224,34 @@ impl PreparedRuntimeMessages {
             cleanup_label: catalogue.format(&Message::runtime_label_cleanup())?,
         })
     }
+
+    pub(crate) fn reason_text(&self, code: &'static str) -> &str {
+        prepared(&self.reasons, code).expect("prepared runtime reason")
+    }
+
+    pub(crate) fn phase_text(&self, phase: RuntimePhase) -> &str {
+        prepared(&self.phases, phase).expect("prepared runtime phase")
+    }
+
+    pub(crate) fn resource_text(&self, resource: RuntimeResource) -> &str {
+        prepared(&self.resources, resource).expect("prepared runtime resource")
+    }
+
+    pub(crate) fn cleanup_text(&self, status: CleanupStatus) -> &str {
+        prepared(&self.cleanup, status).expect("prepared cleanup status")
+    }
+
+    pub(crate) fn field_labels(&self) -> [&str; 7] {
+        [
+            &self.cause,
+            &self.phase,
+            &self.resource,
+            &self.requested,
+            &self.available,
+            &self.teardown,
+            &self.cleanup_label,
+        ]
+    }
 }
 
 fn prepared<T: PartialEq>(entries: &[(T, String)], key: T) -> io::Result<&str> {

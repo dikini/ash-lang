@@ -141,11 +141,7 @@ pub struct PreparedProgramBuild {
     generated_rust: String,
     native_payloads: Option<emit::NativePayloads>,
     llvm: Option<String>,
-    integer_runtime: bool,
-    packed_runtime: bool,
-    machine_runtime: bool,
-    render_runtime: bool,
-    shared_runtime: bool,
+    standalone_runtime: Option<stage0::NativeRuntime>,
     archive_bindings: Vec<stage0::ArchiveBinding>,
     archive_files: Vec<(usize, ArchiveIdentity)>,
     helper_namespace: Option<usize>,
@@ -505,11 +501,7 @@ fn prepare_program_with_linkage(
             generated_rust: String::new(),
             native_payloads: None,
             llvm: Some(code.llvm),
-            integer_runtime: code.integer_runtime,
-            packed_runtime: code.packed_runtime,
-            machine_runtime: code.machine_runtime,
-            render_runtime: code.render_runtime,
-            shared_runtime: code.shared_runtime,
+            standalone_runtime: Some(code.runtime),
             archive_bindings: code.archive_bindings,
             archive_files,
             helper_namespace: code.helper_namespace,
@@ -579,11 +571,7 @@ fn prepare_program_with_linkage(
         generated_rust,
         native_payloads,
         llvm,
-        integer_runtime: false,
-        packed_runtime: false,
-        machine_runtime: false,
-        render_runtime: false,
-        shared_runtime: false,
+        standalone_runtime: None,
         archive_bindings: Vec::new(),
         archive_files: Vec::new(),
         helper_namespace: None,
@@ -892,74 +880,51 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
         .llvm
         .expect("standalone preparation produces LLVM IR");
     let object = compile_llvm(&project, &build_log, &log, "ash-module", &ir)?;
-    let uses_runtime =
-        prepared.integer_runtime || prepared.render_runtime || prepared.shared_runtime;
-    let integer_object = if uses_runtime {
-        let source = project.join("integer-runtime.c");
-        let object = project.join("integer-runtime.o");
-        fs::write(
-            &source,
-            super::stage0::native_runtime_source(
-                prepared.integer_runtime,
-                prepared.packed_runtime,
-                prepared.machine_runtime,
-                prepared.render_runtime,
-                prepared.shared_runtime,
-                prepared.helper_namespace,
-            )
-            .as_bytes(),
-        )?;
-        let status = Command::new("clang-21")
-            .arg(format!("--target={NATIVE_TARGET}"))
-            .args([
-                "-std=gnu11",
-                "-O2",
-                "-fPIC",
-                "-fvisibility=hidden",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-c",
-            ])
-            .arg(source)
-            .arg("-o")
-            .arg(&object)
-            .stdout(Stdio::from(log.try_clone()?))
-            .stderr(Stdio::from(log.try_clone()?))
-            .status();
-        if !status.is_ok_and(|status| status.success()) {
-            return Err(BuildFailure(Failure::NativeTool(build_log)));
-        }
-        Some(object)
-    } else {
-        None
-    };
-    let link_object = project.join("ash-program.o");
-    let localize_input = if let Some(runtime) = integer_object {
-        // Resolve generated LLVM and C helper references inside one object
-        // before making the helpers local. User libraries join the final link.
-        let status = Command::new("clang-21")
-            .arg(format!("--target={NATIVE_TARGET}"))
-            .args(["-nostdlib", "-r"])
-            .arg(&object)
-            .arg(&runtime)
-            .arg("-o")
-            .arg(&link_object)
-            .stdout(Stdio::from(log.try_clone()?))
-            .stderr(Stdio::from(log.try_clone()?))
-            .status();
-        if !status.is_ok_and(|status| status.success()) {
-            return Err(BuildFailure(Failure::NativeTool(build_log)));
-        }
-        &link_object
-    } else {
-        &object
-    };
-    let mut localize = Command::new("llvm-objcopy-21");
-    localize.arg("--localize-hidden").arg(localize_input);
-    if localize_input != &link_object {
-        localize.arg(&link_object);
+    let source = project.join("standalone-runtime.c");
+    let runtime = project.join("standalone-runtime.o");
+    let runtime_features = prepared
+        .standalone_runtime
+        .expect("standalone preparation selects native runtime features");
+    fs::write(&source, runtime_features.source(prepared.helper_namespace))?;
+    let status = Command::new("clang-21")
+        .arg(format!("--target={NATIVE_TARGET}"))
+        .args([
+            "-std=gnu11",
+            "-O2",
+            "-fPIC",
+            "-fvisibility=hidden",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+        ])
+        .arg(source)
+        .arg("-o")
+        .arg(&runtime)
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log.try_clone()?))
+        .status();
+    if !status.is_ok_and(|status| status.success()) {
+        return Err(BuildFailure(Failure::NativeTool(build_log)));
     }
+    // Resolve generated LLVM and C helpers before localizing them and
+    // admitting the declared native inputs to the final link.
+    let link_object = project.join("ash-program.o");
+    let status = Command::new("clang-21")
+        .arg(format!("--target={NATIVE_TARGET}"))
+        .args(["-nostdlib", "-r"])
+        .arg(&object)
+        .arg(&runtime)
+        .arg("-o")
+        .arg(&link_object)
+        .stdout(Stdio::from(log.try_clone()?))
+        .stderr(Stdio::from(log.try_clone()?))
+        .status();
+    if !status.is_ok_and(|status| status.success()) {
+        return Err(BuildFailure(Failure::NativeTool(build_log)));
+    }
+    let mut localize = Command::new("llvm-objcopy-21");
+    localize.arg("--localize-hidden").arg(&link_object);
     let status = localize
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log.try_clone()?))
@@ -997,7 +962,7 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     link.arg(format!("--target={NATIVE_TARGET}"))
         .arg(link_object)
         .args(inputs);
-    if prepared.shared_runtime {
+    if runtime_features.shared {
         link.arg("-ldl");
     }
     let status = link

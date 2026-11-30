@@ -995,10 +995,12 @@ fn standalone_lowers_checked_nullary_constructor_schemes() {
             } else {
                 assert_eq!(output.status.code(), Some(2));
                 assert!(output.stdout.is_empty());
-                assert_eq!(
-                    output.stderr,
-                    format!("{}\n", super::STORAGE_REFUSED).as_bytes()
-                );
+                let reason = if name == "captured-abstraction" {
+                    "runtime.environment-capacity"
+                } else {
+                    super::STORAGE_REFUSED
+                };
+                assert_runtime_reason(&output.stderr, reason);
             }
         }
     }
@@ -1067,6 +1069,43 @@ fn command(command: &mut Command) -> Output {
         String::from_utf8_lossy(&output.stderr)
     );
     output
+}
+
+fn assert_runtime_reason(stderr: &[u8], reason: &str) {
+    let report = std::str::from_utf8(stderr).expect("runtime diagnostic is UTF-8");
+    let mut lines = report.lines();
+    assert!(
+        lines
+            .next()
+            .is_some_and(|line| line.ends_with(&format!(" [{reason}]"))),
+        "{report}"
+    );
+    assert!(
+        lines
+            .last()
+            .is_some_and(|line| line.starts_with("Cleanup status: ")),
+        "{report}"
+    );
+}
+
+fn runtime_failure(failed: &crate::driver::FileFailure) -> crate::eval::RuntimeFailure {
+    let Some(crate::driver::PipelineFailure::Runtime(failure)) = failed.pipeline_failure() else {
+        panic!("expected a Core failure: {failed:?}");
+    };
+    *failure
+}
+
+fn runtime_report(
+    failure: crate::eval::RuntimeFailure,
+    format: crate::diagnostic_options::MessageFormat,
+    locale: crate::message::Locale,
+) -> Vec<u8> {
+    let catalogue = crate::message::Catalogue::new(locale).unwrap();
+    let messages = crate::render::PreparedRuntimeMessages::new(&catalogue).unwrap();
+    let mut diagnostic = Vec::new();
+    crate::render::write_runtime_diagnostic(&mut diagnostic, failure, format, Some(&messages))
+        .unwrap();
+    diagnostic
 }
 
 fn compile(entry: PathBuf) -> CompiledProgram {
@@ -1143,33 +1182,21 @@ fn link_ir(
             .arg(&object),
     );
     let mut inputs = archives.to_vec();
-    let integers = program.uses_integers || program.uses_packed || program.uses_machine;
-    let render = program.recursive_data && program.display.is_some();
-    if integers || render {
-        let source = stem.with_extension("runtime.c");
-        let object = stem.with_extension("runtime.o");
-        fs::write(
-            &source,
-            super::native_runtime_source(
-                integers,
-                program.uses_packed,
-                program.uses_machine,
-                render,
-                false,
-                program.helper_namespace,
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-        command(
-            Command::new("clang-21")
-                .args(["-std=gnu11", "-O2", "-c"])
-                .arg(source)
-                .arg("-o")
-                .arg(&object),
-        );
-        inputs.push(object);
-    }
+    let source = stem.with_extension("runtime.c");
+    let runtime_object = stem.with_extension("runtime.o");
+    fs::write(
+        &source,
+        super::NativeRuntime::for_program(program).source(program.helper_namespace),
+    )
+    .unwrap();
+    command(
+        Command::new("clang-21")
+            .args(["-std=gnu11", "-O2", "-c"])
+            .arg(source)
+            .arg("-o")
+            .arg(&runtime_object),
+    );
+    inputs.push(runtime_object);
     command(
         Command::new("clang-21")
             .arg(&object)
@@ -1353,7 +1380,7 @@ main () = choose(false)
             assert_eq!(result, Err(reason));
             assert_eq!(output.status.code(), Some(2), "{output:?}");
             assert!(output.stdout.is_empty());
-            assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+            assert_runtime_reason(&output.stderr, reason);
         } else {
             let expected = core_result.unwrap().value_display();
             assert_eq!(expected, "42");
@@ -1462,10 +1489,7 @@ fn boolean_map_fold() {
                 .unwrap();
             assert_eq!(output.status.code(), Some(2));
             assert!(output.stdout.is_empty());
-            assert_eq!(
-                String::from_utf8_lossy(&output.stderr),
-                format!("{reason}\n")
-            );
+            assert_runtime_reason(&output.stderr, reason);
         }
     }
     eprintln!("DN-0072 artifacts: {}", directory.display());
@@ -1549,6 +1573,186 @@ mod scoped {
         callback(&import.name)(arguments)
     }
 
+    fn assert_linked_failure(
+        executable: &Path,
+        failure: crate::eval::RuntimeFailure,
+        events: &[&str],
+        shim: Option<(&Path, &str)>,
+    ) {
+        use crate::{diagnostic_options::MessageFormat, message::Locale};
+        for (arguments, format, locale) in [
+            (&[][..], MessageFormat::Human, Locale::English),
+            (
+                &["--locale", "bg_BG.UTF-8"][..],
+                MessageFormat::Human,
+                Locale::Bulgarian,
+            ),
+            (
+                &["--message-format", "short"][..],
+                MessageFormat::Short,
+                Locale::English,
+            ),
+            (
+                &["--message-format", "short", "--locale", "bg"][..],
+                MessageFormat::Short,
+                Locale::Bulgarian,
+            ),
+            (
+                &["--message-format", "json", "--locale", "en"][..],
+                MessageFormat::Json,
+                Locale::English,
+            ),
+            (
+                &["--message-format", "json", "--locale", "bg"][..],
+                MessageFormat::Json,
+                Locale::Bulgarian,
+            ),
+        ] {
+            let mut run = Command::new(executable);
+            run.env_clear().args(arguments);
+            if let Some((library, operation)) = shim {
+                run.env("LD_PRELOAD", library)
+                    .env("ASH_TEST_OBSERVATION_FAILURE", operation);
+            }
+            let output = run.output().unwrap();
+            assert_eq!(output.status.code(), Some(2), "{arguments:?}, {output:?}");
+            assert!(output.stdout.is_empty(), "{arguments:?}, {output:?}");
+            let mut diagnostic = Vec::new();
+            for event in events {
+                diagnostic.extend_from_slice(event.as_bytes());
+                diagnostic.push(b'\n');
+            }
+            diagnostic.extend(runtime_report(failure, format, locale));
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&diagnostic),
+                "{arguments:?}"
+            );
+        }
+    }
+
+    fn observation_failures(
+        compiled: &CompiledProgram,
+        bindings: &mut SourceNativeBindings,
+        executable: &Path,
+        shim: &Path,
+    ) {
+        use crate::eval::{
+            CleanupStatus, ResourceFailure, ResourceFailureCause, RuntimeFailure, RuntimePhase,
+            RuntimeResource,
+        };
+
+        let expected = ["acquire", "read", "release"];
+        FAIL.set(false);
+        machine_test_hooks::FAIL_OBSERVATION_OWNER.set(true);
+        let failed = execute_with_source_native_bindings(compiled, bindings).unwrap_err();
+        assert!(!machine_test_hooks::FAIL_OBSERVATION_OWNER.get());
+        assert_eq!(EVENTS.with(|events| events.take()), expected);
+        let failure = runtime_failure(&failed);
+        assert_linked_failure(executable, failure, &expected, Some((shim, "open")));
+
+        let observation = execute_with_source_native_bindings(compiled, bindings).unwrap();
+        assert_eq!(observation.value_display(), "(true, false)");
+        assert_eq!(EVENTS.with(|events| events.take()), expected);
+        // Core's structural disposal and the memstream close have different
+        // resources. Use the source runtime writer as the presentation oracle
+        // for the standalone operation's own facts.
+        let teardown = ResourceFailure::new(
+            ResourceFailureCause::StorageReservationFailed,
+            RuntimePhase::Teardown,
+            RuntimeResource::ResultHeapCells,
+            None,
+            None,
+        );
+        let mut failure = RuntimeFailure::resource(teardown);
+        if let RuntimeFailure::Report(report) = &mut failure {
+            report.cleanup = CleanupStatus::Incomplete;
+        }
+        assert_linked_failure(executable, failure, &expected, Some((shim, "close")));
+
+        let observation = RuntimeFailure::HeapCapacity.with_resource_details(ResourceFailure::new(
+            ResourceFailureCause::StorageReservationFailed,
+            RuntimePhase::Evaluation,
+            RuntimeResource::ResultHeapCells,
+            None,
+            None,
+        ));
+        assert_linked_failure(
+            executable,
+            observation.with_teardown_failure(teardown, CleanupStatus::Incomplete),
+            &expected,
+            Some((shim, "write-close")),
+        );
+    }
+
+    const OBSERVATION_SHIM: &str = r#"
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static FILE *observing;
+static unsigned close_attempts;
+
+/* The open refusal leaves the allocator unavailable through reporting. */
+static int allocation_forbidden;
+extern void *__libc_malloc(size_t);
+extern void *__libc_calloc(size_t, size_t);
+extern void *__libc_realloc(void *, size_t);
+
+void *malloc(size_t bytes) {
+    if (allocation_forbidden)
+        _Exit(91);
+    return __libc_malloc(bytes);
+}
+
+void *calloc(size_t count, size_t bytes) {
+    if (allocation_forbidden)
+        _Exit(92);
+    return __libc_calloc(count, bytes);
+}
+
+void *realloc(void *old, size_t bytes) {
+    if (allocation_forbidden)
+        _Exit(93);
+    return __libc_realloc(old, bytes);
+}
+
+FILE *open_memstream(char **buffer, size_t *length) {
+    FILE *(*open_real)(char **, size_t *) = dlsym(RTLD_NEXT, "open_memstream");
+    if (strcmp(getenv("ASH_TEST_OBSERVATION_FAILURE"), "open") == 0) {
+        allocation_forbidden = 1;
+        errno = ENOMEM;
+        return NULL;
+    }
+    observing = open_real(buffer, length);
+    return observing;
+}
+
+int fputs(const char *text, FILE *stream) {
+    int (*put_real)(const char *, FILE *) = dlsym(RTLD_NEXT, "fputs");
+    if (stream == observing && strcmp(getenv("ASH_TEST_OBSERVATION_FAILURE"), "write-close") == 0) {
+        errno = ENOMEM;
+        return EOF;
+    }
+    return put_real(text, stream);
+}
+
+int fclose(FILE *stream) {
+    int (*close_real)(FILE *) = dlsym(RTLD_NEXT, "fclose");
+    if (stream == observing && close_attempts++ != 0)
+        abort();
+    int status = close_real(stream);
+    if (stream == observing) {
+        errno = ENOMEM;
+        return EOF;
+    }
+    return status;
+}
+"#;
+
     #[test]
     #[ignore = "requires the GNU x86-64 LLVM and binutils toolchain"]
     fn native_resources() {
@@ -1572,8 +1776,37 @@ mod scoped {
         let archive = directory.join("libscoped_provider.a");
         command(Command::new("ar").arg("crs").arg(&archive).arg(&object));
 
-        for fixture in ["scoped_call", "scoped_effects", "argument_order"] {
-            let compiled = compile(root.join(format!("{fixture}.ash")));
+        let source = directory.join("observer-shim.c");
+        let shim = directory.join("observer-shim.so");
+        fs::write(&source, OBSERVATION_SHIM).unwrap();
+        command(
+            Command::new("clang-21")
+                .args(["-shared", "-fPIC"])
+                .arg(source)
+                .arg("-o")
+                .arg(&shim),
+        );
+        let compound = directory.join("scoped_compound.ash");
+        fs::copy(
+            root.join("scoped_native.ash"),
+            directory.join("scoped_native.ash"),
+        )
+        .unwrap();
+        let scoped = fs::read_to_string(root.join("scoped_call.ash")).unwrap();
+        fs::write(
+            &compound,
+            scoped.replace("main", "read")
+                + "\nmain : Unit -> (Bool, Bool)\nmain () = (read (), false)\n",
+        )
+        .unwrap();
+
+        for (fixture, source) in [
+            ("scoped_call", root.join("scoped_call.ash")),
+            ("scoped_effects", root.join("scoped_effects.ash")),
+            ("argument_order", root.join("argument_order.ash")),
+            ("scoped_compound", compound),
+        ] {
+            let compiled = compile(source);
             let (core, _) = compiled.effect_build_input().unwrap();
             let graph =
                 lower::lower(core, &mut TypeWorkBudget::unbounded()).expect("lower scoped program");
@@ -1601,6 +1834,15 @@ mod scoped {
                 directory.join(fixture),
                 std::slice::from_ref(&archive),
             );
+            let invalid = Command::new(&executable)
+                .env_clear()
+                .args(["--message-format", "json", "--locale"])
+                .output()
+                .unwrap();
+            assert_eq!(invalid.status.code(), Some(2));
+            assert!(invalid.stdout.is_empty());
+            let diagnostic: serde_json::Value = serde_json::from_slice(&invalid.stderr).unwrap();
+            assert_eq!(diagnostic["reason"], "invocation.usage");
             let mut refusals = vec![
                 (Some((0, "dn0072_acquire")), &[][..]),
                 (Some((1, "dn0072_read")), &["acquire"][..]),
@@ -1651,17 +1893,15 @@ mod scoped {
                     false,
                     std::slice::from_ref(&archive),
                 );
-                let output = Command::new(refusing).env_clear().output().unwrap();
-                assert_eq!(output.status.code(), Some(2));
-                assert!(output.stdout.is_empty());
-                let mut diagnostics = events.join("\n");
-                if !events.is_empty() {
-                    diagnostics.push('\n');
-                }
-                diagnostics.push_str(&reason);
-                diagnostics.push('\n');
-                assert_eq!(output.stderr, diagnostics.as_bytes());
+                assert_linked_failure(&refusing, runtime_failure(&failed), events, None);
             }
+
+            if fixture == "scoped_compound" {
+                assert!(graph.display.is_some());
+                observation_failures(&compiled, &mut bindings, &executable, &shim);
+                continue;
+            }
+            assert!(graph.display.is_none());
 
             for fails in [false, true] {
                 FAIL.set(fails);
@@ -2111,7 +2351,7 @@ fn generic_list_search() {
             assert_eq!(reason, super::STORAGE_REFUSED);
             assert_eq!(refusal.0, Err(reason));
             assert_eq!(native.status.code(), Some(2));
-            assert_eq!(native.stderr, format!("{reason}\n").as_bytes());
+            assert_runtime_reason(&native.stderr, reason);
             assert!(native.stdout.is_empty());
         } else {
             assert!(injected_guard);
@@ -2181,7 +2421,8 @@ fn direct_arguments() {
     for (budget, work_refuses) in [(4, true), (6, false)] {
         machine_test_hooks::TUPLE_PREPARATION_WORK.set(Some(budget));
         machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.set(true);
-        let reason = evaluate_effect(core).unwrap_err().reason_code();
+        let failure = evaluate_effect(core).unwrap_err();
+        let reason = failure.reason_code();
         assert!(machine_test_hooks::TUPLE_PREPARATION_WORK.get().is_none());
         assert_eq!(
             machine_test_hooks::FAIL_NULLARY_CONSTRUCTION.replace(false),
@@ -2211,7 +2452,12 @@ fn direct_arguments() {
         let output = Command::new(native).env_clear().output().unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
-        assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+        let expected = runtime_report(
+            failure,
+            crate::diagnostic_options::MessageFormat::Human,
+            crate::message::Locale::English,
+        );
+        assert_eq!(output.stderr, expected);
     }
 }
 
@@ -2271,7 +2517,7 @@ fn binary_callbacks() {
     let result = Command::new(native).env_clear().output().unwrap();
     assert_eq!(result.status.code(), Some(2));
     assert!(result.stdout.is_empty());
-    assert_eq!(result.stderr, format!("{reason}\n").as_bytes());
+    assert_runtime_reason(&result.stderr, reason);
 }
 
 fn backtracking_source(directory: &Path, depth: usize, goal: usize, check_route: bool) -> PathBuf {
@@ -2400,7 +2646,7 @@ fn nominal_results() {
     let output = Command::new(refusing).env_clear().output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+    assert_runtime_reason(&output.stderr, reason);
 
     let source = directory.join("observation-refusal.ash");
     fs::write(
@@ -2423,10 +2669,7 @@ fn nominal_results() {
     let output = Command::new(refusing).env_clear().output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert_eq!(
-        output.stderr,
-        format!("{}\n", super::WORK_EXHAUSTED).as_bytes()
-    );
+    assert_runtime_reason(&output.stderr, super::WORK_EXHAUSTED);
 }
 
 #[test]
@@ -2706,7 +2949,7 @@ main () = {
             let output = Command::new(refusing).env_clear().output().unwrap();
             assert_eq!(output.status.code(), Some(2));
             assert!(output.stdout.is_empty());
-            assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+            assert_runtime_reason(&output.stderr, reason);
 
             let (registers, instructions, position) = graph
                 .functions
@@ -2763,10 +3006,7 @@ main () = {
     let output = Command::new(refusing).env_clear().output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert_eq!(
-        output.stderr,
-        format!("{}\n", super::WORK_EXHAUSTED).as_bytes()
-    );
+    assert_runtime_reason(&output.stderr, super::WORK_EXHAUSTED);
 }
 
 #[test]
@@ -2896,7 +3136,7 @@ main () = match M.i32_from_int 42 {
             let output = Command::new(refusing).env_clear().output().unwrap();
             assert_eq!(output.status.code(), Some(2));
             assert!(output.stdout.is_empty());
-            assert_eq!(output.stderr, format!("{reason}\n").as_bytes());
+            assert_runtime_reason(&output.stderr, reason);
         }
     }
 }

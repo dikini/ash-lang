@@ -473,6 +473,79 @@ qualified selectors against retained canonical source paths. A native dependency
 can use an unambiguous archive export through a weak symbol while the checked
 call retains its local relocation.
 
+### Issue 4 runtime diagnostics and failure parity
+
+The Issue 4 starting commit is `be0cbd69`. The LLVM producer passes the
+selected reason, phase, and available logical resource facts to the native
+invocation owner. The owner retains the first failure and a separate teardown
+failure, releases managed backing, then publishes a completed result or emits
+one diagnostic. The build passes embedded messages from the source catalogue
+and the source JSON schema version to the native writer. The linked reservation
+and output probes exercise both boundaries.
+
+The pre-change reservation probe reached the matching access-phase refusal
+before the first native call. Core reported a two-cell request and completed
+cleanup. Standalone emitted the reason code alone. The failed-write probe sent
+stdout to `/dev/full`. Both paths exited with status `2`. The source CLI
+reported `internal.output-write` with its explanation, and the standalone
+executable emitted the code alone.
+
+The Core and executable reservation probes match the first pair refusal, a
+second pair refusal after acquisition, and a nullary refusal after the release
+call. The compound observation probe injects Core's final observation-owner
+refusal and standalone's memory-stream open refusal after acquisition, read,
+and release. The native memory-stream teardown probes cover primary and
+secondary teardown failure. Core's structural disposal uses different storage,
+so those probes compare standalone's operation-specific facts with the source
+runtime writer and rely on the Core disposal tests for evaluator behavior.
+
+The startup and output checks compare Boolean and integer scalars and a
+compound executable with the source CLI. They compare results and
+write-failure diagnostics across
+human, short, and JSON, both languages, option precedence, and locale fallback.
+They check usage errors before native entry, ENOSPC and EPIPE on either
+channel, and one attempted stderr write when that write returns EINTR.
+The scoped probe disables allocation after the observation-owner refusal
+and compares the report and exit status in every format.
+
+Independent review reproduced three additional failures. A direct native
+archive could supply the runtime's `write` or activate a memory-stream helper
+unused by a scalar entry. The runtime now takes the process environment from
+GNU startup and uses private Linux output and signal operations. The linker
+selects stream support only when an entry uses it. The provider regression
+checks that the same archive stays unused for Boolean and integer scalars and
+supplies its checked `write` for an active source call. Scalar integers prepare
+their decimal text without opening a memory stream. The syscall trace verifies
+that the result writer retries EINTR and the diagnostic writer stops on EINTR.
+
+Byte lookup, packed envelopes, and integer split now carry their result
+reservation roles into the diagnostic. The linked probes compare the
+resource, requested cells, and primary reason with Core for in-range and
+out-of-range byte lookup, valid and invalid append, and the split result.
+
+Focused verification passed.
+
+- `cargo test --lib build::stage0::probe -- --ignored` (26 probes).
+- `cargo test --lib eval::machine::native_pair_tests` and
+  `cargo test --lib eval::machine::machine_storage_tests` (6 and 27 tests).
+- `cargo test --lib standalone_owned_search_and_native_completion_match_core_and_c
+  -- --ignored` and
+  `cargo test --test program_build_native standalone_ -- --ignored`
+  (1 and 7 linked tests).
+- The `runtime_diagnostics`, `diagnostic_catalogues`,
+  `diagnostic_reporting`, `effect_runtime`, and `region_scope_runtime`
+  integration test binaries with `--include-ignored` (43 tests).
+- `cargo test --test corpus standalone_matches_core -- --include-ignored`
+  (17 valid and 25 rejected cases). Rejected inputs preserve the existing
+  executable and create no native build directory.
+- `cargo clippy --all-targets -- -D warnings`, formatting, and Markdown lint.
+
+Injected limits target corresponding operations. Backend storage layouts
+and cumulative work totals differ. The tests cover the named refusals,
+the result-publication boundary, and the reported native traces. Actual host
+allocation failures outside the injected sites remain a coverage gap. The full
+integration gate and hosted LLVM retirement remain pending.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline

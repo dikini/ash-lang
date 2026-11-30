@@ -21,7 +21,7 @@ check:
   %room = and i1 %header, %fits
   br i1 %room, label %allocate, label %capacity
 capacity:
-  call void @__ash_s0_record_failure(ptr %ctx, i8 3)
+  call void @__ash_s0_record_control(ptr %ctx, i32 1)
   ret ptr null
 allocate:
   %size = add i64 %slots, ptrtoint (ptr getelementptr (%s0_control, ptr null, i64 1) to i64)
@@ -29,7 +29,7 @@ allocate:
   %denied = icmp eq ptr %frame, null
   br i1 %denied, label %storage, label %publish
 storage:
-  call void @__ash_s0_record_failure(ptr %ctx, i8 2)
+  call void @__ash_s0_record_control(ptr %ctx, i32 0)
   ret ptr null
 publish:
   store ptr %parent, ptr %frame

@@ -13,7 +13,10 @@ struct Packed *__ash_s0_packed_copy(void *invocation, const struct Packed *sourc
     size_t len = source->len + (suffix != 0);
     /* Every admitted length fits the immediate positive Int representation. */
     if (len >= (UINT64_C(1) << 62)) {
-        __ash_s0_integer_failure(invocation, 4);
+        ash_failure(invocation, ASH_HEAP, (struct AshResourceFailure){
+            ASH_CAPACITY, ASH_EVALUATION, ASH_PACKED_BYTES, true, true,
+            len, (UINT64_C(1) << 62) - 1
+        });
         return NULL;
     }
     struct Packed *copy = __ash_s0_packed_reserve(
@@ -25,47 +28,6 @@ struct Packed *__ash_s0_packed_copy(void *invocation, const struct Packed *sourc
     if (suffix != 0)
         copy->bytes[source->len] = (uint8_t)unpack_small(suffix);
     return copy;
-}
-
-/* Return the next valid scalar and advance only after complete validation. */
-static bool utf8_next(const uint8_t **cursor, const uint8_t *end, uint32_t *scalar) {
-    const uint8_t *bytes = *cursor;
-    uint8_t first = bytes[0];
-    if (first < 0x80) {
-        *scalar = first;
-        *cursor = bytes + 1;
-        return true;
-    }
-    unsigned count;
-    uint32_t minimum;
-    uint32_t value;
-    if (first >= 0xc2 && first <= 0xdf) {
-        count = 2;
-        minimum = 0x80;
-        value = first & 0x1f;
-    } else if (first >= 0xe0 && first <= 0xef) {
-        count = 3;
-        minimum = 0x800;
-        value = first & 0x0f;
-    } else if (first >= 0xf0 && first <= 0xf4) {
-        count = 4;
-        minimum = 0x10000;
-        value = first & 0x07;
-    } else {
-        return false;
-    }
-    if ((size_t)(end - bytes) < count)
-        return false;
-    for (unsigned index = 1; index < count; ++index) {
-        if ((bytes[index] & 0xc0) != 0x80)
-            return false;
-        value = (value << 6) | (bytes[index] & 0x3f);
-    }
-    if (value < minimum || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff))
-        return false;
-    *scalar = value;
-    *cursor = bytes + count;
-    return true;
 }
 
 /* Status 0 is terminal exhaustion. Ordinary false/true use 1 and 2. */

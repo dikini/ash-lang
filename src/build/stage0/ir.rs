@@ -34,6 +34,7 @@ pub const INT: Ty = 5;
 pub const BYTES: Ty = 6;
 pub const STRING: Ty = 7;
 pub const MAX_FIELD_ARGUMENTS: usize = 8;
+#[cfg(test)]
 pub const INVALID_OBSERVATION: &str = "internal.invalid-observation";
 pub const OBSERVATION_FAILURE: u8 = 8;
 
@@ -310,6 +311,8 @@ pub enum Reservation {
     Ordinary,
     Nullary,
     NativePair(usize),
+    ResultCells(usize),
+    ByteLookup,
     Packed,
     RecursiveGroup,
 }

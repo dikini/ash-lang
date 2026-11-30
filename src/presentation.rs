@@ -1778,6 +1778,13 @@ pub fn compile_usage_diagnostic() -> CompileDiagnostic<'static> {
     }
 }
 
+pub(crate) fn compile_standalone_usage_diagnostic() -> CompileDiagnostic<'static> {
+    CompileDiagnostic {
+        message: Message::standalone_usage(),
+        ..compile_usage_diagnostic()
+    }
+}
+
 /// Presents native build failures while retaining their stage and tool-log path.
 /// Source-pipeline failures use their original source diagnostic instead.
 #[must_use]
@@ -2340,7 +2347,7 @@ pub fn write_json(
         })
         .collect();
     let data = JsonDiagnostic {
-        schema_version: 1,
+        schema_version: crate::render::DIAGNOSTIC_SCHEMA_VERSION,
         reason: diagnostic.reason.to_string(),
         responsibility: diagnostic.responsibility,
         facts: facts(&diagnostic.facts),

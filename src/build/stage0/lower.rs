@@ -435,7 +435,21 @@ impl<'a> Lowering<'a> {
         } else {
             Reservation::Nullary
         };
-        let record = Self::reserve(body, block, layout, 1, site);
+        Self::construct_reserved(body, block, ty, layout, payload, site)
+    }
+
+    fn construct_reserved(
+        body: &mut Function,
+        block: &mut BlockId,
+        ty: Ty,
+        layout: LayoutId,
+        payload: Option<Reg>,
+        site: Reservation,
+    ) -> Reg {
+        // The byte lookup test paid for its complete result before inspecting
+        // the index. Other constructors charge here.
+        let work = usize::from(site != Reservation::ByteLookup);
+        let record = Self::reserve(body, block, layout, work, site);
         body.emit(
             *block,
             ty,

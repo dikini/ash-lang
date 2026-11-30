@@ -32,6 +32,13 @@ limits of the target. Producer checks remain bounded and reservations remain
 fallible. For injected limits, compare refusals at corresponding Core
 operations because the two backends have different storage representations.
 
+A built executable selects diagnostic format and locale from its own startup
+arguments and environment under [AD-0010][diagnostics]. It accepts only the
+two diagnostic options. The build prepares localized messages from Ash's
+catalogues and embeds them in the executable. Both LLVM entry paths transfer
+failures to the same invocation owner. It runs managed teardown and reports
+from the retained failure without allocating or formatting catalogue messages.
+
 The backend admits the qualified Core profile at preparation. Expansion of
 that profile follows the gates in [TASK-0077][task]. Core remains the semantic
 oracle for both results and required order. Each post-Core transform validates
@@ -52,3 +59,5 @@ build path. Audit final link inputs and inspect the emitted operations. Keep
 the full map/fold workload as the timing and allocation baseline.
 
 [task]: ../tasks/TASK-0077-standalone-llvm-builds.md
+
+[diagnostics]: AD-0010-human-diagnostic-presentation-and-localization.md

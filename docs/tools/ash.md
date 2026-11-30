@@ -113,6 +113,37 @@ type arguments, including partially applied type constructors. Observation
 tracks active value identities and renders a repeated value on that path as
 `<cycle>`. The build uses the same pinned Clang and Opt as hosted LLVM.
 
+A built executable accepts the following startup options, in either order.
+
+```text
+./program [--message-format human|short|json] [--locale NAME]
+```
+
+The default format is `human`. Human and short reports use the same English
+and Bulgarian catalogue as the source CLI. JSON emits one schema-versioned
+object per diagnostic and is independent of locale. The executable contains
+the prepared messages.
+
+An explicit locale overrides the first nonempty value of `LC_ALL`,
+`LC_MESSAGES`, and `LANG`, in that order. Locale selection accepts POSIX
+spelling and tries the requested locale, then its supported parent.
+`C`, `POSIX`, missing, unsupported, or malformed names select English.
+An empty explicit locale also selects English.
+
+Unknown or repeated options, a missing option value, an invalid format, and
+positional arguments are usage errors. They produce `invocation.usage` on
+standard error and exit with status `2` before evaluating the program. A usage
+error honors exactly one valid format supplied before the first unexpected
+positional argument. Otherwise it uses human output. Locale selection proceeds
+independently, and a repeated or missing locale option uses the environment.
+
+A runtime failure exits with status `2`. The report retains the primary
+reason and available resource details, the cleanup outcome, and the first
+secondary teardown failure. Evaluation or observation failure publishes no
+result. A failed result write can produce one `internal.output-write`
+diagnostic. Result writes retry interruptions. Diagnostic writes stop at the
+first failed write to standard error, including an interruption.
+
 Nested calls and result rendering switch to compiled steps with explicit
 frames at depth 512. Explicit control storage grows with checked native
 allocation. Its compiled call frames save values used across steps. Proven

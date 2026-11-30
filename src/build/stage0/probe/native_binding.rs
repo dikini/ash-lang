@@ -357,7 +357,7 @@ fn checked_native_binding_identity() {
         if name == "float" {
             assert_eq!(output.status.code(), Some(2), "{output:?}");
             assert!(output.stdout.is_empty());
-            assert_eq!(output.stderr, b"runtime.foreign-binding\n");
+            super::assert_runtime_reason(&output.stderr, "runtime.foreign-binding");
             assert!(
                 static_alias
                     .unwrap_err()
@@ -530,7 +530,7 @@ fn checked_native_binding_failures_and_interposition() {
         let output = run.output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{label}: {output:?}");
         assert!(output.stdout.is_empty(), "{label}: {output:?}");
-        assert_eq!(output.stderr, b"runtime.foreign-binding\n", "{label}");
+        super::assert_runtime_reason(&output.stderr, "runtime.foreign-binding");
     }
 
     let direct = ENTRY
@@ -655,7 +655,7 @@ main () = match M.i8_from_int 12 {
         .unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty());
-    assert_eq!(output.stderr, b"runtime.foreign-binding\n");
+    super::assert_runtime_reason(&output.stderr, "runtime.foreign-binding");
 
     for name in ["main", "_start", "stdout"] {
         fs::write(&entry, source.replace("malloc", name)).unwrap();

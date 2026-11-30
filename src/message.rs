@@ -152,6 +152,7 @@ macro_rules! messages {
 
 messages! {
     invocation_usage => "invocation-usage" {},
+    standalone_usage => "standalone-usage" {},
     build_failure => "build-failure" { detail: &'a str = "unsupported target" },
     check_ffi_failure => "check-ffi-failure" { detail: &'a str = "header mismatch" },
     output_write => "output-write" {},

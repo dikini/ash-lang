@@ -1,5 +1,6 @@
 //! Standalone executable lowering from independently checked Core.
 
+mod diagnostics;
 #[cfg(test)]
 mod execute;
 mod ir;
@@ -11,77 +12,108 @@ mod probe;
 mod tail;
 mod verify;
 
+#[cfg(test)]
 const STORAGE_REFUSED: &str = "runtime.storage-reservation-failed";
+#[cfg(test)]
 const HEAP_CAPACITY: &str = "runtime.heap-capacity";
+#[cfg(test)]
 const WORK_EXHAUSTED: &str = "runtime.work-budget-exhausted";
-const CALL_DEPTH_EXHAUSTED: &str = "runtime.capacity-exhausted";
+#[cfg(test)]
+const CONTROL_CAPACITY: &str = "runtime.captured-control-capacity";
+#[cfg(test)]
 const FOREIGN_BINDING: &str = "runtime.foreign-binding";
 const FOREIGN_BINDING_FAILURE: u8 = 7;
-
-use std::borrow::Cow;
 
 use crate::{
     core::{NodeId, ValidatedEffectProgram, ValidatedProgram},
     types::TypeWorkBudget,
 };
 
-pub(super) fn native_runtime_source(
+#[derive(Debug)]
+pub(super) struct NativeRuntime {
     integers: bool,
     packed: bool,
     machine: bool,
     render: bool,
-    shared: bool,
-    helper_namespace: Option<usize>,
-) -> Cow<'static, str> {
-    let mut code = runtime_source(integers, packed, machine, render);
-    if shared {
-        let loader = include_str!("native_binding.c");
-        code = if integers || render {
-            Cow::Owned([loader, &code].concat())
-        } else {
-            Cow::Borrowed(loader)
-        };
-    }
-    if let Some(namespace) = helper_namespace {
-        Cow::Owned(code.replace(
-            native_symbols::HELPER_PREFIX,
-            &native_symbols::helper_prefix(namespace),
-        ))
-    } else {
-        code
-    }
+    capture: bool,
+    scalar_integer: bool,
+    managed: bool,
+    pub shared: bool,
 }
 
-fn runtime_source(integers: bool, packed: bool, machine: bool, render: bool) -> Cow<'static, str> {
-    let integer = include_str!("integer.c");
-    let render_path = include_str!("render_path.c");
-    if !integers {
-        return Cow::Borrowed(render_path);
+impl NativeRuntime {
+    fn for_program(program: &ir::Program) -> Self {
+        let integers = program.uses_integers || program.uses_packed || program.uses_machine;
+        let managed = integers
+            || program
+                .functions
+                .iter()
+                .flat_map(|function| &function.blocks)
+                .any(|block| {
+                    matches!(
+                        block.end,
+                        Some(ir::End::Invoke {
+                            operation: ir::Invoke::Reserve { .. }
+                                | ir::Invoke::ReserveRecursive { .. },
+                            ..
+                        })
+                    )
+                });
+        Self {
+            integers,
+            packed: program.uses_packed,
+            machine: program.uses_machine,
+            render: program.recursive_data && program.display.is_some(),
+            capture: program.display.is_some(),
+            scalar_integer: program.display.is_none() && program.functions[0].result == ir::INT,
+            managed,
+            shared: native_symbols::loads_providers(program),
+        }
     }
-    if !packed && !machine && !render {
-        return Cow::Borrowed(integer);
+
+    pub(super) fn source(&self, helper_namespace: Option<usize>) -> String {
+        let mut source = String::new();
+        if self.capture {
+            source.push_str("#define ASH_CAPTURE_OUTPUT\n");
+        }
+        if self.scalar_integer {
+            source.push_str("#define ASH_SCALAR_INTEGER_OUTPUT\n");
+        }
+        if self.managed {
+            source.push_str("#define ASH_MANAGED_BACKING\n");
+        }
+        source.push_str(include_str!("runtime.c"));
+        source.push_str(diagnostics::data());
+        if self.integers {
+            source.push_str(include_str!("integer.c"));
+        }
+        if self.packed {
+            source.push_str(include_str!("packed.c"));
+        }
+        if self.machine {
+            source.push_str(include_str!("machine.c"));
+        }
+        if self.render {
+            source.push_str(include_str!("render_path.c"));
+        }
+        if self.shared {
+            source.push_str(include_str!("native_binding.c"));
+        }
+        if let Some(namespace) = helper_namespace {
+            source.replace(
+                native_symbols::HELPER_PREFIX,
+                &native_symbols::helper_prefix(namespace),
+            )
+        } else {
+            source
+        }
     }
-    let mut source = integer.to_owned();
-    if packed {
-        source.push_str(include_str!("packed.c"));
-    }
-    if machine {
-        source.push_str(include_str!("machine.c"));
-    }
-    if render {
-        source.push_str(render_path);
-    }
-    Cow::Owned(source)
 }
 
 pub(super) struct PreparedCode {
     pub llvm: String,
     pub helper_namespace: Option<usize>,
-    pub integer_runtime: bool,
-    pub packed_runtime: bool,
-    pub machine_runtime: bool,
-    pub render_runtime: bool,
-    pub shared_runtime: bool,
+    pub runtime: NativeRuntime,
     pub archive_bindings: Vec<ArchiveBinding>,
 }
 
@@ -117,11 +149,7 @@ fn prepare(
     Ok(PreparedCode {
         llvm: llvm::emit(&program, None, false, work)?,
         helper_namespace: program.helper_namespace,
-        integer_runtime: program.uses_integers || program.uses_packed || program.uses_machine,
-        packed_runtime: program.uses_packed,
-        machine_runtime: program.uses_machine,
-        render_runtime: program.recursive_data && program.display.is_some(),
-        shared_runtime: native_symbols::loads_providers(&program),
+        runtime: NativeRuntime::for_program(&program),
         archive_bindings,
     })
 }

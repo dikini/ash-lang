@@ -3791,15 +3791,19 @@ fn apply_byte_lookup(
     heap.len()
         .checked_add(1)
         .ok_or(RuntimeFailure::HeapCapacity)?;
-    heap.try_reserve(1).map_err(|_| {
-        resource_failure(
+    #[cfg(test)]
+    let refused = machine_test_hooks::FAIL_BYTE_LOOKUP_RESERVATION.replace(false);
+    #[cfg(not(test))]
+    let refused = false;
+    if refused || heap.try_reserve(1).is_err() {
+        return Err(resource_failure(
             ResourceFailureCause::StorageReservationFailed,
             RuntimePhase::Evaluation,
             RuntimeResource::ResultHeapCells,
             Some(1),
             None,
-        )
-    })?;
+        ));
+    }
     let payload = if let Some(index) = index {
         let Some(fields) = heap.get(location).and_then(HeapCell::tuple_fields) else {
             return Err(RuntimeFailure::InvalidControlState);
