@@ -12,6 +12,9 @@ mod probe;
 mod tail;
 mod verify;
 
+// Shallow calls and rendering spill to explicit frames at this depth.
+const NATIVE_STACK_FRAME_SPILL_DEPTH: usize = 512;
+
 #[cfg(test)]
 const STORAGE_REFUSED: &str = "runtime.storage-reservation-failed";
 #[cfg(test)]

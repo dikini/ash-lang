@@ -263,7 +263,6 @@ fn invocation(arguments: Vec<OsString>) -> Result<Invocation, ConfigurationFailu
             Some("--backend") => {
                 let value = arguments.next().ok_or(ConfigurationFailure::Usage)?;
                 let value = match value.to_str() {
-                    Some("llvm") => BuildBackend::Llvm,
                     Some("evaluator") => BuildBackend::Evaluator,
                     Some("standalone") => BuildBackend::Standalone,
                     _ => return Err(ConfigurationFailure::Usage),

@@ -9,7 +9,8 @@
     "argv": [
       "T_T"
     ],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_reason": "invocation.usage"
   },
   {
     "id": "output",
@@ -19,7 +20,8 @@
     "purpose": "Write two Ash-owned bytes through a real typed bridge and observe whether the host adds its own result line.",
     "native": true,
     "argv": [],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_type": "Unit"
   },
   {
     "id": "file",
@@ -31,7 +33,8 @@
     "argv": [],
     "extra_sources": [
       "benchmarks/suite/probes/input.txt"
-    ]
+    ],
+    "standalone_type": "Int"
   },
   {
     "id": "buffer",
@@ -41,7 +44,8 @@
     "purpose": "Allocate 40,960,000 zeroed bytes, read the last byte, write it, read it again and release. Does not run the full capacity or index workload.",
     "native": true,
     "argv": [],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_type": "Int"
   },
   {
     "id": "bytes",
@@ -51,7 +55,8 @@
     "purpose": "Round-trip non-ASCII UTF-8, append one byte, and check byte index and count.",
     "native": false,
     "argv": [],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_type": "(Int, Bool, Int)"
   },
   {
     "id": "remainder",
@@ -61,7 +66,8 @@
     "purpose": "Compute 4294967295 modulo seven through the canonical builtin. Tests one operation and width.",
     "native": false,
     "argv": [],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_type": "Int"
   },
   {
     "id": "depth",
@@ -71,7 +77,8 @@
     "purpose": "Call recursively 600 times with work after each return. Tests linear call depth, not runtime work at large inputs.",
     "native": false,
     "argv": [],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_type": "Int"
   },
   {
     "id": "tree",
@@ -81,7 +88,8 @@
     "purpose": "Construct and recursively count one complete binary stretch tree for the depth-18 reference size. Does not reproduce the full repeated allocation schedule.",
     "native": false,
     "argv": [],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_type": "Int"
   },
   {
     "id": "lazy_stream",
@@ -91,7 +99,8 @@
     "purpose": "Compose two dynamically constructed filters with captured resumptions, then pull the next candidate. Tests delayed state and closure invocation, not prime sieving at size.",
     "native": false,
     "argv": [],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_type": "Int"
   },
   {
     "id": "float",
@@ -101,7 +110,9 @@
     "purpose": "Pass 1.0 and 10.0 through the repository's by-value F64 provider, perform one division and observe the result. Other floating operations and full kernels are separate.",
     "native": true,
     "argv": [],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_type": "F64",
+    "libm": true
   },
   {
     "id": "bigint",
@@ -111,7 +122,8 @@
     "purpose": "Compute 400! and check its exact decimal output. Does not test arbitrary-precision quotient or the digit workloads.",
     "native": false,
     "argv": [],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_type": "Int"
   },
   {
     "id": "tail_depth",
@@ -121,7 +133,8 @@
     "purpose": "Count down 600 steps in tail position. Compare against the non-tail recursion control.",
     "native": false,
     "argv": [],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_type": "Int"
   },
   {
     "id": "loopback",
@@ -131,7 +144,8 @@
     "purpose": "Open a real loopback TCP listener on an OS-selected port, observe the port and close the socket through typed native calls. It does not test concurrent HTTP progress.",
     "native": true,
     "argv": [],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_type": "(Bool, Bool)"
   },
   {
     "id": "native_remainder",
@@ -141,6 +155,7 @@
     "purpose": "Compute the same nonzero-divisor control through a typed C remainder call. Zero and other canonical operation alternatives are outside this probe.",
     "native": true,
     "argv": [],
-    "extra_sources": []
+    "extra_sources": [],
+    "standalone_type": "Int"
   }
 ]

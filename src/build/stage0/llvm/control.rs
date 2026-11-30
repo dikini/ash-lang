@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeSet, fmt::Write};
 
+use super::super::NATIVE_STACK_FRAME_SPILL_DEPTH;
 use super::{
     Arguments, emit_instructions, emit_simple_invoke, erase_word, load_field, machine,
     recover_word, register_type,
@@ -17,9 +18,7 @@ pub(super) fn runtime(ir: &mut String) {
 }
 
 pub(super) fn shallow_entry(ir: &mut String, id: FunctionId, arguments: &str, result: &str) {
-    use crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT;
-
-    writeln!(ir, "entry:\n  %shallow = icmp ult i32 %depth, {LLVM_NATIVE_CALL_DEPTH_LIMIT}\n  br i1 %shallow, label %b0, label %explicit\nexplicit:\n  %reply = alloca {{ i1, i64 }}\n  store {{ i1, i64 }} zeroinitializer, ptr %reply\n  %frame = call ptr @__ash_s0_push{id}(ptr %ctx, ptr null, ptr %reply, ptr null, ptr %r1, {arguments})\n  call void @__ash_s0_run_control(ptr %ctx, ptr %frame)\n  %answer = load {{ i1, i64 }}, ptr %reply\n  %status = extractvalue {{ i1, i64 }} %answer, 0\n  %word = extractvalue {{ i1, i64 }} %answer, 1").unwrap();
+    writeln!(ir, "entry:\n  %shallow = icmp ult i32 %depth, {NATIVE_STACK_FRAME_SPILL_DEPTH}\n  br i1 %shallow, label %b0, label %explicit\nexplicit:\n  %reply = alloca {{ i1, i64 }}\n  store {{ i1, i64 }} zeroinitializer, ptr %reply\n  %frame = call ptr @__ash_s0_push{id}(ptr %ctx, ptr null, ptr %reply, ptr null, ptr %r1, {arguments})\n  call void @__ash_s0_run_control(ptr %ctx, ptr %frame)\n  %answer = load {{ i1, i64 }}, ptr %reply\n  %status = extractvalue {{ i1, i64 }} %answer, 0\n  %word = extractvalue {{ i1, i64 }} %answer, 1").unwrap();
     recover_word(ir, "value", "word", result);
     writeln!(ir, "  %tagged = insertvalue {{ i1, {result} }} zeroinitializer, i1 %status, 0\n  %result = insertvalue {{ i1, {result} }} %tagged, {result} %value, 1\n  ret {{ i1, {result} }} %result").unwrap();
 }

@@ -56,9 +56,8 @@ def main():
                         help="compiler checkout to fingerprint when building hosts")
     backends = parser.add_mutually_exclusive_group()
     backends.add_argument("--source-only", action="store_true")
-    backends.add_argument("--llvm", action="store_true", help="also build and measure LLVM")
     backends.add_argument("--standalone", action="store_true",
-                          help="measure hosted and standalone LLVM with Core and CPython")
+                          help="also build and measure standalone LLVM")
     args = parser.parse_args()
     ash = args.ash.resolve()
     if sys.platform != "linux" or not timing.TIME.is_file():
@@ -86,14 +85,17 @@ def main():
         inputs.extend(compiler_root.glob("locales/*.ftl"))
         inputs.extend(path for path in (compiler_root / "src").rglob("*") if path.is_file())
     llvm_tools = {}
-    if args.llvm or args.standalone:
-        for name in ("clang-21", "opt-21"):
+    if args.standalone:
+        for name in ("clang-21", "opt-21", "llvm-objcopy-21"):
             tool = shutil.which(name)
             if tool is None:
                 parser.error(f"{name} is required for the LLVM lane")
             tool = Path(tool).resolve()
             inputs.append(tool)
-            llvm_tools[str(tool)] = subprocess.check_output([tool, "--version"], text=True).strip()
+            version = subprocess.check_output([tool, "--version"], text=True).strip()
+            if "21.1.8" not in version.split():
+                parser.error(f"{name} must be version 21.1.8")
+            llvm_tools[name] = {"path": str(tool), "version": version}
     receipt = {
         "schema_version": 1,
         "started_utc": datetime.now(timezone.utc).isoformat(),
@@ -130,16 +132,15 @@ def main():
                 "python": ([python, "-I", "-B", HERE / "search.py", str(depth), str(goal)], expected),
             }
             if not args.source_only:
-                if args.standalone:
-                    selected = ("llvm", "standalone")
-                else:
-                    selected = ("evaluator", "llvm") if args.llvm else ("evaluator",)
+                selected = ("evaluator", "standalone") if args.standalone else ("evaluator",)
                 for backend in selected:
                     host = entry.parent / backend
-                    sample = timing.measure([
+                    command = [
                         ash, "build", "--backend", backend, "--output", host,
-                        "--cargo-target-dir", args.cargo_target_dir.resolve(), entry,
-                    ], 1200)
+                    ]
+                    if backend == "evaluator":
+                        command.extend(("--cargo-target-dir", args.cargo_target_dir.resolve()))
+                    sample = timing.measure([*command, entry], 1200)
                     case["build"][backend] = sample
                     timing.require_success(sample)
                     result = f"{expected} : Result<Route<Vertex, Int>>" if backend == "standalone" else expected

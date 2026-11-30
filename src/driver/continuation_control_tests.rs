@@ -98,26 +98,6 @@ fn assert_completion_failure(output: &Output, diagnostic: &str) {
 
 #[test]
 #[ignore = "requires the qualified LLVM toolchain and native build cache"]
-fn llvm_owned_search_and_native_completion_match_core_and_c() {
-    let core = run_transformed_owned_search(OWNED, BuildBackend::Evaluator);
-    let llvm = run_transformed_owned_search(OWNED, BuildBackend::Llvm);
-    assert!(core.status.success(), "{core:?}");
-    assert_eq!(core.stdout, b"(231, 20, true)\n");
-    assert_eq!(llvm.status, core.status, "{llvm:?}");
-    assert_eq!(llvm.stdout, core.stdout);
-    assert_eq!(llvm.stderr, core.stderr);
-    for (source, diagnostic) in completion_failure_cases() {
-        let core = run_transformed_owned_search(&source, BuildBackend::Evaluator);
-        let llvm = run_transformed_owned_search(&source, BuildBackend::Llvm);
-        assert_completion_failure(&core, diagnostic);
-        assert_completion_failure(&llvm, diagnostic);
-        assert_eq!(llvm.status, core.status);
-        assert_eq!(llvm.stderr, core.stderr);
-    }
-}
-
-#[test]
-#[ignore = "requires the qualified LLVM toolchain and native build cache"]
 fn standalone_owned_search_and_native_completion_match_core_and_c() {
     let core = run_transformed_owned_search(OWNED, BuildBackend::Evaluator);
     let native = run_transformed_owned_search(OWNED, BuildBackend::Standalone);
@@ -282,13 +262,6 @@ fn run_transformed_owned_search_entry(owned: &str, entry: &str, backend: BuildBa
         assert!(prepared.generated_llvm().is_some());
     } else {
         assert!(prepared.generated_rust().contains("NativePointerPair"));
-    }
-    if backend == BuildBackend::Llvm {
-        assert!(
-            prepared
-                .generated_rust()
-                .contains("__run_private_llvm_image")
-        );
     }
     drop(compiled);
     let built = build_prepared(prepared).unwrap_or_else(|error| {

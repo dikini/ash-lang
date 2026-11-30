@@ -104,27 +104,17 @@ fn build_case(
     for (file, text) in std::iter::once(("entry.ash", source)).chain(modules.iter().copied()) {
         fs::write(directory.join(file), text).unwrap();
     }
-    if matches!(backend, BuildBackend::Llvm | BuildBackend::Standalone) {
-        let backend_option = if backend == BuildBackend::Llvm {
-            "llvm"
-        } else {
-            "standalone"
-        };
+    if backend == BuildBackend::Standalone {
         let (option, library) = match &native {
             NativeLinkInput::StaticArchive(path) => ("--native-static", path),
             NativeLinkInput::SharedLibrary(path) => ("--native-shared", path),
             _ => unreachable!("whole-program fixture input"),
         };
-        let cache = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
         let output = directory.join("program");
         checked_tool(
             Command::new(env!("CARGO_BIN_EXE_ash"))
-                .args(["build", "--backend", backend_option, option])
+                .args(["build", "--backend", "standalone", option])
                 .arg(library)
-                .arg("--cargo-target-dir")
-                .arg(cache.join("ffi-native-hosts"))
                 .arg("--output")
                 .arg(&output)
                 .arg(directory.join("entry.ash")),
@@ -132,7 +122,17 @@ fn build_case(
         for file in std::iter::once("entry.ash").chain(modules.iter().map(|(file, _)| *file)) {
             fs::remove_file(directory.join(file)).unwrap();
         }
-        fs::remove_dir_all(directory.join(".ash-build")).unwrap();
+        let ledger = directory.join(".ash-build");
+        let project = fs::read_dir(&ledger)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(project.join("ash-module.ll").is_file());
+        assert!(project.join("native-link.map").is_file());
+        assert!(!project.join("Cargo.toml").exists());
+        fs::remove_dir_all(ledger).unwrap();
         return output;
     }
     let compiled = compile_path(RunConfiguration {
@@ -315,15 +315,6 @@ fn check_binding_hosts(backend: BuildBackend) {
         assert_eq!(output.stdout, expected);
         assert!(output.stderr.is_empty(), "{linkage}: {output:?}");
         assert_eq!(calls, b"merfbebb", "{linkage}: native call count/order");
-    }
-}
-
-#[test]
-#[ignore = "requires the qualified LLVM toolchain and native build cache"]
-fn llvm_pointer_and_binding_hosts_match_core_with_both_linkages() {
-    for backend in [BuildBackend::Evaluator, BuildBackend::Llvm] {
-        check_pointer_hosts(backend);
-        check_binding_hosts(backend);
     }
 }
 

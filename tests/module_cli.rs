@@ -20,9 +20,10 @@ static TEMP_IDS: AtomicU64 = AtomicU64::new(0);
 const USAGE_DIAGNOSTIC: &[u8] = concat!(
     "Expected: ash [--message-format human|short|json] [--locale NAME] ",
     "[--root name=path]... <entry-file>, or ash build --output FILE ",
-    "[--backend llvm|evaluator|standalone] ",
+    "[--backend evaluator|standalone] ",
     "[--target TARGET] [--cargo-target-dir PATH] [--native-static PATH]... ",
-    "[--native-shared PATH]... [--root name=path]... <entry-file>. ",
+    "[--native-shared PATH]... [--native-static-for LIBRARY=PATH]... ",
+    "[--native-shared-for LIBRARY=PATH]... [--root name=path]... <entry-file>. ",
     "Options must precede the entry file and may be supplied only once, except roots and native inputs.\n",
     "reason: invocation.usage\n",
 )
@@ -620,6 +621,39 @@ fn multiple_entry_paths_are_usage_failures() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert_eq!(output.stderr, USAGE_DIAGNOSTIC);
+}
+
+#[test]
+fn retired_llvm_backend_is_rejected_with_localized_build_usage() {
+    let tree = TempTree::create();
+    let entry = tree.write("entry.ash", "main : Unit -> Bool\nmain () = true\n");
+    let executable = tree.path("program");
+    for locale in ["en-US", "bg"] {
+        let output = ash(
+            ["--locale", locale, "build", "--backend", "llvm", "--output"]
+                .map(OsString::from)
+                .into_iter()
+                .chain([
+                    executable.clone().into_os_string(),
+                    entry.clone().into_os_string(),
+                ]),
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let usage = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            usage.contains("[--backend evaluator|standalone]"),
+            "{usage}"
+        );
+        let prefix = if locale == "bg" {
+            "Очаква се:"
+        } else {
+            "Expected:"
+        };
+        assert!(usage.starts_with(prefix), "{usage}");
+        assert!(!executable.exists());
+        assert!(!tree.path(".ash-build").exists());
+    }
 }
 
 #[test]

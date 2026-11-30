@@ -1,11 +1,11 @@
 # Ash benchmark suite
 
-The suite measures built Ash evaluator hosts, built hosted LLVM programs,
+The suite measures built Ash evaluator hosts, standalone LLVM executables,
 optimized C and Rust, CPython, and TypeScript emitted by `tsc` and run by
 Node.js. Both Ash lanes build from the same compiler revision and use the
 same source bytes for each common case. The [CLI guide][cli] and
-[AD-0013][host-decision] define the host build paths. Standalone LLVM has a
-separate profile under [AD-0018][standalone-decision].
+[AD-0013][host-decision] define the evaluator build.
+[AD-0018][standalone-decision] governs standalone LLVM.
 
 The [reference catalog](reference.json) pins
 `ad18b203dd1769724f4eea94fc3ac1e99f6593e0` of the Programming Language
@@ -21,8 +21,9 @@ work and records evidence without defining Ash behavior.
 
 Run from the repository root on Linux x86-64 GNU with the Rust toolchain in
 [`rust-toolchain.toml`][rust-pin], cached Cargo dependencies, GNU
-`/usr/bin/time`, Clang, Opt and LLVM ar 21.1.8, CPython 3.12.9, and Node.js
-24.0.1. Put the tools on `PATH` and keep other heavy work off the machine.
+`/usr/bin/time`, Clang, Opt, LLVM objcopy and LLVM ar 21.1.8, CPython 3.12.9,
+and Node.js 24.0.1. Put the tools on `PATH` and keep other heavy work off the
+machine.
 Install TypeScript 5.9.3 from the [lockfile][ts-pin] once:
 
 ```sh
@@ -45,7 +46,7 @@ python3 -B benchmarks/suite/run_suite.py smoke --output target/bench-smoke
 # One warmup and five measurement rounds per case and lane.
 python3 -B benchmarks/suite/run_suite.py full --output target/bench-full
 
-# Independently check the two host profiles and their failure boundaries.
+# Check the two build profiles and their failure boundaries.
 python3 -B benchmarks/suite/run_suite.py probes --output target/bench-probes
 ```
 
@@ -71,8 +72,9 @@ output and teardown.
 The build boundary includes compiler startup, compilation, linking where
 applicable and publication. TypeScript emit has its own samples. Python
 compilation is part of execution. Initial Ash compiler preparation has its
-own receipt entry. Ash host builds share a Cargo dependency cache. Their
-build times depend on cache state.
+own receipt entry. Evaluator builds share a Cargo dependency cache.
+Standalone builds invoke LLVM and the native linker. The evaluator prints
+the result value. The standalone oracle also checks the displayed type.
 
 The monotonic wall clock and Linux `wait4` user and system CPU include the
 GNU time monitor. GNU time reports peak RSS in KiB, including waited-for
@@ -95,20 +97,18 @@ control loop. An [independent oracle](oracles.py) uses an odd-only sieve.
 
 ## Observed Ash boundaries
 
-The native stdout probe writes two bytes and a newline. Both hosts then
-print their own Unit observation. The exact upstream hello case needs one
-unquoted greeting. A separate argv probe reads a live argument byte through
-a linked GNU startup adapter. This puts the exact greeting gap in the
-generated host's output policy.
+The native stdout probe writes two bytes and a newline before the program's
+Unit observation. The upstream hello case requires one unquoted greeting.
+The argv probe reads a live positional argument through a linked GNU startup
+adapter in the evaluator. Standalone checks for `invocation.usage` before
+Ash evaluation because its startup accepts only diagnostic options.
 
-The evaluator runs the canonical U32 remainder probe. Hosted LLVM rejects
-that source during preparation with `build.llvm-unsupported-program`. Both
-hosts run the typed native remainder alternative. The hosted LLVM tail
-and non-tail 600-step probes build, then report `runtime.capacity-exhausted`
-for control frames during evaluation. The evaluator finishes both. The
-roadmap tests bounded control and native alternatives before proposing a
-backend change. Each successful probe covers the operation and input
-in its [definition](probes/cases.json).
+The remainder probes compare the canonical U32 operation and a typed native
+call. The float probe links the provider's `libm.so.6` dependency explicitly.
+The tail and non-tail probes exercise recursion through 600 steps.
+Every probe records the operation and input in its [definition](probes/cases.json).
+The saved hosted LLVM receipts and assessment describe their original
+backend and compiler revision. New receipts identify standalone separately.
 
 ## Build the dashboard from saved receipts
 

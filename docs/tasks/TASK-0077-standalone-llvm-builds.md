@@ -546,6 +546,95 @@ the result-publication boundary, and the reported native traces. Actual host
 allocation failures outside the injected sites remain a coverage gap. The full
 integration gate and hosted LLVM retirement remain pending.
 
+### Issue 5 hosted LLVM retirement
+
+The starting commit is `8fe595dc` on `codex/dn-0077-implementation`.
+The caller audit traced the hosted CLI and `BuildBackend::Llvm` through
+`build_path`, the fixed-handler projection from checked interface linkage,
+the emitter's private image coordinates, and the generated Rust entry's
+evaluator callback table. The evaluator's private image, typed bridges,
+runtime fingerprint, and ordinary handler elaboration have separate callers.
+Standalone consumes the retained checked Pure or Effect program through
+the public prepare and link path. Its control and observation emitters
+both depend on the 512-frame native-stack threshold.
+
+The retained coverage follows the published executables. The standalone
+CLI fixtures compare exact typed results with source Core where available.
+The shared handler matrix checks all 32 inputs, including decline and the
+reply passed to a resumed suffix. The owned-search fixture checks the
+result, two completion refusals, and native completion beyond the spill
+threshold. The scalar fixtures compare the C ABI, including flat pointer
+pairs, against the evaluator and C. The provider matrices cover archive
+and shared-link identity, loader and binding failures, and call order.
+The standalone fixtures inspect native build artifacts and run the
+published program after deleting source or build inputs.
+
+The migrated nominal-result fixture reproduced an observation defect.
+Standalone rendered the built-in null address as `HiddenAddress : Address`.
+Source Core rendered it as `<address> : Address`. The built-in declaration
+has a private constructor. Its authenticated address identity must choose
+the opaque renderer before nominal constructor observation.
+
+Before retirement, the 41 standalone library checks, the 17 valid and 25
+rejected linked corpus cases, the linked native provider and scalar checks,
+and the owned completion probe passed. After moving the threshold into
+standalone and fixing opaque address observation, all 14 migrated CLI
+tests passed, including the scalar and nested address result controls.
+
+The replacement benchmark runners passed against the release compiler at
+`8fe595dc`, with frozen compiler inputs. The full suite passed 90 samples
+across 19 cases with one round and no warmup. The backend probes passed
+28 samples across 14 cases. Standalone rejected positional argv with
+`invocation.usage` and status `2`, as expected. The graph measurements pass
+inputs in source for both Ash builds. The float probe links `libm.so.6`
+explicitly. Search verified hit and miss at depths 6, 9 and 12 through
+source Core, the built evaluator, standalone and CPython. These runs
+establish command and oracle coverage.
+
+The suite commands use `benchmarks/suite/run_suite.py full --repeats 1
+--warmups 0` and `benchmarks/suite/run_suite.py probes`. The search commands
+use `benchmarks/search/run.py --standalone --repeats 1 --warmups 0`, with
+and without `--goal miss`. The receipts are under `target/dn0077-issue5`
+in `suite-full-final`, `suite-probes`, `search-hit` and `search-miss`.
+The dashboard rendered the current receipts alongside the unchanged
+historical hosted LLVM receipts and kept their labels distinct.
+
+The retirement candidate keeps the evaluator image and typed bridges.
+The CLI rejects the retired backend with English and Bulgarian usage.
+The hosted-only qualification script and callback-table fixtures are
+available in the starting tree. Shared evaluator reservation tests and
+standalone linked failure probes continue to cover their respective paths.
+
+The candidate's `ash build --backend standalone` linked and ran Fibonacci
+and the float probe. Fibonacci printed `17711 : Int`. The float probe
+linked the declared provider archive and `libm.so.6` and printed `0.1 : F64`.
+Both ELF executables matched their pre-retirement bytes. The link maps show
+the generated `ash-program.o` and GNU startup. The dynamic dependencies
+are `libc.so.6` for both executables and `libm.so.6` for the float probe.
+The map, symbol and image marker checks found no Rust runtime dependency
+or embedded Core image. The repeated audit used a read-only copy of the
+verified default compiler and matched its hash before and after the
+builds. See `target/dn0077-issue5/final-link-reviewed.log` and the link
+maps under `target/dn0077-issue5/final-link-reviewed`.
+
+`cargo xtask verify` passed all seven fresh stages on the first review
+snapshot in 931 seconds. See `target/dn0077-issue5/verify/latest.json`.
+The explicit LLVM reruns on that snapshot passed 41 standalone library
+checks, the owned completion probe, and 24 linked integration tests.
+The workspace gate also ran the source rejection corpus and the
+localized retired-backend rejection.
+
+Independent review found a missing standalone stdout oracle on dashboard
+measurement cards and ambiguous labels on the historical coverage
+assessment. The dashboard now shows the typed lane oracle and labels the
+historical hosted assessment. Three suite and four dashboard unit tests
+passed. The mixed dashboard rendered both receipt generations and kept
+their raw receipts byte-identical. The reviewer also checked the repeated
+link audit with the pinned compiler. Re-review found no blocking findings
+on the repaired patch (`47589f6d2bf0a3b62dede22e7f24530d4e9fea39d337311c624c217be78d7e80`).
+The fresh gate for the final candidate, including this evidence record,
+is recorded in `target/dn0077-issue5/verify-final/latest.json`.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline

@@ -87,10 +87,8 @@ fn generated_native_pointer_pair_preserves_c_field_order_without_sources() {
 
 #[test]
 #[ignore = "requires the qualified LLVM toolchain and native build cache"]
-fn llvm_native_pointer_pair_matches_core_and_c() {
-    for backend in [BuildBackend::Evaluator, BuildBackend::Llvm] {
-        check_generated_native_pointer_pair(backend);
-    }
+fn standalone_native_pointer_pair_matches_core_and_c() {
+    check_generated_native_pointer_pair(BuildBackend::Standalone);
 }
 
 fn check_generated_native_pointer_pair(backend: BuildBackend) {
@@ -140,13 +138,11 @@ main () = match pair () {{
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
     configuration.cargo_target_directory = Some(target.join("ffi-native-hosts"));
     let prepared = prepare_program(&compiled, configuration).unwrap();
-    assert!(prepared.generated_rust().contains("NativePointerPair"));
-    if backend == BuildBackend::Llvm {
-        assert!(
-            prepared
-                .generated_rust()
-                .contains("__run_private_llvm_image")
-        );
+    if backend == BuildBackend::Standalone {
+        assert!(prepared.generated_rust().is_empty());
+        assert!(prepared.generated_llvm().is_some());
+    } else {
+        assert!(prepared.generated_rust().contains("NativePointerPair"));
     }
     drop(compiled);
     let built = build_prepared(prepared).unwrap_or_else(|error| {
@@ -159,5 +155,10 @@ main () = match pair () {{
     fs::remove_dir_all(fixture.0.join(".ash-build")).unwrap();
     let output = Command::new(built.executable()).output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "21");
+    let expected = if backend == BuildBackend::Standalone {
+        b"21 : Int\n".as_slice()
+    } else {
+        b"21\n".as_slice()
+    };
+    assert_eq!(output.stdout, expected);
 }

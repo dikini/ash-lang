@@ -4,6 +4,7 @@
 - Status: accepted
 - Related: [DN-0072](../design/DN-0072-stage-0-native-executable-requirements.md),
   [AD-0013](AD-0013-generated-native-bridges-and-program-builds.md),
+  [DN-0077](../design/DN-0077-standalone-llvm-core-parity.md),
   [TASK-0077](../tasks/TASK-0077-standalone-llvm-builds.md)
 
 ## Decision
@@ -17,10 +18,10 @@ native inputs.
 
 Use the existing managed construction rules. Preserve ordered tuple preparation,
 variant publication, and backing lifetimes. Charge bounded producer work and
-check actual backing before publication. Use the existing compiled depth
-limit for machine-stack frames, then continue through compiled steps with
-checked explicit activation storage. A proven ordinary tail transfer uses
-a compatible native tail call or replaces the active explicit frame
+check actual backing before publication. At 512 machine-stack frames,
+continue through compiled steps with checked explicit activation storage. A
+proven ordinary tail transfer uses a compatible native tail call or replaces
+the active explicit frame
 without adding a suspended caller. Discharge each scope's native resource
 obligations on normal return. A terminal failure transfers to the invocation
 owner for reporting and managed teardown. Core's terminal failure rules
@@ -42,8 +43,17 @@ from the retained failure without allocating or formatting catalogue messages.
 The backend admits the qualified Core profile at preparation. Expansion of
 that profile follows the gates in [TASK-0077][task]. Core remains the semantic
 oracle for both results and required order. Each post-Core transform validates
-its output. The existing evaluator and hosted LLVM remain available under
-their established build options.
+its output. Keep `evaluator` as the default build option.
+
+### Hosted LLVM retirement
+
+Retire `ash build --backend llvm` and its private Rust-host entry after
+qualifying the standalone replacement against the parity and retained
+coverage gates in DN-0077. `ash build --backend standalone` is the LLVM
+build path on x86-64 GNU. It links generated objects, the platform startup
+and the declared native inputs. The evaluator keeps its checked Core
+image and typed bridges. Original benchmark receipts retain their
+backend and compiler revision. [Retirement evidence][retirement]
 
 ## Context
 
@@ -61,3 +71,5 @@ the full map/fold workload as the timing and allocation baseline.
 [task]: ../tasks/TASK-0077-standalone-llvm-builds.md
 
 [diagnostics]: AD-0010-human-diagnostic-presentation-and-localization.md
+
+[retirement]: ../tasks/TASK-0077-standalone-llvm-builds.md#issue-5-hosted-llvm-retirement

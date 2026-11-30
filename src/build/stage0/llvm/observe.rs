@@ -2,8 +2,7 @@
 
 use std::fmt::Write;
 
-use crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT;
-
+use super::super::NATIVE_STACK_FRAME_SPILL_DEPTH;
 use super::super::ir::{
     DisplayForm, DisplayTarget, LayoutId, OBSERVATION_FAILURE, Program, ResultDisplay,
 };
@@ -144,7 +143,7 @@ read:
     } else {
         // Keep wide observer argument lists out of shallow machine frames.
         let depth_limit = if argument_count <= 16 {
-            LLVM_NATIVE_CALL_DEPTH_LIMIT
+            NATIVE_STACK_FRAME_SPILL_DEPTH
         } else {
             0
         };

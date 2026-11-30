@@ -1034,7 +1034,7 @@ fn standalone_lowers_checked_nullary_constructor_schemes() {
     let prepared = super::prepare_effect(&core, &[], &[], &mut work).unwrap();
     let threshold = format!(
         "icmp ult i32 %depth, {}",
-        crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT
+        super::NATIVE_STACK_FRAME_SPILL_DEPTH
     );
     assert!(prepared.llvm.contains(&threshold));
     let explicit = prepared.llvm.replace(&threshold, "icmp ult i32 %depth, 0");
@@ -3073,7 +3073,7 @@ main () = match M.i32_from_int 42 {
     .unwrap();
     for (name, entry) in [
         (
-            "hosted-i32",
+            "checked-i32",
             fixtures.join("program-build-llvm/checked-i32.ash"),
         ),
         ("checked", fixtures.join("machine-numerics/checked.ash")),

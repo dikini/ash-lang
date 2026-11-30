@@ -969,7 +969,7 @@ runtime-label-requested = Requested additional units
 runtime-label-available = Available additional units
 runtime-label-teardown = First teardown failure
 runtime-label-cleanup = Cleanup status
-invocation-usage = Expected: ash [--message-format human|short|json] [--locale NAME] [--root name=path]... <entry-file>, or ash build --output FILE [--backend llvm|evaluator|standalone] [--target TARGET] [--cargo-target-dir PATH] [--native-static PATH]... [--native-shared PATH]... [--native-static-for LIBRARY=PATH]... [--native-shared-for LIBRARY=PATH]... [--root name=path]... <entry-file>. Options must precede the entry file and may be supplied only once, except roots and native inputs.
+invocation-usage = Expected: ash [--message-format human|short|json] [--locale NAME] [--root name=path]... <entry-file>, or ash build --output FILE [--backend evaluator|standalone] [--target TARGET] [--cargo-target-dir PATH] [--native-static PATH]... [--native-shared PATH]... [--native-static-for LIBRARY=PATH]... [--native-shared-for LIBRARY=PATH]... [--root name=path]... <entry-file>. Options must precede the entry file and may be supplied only once, except roots and native inputs.
 standalone-usage = Expected: executable [--message-format human|short|json] [--locale NAME]. Each option may be supplied once.
 build-failure = Ash could not build the native program: { $detail }.
 check-ffi-failure = Ash could not verify the C headers: { $detail }.
