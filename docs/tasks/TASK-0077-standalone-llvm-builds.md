@@ -453,6 +453,26 @@ Dominated uses can reuse completed slot checks that required no incoming-edge
 assumption and checks that covered every alternative of a forwarded value.
 Repeated joins share nodes while retaining their distinct incoming edges.
 
+At the verifier checkpoint, two checked native operations with the same
+compatible C spelling selected separate evaluator callbacks. The linked
+standalone executable called the first archive's definition for both
+operations. The three-call trace was `A, A, A` instead of Core's `A, B, A`.
+
+Issue 3 keeps one lowered import per authenticated checked operation. The
+[standalone provider assignments](../tools/ash.md#standalone-provider-assignments)
+resolve the defining library to a selected static archive or shared object.
+The archive's adapter binds to local definitions before the final link. The
+shared setup checks the address owner before assigning callable pointers.
+Both paths pass operands and results through the checked ABI at each call.
+Ordinary linker inputs retain interposition and compatible libc imports.
+Provider aliases retain one ABI per export. Static preparation identifies
+the same archive by file identity. Shared startup checks loaded object
+identity before allowing differently typed calls to the same export.
+The split build API checks archive identity again before linking and matches
+qualified selectors against retained canonical source paths. A native dependency
+can use an unambiguous archive export through a weak symbol while the checked
+call retains its local relocation.
+
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline

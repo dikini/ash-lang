@@ -102,10 +102,13 @@ impl DiagnosticOptions {
                             argument.to_str(),
                             Some(
                                 "--output"
+                                    | "--backend"
                                     | "--target"
                                     | "--cargo-target-dir"
                                     | "--native-static"
                                     | "--native-shared"
+                                    | "--native-static-for"
+                                    | "--native-shared-for"
                             )
                         ))
             {

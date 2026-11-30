@@ -17,6 +17,7 @@ use crate::{
 
 mod deep_execution;
 mod generic_observation;
+mod native_binding;
 mod remaining_data;
 mod tail_calls;
 
@@ -44,7 +45,11 @@ fn standalone_preparation_rejects_invalid_return_types() {
     let mut function = ir::Function::new(ir::UNIT, ir::BOOL);
     function.end(0, ir::End::Return(0));
     assert!(matches!(
-        super::prepare(control_fixture(function), &mut TypeWorkBudget::unbounded()),
+        super::prepare(
+            control_fixture(function),
+            &[],
+            &mut TypeWorkBudget::unbounded()
+        ),
         Err(ir::Failure::Invalid(_))
     ));
 }
@@ -63,7 +68,11 @@ fn standalone_preparation_rejects_an_unknown_callee_before_tail_lowering() {
     );
     function.end(block, ir::End::Return(result));
     assert!(matches!(
-        super::prepare(control_fixture(function), &mut TypeWorkBudget::unbounded()),
+        super::prepare(
+            control_fixture(function),
+            &[],
+            &mut TypeWorkBudget::unbounded()
+        ),
         Err(ir::Failure::Invalid(_))
     ));
 }
@@ -98,6 +107,8 @@ fn standalone_tail_lowering_preserves_native_cleanup_after_a_call() {
         name: "fixture_release".to_owned(),
         arguments: Vec::new(),
         result: ir::NativeReturn::Void,
+        library: None,
+        target: Default::default(),
     });
     let mut work = TypeWorkBudget::unbounded();
     lower::normalize(&mut program, &mut work).unwrap();
@@ -612,6 +623,8 @@ fn standalone_verifier_requires_the_native_pair_reply_reservation() {
         name: "fixture_pair".to_owned(),
         arguments: Vec::new(),
         result: ir::NativeReturn::PointerPair,
+        library: None,
+        target: Default::default(),
     });
     let layout = program.layout(true, None, vec![ir::ADDRESS, ir::ADDRESS]);
     let tuple = program.types.len();
@@ -680,6 +693,8 @@ fn standalone_verifier_requires_the_native_pair_reply_reservation() {
         name: "fixture_trace".into(),
         arguments: vec![],
         result: ir::NativeReturn::Void,
+        library: None,
+        target: Default::default(),
     });
     let function = &mut program.functions[0];
     let trace = function.registers.len();
@@ -935,7 +950,7 @@ fn standalone_lowers_checked_nullary_constructor_schemes() {
             expected_value,
             "{name}"
         );
-        let prepared = super::prepare_effect(&core, &[], &mut work).unwrap();
+        let prepared = super::prepare_effect(&core, &[], &[], &mut work).unwrap();
         let binary = link_ir(&directory, name, &graph, &[], &prepared.llvm);
         let output = command(Command::new(binary).env_clear());
         let expected_output = format!("{expected_value} : {expected_type}\n");
@@ -1014,7 +1029,7 @@ fn standalone_lowers_checked_nullary_constructor_schemes() {
     let mut work = TypeWorkBudget::unbounded();
     let graph = lower::lower(&core, &mut work).unwrap();
     assert_eq!(execute::execute(&graph, false).0, Ok(true));
-    let prepared = super::prepare_effect(&core, &[], &mut work).unwrap();
+    let prepared = super::prepare_effect(&core, &[], &[], &mut work).unwrap();
     let threshold = format!(
         "icmp ult i32 %depth, {}",
         crate::eval::LLVM_NATIVE_CALL_DEPTH_LIMIT
@@ -1140,6 +1155,7 @@ fn link_ir(
                 program.uses_packed,
                 program.uses_machine,
                 render,
+                false,
                 program.helper_namespace,
             )
             .as_bytes(),
@@ -1195,6 +1211,8 @@ fn audit(executable: &Path, map: &Path, object: &Path, native_inputs: &[PathBuf]
                             | "libgcc.a"
                             | "libgcc_s.so"
                             | "libgcc_s.so.1"
+                            | "libdl.a"
+                            | "libdl.so"
                             | "libc.so"
                             | "libc.so.6"
                             | "libc_nonshared.a"

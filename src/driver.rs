@@ -55,6 +55,12 @@ pub struct RunConfiguration {
 
 type SourceProvenance = [(ModuleId, Arc<SourceFile>)];
 
+#[derive(Default)]
+struct RetainedSources {
+    files: Vec<(ModuleId, Arc<SourceFile>)>,
+    paths: Vec<(ModuleId, PathBuf)>,
+}
+
 /// An immutable, independently validated whole program prepared for evaluation.
 ///
 /// This owner retains compiler-private Pure or Effect Core, its result type and
@@ -72,7 +78,7 @@ pub struct CompiledProgram {
     ty: IterativeTypeOwner,
     type_display: String,
     compilation_work: crate::compiler_work::CompilationWork,
-    provenance: Vec<(ModuleId, Arc<SourceFile>)>,
+    provenance: RetainedSources,
 }
 
 #[derive(Clone, Copy)]
@@ -102,8 +108,8 @@ impl CompiledProgram {
 
     pub(crate) fn pure_build_input(&self) -> Option<(&ValidatedProgram, &SourceProvenance)> {
         match &self.core {
-            CompiledCore::Pure(program) if !self.provenance.is_empty() => {
-                Some((program, &self.provenance))
+            CompiledCore::Pure(program) if !self.provenance.files.is_empty() => {
+                Some((program, &self.provenance.files))
             }
             CompiledCore::Pure(_) | CompiledCore::Effect(_, _) => None,
         }
@@ -113,8 +119,8 @@ impl CompiledProgram {
         &self,
     ) -> Option<(&ValidatedEffectProgram, &SourceProvenance)> {
         match &self.core {
-            CompiledCore::Effect(program, _) if !self.provenance.is_empty() => {
-                Some((program, &self.provenance))
+            CompiledCore::Effect(program, _) if !self.provenance.files.is_empty() => {
+                Some((program, &self.provenance.files))
             }
             CompiledCore::Pure(_) | CompiledCore::Effect(_, _) => None,
         }
@@ -122,9 +128,13 @@ impl CompiledProgram {
 
     pub(crate) fn effect_build_quote_guards(&self) -> Option<&[crate::core::NodeId]> {
         match &self.core {
-            CompiledCore::Effect(_, guards) if !self.provenance.is_empty() => Some(guards),
+            CompiledCore::Effect(_, guards) if !self.provenance.files.is_empty() => Some(guards),
             CompiledCore::Pure(_) | CompiledCore::Effect(_, _) => None,
         }
+    }
+
+    pub(crate) fn retained_source_paths(&self) -> &[(ModuleId, PathBuf)] {
+        &self.provenance.paths
     }
 
     /// Borrows the structural type of the checked entry result.
@@ -152,7 +162,7 @@ impl fmt::Debug for CompiledProgram {
             .debug_struct("CompiledProgram")
             .field("type_display", &self.type_display)
             .field("compilation_work", &self.compilation_work)
-            .field("source_count", &self.provenance.len())
+            .field("source_count", &self.provenance.files.len())
             .finish_non_exhaustive()
     }
 }
@@ -2934,19 +2944,33 @@ fn retain_source_provenance(
     graph: &ModuleGraph,
     retention: ProvenanceRetention,
     work: &mut TypeWorkBudget,
-) -> Result<Vec<(ModuleId, Arc<SourceFile>)>, ()> {
-    let mut provenance = Vec::new();
+) -> Result<RetainedSources, ()> {
+    let mut provenance = RetainedSources::default();
     if matches!(retention, ProvenanceRetention::Discard) {
         return Ok(provenance);
     }
     // Charge record storage and shared-handle copies before allocating or
     // inspecting the admitted modules. Source bytes themselves remain shared.
-    work.charge(graph.modules().len().checked_mul(2).ok_or(())?)?;
+    work.charge(graph.modules().len().checked_mul(3).ok_or(())?)?;
     provenance
+        .files
+        .try_reserve_exact(graph.modules().len())
+        .map_err(|_| ())?;
+    provenance
+        .paths
         .try_reserve_exact(graph.modules().len())
         .map_err(|_| ())?;
     for module in graph.modules() {
-        provenance.push((module.id(), Arc::clone(module.retained_source())));
+        let canonical = module.canonical_path();
+        let bytes = canonical.as_os_str().as_encoded_bytes().len();
+        work.charge(bytes)?;
+        let mut path = PathBuf::new();
+        path.try_reserve_exact(bytes).map_err(|_| ())?;
+        path.push(canonical);
+        provenance
+            .files
+            .push((module.id(), Arc::clone(module.retained_source())));
+        provenance.paths.push((module.id(), path));
     }
     Ok(provenance)
 }
@@ -4220,7 +4244,7 @@ where
         ty,
         type_display,
         compilation_work: *compilation_work,
-        provenance: Vec::new(),
+        provenance: RetainedSources::default(),
     })
 }
 
@@ -4251,7 +4275,7 @@ where
         ty,
         type_display,
         compilation_work: *compilation_work,
-        provenance: Vec::new(),
+        provenance: RetainedSources::default(),
     })
 }
 
@@ -4454,6 +4478,7 @@ mod tests {
         assert!(
             compiled
                 .provenance
+                .files
                 .iter()
                 .all(|(_, source)| !std::path::Path::new(source.display_path()).exists())
         );

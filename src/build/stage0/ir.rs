@@ -155,6 +155,8 @@ pub struct NativeImport {
     pub name: String,
     pub arguments: Vec<NativeArgument>,
     pub result: NativeReturn,
+    pub library: Option<(crate::foreign::checked_source::NativeLibraryId, String)>,
+    pub target: super::native_symbols::Target,
 }
 
 impl NativeImport {

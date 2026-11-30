@@ -1,6 +1,7 @@
 //! Native tool invocation for matching-compiler evaluator hosts.
 
 use std::{
+    collections::{HashMap, HashSet},
     error::Error,
     fmt, fs, io,
     io::Read,
@@ -17,7 +18,7 @@ use crate::{
 
 use super::{
     artifacts::{ArtifactFailure, GeneratedArtifacts},
-    emit, image,
+    emit, image, stage0,
 };
 
 /// The single native target supported by the first program-build slice.
@@ -46,8 +47,8 @@ pub struct BuildConfiguration {
     pub backend: BuildBackend,
     /// Optional shared Cargo cache. No cache is copied into a generated project.
     pub cargo_target_directory: Option<PathBuf>,
-    /// Ordered whole-program linker dependencies; these grant no native dispatch authority.
-    /// Shared libraries use the caller's ordinary loader configuration; no rpath is added.
+    /// Ordered linker inputs and optional standalone provider assignments.
+    /// Native files supply implementations of already checked operations.
     pub native_inputs: Vec<NativeLinkInput>,
 }
 
@@ -65,9 +66,9 @@ impl BuildConfiguration {
     }
 }
 
-/// Explicit native linker files for the bounded GNU64 target.
+/// Native link inputs and provider assignments for the bounded GNU64 target.
 ///
-/// Order is preserved for the native linker, including archive dependency order.
+/// Whole-program inputs preserve native linker order, including archive dependencies.
 /// File-kind checks do not certify exported symbols, headers or binary behavior.
 #[derive(Clone, Debug)]
 pub enum NativeLinkInput {
@@ -75,18 +76,58 @@ pub enum NativeLinkInput {
     StaticArchive(PathBuf),
     /// An ordinary ELF64 little-endian x86_64 shared object.
     SharedLibrary(PathBuf),
+    /// An archive supplying the required symbols of one checked standalone library.
+    StaticProvider {
+        /// Defining library name, optionally qualified as `SOURCE#LIBRARY`.
+        library: String,
+        /// Existing regular archive.
+        path: PathBuf,
+    },
+    /// A standalone provider opened by pathname at executable startup.
+    SharedProvider {
+        /// Defining library name, optionally qualified as `SOURCE#LIBRARY`.
+        library: String,
+        /// Provider path, interpreted relative to the build working directory.
+        path: PathBuf,
+    },
 }
 impl NativeLinkInput {
     fn path(&self) -> &Path {
         match self {
-            Self::StaticArchive(path) | Self::SharedLibrary(path) => path,
+            Self::StaticArchive(path)
+            | Self::SharedLibrary(path)
+            | Self::StaticProvider { path, .. }
+            | Self::SharedProvider { path, .. } => path,
         }
     }
     fn replace_path(&mut self, replacement: PathBuf) {
         match self {
-            Self::StaticArchive(path) | Self::SharedLibrary(path) => *path = replacement,
+            Self::StaticArchive(path)
+            | Self::SharedLibrary(path)
+            | Self::StaticProvider { path, .. }
+            | Self::SharedProvider { path, .. } => *path = replacement,
         }
     }
+}
+
+type ArchiveIdentity = (u64, u64);
+
+#[cfg(unix)]
+fn archive_identity(path: &Path) -> io::Result<ArchiveIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(path)?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(not(unix))]
+fn archive_identity(_path: &Path) -> io::Result<ArchiveIdentity> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+#[derive(Default)]
+struct StandaloneProviders<'a> {
+    selections: Vec<stage0::Selection<'a>>,
+    archive_files: Vec<(usize, ArchiveIdentity)>,
 }
 
 /// Completed private Core preparation, generated Rust and any exact encoded
@@ -104,6 +145,9 @@ pub struct PreparedProgramBuild {
     packed_runtime: bool,
     machine_runtime: bool,
     render_runtime: bool,
+    shared_runtime: bool,
+    archive_bindings: Vec<stage0::ArchiveBinding>,
+    archive_files: Vec<(usize, ArchiveIdentity)>,
     helper_namespace: Option<usize>,
     preparation_work: usize,
     compilation_work: CompilationWork,
@@ -186,6 +230,7 @@ enum Failure {
     Standalone(super::stage0::Failure),
     InvalidOutput,
     InvalidNativeInput(usize),
+    ChangedArchive(usize),
     PreparationResource,
     Bridge(super::bridge::ForeignBridgeFailure),
     Image(image::ImageFailure),
@@ -214,7 +259,7 @@ impl BuildFailure {
             Failure::Standalone(super::stage0::Failure::Resource) => "build.preparation-resource",
             Failure::Standalone(super::stage0::Failure::Invalid(_)) => "build.llvm-validation",
             Failure::InvalidOutput => "build.invalid-output",
-            Failure::InvalidNativeInput(_) => "build.native-input",
+            Failure::InvalidNativeInput(_) | Failure::ChangedArchive(_) => "build.native-input",
             Failure::PreparationResource => "build.preparation-resource",
             Failure::Bridge(_) => "build.bridge-preparation",
             Failure::Image(_) => "build.core-preparation",
@@ -235,7 +280,7 @@ impl BuildFailure {
             | Failure::Llvm(super::llvm::Failure::Unsupported)
             | Failure::Standalone(super::stage0::Failure::Unsupported(_))
             | Failure::InvalidOutput => "invocation",
-            Failure::InvalidNativeInput(_) => "input",
+            Failure::InvalidNativeInput(_) | Failure::ChangedArchive(_) => "input",
             Failure::PreparationResource | Failure::Bridge(_) => "compiler",
             Failure::Io(_) | Failure::NativeTool(_) => "input",
             Failure::Source(_) => "source",
@@ -313,6 +358,12 @@ impl fmt::Display for BuildFailure {
                 formatter,
                 "native input {index} is not a supported regular archive/shared object"
             ),
+            Failure::ChangedArchive(index) => {
+                write!(
+                    formatter,
+                    "native provider archive {index} changed after preparation"
+                )
+            }
             Failure::PreparationResource => {
                 formatter.write_str("native program preparation work or storage admission refused")
             }
@@ -397,9 +448,16 @@ fn prepare_program_with_linkage(
         TypeWorkBudget::default()
     };
     let mut llvm = None;
-    // Native filesystem inputs are checked before emission/tool execution. This
-    // check grants no source contract authority and performs no Ash checking.
+    // Whole-program files and archives are checked before emission. Explicit
+    // shared providers are opened by the executable.
     for (index, input) in configuration.native_inputs.iter_mut().enumerate() {
+        let explicit = matches!(
+            input,
+            NativeLinkInput::StaticProvider { .. } | NativeLinkInput::SharedProvider { .. }
+        );
+        if explicit && configuration.backend != BuildBackend::Standalone {
+            return Err(BuildFailure(Failure::UnsupportedProgram));
+        }
         work.charge(
             input
                 .path()
@@ -410,18 +468,29 @@ fn prepare_program_with_linkage(
                 .ok_or(BuildFailure(Failure::PreparationResource))?,
         )
         .map_err(|()| BuildFailure(Failure::PreparationResource))?;
-        let path = fs::canonicalize(input.path())?;
+        let path = if matches!(input, NativeLinkInput::SharedProvider { .. }) {
+            std::path::absolute(input.path())?
+        } else {
+            fs::canonicalize(input.path())?
+        };
         work.charge(path.as_os_str().as_encoded_bytes().len())
             .map_err(|()| BuildFailure(Failure::PreparationResource))?;
         input.replace_path(path);
         validate_native_input(input, index)?;
     }
     if configuration.backend == BuildBackend::Standalone {
+        let mut archive_files = Vec::new();
         let code = if let Some((core, _)) = program.effect_build_input() {
             let guards = program
                 .effect_build_quote_guards()
                 .ok_or(BuildFailure(Failure::UnsupportedProgram))?;
-            super::stage0::prepare_effect(core, guards, &mut work)
+            let providers = provider_selections(
+                &configuration.native_inputs,
+                program.retained_source_paths(),
+                &mut work,
+            )?;
+            archive_files = providers.archive_files;
+            stage0::prepare_effect(core, guards, &providers.selections, &mut work)
         } else if let Some((core, _)) = program.pure_build_input() {
             if !configuration.native_inputs.is_empty() {
                 return Err(BuildFailure(Failure::UnsupportedProgram));
@@ -440,6 +509,9 @@ fn prepare_program_with_linkage(
             packed_runtime: code.packed_runtime,
             machine_runtime: code.machine_runtime,
             render_runtime: code.render_runtime,
+            shared_runtime: code.shared_runtime,
+            archive_bindings: code.archive_bindings,
+            archive_files,
             helper_namespace: code.helper_namespace,
             preparation_work: work.used(),
             compilation_work: *program.compilation_work(),
@@ -511,22 +583,92 @@ fn prepare_program_with_linkage(
         packed_runtime: false,
         machine_runtime: false,
         render_runtime: false,
+        shared_runtime: false,
+        archive_bindings: Vec::new(),
+        archive_files: Vec::new(),
         helper_namespace: None,
         preparation_work: work.used(),
         compilation_work: *program.compilation_work(),
     })
 }
 
+fn provider_selections<'a>(
+    inputs: &'a [NativeLinkInput],
+    source_paths: &[(crate::module::ModuleId, PathBuf)],
+    work: &mut TypeWorkBudget,
+) -> Result<StandaloneProviders<'a>, BuildFailure> {
+    let resource = || BuildFailure(Failure::PreparationResource);
+    let mut providers = StandaloneProviders::default();
+    let mut archives = HashMap::new();
+    for (index, input) in inputs.iter().enumerate() {
+        let (selector, target) = match input {
+            NativeLinkInput::StaticProvider { library, path } => {
+                let archive = archive_identity(path)?;
+                providers
+                    .archive_files
+                    .try_reserve(1)
+                    .map_err(|_| resource())?;
+                providers.archive_files.push((index, archive));
+                archives.try_reserve(1).map_err(|_| resource())?;
+                let input = *archives.entry(archive).or_insert(index);
+                (library, stage0::Target::Archive(input))
+            }
+            NativeLinkInput::SharedProvider { library, path } => {
+                (library, stage0::Target::Shared(path.clone()))
+            }
+            _ => continue,
+        };
+        work.charge(1 + selector.len()).map_err(|_| resource())?;
+        let (module, library) = if let Some((source, library)) = selector.rsplit_once('#') {
+            let source = std::path::absolute(source)?;
+            let mut module = None;
+            for (id, canonical) in source_paths {
+                work.charge(1 + canonical.as_os_str().as_encoded_bytes().len())
+                    .map_err(|_| resource())?;
+                if source == *canonical {
+                    module = Some(*id);
+                    break;
+                }
+            }
+            let module = module.ok_or_else(|| {
+                BuildFailure(Failure::Standalone(
+                    "native provider source selector matches no module".into(),
+                ))
+            })?;
+            (Some(module), library)
+        } else {
+            (None, selector.as_str())
+        };
+        providers
+            .selections
+            .try_reserve(1)
+            .map_err(|_| resource())?;
+        providers.selections.push(stage0::Selection {
+            library,
+            module,
+            target,
+        });
+    }
+    Ok(providers)
+}
+
 // Fixed-size binary-kind check only. It does not parse archive members or
 // supply ABI/contract facts; ordinary linker failures remain native-tool errors.
 fn validate_native_input(input: &NativeLinkInput, index: usize) -> Result<(), BuildFailure> {
     let invalid = || BuildFailure(Failure::InvalidNativeInput(index));
+    if matches!(input, NativeLinkInput::SharedProvider { .. }) {
+        return if input.path().as_os_str().as_encoded_bytes().contains(&0) {
+            Err(invalid())
+        } else {
+            Ok(())
+        };
+    }
     let mut file = fs::File::open(input.path())?;
     if !file.metadata()?.is_file() {
         return Err(invalid());
     }
     match input {
-        NativeLinkInput::StaticArchive(_) => {
+        NativeLinkInput::StaticArchive(_) | NativeLinkInput::StaticProvider { .. } => {
             let mut header = [0; 8];
             file.read_exact(&mut header).map_err(|_| invalid())?;
             if &header != b"!<arch>\n" {
@@ -546,6 +688,7 @@ fn validate_native_input(input: &NativeLinkInput, index: usize) -> Result<(), Bu
                 return Err(invalid());
             }
         }
+        NativeLinkInput::SharedProvider { .. } => unreachable!("validated above"),
     }
     Ok(())
 }
@@ -657,7 +800,7 @@ pub fn build_prepared(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Bu
     let build_log = project.join("native-build.log");
     let log = fs::File::create(&build_log)?;
     let llvm_object = if let Some(ir) = prepared.llvm {
-        Some(compile_llvm(&project, &build_log, &log, &ir)?)
+        Some(compile_llvm(&project, &build_log, &log, "ash-module", &ir)?)
     } else {
         None
     };
@@ -733,6 +876,11 @@ pub fn build_prepared(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Bu
 }
 
 fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, BuildFailure> {
+    for (index, identity) in &prepared.archive_files {
+        if archive_identity(prepared.configuration.native_inputs[*index].path())? != *identity {
+            return Err(BuildFailure(Failure::ChangedArchive(*index)));
+        }
+    }
     let output = std::path::absolute(&prepared.configuration.output)?;
     let parent = output
         .parent()
@@ -743,8 +891,10 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     let ir = prepared
         .llvm
         .expect("standalone preparation produces LLVM IR");
-    let object = compile_llvm(&project, &build_log, &log, &ir)?;
-    let integer_object = if prepared.integer_runtime || prepared.render_runtime {
+    let object = compile_llvm(&project, &build_log, &log, "ash-module", &ir)?;
+    let uses_runtime =
+        prepared.integer_runtime || prepared.render_runtime || prepared.shared_runtime;
+    let integer_object = if uses_runtime {
         let source = project.join("integer-runtime.c");
         let object = project.join("integer-runtime.o");
         fs::write(
@@ -754,6 +904,7 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
                 prepared.packed_runtime,
                 prepared.machine_runtime,
                 prepared.render_runtime,
+                prepared.shared_runtime,
                 prepared.helper_namespace,
             )
             .as_bytes(),
@@ -817,19 +968,39 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
         return Err(BuildFailure(Failure::NativeTool(build_log)));
     }
     let staging = project.join("linked-program");
+    let mut archives = HashMap::<_, Vec<_>>::new();
+    for binding in &prepared.archive_bindings {
+        archives.entry(binding.input).or_default().push(binding);
+    }
+    let mut inputs = Vec::new();
     for (index, input) in prepared.configuration.native_inputs.iter().enumerate() {
         validate_native_input(input, index)?;
+        match input {
+            NativeLinkInput::StaticProvider { path, .. } => {
+                if let Some(bindings) = archives.remove(&index) {
+                    inputs.push(bind_archive(
+                        &project,
+                        &build_log,
+                        &log,
+                        index,
+                        path,
+                        &bindings,
+                        prepared.helper_namespace,
+                    )?);
+                }
+            }
+            NativeLinkInput::SharedProvider { .. } => {}
+            _ => inputs.push(input.path().to_owned()),
+        }
     }
-    let status = Command::new("clang-21")
-        .arg(format!("--target={NATIVE_TARGET}"))
+    let mut link = Command::new("clang-21");
+    link.arg(format!("--target={NATIVE_TARGET}"))
         .arg(link_object)
-        .args(
-            prepared
-                .configuration
-                .native_inputs
-                .iter()
-                .map(NativeLinkInput::path),
-        )
+        .args(inputs);
+    if prepared.shared_runtime {
+        link.arg("-ldl");
+    }
+    let status = link
         .arg("-Xlinker")
         .arg("-Map")
         .arg("-Xlinker")
@@ -857,10 +1028,69 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     })
 }
 
+fn bind_archive(
+    project: &Path,
+    build_log: &Path,
+    log: &fs::File,
+    index: usize,
+    archive: &Path,
+    bindings: &[&stage0::ArchiveBinding],
+    namespace: Option<usize>,
+) -> Result<PathBuf, BuildFailure> {
+    let adapter = compile_llvm(
+        project,
+        build_log,
+        log,
+        &format!("native-adapter-{index}"),
+        &stage0::archive_adapter(bindings, namespace),
+    )?;
+    let object = project.join(format!("native-archive-{index}.o"));
+    let mut link = Command::new("clang-21");
+    link.arg(format!("--target={NATIVE_TARGET}"))
+        .args(["-nostdlib", "-r"])
+        .arg(adapter)
+        .args(["-Xlinker", "-Map", "-Xlinker"])
+        .arg(project.join(format!("native-archive-{index}.map")));
+    let mut symbols = HashSet::new();
+    let mut localize = Command::new("llvm-objcopy-21");
+    // Resolve in the selected archive alone, then make the relocations in the
+    // adapter refer to local definitions before combining different providers.
+    for binding in bindings {
+        if symbols.insert(&binding.symbol) {
+            link.args(["-Xlinker", "--require-defined", "-Xlinker"])
+                .arg(&binding.symbol);
+            localize.arg(format!("--localize-symbol={}", binding.symbol));
+            if binding.export {
+                // Keep the checked relocation local. An ordinary dependency can
+                // use a separate weak symbol at the same address.
+                let export = stage0::archive_export_name(namespace, binding.index);
+                link.arg("-Xlinker")
+                    .arg(format!("--defsym={export}=\"{}\"", binding.symbol));
+                localize
+                    .arg(format!("--weaken-symbol={export}"))
+                    .arg(format!("--redefine-sym={export}={}", binding.symbol));
+            }
+        }
+    }
+    link.arg(archive).arg("-o").arg(&object);
+    localize.arg(&object);
+    for mut tool in [link, localize] {
+        let status = tool
+            .stdout(Stdio::from(log.try_clone()?))
+            .stderr(Stdio::from(log.try_clone()?))
+            .status();
+        if !status.is_ok_and(|status| status.success()) {
+            return Err(BuildFailure(Failure::NativeTool(build_log.to_path_buf())));
+        }
+    }
+    Ok(object)
+}
+
 fn compile_llvm(
     project: &Path,
     log_path: &Path,
     log: &fs::File,
+    stem: &str,
     ir: &str,
 ) -> Result<PathBuf, BuildFailure> {
     use io::Write;
@@ -882,8 +1112,8 @@ fn compile_llvm(
     }
     let mut diagnostics = log.try_clone()?;
     diagnostics.write_all(&version.stdout)?;
-    let source = project.join("ash-module.ll");
-    let object = project.join("ash-module.o");
+    let source = project.join(format!("{stem}.ll"));
+    let object = project.join(format!("{stem}.o"));
     fs::write(&source, ir)?;
     let mut verifier = Command::new("opt-21");
     verifier

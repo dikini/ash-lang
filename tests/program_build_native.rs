@@ -113,6 +113,7 @@ fn build_case(
         let (option, library) = match &native {
             NativeLinkInput::StaticArchive(path) => ("--native-static", path),
             NativeLinkInput::SharedLibrary(path) => ("--native-shared", path),
+            _ => unreachable!("whole-program fixture input"),
         };
         let cache = std::env::var_os("CARGO_TARGET_DIR")
             .map(PathBuf::from)

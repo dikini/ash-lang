@@ -20,6 +20,8 @@ Address-pair results, Unit as C void, and by-value machine scalars.
 ```text
 ash build --output ./program [--backend evaluator|llvm|standalone] \
     [--target TARGET] [--cargo-target-dir PATH] \
+    [--native-static-for LIBRARY=PATH]... \
+    [--native-shared-for LIBRARY=PATH]... \
     [--native-static PATH]... [--native-shared PATH]... entry.ash
 ./program
 ```
@@ -161,9 +163,9 @@ input options below. The executable entry and process ABI names retain
 their platform roles. Generated helpers use names distinct from checked
 provider symbols. The build uses `llvm-objcopy-21` to localize the helpers
 after joining its generated objects and before linking provider objects.
-ABI-compatible declarations can share
-the fixed signatures of C runtime functions such as `malloc` and `free`.
-References use normal native linker binding, including symbol interposition.
+Direct imports can share the fixed signatures of C runtime functions such as
+`malloc` and `free` when their checked ABIs are compatible. They use normal
+native linker binding, including symbol interposition.
 A callable with a latent native request can be observed without a linked
 provider when the program never installs an interpretation for the request.
 
@@ -171,7 +173,7 @@ Preparation lowers validated Core to typed blocks. The executable starts
 through the platform C startup, runs generated code, and prints its result
 with its type. Compound results use renderers generated for the checked
 type. The executable finishes rendering before writing the result to stdout.
-It links with the platform C library and each declared native input. The
+It links with the platform C library and the declared linker inputs. The
 build retains `ash-module.ll`, `ash-module.o`, the localized
 `ash-program.o`, the native link map, and the native build log in
 `.ash-build`. The Cargo cache option applies to hosted builds.
@@ -241,10 +243,44 @@ contract facts or prove that a binary follows the authored signature and foreign
 assumptions. The generated host sets up the linked bridge registrations and their
 compiler-established associations before Ash execution.
 
-Shared dependencies use the system loader. The build emits no automatic rpath
-and provides no runtime library-name resolver. Install dependencies in the
-loader's search path or set `LD_LIBRARY_PATH` explicitly for the generated
-process. A missing shared dependency can prevent the host from starting.
+Ordinary shared dependencies use the system loader. The build emits no
+automatic rpath. Install dependencies in the loader's search path or set
+`LD_LIBRARY_PATH` explicitly for the generated process. A missing shared
+dependency can prevent the host from starting.
+
+#### Standalone provider assignments
+
+Use `--native-static-for LIBRARY=PATH` or `--native-shared-for LIBRARY=PATH`
+to assign one provider to a defining Ash `foreign library`. Use
+`SOURCE#LIBRARY` in place of `LIBRARY` when multiple required libraries share
+that declaration name. `SOURCE` uses the defining file's UTF-8 canonical path,
+which can be written relative to the build working directory. The Rust API
+matches the retained path even after the source file has been removed. It
+exposes the same assignments as
+`NativeLinkInput::StaticProvider` and `NativeLinkInput::SharedProvider`.
+Assignments apply to the original checked library, including operations imported
+through aliases or re-exports.
+
+ABI-compatible direct imports with the same link name share the ordinary
+linker binding. Use explicit assignments to distinguish providers for that
+name. One selected provider can supply an export to multiple
+checked operations when their ABIs agree. This also applies when paths refer to
+the same archive or open the same shared object.
+
+A static assignment resolves each required symbol within the specified archive
+during linking. Unambiguous C exports from selected archives remain available
+as weak symbols for ordinary native dependencies. Checked calls use the selected
+definition. The final link preserves native input order. A failure preserves an
+existing output. The build retains each selected archive's adapter and partial
+link map alongside the final link map.
+
+A shared assignment records the provider's absolute pathname. The executable
+opens that file and resolves its required exports before running Ash. The
+provider's dependencies use the platform loader search rules. A failure to open
+the file, load its dependencies, or resolve a callable owned by that file exits
+with status 2 and reports `runtime.foreign-binding`. A dependency export at a
+different address owner cannot supply the checked binding. Ordinary
+`--native-shared` inputs still use platform startup and interposition.
 
 ### Supported foreign execution
 

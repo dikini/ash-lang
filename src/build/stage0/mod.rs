@@ -30,9 +30,18 @@ pub(super) fn native_runtime_source(
     packed: bool,
     machine: bool,
     render: bool,
+    shared: bool,
     helper_namespace: Option<usize>,
 ) -> Cow<'static, str> {
-    let code = runtime_source(integers, packed, machine, render);
+    let mut code = runtime_source(integers, packed, machine, render);
+    if shared {
+        let loader = include_str!("native_binding.c");
+        code = if integers || render {
+            Cow::Owned([loader, &code].concat())
+        } else {
+            Cow::Borrowed(loader)
+        };
+    }
     if let Some(namespace) = helper_namespace {
         Cow::Owned(code.replace(
             native_symbols::HELPER_PREFIX,
@@ -72,27 +81,39 @@ pub(super) struct PreparedCode {
     pub packed_runtime: bool,
     pub machine_runtime: bool,
     pub render_runtime: bool,
+    pub shared_runtime: bool,
+    pub archive_bindings: Vec<ArchiveBinding>,
 }
 
 pub(super) fn prepare_effect(
     core: &ValidatedEffectProgram,
     quote_guards: &[NodeId],
+    selections: &[Selection<'_>],
     work: &mut TypeWorkBudget,
 ) -> Result<PreparedCode, Failure> {
-    prepare(lower::lower_effect(core, quote_guards, work)?, work)
+    prepare(
+        lower::lower_effect(core, quote_guards, work)?,
+        selections,
+        work,
+    )
 }
 
 pub(super) fn prepare_pure(
     core: &ValidatedProgram,
     work: &mut TypeWorkBudget,
 ) -> Result<PreparedCode, Failure> {
-    prepare(lower::lower_pure(core, work)?, work)
+    prepare(lower::lower_pure(core, work)?, &[], work)
 }
 
-fn prepare(mut program: ir::Program, work: &mut TypeWorkBudget) -> Result<PreparedCode, Failure> {
+fn prepare(
+    mut program: ir::Program,
+    selections: &[Selection<'_>],
+    work: &mut TypeWorkBudget,
+) -> Result<PreparedCode, Failure> {
     lower::normalize(&mut program, work)?;
     tail::lower(&mut program, work)?;
     verify::program(&program, work)?;
+    let archive_bindings = native_symbols::bind(&mut program, selections, work)?;
     Ok(PreparedCode {
         llvm: llvm::emit(&program, None, false, work)?,
         helper_namespace: program.helper_namespace,
@@ -100,7 +121,11 @@ fn prepare(mut program: ir::Program, work: &mut TypeWorkBudget) -> Result<Prepar
         packed_runtime: program.uses_packed,
         machine_runtime: program.uses_machine,
         render_runtime: program.recursive_data && program.display.is_some(),
+        shared_runtime: native_symbols::loads_providers(&program),
+        archive_bindings,
     })
 }
 
 pub(super) use ir::Failure;
+pub(super) use llvm::native::archive_adapter;
+pub(super) use native_symbols::{ArchiveBinding, Selection, Target, archive_export_name};

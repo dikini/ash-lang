@@ -19,6 +19,7 @@ pub(super) fn emit(
     display: &ResultDisplay,
     entry: &str,
     work: u64,
+    providers: &str,
 ) {
     for (name, text) in [
         ("open", "("),
@@ -91,7 +92,7 @@ entry:
   %length = alloca i64
   store %invocation {{ptr null, i64 {work}, i8 0, i64 0}}, ptr %ctx
   store ptr null, ptr %buffer
-  %evaluated = call {{ i1, {result} }} @__ash_s0_{entry}(ptr %ctx, i8 0, ptr null, i32 0)
+{providers}  %evaluated = call {{ i1, {result} }} @__ash_s0_{entry}(ptr %ctx, i8 0, ptr null, i32 0)
   %ok = extractvalue {{ i1, {result} }} %evaluated, 0
   br i1 %ok, label %observe, label %failed
 observe:

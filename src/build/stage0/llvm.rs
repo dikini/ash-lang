@@ -15,7 +15,7 @@ use super::{
 
 mod control;
 mod machine;
-mod native;
+pub(super) mod native;
 mod observe;
 mod packed;
 
@@ -127,14 +127,17 @@ pub(super) fn emit_with_runtime_work(
         "closure0"
     };
     if let Some(display) = &program.display {
-        observe::emit(&mut ir, program, display, entry, runtime_work);
+        let providers = native::entry_setup(program, "failed", work)?;
+        observe::emit(&mut ir, program, display, entry, runtime_work, &providers);
     } else {
+        let providers = native::entry_setup(program, "failure", work)?;
         emit_main(
             &mut ir,
             entry,
             program.functions[0].result == INT,
             report_allocations,
             runtime_work,
+            &providers,
         );
     }
     work.charge(ir.len()).map_err(|()| Failure::Resource)?;
@@ -592,7 +595,14 @@ fn emit_instructions(
                 arguments,
                 backing,
             } => {
-                native::emit_call(ir, &program.imports[*import], *reg, arguments, *backing);
+                native::emit_call(
+                    ir,
+                    &program.imports[*import],
+                    *import,
+                    *reg,
+                    arguments,
+                    *backing,
+                );
             }
             Instruction::Field {
                 record,
@@ -824,7 +834,14 @@ fn emit_callable(
     writeln!(ir, "  %header = insertvalue {{ i1, {returned} }} zeroinitializer, i1 %status, 0\n  %reply = insertvalue {{ i1, {returned} }} %header, {returned} %{value}, 1\n  ret {{ i1, {returned} }} %reply\n}}").unwrap();
 }
 
-fn emit_main(ir: &mut String, entry: &str, integer: bool, report_allocations: bool, work: u64) {
+fn emit_main(
+    ir: &mut String,
+    entry: &str,
+    integer: bool,
+    report_allocations: bool,
+    work: u64,
+    providers: &str,
+) {
     for (name, message) in [
         ("true", "true : Bool"),
         ("false", "false : Bool"),
@@ -870,7 +887,7 @@ define i32 @main() {{
 entry:
   %ctx = alloca %invocation
   store %invocation {{ptr null, i64 {work}, i8 0, i64 0}}, ptr %ctx
-  %evaluated = call {{ i1, {result} }} @__ash_s0_{entry}(ptr %ctx, i8 0, ptr null, i32 0)
+{providers}  %evaluated = call {{ i1, {result} }} @__ash_s0_{entry}(ptr %ctx, i8 0, ptr null, i32 0)
   %ok = extractvalue {{ i1, {result} }} %evaluated, 0
   br i1 %ok, label %success, label %failure
 success:

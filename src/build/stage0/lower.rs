@@ -106,6 +106,7 @@ fn lower_checked(
         intrinsic_functions: HashMap::new(),
         nominals: HashMap::new(),
         interpreted,
+        native_imports: HashMap::new(),
         program: Program {
             helper_namespace: None,
             types: vec![
@@ -188,7 +189,6 @@ fn lower_checked(
     if !matches!(result_source.unqualified_shape(), Type::Bool | Type::Int) {
         lower.program.display = Some(lower.observe_result(result_source)?);
     }
-    super::native_symbols::validate_imports(&lower.program)?;
     lower.program.helper_namespace =
         super::native_symbols::helper_namespace(&lower.program, lower.work)?;
     lower.program.functions = lower
@@ -250,6 +250,7 @@ struct Lowering<'a> {
     intrinsic_functions: HashMap<NodeId, FunctionId>,
     nominals: HashMap<NominalTypeId, Ty>,
     interpreted: HashSet<OperationId>,
+    native_imports: HashMap<OperationId, usize>,
     program: Program,
 }
 
@@ -813,31 +814,30 @@ impl<'a> Lowering<'a> {
             }
             _ => return Err("native result does not match the checked ABI".into()),
         };
+        if let Some(&index) = self.native_imports.get(&operation) {
+            return Ok(Some(index));
+        }
         let name = symbol.symbol().native_name();
-        self.pay(name.len())?;
+        let library = symbol.prepared().name();
+        self.pay(name.len() + library.len() + symbol.arguments().len() + 1)?;
         let import = NativeImport {
             name: name.to_owned(),
             arguments: symbol.arguments().to_vec(),
             result,
+            library: Some((symbol.library(), library.to_owned())),
+            target: Default::default(),
         };
-        let mut existing = None;
-        for (index, declaration) in self.program.imports.iter().enumerate() {
-            if declaration.name != name {
-                continue;
-            }
-            if !declaration.same_abi(&import) {
-                return Err("native link name has incompatible checked signatures".into());
-            }
-            if *declaration == import {
-                existing = Some(index);
-                break;
-            }
-        }
-        Ok(Some(existing.unwrap_or_else(|| {
-            let index = self.program.imports.len();
-            self.program.imports.push(import);
-            index
-        })))
+        self.native_imports
+            .try_reserve(1)
+            .map_err(|_| Failure::Resource)?;
+        self.program
+            .imports
+            .try_reserve(1)
+            .map_err(|_| Failure::Resource)?;
+        let index = self.program.imports.len();
+        self.program.imports.push(import);
+        self.native_imports.insert(operation, index);
+        Ok(Some(index))
     }
 
     fn invoke_native(
