@@ -155,6 +155,13 @@ and exclusions remain at their linked owners.
 - [Rank-1 integration evidence](mini-ash/rank-1-polymorphism/evidence.md) —
   cross-stage evidence for Mini-Ash's final semantic increment.
 
+### Separate compilation drafts
+
+- [DN-0078: Verified Core Modules](DN-0078-verified-core-modules.md)
+  explores reusable module proofs, a private cache, and distributable Core.
+- [DN-0079: Compiled Native Modules](DN-0079-compiled-native-modules.md)
+  explores the Ash calling convention, checked metadata, and native linkage.
+
 ### Compiler transformations and backends
 
 - [DN-0077: Standalone LLVM parity with Core and retirement of hosted LLVM](DN-0077-standalone-llvm-core-parity.md)
