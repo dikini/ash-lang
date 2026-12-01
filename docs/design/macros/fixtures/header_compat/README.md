@@ -26,4 +26,4 @@ module staging rule.
 
 Both expression-only graphs returned 42 with the earlier expression-slice
 compiler. [TASK-0068](../../../../tasks/TASK-0068-top-level-declaration-macros.md)
-records the later delivery evidence and remaining gates.
+records the later retained delivery and acceptance.

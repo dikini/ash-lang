@@ -2,7 +2,7 @@
 
 These fixed I19 graphs supplement the identifier and type captures in the
 declaration-form fixtures. [TASK-0068](../../../../tasks/TASK-0068-top-level-declaration-macros.md)
-records the delivery evidence and remaining gates.
+records the retained delivery and acceptance.
 
 - `main.ash` captures an expression, a pattern, and a complete braced
   signature-and-equation declaration; matches an empty `*`; and generates two

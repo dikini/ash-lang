@@ -8,24 +8,28 @@ whose results remain experimental evidence.
 
 Use [the template](template.md), allocate the next `DN-NNNN` ID, and link related artifacts. When a non-language choice converges, record it in an architectural decision. When a language-semantic change becomes concrete, write a change proposal.
 
-## Accepted ffi-ash designs
+## Accepted and implemented designs
 
-The [ffi-ash closure report](ffi-ash/closure.md) records the official checkpoint,
-design-branch reconciliation, execution support and verification method.
+The [ffi-ash closure report](ffi-ash/closure.md) records the historical tagged
+checkpoint, its execution support and verification method.
 
 | Note | Accepted and implemented scope | Not implemented or retired |
 | --- | --- | --- |
 | [DN-0037](DN-0037-ash-authored-foreign-library-interfaces.md) | Passive pointer/void FFI, readonly synchronous Bytes and generated evaluator hosts | Full SQLite and richer ABI mappings are not implemented; earlier foreign owner/provider routes are retired. |
-| [DN-0053](DN-0053-scoped-generic-cells-without-native-owners.md) | Generic cells, snapshots, dependency admission and scope completion | Younger retention, owner cycles, linear payloads and new mutable syntax are not implemented. |
-| [DN-0054](DN-0054-base-lexical-region-memory-contracts.md) | Default/explicit placement, supplied storage, lexical ownership and bulk release | Placement inference, alternative ownership/reclamation and region transfer are not implemented. |
-| [DN-0056](DN-0056-scoped-continuation-retention-and-library-scheduling.md) | Stores, one-shot moves, drain checking, coroutine/cooperative/gas-safe-point scheduling and pinned-worker composition | Migration, shared Stores, cancellation and proof-plan integration are not implemented; protocol-specific compiler checks are retired. |
-| [DN-0058](DN-0058-pinned-worker-host-and-channel.md) | Two pinned workers, copied FIFO byte channels, watches and settlement under [AD-0017](../decisions/AD-0017-pinned-worker-host-and-transport.md) | Network generated images, region transfer and worker migration are not implemented. |
+| [DN-0066](DN-0066-c-machine-numerics.md) | Canonical machine scalars, C scalar slots, contextual `F32`/`F64` literals and per-operation float status | Ambient floating-point environment control and the broader numerical design remain open. |
+| [DN-0069](DN-0069-interface-level-prerequisites.md) | Ordinary interface prerequisites through `implies`, alongside the existing determination rule | The accepted scope covers ordinary interface constraints. |
+| [DN-0077](DN-0077-standalone-llvm-core-parity.md) | Standalone LLVM on x86-64 GNU under [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md) | Hosted LLVM is retired. Interactive native execution and selectable runtime services remain design work. |
 
 [DN-0055](DN-0055-algebra-of-regions-lifetimes-and-ownership.md) retains the
 broader, unimplemented ownership algebra. [DN-0057](DN-0057-checked-ffi-module-boundaries.md)
 records the superseded checked-host programme. [DN-0051](DN-0051-userspace-concurrency-and-scheduling.md)
-retains the wider scheduling study; its local scheduling and fixed-worker
-mechanisms are implemented through the accepted notes above.
+retains the wider scheduling study. The earlier
+[generic cells](DN-0053-scoped-generic-cells-without-native-owners.md),
+[lexical regions](DN-0054-base-lexical-region-memory-contracts.md),
+[Store and scheduling](DN-0056-scoped-continuation-retention-and-library-scheduling.md),
+and [pinned workers](DN-0058-pinned-worker-host-and-channel.md) retain historical
+design evidence. The [TASK-0065 checkpoint](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#retained-integration-and-acceptance-2026-11-21)
+records the ordinary foundation and legacy removal.
 
 Native storage, access, and packed data shapes are explored in
 [DN-0049](DN-0049-native-storage-access-and-packed-data-shapes.md).
@@ -56,26 +60,26 @@ and exclusions remain at their linked owners.
 | --- | --- | --- |
 | DN-0001–0003: foundations, Core, parser | Accepted implementation, parser, front-end, Core, and evaluator choices are recorded in the [decisions](../decisions/README.md). | Broader foundation goals and unselected representation alternatives remain informative. |
 | DN-0005–0008: functions, typing, data, elaboration | Functions, rank-1 typing, tuples, nominal ADTs, patterns, and typed Core are specified. [Mini-Ash closure](mini-ash/closure.md) retains the bounded result. | Record forms and other unselected candidates are not current Ash. |
-| DN-0009–0013: effects, identities, composition, hooks, protocols | Exact effects, one-shot handlers/discard, scoped ownership, and synchronous hooks are implemented within the [Effect Ash boundary](effect-ash/milestone-closure-evidence.md). | General protocols, dynamic composition and multi-shot source continuations are not implemented. Scoped suspension and fixed-worker concurrency are implemented by DN-0056/DN-0058. |
+| DN-0009–0013: effects, identities, composition, hooks, protocols | The [Effect Ash closure](effect-ash/milestone-closure-evidence.md) records the historical milestone. Current effects and handlers follow [DN-0070](DN-0070-interface-backed-effects-and-handlers.md) and the [specification](../../spec/static-semantics.md#local-interface-backed-requests-and-handlers). | Legacy implicit control, hooks and fixed-worker APIs are retired. General protocols, dynamic composition and multi-shot source continuations remain open. |
 | DN-0014: finite kinds and promotion | Current fixed higher kinds are distinct from this proposal. | Nominal finite kinds and datatype promotion are not implemented. |
 | DN-0015–0016, DN-0020: corpus and milestones | Mini-Ash and Modular Ash are complete; their [closure reports](modular-ash/closure.md) and tags retain evidence. | Historical milestone grammar is not a selectable current dialect. |
 | DN-0017–0018: storage and runtime-established evidence | Current resources supply scoped dependency and completion checks. | General storage policies, ownership transfer, and runtime-established proof evidence remain exploratory. |
-| DN-0019: primitive feature composition | A separate [Float prototype and comparison](DN-0019-primitive-feature-composition.md#retained-experiment) retain maintenance findings. | No Float semantics or feature-composition architecture was adopted. |
+| DN-0019: primitive feature composition | A separate [Float prototype and comparison](DN-0019-primitive-feature-composition.md#retained-experiment) retain maintenance findings. | The prototype is historical. [DN-0066](DN-0066-c-machine-numerics.md) records the later machine numerics design. |
 | DN-0022–0023: modules and interfaces | Passive modules and method-only interfaces are implemented; [Modular Ash closure](modular-ash/closure.md) retains evidence. | Runtime module loading and interface lookup are not supplied by these increments. |
 | DN-0024: executable learning | [Migration evidence](migration-repair-evidence.md) records concrete compiler repairs and source outcomes. | The external learning programme is outlined; its adoption belongs to the external project. |
 | DN-0025: libraries and packages | Four bounded library increments are complete, with the final [relational-interface evidence](lib-ash/relational-interfaces-evidence.md). | Package resolution, persistent compiled modules, and separate object linking remain exploratory. |
-| DN-0026–0028: Effect Ash programme | The selected milestone is [complete and integrated](effect-ash/milestone-closure-evidence.md). | General foreign acquisition, suspension and concurrency were excluded from that historical checkpoint. Scoped suspension and fixed-worker concurrency are implemented in current ffi-ash. |
+| DN-0026–0028: Effect Ash programme | The selected milestone is [complete and integrated](effect-ash/milestone-closure-evidence.md). | General foreign acquisition, suspension and concurrency were excluded from that historical checkpoint. The later Store and fixed-worker APIs are retired. |
 | DN-0029: diagnostics | [AD-0010](../decisions/AD-0010-human-diagnostic-presentation-and-localization.md) and the [tool guide](../tools/ash.md) record implemented human/localized and JSON output. | Editor protocols and interactive correction remain excluded from that checkpoint. |
-| DN-0030: compiler macros and hooks | Typed Core validation and runtime effect/resource contracts provide the foundation. | Macros, compiler-phase hooks, staged handlers, registration/selection, and specialized kernels are not implemented. |
+| DN-0030: compiler macros and hooks | Expression, declaration and derive macros are implemented under [DN-0062](DN-0062-hygienic-surface-macros.md) and the [specification](../../spec/syntax-expansion.md). | Compiler-phase hooks, staged handlers, registration/selection, and specialized kernels remain exploratory. |
 | DN-0031–0032: resource composition | Concept maps and [bounded algebraic derivations](DN-0032-algebra-of-scoped-resource-composition.md) relate candidates to current sequencing and scopes. | General contextual provision, composition laws, and combined soundness remain open. |
 | DN-0033–0034: direct effects and verification | The [one-shot formalization](direct-effects/one-shot/README.md#current-proof-status) establishes stated annotated-model admission, preservation, progress, and bounded execution results. | It is not a complete Ash compiler-correctness proof. Core alignment evidence remains branch-local and incomplete. |
 | DN-0035: regions and verified providers | Current resource dependency rules and historical scalar Arena experiments supply distinct evidence. | Arena experiments establish no current storage API. DN-0054 records completed M2 lexical region storage and fixed allocator pairs, now retired for ordinary managed construction. General borrowing, alternative ownership and native provider verification are not implemented. |
 | DN-0036: foreign/provider experiments | The [earlier delivery record](provider-experiments/main-delivery-2026-10-08/README.md) preserves its pinned SQLite/scalar Arena observations. The experimental provider/owner execution routes are retired from the smaller foreign boundary. | Retention was not product adoption. Historical results supply no current lifecycle/storage API or wider borrowing/graph support. |
-| DN-0037: Ash-authored foreign interfaces | The smaller [foreign boundary](../../spec/static-semantics.md#source-foreign-declarations) uses passive symbols, opaque Address, readonly synchronous Bytes pointers and generated typed pointer/void bridges. [Binding examples](../../libraries/README.md) reuse ordinary handlers and cleanup. | Numeric/out-pointer slots, foreign text/memory interpretation and full SQLite remain gaps; no native lifecycle or compiler policy is inferred from this note. |
-| DN-0038: resource properties and mutation | Scoped cells already distinguish reusable access from scope-owned release. | General linear/unique usage, borrowing, disposal permissions, and mutable syntax remain candidates. |
-| DN-0039–0041: files, Float, serialization | Existing effects/interfaces and retained native experiments provide foundations and comparison cases. | Filesystem contracts, Float semantics, and serialization APIs are delivery sketches, not implemented capabilities. |
+| DN-0037: Ash-authored foreign interfaces | The [foreign boundary](../../spec/static-semantics.md#source-foreign-declarations) uses passive symbols, opaque Address, readonly synchronous Bytes pointers, void and flat pointer-pair replies. DN-0066 adds canonical by-value scalar slots on x86-64 GNU. | Out-pointers, general structs by value, foreign text readback, arbitrary memory access and full SQLite remain gaps. |
+| [DN-0038](DN-0038-resource-properties-and-mutable-variable-usage.md) | Historical scoped cells distinguished reusable access from scope-owned release. | General linear/unique usage, borrowing, disposal permissions, and mutable syntax remain candidates. |
+| DN-0039–0041: files, Float, serialization | [Machine scalars](../../spec/static-semantics.md#machine-scalars) and the [Linux float status library](../../libraries/README.md#floating-point-status-on-linux-x86-64) supply a bounded floating-point slice. | Filesystem contracts, broader numerical contracts, ambient float environment control and serialization APIs remain open. |
 | DN-0042–0043: native/data direction and shorter syntax | Synthesis and syntax comparisons reuse existing checked forms. | The summaries add no implementation; shorter forms need parsing, elaboration, and equivalence evidence. |
-| DN-0044–0046: runtime services, native execution, agent tooling | Existing Core, evaluator, and diagnostics provide foundations; native execution and agent tooling are outlined in the trajectory. | Selectable runtime services, a native backend, interactive native execution, LSP, and the agent semantic interface remain design work. |
+| DN-0044–0046: runtime services, native execution, agent tooling | Standalone AOT builds are implemented under [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md). | Selectable runtime services, interactive native execution, LSP, and the agent semantic interface remain design work. |
 | DN-0047: ECS and heterogeneous stores | [Checked source fragments](DN-0047-ecs-and-open-heterogeneous-stores.md#evidence-and-experiments) validate limited current-language encodings. | No ECS implementation or measured performance follows; open stores and existential packaging remain candidates. |
 | DN-0048: parallel kernels | Current Pure Core and strict evaluation supply reference obligations. | Kernel extraction, a kernel IR, interaction-net translation, and SIMD/GPU lowering are not implemented by this note. |
 
@@ -175,7 +179,8 @@ and exclusions remain at their linked owners.
 - [DN-0045: Native Compilation and Interactive Execution](DN-0045-native-compilation-and-interactive-execution.md)
   — AOT and interactive paths, human and AI feedback needs, shared lowering,
   LLVM/MLIR/Cranelift alternatives, continuation representations and CPS;
-  no accepted native architecture.
+  [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md) governs the implemented
+  standalone AOT path.
 - [DN-0044: No Default Runtime](DN-0044-no-default-runtime.md)
   — working exploration of library-supplied services, compiler defaults,
   ordinary construction and storage lowering, constrained targets, and foreign
@@ -197,12 +202,13 @@ and exclusions remain at their linked owners.
 - [DN-0070: Interface-backed effects and handlers](DN-0070-interface-backed-effects-and-handlers.md)
   — abstract effect declarations and library syntax for installing handlers.
 - [DN-0069: Interface-level prerequisites](DN-0069-interface-level-prerequisites.md)
-  — interface implications alongside the existing determination rule.
+  — implemented `implies` prerequisites alongside the existing determination rule.
 - [DN-0068: Standard library prelude](DN-0068-standard-library-prelude.md)
   — the accepted source of default integer syntax and evidence, with explicit
   import composition, macro hygiene, and a module-local opt-out.
 - [DN-0066: C machine numerics](DN-0066-c-machine-numerics.md)
-  — fixed-width scalars, checked integer arithmetic, and C scalar calls.
+  — fixed-width scalars, checked integer arithmetic, C scalar calls and
+  per-operation floating-point status.
 - [DN-0063: Effects and Resources through Typed Interfaces](DN-0063-resources-through-typed-capabilities-and-handlers.md)
   — the shared design for ordinary CPS interfaces, lexical services, typed
   resource dependencies, access decomposition and completion. [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md)
@@ -210,9 +216,9 @@ and exclusions remain at their linked owners.
   and general usage remains a known gap.
 - [DN-0062: Hygienic Surface Macros](DN-0062-hygienic-surface-macros.md)
   — a smaller surface and Core, Ash-authored DSLs, hygienic expansion,
-  compiler interfaces and diagnostics. The accepted expression-macro slice is
-  implemented and QA-confirmed.
-  See its [design](macros/first-slice.md). Broader ideas remain exploratory.
+  compiler interfaces and diagnostics. The accepted expression, declaration,
+  and derive macro slices are implemented. The [TASK-0068 closeout](../tasks/TASK-0068-top-level-declaration-macros.md#main-integration-and-acceptance)
+  records declaration and derive acceptance. Broader ideas remain exploratory.
 - [DN-0061: Effects and Resources as the First Typed Slice](DN-0061-effects-and-resources-first-slice.md)
   — the first semantic slice and its opaque data and function boundaries; its
   shared foundation now follows DN-0063 and proposed CP-0032. The
@@ -359,7 +365,7 @@ and exclusions remain at their linked owners.
 ## Generic Cell follow-up
 
 - [DN-0053: Scoped Generic Cells Without Native Owners](DN-0053-scoped-generic-cells-without-native-owners.md)
-  records the accepted, implemented generic-cell design and its
+  records the retired generic-cell design and its historical
   [Main checkpoint evidence](generic-cell/evidence.md).
 - [DN-0054: Base Lexical Region Memory Contracts](DN-0054-base-lexical-region-memory-contracts.md)
   records the completed M2 lexical-region design and finite model, now historical

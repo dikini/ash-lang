@@ -10,10 +10,13 @@ records implementation and execution support.
 | Work | Current status | Accepted design and evidence |
 | --- | --- | --- |
 | Passive modules, interfaces, explicit kinds, method parameters and relational determination | Implemented | [Modular closure](design/modular-ash/closure.md) and [Lib Ash evidence](design/lib-ash/relational-interfaces-evidence.md) |
+| Interface-level `implies` prerequisites alongside relational determination | Implemented | [Static rules](../spec/static-semantics.md#interfaces-and-constrained-schemes), [DN-0069](design/DN-0069-interface-level-prerequisites.md) |
 | Module/local newtypes, scoped evidence and exact primitive requirements | Implemented | [Specification](../spec/README.md) |
 | Human/localized diagnostics and JSON output | Implemented | [AD-0010](decisions/AD-0010-human-diagnostic-presentation-and-localization.md) and [tool guide](tools/ash.md) |
 | Passive pointer/void foreign declarations, Address and synchronous readonly Bytes | Accepted and implemented | [DN-0037](design/DN-0037-ash-authored-foreign-library-interfaces.md); [M1 Main integration](https://github.com/dikini/ash-lang/pull/143) |
+| Canonical machine scalars, by-value C scalar slots on x86-64 GNU, contextual `F32`/`F64` literals and per-operation float status | Implemented | [Machine scalars](../spec/static-semantics.md#machine-scalars), [foreign slots](../spec/static-semantics.md#source-foreign-declarations), [Linux float status](../libraries/README.md#floating-point-status-on-linux-x86-64), [DN-0066](design/DN-0066-c-machine-numerics.md) |
 | Generated Rust bridges and evaluator hosts with explicit static/shared linkage | Accepted and implemented | [AD-0013](decisions/AD-0013-generated-native-bridges-and-program-builds.md); [native tests](../tests/program_build_native.rs) |
+| Standalone LLVM executable builds on x86-64 GNU | Implemented through the opt-in `standalone` backend. Evaluator builds remain the default. | [AD-0018](decisions/AD-0018-standalone-llvm-builds.md), [TASK-0077](tasks/TASK-0077-standalone-llvm-builds.md#retained-integration) |
 | Ordinary managed construction, actual closure/evidence environments, recursive graphs, Bytes/String and unbounded integer backing | Implemented | [Specification](../spec/README.md); [construction tests](../tests/region_scope_runtime.rs), [managed/native storage](../tests/region_native_storage.rs) |
 | Qualified captures, fresh lexical Scope, live authority and explicit continuation protocols | Bounded foundation and legacy removal accepted on local `main` | [TASK-0065 acceptance](tasks/TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21), [TASK-0069 proof follow-up](tasks/TASK-0069-effects-foundation-proof-correspondence.md) |
 | Resource-free network data and codec | Implemented | [Source libraries](../libraries/README.md); [codec tests](../tests/network_codec.rs) |
@@ -21,25 +24,23 @@ records implementation and execution support.
 Source-native interpretation supports the complete current dialect with admitted
 native callbacks. Generated executable images support ordinary managed
 construction, explicit continuation protocols and the supported
-pointer/void/pair bridges. Checked Pure and Effect images have their admitted
-paths; supported generic and method-evidence metadata is retained by Effect
-images. Legacy cells, Store, workers, handlers, hooks and automatic cleanup are
+pointer, void, pair and scalar bridges. Checked Pure and Effect images have
+their admitted paths. Effect images retain supported generic and method-evidence
+metadata. Legacy cells, Store, workers, handlers, hooks and automatic cleanup are
 retired by the integrated wholesale removal checkpoint.
 
 ## Not implemented
 
 | Work | Current status | Design owner |
 | --- | --- | --- |
-| Interface-level prerequisites | Not implemented | [DN-0069](design/DN-0069-interface-level-prerequisites.md) |
-| Network operations in generated executable images | Not implemented | [Build architecture](decisions/AD-0013-generated-native-bridges-and-program-builds.md) |
 | Usage/lifetime-based automatic placement, nonlexical ownership, alternative object reclamation and moving collection | Not implemented | [DN-0054](design/DN-0054-base-lexical-region-memory-contracts.md), [DN-0055](design/DN-0055-algebra-of-regions-lifetimes-and-ownership.md) |
 | General borrowing, region ownership transfer and shared ordinary graphs | Not implemented | [DN-0035](design/DN-0035-region-memory-management-and-verified-providers.md), [DN-0055](design/DN-0055-algebra-of-regions-lifetimes-and-ownership.md) |
 | Worker migration, shared Stores, general cancellation and automatic checkpoint insertion | Not implemented | [DN-0051](design/DN-0051-userspace-concurrency-and-scheduling.md), [DN-0056](design/DN-0056-scoped-continuation-retention-and-library-scheduling.md) |
-| Full SQLite, numeric ABI slots, out-pointers, callbacks, variadics, structs by value and foreign text readback | Not implemented | [DN-0037](design/DN-0037-ash-authored-foreign-library-interfaces.md) |
+| Full SQLite, out-pointers, callbacks, variadics, general structs by value and foreign text readback | Not implemented | [Foreign slot limits](../spec/static-semantics.md#source-foreign-declarations), [DN-0037](design/DN-0037-ash-authored-foreign-library-interfaces.md) |
 | Protected or isolated FFI execution and checked-host deployment | Not implemented; earlier programme superseded | [DN-0057](design/DN-0057-checked-ffi-module-boundaries.md) |
 | Source propositions/proofs, proof-plan integration and law-derived test generation | Not implemented | [Proof direction](design/DN-0001-reboot-foundations.md#14-propositions-laws-and-proofs), [DN-0056](design/DN-0056-scoped-continuation-retention-and-library-scheduling.md) |
-| Float, filesystem and serialization APIs | Not implemented | [DN-0040](design/DN-0040-floating-point-semantics-and-representation.md), [DN-0039](design/DN-0039-files-and-filesystem-resources.md), [DN-0041](design/DN-0041-typed-serialization-and-data-pipelines.md) |
-| Native Ash backend and interactive native execution | Not implemented | [DN-0045](design/DN-0045-native-compilation-and-interactive-execution.md) |
+| Broader numerical contracts and ambient floating-point environment controls, filesystem and serialization APIs | Not implemented | [DN-0040](design/DN-0040-floating-point-semantics-and-representation.md), [DN-0039](design/DN-0039-files-and-filesystem-resources.md), [DN-0041](design/DN-0041-typed-serialization-and-data-pipelines.md) |
+| Selectable runtime services and interactive native execution | Not implemented | [DN-0044](design/DN-0044-no-default-runtime.md), [DN-0045](design/DN-0045-native-compilation-and-interactive-execution.md) |
 | LSP and agent semantic exploration interface | Not implemented | [DN-0046](design/DN-0046-agent-semantic-exploration-and-feedback.md) |
 | Package resolution, persistent compiled modules and separate Ash object linking | Not implemented | [DN-0025](design/DN-0025-library-and-package-milestones.md) |
 
@@ -47,6 +48,11 @@ These extensions have no implied execution order. A later change names its
 dependencies and updates implementation, tests and specification together.
 
 ## Retired and superseded work
+
+Hosted LLVM (`ash build --backend llvm`) was retired by
+[PR #334](https://github.com/dikini/ash-lang/pull/334). Historical benchmarks
+retain their original backend and compiler revision. [AD-0018](decisions/AD-0018-standalone-llvm-builds.md#hosted-llvm-retirement)
+records the replacement.
 
 M2 lexical regions were completed and integrated in
 [PR #157](https://github.com/dikini/ash-lang/pull/157), with

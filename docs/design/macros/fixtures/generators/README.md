@@ -7,7 +7,7 @@ ordinary functions and the syntax service to select protected fragments. Both
 use the agreed fragment-returning steps. The expected outputs and failures
 below are acceptance requirements.
 [TASK-0068](../../../../tasks/TASK-0068-top-level-declaration-macros.md) records
-the delivery evidence and remaining gates.
+the retained delivery and acceptance.
 
 ## Construction details needed for transcription
 

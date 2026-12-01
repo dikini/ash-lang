@@ -6,6 +6,7 @@ It defines what a proposed type-system judgment must establish for the
 The admission direction below is agreed for this slice. This record does not
 change the [current specification](../../../spec/README.md), introduce a new
 failure mechanism, or claim a completed proof of the system.
+The legacy rules and source links refer to the inspected first-slice baseline.
 
 ## The conflict in the current rules
 
@@ -15,9 +16,9 @@ them. It does not require termination or guarantee the intended result. A
 typed failure represented as an ordinary result is different from a terminal
 runtime failure.
 
-Current [cell acquisition](../../../spec/dynamic-semantics.md#scoped-cell-execution)
+Current [cell acquisition](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution)
 can fail internally before publishing an owner. Current
-[discard preparation](../../../spec/dynamic-semantics.md#effect-handlers-and-completion)
+[discard preparation](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#effect-handlers-and-completion)
 can fail before consuming the capability; later closing can fail after effects
 have occurred and without finishing other actions. Current
 [observation](../../../spec/dynamic-semantics.md#observation) includes
@@ -26,7 +27,7 @@ are specified outcomes, not facts that the existing type system has already
 proved impossible. Internal failure cannot simply be relabelled an external
 event or divergence.
 
-The existing [cleanup-capacity fixture](../../../src/eval/machine.rs#L10121)
+The existing [cleanup-capacity fixture](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L10121)
 gives a concrete distinction. It builds and validates a program with 24 nested
 cleanup scopes. With a test-configured capacity of 24, execution returns; with
 capacity 23, it reports an internal capacity failure. This demonstrates the
@@ -277,8 +278,8 @@ establish the closed program's no-error conclusion by itself.
 
 The following candidate rules make the resource and cleanup part of that table
 more concrete. They describe the current execution order as implementation
-evidence; the [cell](../../../spec/dynamic-semantics.md#scoped-cell-execution)
-and [cleanup](../../../spec/dynamic-semantics.md#scoped-cleanup-actions)
+evidence; the [cell](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution)
+and [cleanup](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cleanup-actions)
 specification governs source behavior. A proposal must connect its operational
 rules to these contracts before they can replace verification.
 
@@ -320,7 +321,7 @@ under the facts available, retain both alternatives. A guard's inconsistency
 must be derived from established facts or stated assumptions, not assumed
 because the path is inconvenient.
 
-For example, current [`TypeWorkBudget::charge`](../../../src/types.rs#L79)
+For example, current [`TypeWorkBudget::charge`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/types.rs#L79)
 with valid `used <= limit` fails exactly when `used + requested` overflows or
 exceeds `limit`; on success it updates `used` to that sum. A prior successful
 charge remains spent when a later phase fails. A work-bound certificate can
@@ -362,12 +363,12 @@ callable inspection or another preparation must be covered separately.
 
 The following phase tables refine the source-handler and ordinary one-shot
 cases in the inventory. Their operational source is the current
-[handler semantics](../../../spec/dynamic-semantics.md#effect-handlers-and-completion);
+[handler semantics](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#effect-handlers-and-completion);
 the implementation order comes from
-[`return_request`](../../../src/eval/machine.rs#L4440),
-[`capture_from`](../../../src/eval/machine.rs#L4977),
-[`return_resume`](../../../src/eval/machine.rs#L5019), and
-[`discard`](../../../src/eval/machine.rs#L5254). They describe distinct
+[`return_request`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4440),
+[`capture_from`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4977),
+[`return_resume`][machine-l5019], and
+[`discard`][machine-l5254]. They describe distinct
 phases of the same transition, not a second analysis of the clause, operand,
 captured control or close actions. A selected builtin cell, native interpreter,
 Store or other excluded boundary follows its own applicable contract. Every
@@ -403,7 +404,7 @@ Failure starts terminal teardown, not a source-level retry.
 | Prepare capture | Work charge of the current active frame count, invalid selected index, `c + l` overflow or `c + l > m`, and exact reservation of a new `l`-frame vector can fail. | No frames have moved and `captured_cells` is unchanged. The selected handler remains in the active vector; the request frame was already popped. |
 | Publish capture | All preceding preparations succeed. | Move the selected suffix into one captured continuation, set accounting to `c + l`, and publish the live clause boundary and its prepared environment. The captured suffix is not copied. The new clause and its further behavior use their established contracts. |
 
-The source-pattern path uses [`matches_pattern`](../../../src/eval/machine.rs#L6709)
+The source-pattern path uses [`matches_pattern`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L6709)
 without its optional work meter. Pattern-vector reservation and heap-location
 checks therefore remain separate cases; they are not paid for by the capture
 work bound. For this ordinary source selection, effect tracing reserves three
@@ -439,7 +440,7 @@ number of captured registrations before testing membership; an unmatched key
 fails before accounting subtraction or transfer. Its authentication is an
 excluded-boundary contract, not a rule for using registrations in this slice.
 These are ordered charges against the same ledger, rather than one free scan.
-The current [`selected_handler_for_discard`](../../../src/eval/machine.rs#L1041)
+The current [`selected_handler_for_discard`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L1041)
 returns `false` when the first captured frame is not a handler, and the caller
 does not reject that Boolean by itself; a first handler with an invalid or
 mismatched descriptor is a distinct failure. The proposed control contract
@@ -514,9 +515,9 @@ J-Selected-Wildcard-No-Nonmatch :=
 `J-Selected-Clause-Descriptor` reuses the certified request and handler
 descriptors, exact nearest selection and operation coverage for the same
 dynamic frame; it does not search a previously certified clause again. The
-[selected-clause path](../../../src/eval/machine.rs#L4654) then invokes the
+[selected-clause path][machine-l4654] then invokes the
 matcher with an empty binding vector. Its
-[wildcard branch](../../../src/eval/machine.rs#L6730) cannot return `false`
+[wildcard branch][machine-l6730] cannot return `false`
 and introduces no bindings or further pattern work. Consequently this case
 cannot reach `ImpossibleMatch` or the preceding missing-clause invalid-control
 guard. A Boolean, tuple, constructor or opaque pattern needs its own certified
@@ -556,7 +557,7 @@ J-Discard-Inspection-Count :=
 
 `CaptureCountInv` counts each actual owned segment once in a representable
 ledger, so the covered subset has `q <= c(s)` for this same discard.
-The [inspection loop](../../../src/eval/machine.rs#L5291) starts `count` at
+The [inspection loop][machine-l5291] starts `count` at
 zero and updates it only by this checked addition; the certified inspection
 interface relates each reached prefix to the same accumulator. This is an
 inductive fact about the interface, not a request to traverse a certified
@@ -666,8 +667,8 @@ rules. A concrete cell, handler or other operation is an instance or
 implementation of those mechanisms; its runtime implementation is not thereby
 legacy. Legacy can include explicitly identified constructs and implementations
 as well as verification machinery. For example,
-[CP-0031](../../proposals/CP-0031-remove-legacy-integer-cell.md) separately
-proposes removing the integer cell; that proposal does not change current Ash.
+[CP-0031](https://github.com/dikini/ash-lang/blob/a06ef8423fe338b11f9f7513289649282e86b098/docs/proposals/CP-0031-remove-legacy-integer-cell.md)
+records the superseded migration from integer cells to generic cells.
 This failure record focuses on existing verification and reconstruction paths
 for facts that the new shared rules will establish and carry. An existing check
 can be retired only after the replacement covers its exact subject and every
@@ -704,13 +705,13 @@ apply to every effect or resource or that their failure alternatives have been e
 
 On the current ordinary, non-worker return path, the evaluator has popped the
 armed cleanup boundary and checked pending disposal before it reaches the
-non-preflighted [cleanup-start work charge](../../../src/eval/machine.rs#L3372).
+non-preflighted [cleanup-start work charge](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L3372).
 At that same reached state, `TypeWorkBudget::charge(2)` fails if the sum of
 the actual used count and two overflows or exceeds the actual limit; a failed
 charge leaves that ledger unchanged. The action has not started. The
-[fixture](../../../src/eval/machine.rs#L9944) inspects this case with an
+[fixture][machine-l9944] inspects this case with an
 allowance of one; it does not establish a general runtime bound. Strict
-[close analysis](../../../src/core/capture/control.rs#L7032) checks control
+[close analysis][control-l7032] checks control
 and completion relationships; its success is not a runtime work allowance.
 
 The common transition interface consumes the established same-case start
@@ -744,17 +745,17 @@ particular effect or resource.
 
 | Required fact | Current expression and remaining gap |
 | --- | --- |
-| Possible outcomes and failure | Ordinary data and effects can express a declared recoverable outcome, including [cleanup reporting](../../../spec/dynamic-semantics.md#typed-failure-reporting) and declared allocation refusal. Current [internal failures](../../../spec/dynamic-semantics.md#observation) are terminal and are not automatically source outcomes. `K` needs a complete guarded account of success, request, non-return and internal failure; changing an internal failure into a recoverable one requires a semantic change. |
+| Possible outcomes and failure | Ordinary data and effects can express a declared recoverable outcome, including [cleanup reporting](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#typed-failure-reporting) and declared allocation refusal. Current [internal failures](../../../spec/dynamic-semantics.md#observation) are terminal and are not automatically source outcomes. `K` needs a complete guarded account of success, request, non-return and internal failure; changing an internal failure into a recoverable one requires a semantic change. |
 | Work, capacity and host assumptions | Existing kinds, types, rows and interface requirements do not by themselves state the phase-indexed demand and ledger inequalities used by the failure guards, or a scoped platform allocation promise. A type-level proposition or other checked evidence may be needed to express and compose those bounds. A host assumption must name its subject and scope; it cannot turn an internal limit into an external event. Current [native signatures and link names](../../../spec/static-semantics.md#source-foreign-declarations) contain an assertion the compiler does not prove, but do not by themselves establish these bounds. |
-| Owner and control disposition | Current [handler and resource semantics](../../../spec/dynamic-semantics.md#effect-handlers-and-completion) and their checks impose one-shot use, transfer, close and crossing obligations. A row or ordinary function type does not publish the correlated owner, phase, selected boundary and surviving obligations required to compose them opaquely. Typed Core needs a checked representation of those facts and their scoped assumptions; surface inference may supply it where possible. |
-| Disposal and observation | Current semantics distinguishes [internal failure disposal](../../../spec/dynamic-semantics.md#scoped-retained-control-execution) and incomplete cleanup from [source cleanup actions](../../../spec/dynamic-semantics.md#scoped-cleanup-actions). `K` needs a cover for the actual failure point, owned disposal, possible later failure and final observation, including any separately justified host premise. A normal-result type or a successful close plan does not supply that cover. |
+| Owner and control disposition | Current [handler and resource semantics](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#effect-handlers-and-completion) and their checks impose one-shot use, transfer, close and crossing obligations. A row or ordinary function type does not publish the correlated owner, phase, selected boundary and surviving obligations required to compose them opaquely. Typed Core needs a checked representation of those facts and their scoped assumptions; surface inference may supply it where possible. |
+| Disposal and observation | Current semantics distinguishes [internal failure disposal](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-retained-control-execution) and incomplete cleanup from [source cleanup actions](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cleanup-actions). `K` needs a cover for the actual failure point, owned disposal, possible later failure and final observation, including any separately justified host premise. A normal-result type or a successful close plan does not supply that cover. |
 
 For each missing relation, the slice must determine a well-scoped type,
 proposition or other evidence form, its introduction and elimination rules,
 and how checked Core retains it at opaque boundaries. A law or assumption
 must carry its justification status and applicability; writing one is not a
 proof. General resource declarations are not a prerequisite for this slice:
-the current [cell rules](../../../spec/static-semantics.md#scoped-cells-and-resource-dependencies)
+the current [cell rules](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#scoped-cells-and-resource-dependencies)
 explicitly do not add them. If existing forms cannot represent a required
 fact, the design must record the missing form and resolve its semantics before
 using the fact to remove a legacy check. This record does not choose new
@@ -782,7 +783,7 @@ F-Contract-Instantiation :=
 ```
 
 The current specification already requires relevant dependency relationships
-to survive [Type/Row instantiation](../../../spec/static-semantics.md#generic-cell-foundation);
+to survive [Type/Row instantiation](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#generic-cell-foundation);
 this rule extends the same reuse requirement to the proposed complete failure
 interface. The substitution and correspondence rules are properties to establish for
 the type system, not a per-use proof of its soundness. They must preserve the
@@ -823,7 +824,7 @@ does not exist during that evaluation.
 | Publish | Every preparation succeeded; publish exactly one owner with its payload and complete instance, then update `live` and `next` and enter the body. | The body contract applies to this fresh owner and this actual state. Other existing owners are preserved according to their contracts. |
 
 The ordering is supported by
-[`acquire_resource`](../../../src/eval/machine.rs#L4210). Frame and trace
+[`acquire_resource`][machine-l4210]. Frame and trace
 reservation use `try_reserve` in that path. A storage-reservation error does
 not by itself reveal whether a representational limit or allocator refusal was
 responsible; the proposed guard must not classify the event more narrowly
@@ -832,12 +833,12 @@ success of lexical instantiation or handle binding.
 
 #### Enter the generic initializer
 
-The [source rule](../../../spec/dynamic-semantics.md#scoped-cell-execution)
+The [source rule](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution)
 starts the initializer in the preceding environment before any cell owner
 exists. Source checking already checks it against the generic payload `T`;
-the [Core resource constructor](../../../src/elaborate.rs#L14382) retains
+the [Core resource constructor][elaborate-l14382] retains
 that checked initializer and the body as children. The current evaluator's
-[`dispatch_entry`](../../../src/eval/machine.rs#L5669) constructs
+[`dispatch_entry`][machine-l5669] constructs
 `ResourceInitializer { node, environment }` and evaluates the initializer
 under a clone of that same environment. The runtime frame stores the Core node
 and environment; the checked payload type and body are associated with the
@@ -845,7 +846,7 @@ node, not separately stored as fields in the frame. The abstract `GINIT` in
 `E-Generic-Initialize` denotes that information and control relationship.
 
 For one actual entry, the current
-[run loop](../../../src/eval/machine.rs#L1835) first checks pending disposal,
+[run loop][machine-l1835] first checks pending disposal,
 takes `Control::Evaluate(node, E)`, and pushes an entry into the ordinary
 trace. After the applicable dispatch path constructs the provisional
 transition, a second disposal check precedes `apply`. `apply` pushes the
@@ -936,12 +937,12 @@ applies instead and these builtin read/write cases do not run.
 | Prepare read | Pay common work and reserve enabled trace capacity; copying the actual current root can also fail. | On failure, `root(a)` remains the current root and no builtin read events or reply are committed. The copy cost may depend on the value, even with polymorphic `T`. |
 | Commit | On successful read, return the copied value and keep the root; on successful write, replace exactly `root(a)` and return `Unit`. Commit the corresponding builtin trace events. | A last-owned old root can fail during internal disposal **after** replacement. That failure uses the post-replacement state and cannot be treated as failed preparation or as a rollback. |
 
-The [generic interpreter](../../../src/eval/machine.rs#L4902) supplies the
+The [generic interpreter][machine-l4902] supplies the
 ordering. Its value-copy helper can charge for integer magnitude or callable
 origin; its other details come from the applicable value and instantiation
 contracts. A disposal failure can be recorded during replacement and observed
 at a subsequent check. The
-[failure fixture](../../../src/eval/machine.rs#L11875) illustrates the committed
+[failure fixture][machine-l11875] illustrates the committed
 root and trace before such a failure; it is evidence, not a new source rule.
 
 #### Exclude the builtin read's operation and handle failures
@@ -973,7 +974,7 @@ handle and activation, not an equality inferred from `Cell<R,P>` alone. The
 must select this builtin: if a nearer source handler intercepts, its clause
 contract applies instead.
 
-The [generic interpreter](../../../src/eval/machine.rs#L4902) checks the
+The [generic interpreter][machine-l4902] checks the
 selected generic frame, selects operation ordinal zero and then compares the
 actual `Value::ResourceHandle` with that frame's key. This rule excludes the
 wrong-operation and wrong-handle invalid-control branches at that point; it
@@ -986,7 +987,7 @@ frame-shape failure. The charge, reservation, root-copy and applicable host
 or disposal failures remain separate, as do the earlier descriptor, selection
 and pending-disposal checks. A missing representation, owner or opaque-boundary
 contract remains an obligation. The
-[specified read](../../../spec/dynamic-semantics.md#scoped-cell-execution)
+[specified read](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution)
 additionally requires successful reply preparation; no reply is inferred here.
 
 #### Exclude direct write-pair control failures
@@ -1009,7 +1010,7 @@ F-Direct-Cell-Write-Pair :=
   GAMMA; L, phi |- resolving this operand returns loc after one charge and the write's tuple-shape and first handle-key guards succeed
 ```
 
-The ordinary [tuple-return transition](../../../src/eval/machine.rs#L6139)
+The ordinary [tuple-return transition](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L6139)
 can produce the direct location and ordered field fact after the two fields
 have actually returned and allocation succeeds. Acquisition supplies the
 same owner's handle and instance facts; certified copies and intervening
@@ -1018,18 +1019,18 @@ No caller rechecks the tuple's fields. If an opaque producer cannot supply the
 actual representation and preservation fact, this case remains an obligation;
 a checked pair type alone does not supply the heap fact.
 
-At this exact location [`resolve_location_with_work`](../../../src/eval/machine.rs#L6690)
+At this exact location [`resolve_location_with_work`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L6690)
 charges once and returns without following an alias. The ordinary tuple's
-first field is a resource handle, so [`tuple_fields`](../../../src/eval/value.rs#L100)
+first field is a resource handle, so [`tuple_fields`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/value.rs#L100)
 does not reject it as a constructor or closure representation; the actual
 two fields and matching key then satisfy the
-[write guards](../../../src/eval/machine.rs#L4920). If replacement copying
+[write guards][machine-l4920]. If replacement copying
 subsequently succeeds and preserves the selected frame and key, the later
 common handle-key check also succeeds for this same handle. Copy failure,
 the later two-unit work charge and trace reservation, retention, replacement
 disposal, and all earlier selection and disposal failures remain separate.
 An alias, native tuple or changed heap needs its own representation and
-resolution contract. The [generic-cell semantics](../../../spec/dynamic-semantics.md#scoped-cell-execution)
+resolution contract. The [generic-cell semantics](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution)
 requires the authenticated pair; this rule accounts for one concrete runtime
 representation of that pair.
 
@@ -1046,8 +1047,8 @@ disposal failure after the count change; the failure contract must retain that
 state and any earlier effects. The result dependency rule independently
 prevents returning a value that depends on the released activation. A failed
 release or teardown does not promise source cleanup or completion of later
-close positions. The [return loop](../../../src/eval/machine.rs#L1930) and
-[resource return](../../../src/eval/machine.rs#L3469) are evidence for the
+close positions. The [return loop][machine-l1930] and
+[resource return][machine-l3469] are evidence for the
 frame, count and disposal order; the concrete disposal demand remains an
 obligation, not a consequence of independence.
 
@@ -1082,14 +1083,14 @@ the body or captured segment again. If the interface or preservation fact is
 missing, the failure is not excluded.
 
 In the implementation the ordinary loop pops before
-[`return_from_preflighted`](../../../src/eval/machine.rs#L2920), whose first
+[`return_from_preflighted`][machine-l2920], whose first
 action checks pending disposal. The generic-cell arm then uses
-[`checked_sub(1)`](../../../src/eval/machine.rs#L3469) before dropping the
+[`checked_sub(1)`][machine-l3469] before dropping the
 payload. The pop and successful disposal check do not decrement this count;
 there is no store-only preflight in the generic-cell arm. This judgment
 excludes only that particular invalid-control branch: a failed pending
 disposal check and a failure recorded while dropping the payload remain their
-own cases. [`E-Generic-Return`](../../../spec/dynamic-semantics.md#scoped-cell-execution)
+own cases. [`E-Generic-Return`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution)
 specifies the source transition; the accounting proposition connects that
 transition to the additional implementation guard.
 
@@ -1122,14 +1123,14 @@ be supplied when specialization produces a leaf, without reopening the
 producer or cell body. Compound types, row-bearing metadata and unknown
 instantiations retain their own disposal bound or obligation.
 
-[`EffectInstance::drop`](../../../src/types.rs#L745) drains the two arguments
+[`EffectInstance::drop`][types-l745] drains the two arguments
 separately. Each `TypeArg` uses
-[`discard_type_iteratively`](../../../src/types.rs#L2274), whose fresh
+[`discard_type_iteratively`][types-l2274], whose fresh
 `Pending::new` receives one leaf, pops it and adds no children. Thus each
 worklist stays within one of its eight inline slots; no spill reservation is
 attempted. This is a concrete producer for the earlier inline-worklist bound.
 The ordinary release loop has already popped the owner and the
-[resource arm](../../../src/eval/machine.rs#L3469) has decremented its count
+[resource arm][machine-l3469] has decremented its count
 before dropping the payload. If its value is separately established to be an
 immediate value as in `J-Immediate-Cell-Root-Replacement`, its own drop cannot
 set a disposal failure before this metadata is drained; other values need
@@ -1158,12 +1159,12 @@ Their established behavior and failure contracts apply before acquisition.
 | Run action | Apply the action's existing behavior and failure contract to the selected surviving context. | Starting makes the invocation ineligible for a second start; capture may move its running state. Requests and effects already made remain made, and failure does not run remaining cleanup actions. |
 | Finish | A non-`Unit` action result or an underflow of the live-cleanup count is invalid control; pending disposal can also be observed. | On valid finish, decrement the count once and restore the saved body value or advance the owned close. The action result and owner-state premises must come from the established contracts, not be assumed from reaching this phase. |
 
-The [acquisition](../../../src/eval/machine.rs#L3719),
-[normal start and finish](../../../src/eval/machine.rs#L3372), and
-[preflighted owner return](../../../src/eval/machine.rs#L2898) are distinct
+The [acquisition](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L3719),
+[normal start and finish][machine-l3372], and
+[preflighted owner return][machine-l2898] are distinct
 implementation paths. For example, a start work allowance of one cannot pay
 the current charge of two; the inspected
-[fixture](../../../src/eval/machine.rs#L9944) shows that the action has not
+[fixture][machine-l9944] shows that the action has not
 started after that failure. The source semantics does not promise retry or
 completion on internal exhaustion. Neither the owner count nor the action's
 ordinary type establishes successful allocation, enough work, or disposal.
@@ -1198,12 +1199,12 @@ actual action-result representation supplies the Unit guard. This uses the
 action's already certified normal result; it does not recheck its body or infer
 that it terminates.
 
-The [return loop](../../../src/eval/machine.rs#L1930) pops first;
-[`return_from_preflighted`](../../../src/eval/machine.rs#L2920) then checks
-pending disposal. The [cleanup-completion arm](../../../src/eval/machine.rs#L3392)
+The [return loop][machine-l1930] pops first;
+[`return_from_preflighted`][machine-l2920] then checks
+pending disposal. The [cleanup-completion arm](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L3392)
 checks the actual `Unit` value before decrementing the live-cleanup counter;
 only after both guards does it continue with the saved value. This corresponds
-to [CleanupFinish](../../../spec/dynamic-semantics.md#scoped-cleanup-actions).
+to [CleanupFinish](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cleanup-actions).
 The rule does not exclude a failed disposal check, failure or non-return of the
 action, earlier start or acquisition failures, or later failure. A missing
 action representation, running-owner or shared-count contract remains an
@@ -1214,7 +1215,7 @@ transition interfaces.
 
 Some disposal failures have a concrete sufficient exclusion even before a
 general disposal contract exists. The current
-[`Pending::new` worklist](../../../src/eval/disposal.rs#L142) starts with an
+[`Pending::new` worklist][disposal-l142] starts with an
 empty spill vector and eight inline slots. With no pending failure, a push uses
 an inline slot whenever the spill is empty and an inline slot is available. It
 tries to grow the spill only after that condition fails. With a pending
@@ -1267,7 +1268,7 @@ configured-owner-capacity alternative has guard
 alternative has the complementary representable value at most `limit`; it
 does not publish the owner until later preparation succeeds. Failures in the
 earlier checks and later frame reservation are separate cases. The
-[implementation](../../../src/eval/machine.rs#L3720) is evidence for this
+[implementation][machine-l3720] is evidence for this
 ordering; the proposed type-level table still requires semantic justification.
 
 Cell acquisition similarly checks its live-owner count and then the fresh
@@ -1294,9 +1295,9 @@ advancing may be counted conservatively. The counter begins at `next(w0)` and
 advances at each successful reservation or publication step that uses it;
 release does not decrease it. Different boundary contracts can have different
 advance points:
-the current [region preparation](../../../src/eval/region.rs#L958) advances
+the current [region preparation][region-l958] advances
 the shared counter before evaluating its provider and before publishing the
-region, while the [cell acquisition](../../../src/eval/machine.rs#L4270)
+region, while the [cell acquisition](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4270)
 advances it at publication. Thus a region's later provider failure does not
 undo that advance. The rule consumes the outside boundary's established
 accounting facts; it does not introduce region verification into this slice.
@@ -1325,7 +1326,7 @@ family cell-acquisition-bounds:
 
 The second rule excludes only the in-slice cell check `next_activation + 1`.
 It does not exclude key checks in outside operations. For example, current
-[network owner preparation](../../../src/eval/machine.rs#L2114) also checks
+[network owner preparation][machine-l2114] also checks
 `next_activation + 2`; its separate guard needs its own contract and bound.
 For example, with `next = max_activation_counter - 1`,
 two sequential cell scopes may each fit a live-owner limit of one, but the
@@ -1375,7 +1376,7 @@ certificates and checks the new composition's relationships without tracing
 their implementations again.
 
 For source-handler capture, the current
-[capture preparation](../../../src/eval/machine.rs#L4983) first determines
+[capture preparation][machine-l4983] first determines
 the number `captured_len` of frames to move. At the capacity check, the
 configured capture-capacity alternative has guard
 `checked_add(captured_cells, captured_len) fails or the sum > capture_limit`.
@@ -1390,7 +1391,7 @@ them safe.
 ### Bound control preparation and work
 
 The implementation also checks a representational limit before some control
-reservations. For [`reserve_control`](../../../src/eval/machine.rs#L5560),
+reservations. For [`reserve_control`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L5560),
 let `n` be the current vector length, `d` the additional requested entries,
 and `max_T` the largest representable count for its element type. The
 configured-capacity guard is `d > max_T.saturating_sub(n)`. For nonzero-size
@@ -1426,7 +1427,7 @@ control, or disposal. Source-handler pattern matching also has preparation
 and reservation cases; it must not be charged to this ledger unless its
 actual path does so.
 
-In the current [source-handler selection](../../../src/eval/machine.rs#L4654),
+In the current [source-handler selection](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4654),
 the matching clause's bindings extend its saved handler environment before
 capture. Each extension checks the environment length for overflow. An
 established bound `b` on the actual pattern bindings and saved length `n`
@@ -1439,7 +1440,7 @@ clause and its saved environment, not to an unrelated handler or call.
 
 Cell acquisition extends the current lexical instantiation before publishing
 the cell. The current
-[`Instantiation::acquire` and `apply_in_phase`](../../../src/eval/instantiation.rs#L123)
+[`Instantiation::acquire` and `apply_in_phase`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/instantiation.rs#L123)
 first compute counts for retained type entries, retained row entries and new
 arguments; charge their sum; and reserve two new maps. They then copy the
 previous bindings, charge for each parameter, and substitute the new
@@ -1461,7 +1462,7 @@ when the checked additions succeed. It does **not** include the later copying
 and substitution charges.
 
 The exact effect instance is then instantiated using
-[`Instantiation::effect`](../../../src/eval/instantiation.rs#L387). With `n`
+[`Instantiation::effect`][instantiation-l387]. With `n`
 actual effect arguments it checks `n * 2`, charges that amount, reserves an
 argument vector, substitutes each actual Type or Row argument, and reserves a
 second retained vector. Each substitution may perform further work and
@@ -1655,7 +1656,7 @@ parameter kinds, substitutions and row constraints; a caller supplies the
 actual instantiation facts at the boundary. The existing substitution result
 is reused instead of rechecking the generic function or type expression.
 The following rule addresses the iterator-shape checks in
-[`apply_in_phase`](../../../src/eval/instantiation.rs#L224), not its earlier
+[`apply_in_phase`][instantiation-l224], not its earlier
 count, work or reservation failures and not errors from substituting an
 individual argument.
 
@@ -1679,7 +1680,7 @@ arguments, so the `2 * n` work charge begins with `4`. This does not imply that
 substituting an abstract `T` or nested rows costs four in total.
 
 For the specific
-[`substitute_owned_tail_for_reconstruction`](../../../src/types.rs#L1057)
+[`substitute_owned_tail_for_reconstruction`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/types.rs#L1057)
 check, the following fact excludes the two row errors it tests. `rho` is the
 actual target tail, `lacks` its actual substituted exclusions, and `eta` the
 actual replacement in this invocation. Equality compares complete effect
@@ -1708,7 +1709,7 @@ same certified substitutions and does not rerun that proof for the program.
 
 Cleanup acquisition looks up the callback bound by the source-to-Core cleanup
 lowering and invokes `read_callable` only to check it; its action runs later.
-The [direct callable branch](../../../src/eval/region.rs#L694) returns a clone
+The [direct callable branch][region-l694] returns a clone
 when the actual value is `Value::Function`. It does not consult the work ledger
 or return a structured lookup error in that branch. The callback-binding fact
 comes from the preceding certified binding; the actual value representation,
@@ -1730,7 +1731,7 @@ later invocation, including requests and failures; successful lookup does not
 prove that invocation returns.
 
 For a generic cell's immediate `Unit`, `Boolean` or `SmallInteger` root or
-replacement, [`copy_generic_cell_value`](../../../src/eval/machine.rs#L5627)
+replacement, [`copy_generic_cell_value`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L5627)
 charges exactly one work unit and returns the same immediate value. The rule
 uses the established current root or replacement, not merely its generic type.
 The copy helper is reached only after the preceding access phases have passed.
@@ -1750,7 +1751,7 @@ charge and a representable size. For a direct function with inline
 `Origin::Source`, the origin-copy helper adds no origin traversal or
 reservation after the initial copy charge, subject to the ordinary shared
 handle and host contract. Generated or related origins are different:
-[`clone_effect_origin_with_budget`](../../../src/resolved.rs#L17754) can fail
+[`clone_effect_origin_with_budget`][resolved-l17754] can fail
 either its work charge **or a vector reservation**, but the cell helper maps
 both to its work-exhaustion report. Therefore a work bound alone cannot rule
 out every reported work-exhaustion event for such a callable. Preserve the
@@ -1767,7 +1768,7 @@ their immediate fields: dropping the value does not invoke a `Pending`
 worklist or record an internal disposal failure. This is a representation
 fact about the particular value, not a claim about all values of its source
 type. It can be published by the certified value producer: for example, the
-Core [Boolean and Unit constructors](../../../src/eval/machine.rs#L5756)
+Core [Boolean and Unit constructors](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L5756)
 return the corresponding immediate variants. A certified immediate copy
 preserves the same fact by `J-Copy-Immediate-Cell-Value`.
 
@@ -1784,12 +1785,12 @@ J-Immediate-Cell-Root-Replacement :=
 The premise identifies the **old** root at the commit point. The acquisition,
 write and capture/restore certificates carry its actual root fact as control
 moves; an intervening write must supply its own updated fact. The
-[specified write](../../../spec/dynamic-semantics.md#scoped-cell-execution)
+[specified write](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution)
 replaces the selected cell's root; this candidate fact addresses one
 implementation-side disposal condition of that step. The
-[generic-cell write](../../../src/eval/machine.rs#L4940) drops the old `Value`
+[generic-cell write][machine-l4940] drops the old `Value`
 as part of root assignment after copy, work and trace reservation preparation.
-[`Value`](../../../src/eval/value.rs#L584) has no custom destructor, and
+[`Value`][value-l584] has no custom destructor, and
 these three variants have no owned fields whose destruction can use the
 disposal worklist. Therefore their drop leaves the first-failure state clear.
 This excludes only a disposal failure caused by dropping that old root. It
@@ -1802,7 +1803,7 @@ established, retain its disposal contract or failure case.
 
 The disposal scope keeps a first pending failure, not an implicit guarantee
 that cleanup completed. At an active
-[`disposal::check`](../../../src/eval/disposal.rs#L94), a pending failure is
+[`disposal::check`][disposal-l94], a pending failure is
 reported; absence of one permits that check to return. This is a local state
 test, not proof that later destruction will not set one.
 
@@ -1830,7 +1831,7 @@ continuation's `Pending::from_vec` instead starts with its actual existing
 spill vector. The earlier `J-Exclude-Inline-Disposal-Growth` covers only the
 fresh-worklist case and its stated prospective bound.
 
-The result of [`Scope::finish`](../../../src/eval/disposal.rs#L37) depends on
+The result of [`Scope::finish`][disposal-l37] depends on
 the state **after** the machine has dropped its retained state inside the
 scope. With no pending disposal failure, a normal result remains normal. With
 a pending failure, a normal result is dropped and the first failure is
@@ -1940,8 +1941,8 @@ bounds instead of tracing their bodies again. Other work, reservation and
 disposal cases remain separate.
 
 The live-owner bound is not enough for every configured capacity. The current
-[cell acquisition](../../../src/eval/machine.rs#L4270) also advances a bounded
-fresh-activation counter. The existing [capacity test](../../../src/eval/machine.rs#L11935)
+[cell acquisition][machine-l4270] also advances a bounded
+fresh-activation counter. The existing [capacity test](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L11935)
 shows that sequentially released owners free live-owner capacity while their
 activation keys remain fresh. The test then explicitly sets the counter to its
 maximum and checks that acquisition fails; it does not reach exhaustion by
@@ -2145,3 +2146,40 @@ consumed; it does not produce covers for every operation, prove capacity
 sufficient, or prove the system sound. The current specification and
 implementation therefore do not yet establish DN-0060's no-error target under
 its stated conditions.
+
+[machine-l6730]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L6730
+[machine-l9944]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L9944
+[control-l7032]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/control.rs#L7032
+[machine-l11875]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L11875
+[region-l958]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/region.rs#L958
+[region-l694]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/region.rs#L694
+
+[machine-l5019]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L5019
+[machine-l5254]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L5254
+[machine-l4654]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4654
+[machine-l5291]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L5291
+[machine-l4210]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4210
+[elaborate-l14382]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L14382
+[machine-l5669]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L5669
+[machine-l1835]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L1835
+[machine-l4902]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4902
+[machine-l4920]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4920
+[machine-l1930]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L1930
+[machine-l3469]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L3469
+[machine-l2920]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L2920
+[types-l745]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/types.rs#L745
+[types-l2274]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/types.rs#L2274
+[machine-l3372]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L3372
+[machine-l2898]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L2898
+[disposal-l142]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/disposal.rs#L142
+[machine-l3720]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L3720
+[machine-l2114]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L2114
+[machine-l4983]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4983
+[instantiation-l387]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/instantiation.rs#L387
+[instantiation-l224]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/instantiation.rs#L224
+[resolved-l17754]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/resolved.rs#L17754
+[machine-l4940]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4940
+[value-l584]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/value.rs#L584
+[disposal-l94]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/disposal.rs#L94
+[disposal-l37]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/disposal.rs#L37
+[machine-l4270]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4270

@@ -7,17 +7,6 @@ language semantics.
 
 Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
-## Active tasks
-
-- [TASK-0076: Interface-level prerequisites](TASK-0076-interface-level-prerequisites.md)
-- [TASK-0077: Standalone LLVM builds](TASK-0077-standalone-llvm-builds.md)
-- [TASK-0060: Frame Composition Work](TASK-0060-frame-composition-work.md) tracks
-  the capacity repair for [issue #196](https://github.com/dikini/ash-lang/issues/196).
-- [TASK-0059: Nested Cell Validation](TASK-0059-nested-cell-validation.md) tracks
-  the correction for [issue #195](https://github.com/dikini/ash-lang/issues/195).
-- [TASK-0068: Top-Level Declaration and Derive Macros](TASK-0068-top-level-declaration-macros.md)
-  tracks the declaration and derive transition and its remaining gates.
-
 ## Planned and paused deliveries
 
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
@@ -26,6 +15,31 @@ Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
   tracks wider call and frame proofs, soundness, and compiler correspondence.
 
 ## Retained delivery evidence
+
+- [TASK-0077: Standalone LLVM builds](TASK-0077-standalone-llvm-builds.md#retained-integration)
+  is complete on `main` at `bc80b087`. [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md)
+  governs the build path and [DN-0077](../design/DN-0077-standalone-llvm-core-parity.md#parity-target)
+  keeps the standing parity requirement.
+- [TASK-0076: Interface-level prerequisites (history)](https://github.com/dikini/ash-lang/blob/8760aa25d000a6b234b71e3aed865e5cde128cab/docs/tasks/TASK-0076-interface-level-prerequisites.md)
+  is complete on `main` at `8760aa25`. The task records independent review,
+  1,812 library tests, 194 focused integration tests, and formatting and
+  documentation checks for the delivery candidate. [DN-0069](../design/DN-0069-interface-level-prerequisites.md)
+  records the retained tree match and links the implemented rules.
+- [TASK-0068: Top-Level Declaration and Derive Macros](TASK-0068-top-level-declaration-macros.md#main-integration-and-acceptance)
+  is complete on `main` at `368d9ca4`. The task retains the acceptance evidence
+  and scope of the image proof.
+- [TASK-0060: Frame Composition Work (history)](https://github.com/dikini/ash-lang/blob/3f4def15076981f293aba9652f63d3852b5bff46/docs/tasks/TASK-0060-frame-composition-work.md)
+  closed [issue #196](https://github.com/dikini/ash-lang/issues/196) with
+  the reviewed capacity repair retained by
+  [PR #199](https://github.com/dikini/ash-lang/pull/199) at `3f4def15`.
+  The retained commit matches the reviewed candidate's tree. The PR records
+  focused verification for the repair.
+- [TASK-0059: Nested Cell Validation (history)](https://github.com/dikini/ash-lang/blob/c1b61c40a9ec78a6eeaaaaaf5d681ff16d294dfc/docs/tasks/TASK-0059-nested-cell-validation.md)
+  closed [issue #195](https://github.com/dikini/ash-lang/issues/195) with
+  the reviewed nested validation repair retained by
+  [PR #198](https://github.com/dikini/ash-lang/pull/198) at `c1b61c40`.
+  The PR records the focused checks and candidate's seven-stage gate.
+  Both cell tasks predate the [wholesale legacy removal](TASK-0065-effects-through-ordinary-interface-composition.md#retained-integration-and-acceptance-2026-11-21).
 
 TASK-0070 through TASK-0075 are complete on local `main`. The combined
 implementation at `edd3da34` passed all seven stages of

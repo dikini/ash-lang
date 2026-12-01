@@ -40,10 +40,11 @@ catalogues and embeds them in the executable. Both LLVM entry paths transfer
 failures to the same invocation owner. It runs managed teardown and reports
 from the retained failure without allocating or formatting catalogue messages.
 
-The backend admits the qualified Core profile at preparation. Expansion of
-that profile follows the gates in [TASK-0077][task]. Core remains the semantic
-oracle for both results and required order. Each post-Core transform validates
-its output. Keep `evaluator` as the default build option.
+The backend admits independently validated executable Pure and Effect Core at
+preparation on x86-64 GNU. Core remains the semantic oracle for results and
+required order. Each post-Core transform validates its output. New executable
+Core forms require standalone lowering and differential evidence in the same
+delivery under [DN-0077][parity]. Keep `evaluator` as the default build option.
 
 ### Hosted LLVM retirement
 
@@ -51,7 +52,8 @@ Retire `ash build --backend llvm` and its private Rust-host entry after
 qualifying the standalone replacement against the parity and retained
 coverage gates in DN-0077. `ash build --backend standalone` is the LLVM
 build path on x86-64 GNU. It links generated objects, the platform startup
-and the declared native inputs. The evaluator keeps its checked Core
+and the declared native inputs. [PR #334](https://github.com/dikini/ash-lang/pull/334)
+retained the retirement on `main`. The evaluator keeps its checked Core
 image and typed bridges. Original benchmark receipts retain their
 backend and compiler revision. [Retirement evidence][retirement]
 
@@ -68,8 +70,8 @@ Compare the qualified source through Core, post-Core execution and the real
 build path. Audit final link inputs and inspect the emitted operations. Keep
 the full map/fold workload as the timing and allocation baseline.
 
-[task]: ../tasks/TASK-0077-standalone-llvm-builds.md
+[parity]: ../design/DN-0077-standalone-llvm-core-parity.md#parity-target
 
 [diagnostics]: AD-0010-human-diagnostic-presentation-and-localization.md
 
-[retirement]: ../tasks/TASK-0077-standalone-llvm-builds.md#issue-5-hosted-llvm-retirement
+[retirement]: ../tasks/TASK-0077-standalone-llvm-builds.md#retained-integration

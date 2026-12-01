@@ -42,7 +42,7 @@ static storage could make a smaller application possible. Memory safety alone
 would not establish bounded memory use, bounded work, or a real-time guarantee;
 those claims need their own contracts and evidence.
 
-A future native backend could also produce Ash libraries linked by other
+A future native library build could produce Ash libraries linked by other
 languages. The host application should be able to call an exported function
 without automatically starting an Ash evaluator, scheduler, or collector. Ash
 could establish guarantees for checked code under stated foreign-entry and
@@ -56,33 +56,23 @@ explicit, while preserving the guarantees each admitted composition claims.
 
 ### Current foundation and boundaries
 
-The [current dynamic semantics](../../spec/dynamic-semantics.md) define an
-evaluation heap, arbitrary-precision integers, lexical functions, ordinary
-aggregate allocation and recursive data. Ordinary construction uses selected
-lexical-region storage. Source function arrows include default allocation;
-writing an empty source row does not promise allocation-free execution.
+Ordinary construction uses [managed backing](../../spec/static-semantics.md#managed-construction-and-dependencies)
+and retains dependencies through actual fields and captures. An empty effect
+row can admit managed construction. Shared Core value and computation forms
+represent ordinary construction. Effect Core retains exact computation rows.
 
-[Resource checking](../../spec/static-semantics.md#scoped-cells-and-resource-dependencies)
-tracks dependencies through values, captures, and operation metadata.
-[Resource execution](../../spec/dynamic-semantics.md#scoped-cell-execution)
-moves owned scopes through capture and resume; checked discard completes owned
-abandoned resources. Current cell providers are sealed builtin relations.
-Lexical regions accept an ordinary fixed allocate/release pair. Native-buffer
-provider execution is retired. General library-authored runtime services and
-alternative ownership/reclamation schemes are not implemented.
-
-[Elaboration](../../spec/elaboration.md#effect-core-lowering) currently retains
-ordinary construction in shared value/computation families. Pure Core admits
-no inhabited effect operations, and Effect Core retains exact computation
-rows. Effect Core already lowers ordinary construction through explicit region
-allocation, pending initialization and publication. A native backend and
-selectable alternative runtime-service sets are not implemented.
+Earlier lexical regions used selected storage and fixed allocate/release
+pairs. The [TASK-0065 checkpoint](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#retained-integration-and-acceptance-2026-11-21)
+records the removal of legacy cells, control and cleanup. General library-authored
+runtime services and alternative ownership and reclamation schemes remain open.
 
 [AD-0007](../decisions/AD-0007-typed-core-dialects.md) requires typed dialects,
 declared transform boundaries, and independent validation.
 [AD-0008](../decisions/AD-0008-explicit-evaluator-machine.md) selects the
-current evaluator machine. These decisions do not select a native backend or
-require a native executable to carry that evaluator.
+current evaluator machine. [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md)
+governs the opt-in standalone LLVM build on x86-64 GNU, which links generated
+objects and native inputs without carrying the evaluator. Selectable runtime
+services remain design work.
 
 ### Relationship to other design work
 
@@ -90,7 +80,7 @@ require a native executable to carry that evaluator.
 broader memory-policy exploration, including implicit construction, storage
 dependencies, provider verification, and allocation context across calls.
 Regions provide placement and allocation. Ownership schemes determine who owns
-a region and its lifetime; lexical scope is the implemented first scheme.
+a region and its lifetime. Lexical scope was the first, now retired scheme.
 Reclamation composes separately, including region-specific collection.
 Region ownership includes ownership of its allocated objects. Their permitted
 uses require the region to remain valid; selecting a policy cannot silently

@@ -18,6 +18,8 @@
 > execution for human and AI programmers. It defines no current Ash semantics,
 > accepts no backend or lowering architecture, and authorizes no implementation
 > or prototype. The comparisons below need separate scope before execution.
+> [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md) governs the current
+> standalone AOT build. Interactive native execution remains design work.
 
 ## Question
 
@@ -192,16 +194,18 @@ from having two delivery paths.
 ### CPS and explicit control
 
 Keep structured Effect Core as the semantic representation and compare a
-separate control-lowering dialect. The [current handler rules](../../spec/dynamic-semantics.md#effect-handlers-and-completion)
-move a one-shot, non-escaping capture through the nearest accepting exact
-handler. The clause executes outside that segment. Resume restores its nesting,
-then returns to any remaining work after the resume expression in the clause.
+separate control-lowering dialect. At the design baseline, the
+[legacy handler rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/dynamic-semantics.md#effect-handlers-and-completion)
+moved a one-shot, non-escaping capture through the nearest accepting exact
+handler. The clause executed outside that segment. Resume restored its nesting,
+then returned to any work after the resume expression in the clause.
 
-Discard completes recursively owned captures in structural order without
+Discard completed recursively owned captures in structural order without
 executing abandoned suffixes or restoring captured source handlers. Running
-[cleanup](../../spec/dynamic-semantics.md#scoped-cleanup-actions) remains
-required completion and may itself be captured and resumed. A control IR must
-represent these boundaries; an ordinary return continuation alone is insufficient.
+[legacy cleanup](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/dynamic-semantics.md#scoped-cleanup-actions)
+remained required and could itself be captured and resumed. These cases motivated
+the comparisons below. Current [interface-backed requests and handlers](../../spec/static-semantics.md#local-interface-backed-requests-and-handlers)
+use the specified control and completion rules.
 
 | Control route | Benefit | Obligation or cost |
 | --- | --- | --- |
@@ -212,9 +216,9 @@ represent these boundaries; an ordinary return continuation alone is insufficien
 
 Selective lowering must examine actual control behavior, not only outward rows.
 A closed row can hide internal capture. Unknown higher-order calls and open
-rows need conservative treatment. Existing [control summaries](../../spec/static-semantics.md#effects)
-are relevant evidence, but do not yet define a native calling convention or
-prove a selective-CPS analysis sufficient. Type and row specialization must
+rows need conservative treatment. The [legacy control summaries](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#effects)
+supplied evidence for the comparison. A native calling convention and a
+selective-CPS analysis need their own evidence. Type and row specialization must
 also preserve exact identities that may become equal.
 
 Control convention and continuation representation are separate choices.

@@ -4,7 +4,7 @@ These fixed I22 source graphs exercise the escape and subtemplate design in
 historical [CP-0034](https://github.com/dikini/ash-lang/blob/79c2d0723baa218a127640903f522694580bfc1e/docs/proposals/CP-0034-top-level-declaration-macros.md).
 Each entry file is compiled independently in this directory.
 [TASK-0068](../../../../tasks/TASK-0068-top-level-declaration-macros.md) records
-the delivery evidence and remaining gates.
+the retained delivery and acceptance.
 
 ## Successful cases
 

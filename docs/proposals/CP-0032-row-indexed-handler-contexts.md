@@ -1059,10 +1059,9 @@ do not transfer automatically to Ash. Lexically scoped capability dependencies,
 many-object arena access and structured finalization are tests of the common
 foundation, not reasons to add a parallel resource mechanism.
 
-[CP-0031](CP-0031-remove-legacy-integer-cell.md) remains a separate proposed
-migration, not a prerequisite or successor-API obligation for this wholesale
-removal. The current generic cell is evidence, not the permanent per-variable
-resource model. Current [expression syntax](../../spec/syntax-expansion.md)
+[CP-0031](https://github.com/dikini/ash-lang/blob/a06ef8423fe338b11f9f7513289649282e86b098/docs/proposals/CP-0031-remove-legacy-integer-cell.md)
+proposed migration to generic cells. The wholesale removal superseded it and
+removed both cell APIs. Current [expression syntax](../../spec/syntax-expansion.md)
 expands into ordinary expressions; broader declaration/CPS macro support is
 not a dependency of this base.
 

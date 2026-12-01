@@ -39,7 +39,8 @@ The current built-in resources are removal targets, with no replacement API
 required. Their implementations provide examples and contrary evidence, not
 compatibility requirements. In particular, the integer-to-generic-cell migration
 in [DN-0061](../DN-0061-effects-and-resources-first-slice.md#remove-the-legacy-integer-cell),
-[CP-0031](../../proposals/CP-0031-remove-legacy-integer-cell.md) and the older
+[CP-0031](https://github.com/dikini/ash-lang/blob/a06ef8423fe338b11f9f7513289649282e86b098/docs/proposals/CP-0031-remove-legacy-integer-cell.md)
+and the older
 [catalogue](../effects-resources/first-slice-catalogue-and-map.md) is not a
 requirement of this brief. Those artifacts have not been rewritten or accepted
 by this research record. The authorized

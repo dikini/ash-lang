@@ -2,7 +2,7 @@
 
 This trace belongs to [DN-0061](../DN-0061-effects-and-resources-first-slice.md)
 and follows R1–R6 of the [catalogue](first-slice-catalogue-and-map.md#resource-and-cleanup-rules).
-It records current behavior and candidate judgment requirements; it is not a
+It records the legacy baseline and candidate judgment requirements; it is not a
 new calculus, a change to the specification, or a proof that the implementation
 is complete. The separate [discard trace](first-slice-discard-ownership-trace.md)
 covers the full ownership and completion composition. Tests linked below were
@@ -20,37 +20,38 @@ certification required by DN-0061.
 
 ## R1 — Legacy scope
 
-**Specification and execution.** The [static rule](../../../spec/static-semantics.md#scoped-cells-and-resource-dependencies)
+**Specification and execution.** The [static rule](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#scoped-cells-and-resource-dependencies)
 checks an `Int` initializer in the preceding scope; the body receives fresh
 rigid `R`, `Handle<R>`, sealed `Provider<R>` and an interpreter for exact
 `Ops<R>`. The result has the body type and the outward row is the initializer
 row union the body row with exactly `Ops<R>` removed. The result type, outward
 row, schemes and evidence may not expose `R`. Other instances remain outward.
-The [initialize, acquire and return transitions](../../../spec/dynamic-semantics.md#scoped-cell-execution)
+The [initialize, acquire and return transitions](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution)
 evaluate the initializer first, acquire only after successful preparation,
 create a fresh activation and release it on normal return. `R` is lexical;
 the activation distinguishes executions, including repeated executions of one
 site. A copied handle is access to the same owner, not another owner.
 
-**Current checks.** [Resolution](../../../src/resolve.rs#L10896) takes the
+**Current checks.** [Resolution][resolve-l10896] takes the
 already resolved initializer before allocating the body identity and handle.
-[Scheduling](../../../src/elaborate.rs#L16632) checks the initializer as `Int` before the body; [body entry and finish](../../../src/elaborate.rs#L14218) create the handle
+[Scheduling][elaborate-l16632] checks the initializer as `Int` before the body;
+[body entry and finish][elaborate-l14218] create the handle
 binding, remove the exact instance from the body row, union initializer effects,
 and reject the owner in outward type, row or enclosing binding. If the exact
 cell effect is explicitly present, source removes it; if known absent, it
 preserves the row; an unconstrained open tail makes removal ambiguous and
-rejects. [Core computes the same cases](../../../src/core/validate.rs#L14133).
+rejects. [Core computes the same cases](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/validate.rs#L14133).
 The specification's phrase “after removing” does not explicitly state these
 absent and ambiguous cases; its precise intended resource-scope rule needs
 clarification before translating it. Ordinary handler admission separately
 requires its target present. Unsolved type
-and row variables are [revisited after solving](../../../src/elaborate.rs#L13706).
-The [Core resource validator](../../../src/core/validate.rs#L14413) checks the
+and row variables are [revisited after solving](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L13706).
+The [Core resource validator][validate-l14413] checks the
 legacy initializer against `Int`, body/result equality, exact outward row and
 resource authority and provider method provenance; invalid facts fail
-validation. The [machine acquisition](../../../src/eval/machine.rs#L4210)
+validation. The [machine acquisition](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4210)
 checks the legacy integer and live capacity before publishing the owner;
-[access](../../../src/eval/machine.rs#L4836) authenticates operation and
+[access][machine-l4836] authenticates operation and
 activation. Ordinary resolution, type, row and continuation errors precede
 resource dependency admission. These checks do not by themselves prove R4–R6.
 
@@ -61,30 +62,29 @@ and the separate value and completion obligations below. Discharge the local
 identity and interpreter at scope exit, preserve the initializer effects and
 body result facts that can cross, and preserve unrelated effects and enclosing
 owners. Freshness, evidence authenticity and initialization-before-owner are
-premises, not consequences of an `Int` result. [CP-0031](../../proposals/CP-0031-remove-legacy-integer-cell.md)
-proposes removal of this facility; it remains current until that transition is
-retained. It is not evidence that R1 is already removed.
+premises, not consequences of an `Int` result. [CP-0031](https://github.com/dikini/ash-lang/blob/a06ef8423fe338b11f9f7513289649282e86b098/docs/proposals/CP-0031-remove-legacy-integer-cell.md)
+records the superseded migration from integer cells to generic cells.
 
 ## R2 — Generic scope
 
-**Specification and execution.** The [generic rule](../../../spec/static-semantics.md#generic-cell-foundation)
+**Specification and execution.** The [generic rule](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#generic-cell-foundation)
 checks the initializer against fixed monomorphic `T` before introducing fresh
 `R`, `Cell<R,T>`, sealed `Provider<R,T>` and exact `Ops<R,T>`. It retains the
 body result, unions initializer effects with the body row minus only that exact
 instance, and does not generalize reads. `T` may be abstract in the surrounding
 context. `read` and `write` are ordinary applications of provider methods;
 their contracts and selected evidence are inputs to this slice. The generic
-[acquire and return rules](../../../spec/dynamic-semantics.md#scoped-cell-execution)
+[acquire and return rules](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution)
 create and release a `GCELL` holding the ordinary checked value. Preparation
 failure publishes no owner.
 
-**Current checks.** The same [resolution and elaboration path](../../../src/elaborate.rs#L14218)
+**Current checks.** The same [resolution and elaboration path](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L14218)
 builds the two-argument handle and exact effect instance, with the same
 present, known-absent and ambiguous-tail row behavior as R1; the
-[Core validator](../../../src/core/validate.rs#L14413) selects the payload
+[Core validator][validate-l14413] selects the payload
 argument instead of `Int`, compares it with the initializer type, and checks
 body, row, authority and provider methods. The
-[generic initializer and monomorphic-read tests](../../../tests/resource_scope_typing.rs#L1416)
+[generic initializer and monomorphic-read tests](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_typing.rs#L1416)
 are representative evidence. The [Core validation specification](../../../spec/elaboration.md#validation-boundary)
 still says each resource initializer is `Int`, while generic static semantics
 and this validator use `T`; that discrepancy remains open.
@@ -100,7 +100,7 @@ as well as its ordinary type and row.
 
 ## R3 — Acquisition and access
 
-**Specification and execution.** The [cell steps](../../../spec/dynamic-semantics.md#scoped-cell-execution)
+**Specification and execution.** The [cell steps](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution)
 evaluate an initializer once, prepare and publish a fresh activation with a
 non-owning handle and lexical instantiation. Requests select the nearest
 accepting boundary by its applicable identity and context. A source handler
@@ -116,17 +116,17 @@ the old root intact, although operand effects already occurred; terminal disposa
 failure can occur after replacement. Capacity and preparation failures are
 internal failures, not source branches.
 
-**Current checks.** [Runtime selection](../../../src/eval/machine.rs#L4480)
+**Current checks.** [Runtime selection](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4480)
 compares instantiated effects while searching boundaries, and checks the
 activation when considering a builtin resource boundary;
-[legacy and generic interpreters](../../../src/eval/machine.rs#L4836)
+[legacy and generic interpreters](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4836)
 check operation and handle, with generic reply/trace preparation before root
-replacement. [Acquisition](../../../src/eval/machine.rs#L4210) checks capacity
-and allocates a fresh key. The [generic access analysis](../../../src/core/capture/control.rs#L6551)
+replacement. [Acquisition][machine-l4210] checks capacity
+and allocates a fresh key. The [generic access analysis](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/control.rs#L6551)
 uses the selected resource occurrence, original request operation and possible
 handle targets, then reads recorded roots or records a replacement only for a
-selected builtin cell. [Execution tests](../../../tests/resource_scope_runtime.rs#L569)
-cover interception and [machine tests](../../../src/eval/machine.rs#L11191)
+selected builtin cell. [Execution tests](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_runtime.rs#L569)
+cover interception and [machine tests](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L11191)
 exercise wrong type, donor, stale and family cases; they are not a proof.
 
 **Candidate composition.** Certified initializer and API judgments introduce
@@ -143,7 +143,7 @@ runtime authentication and preparation assumptions remains to be proved.
 
 ## R4 — Dependencies and crossing
 
-**Specification and execution.** [Resource dependency rules](../../../spec/static-semantics.md#scoped-cells-and-resource-dependencies)
+**Specification and execution.** [Resource dependency rules](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#scoped-cells-and-resource-dependencies)
 reject a normally returned value dependent on its closing owner, and an
 operation operand dependent on an owner it crosses to an outside handler.
 An outer-dependent value may cross an unrelated inner owner while staying
@@ -154,15 +154,15 @@ unused environment entries alone do not establish one. Strict children must
 complete before a result exists. Unknown relevant behavior that prevents proof
 of independence is conservatively rejected; ordinary errors retain precedence.
 
-**Current checks.** [Dependency traversal](../../../src/core/capture/value.rs#L7303)
+**Current checks.** [Dependency traversal](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/value.rs#L7303)
 walks resource atoms and actual aggregate and closure paths while tracking
-completeness. [Result checking](../../../src/core/capture/value.rs#L6184)
+completeness. [Result checking](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/value.rs#L6184)
 rejects a body result containing the focused resource atom;
-[crossing collection and checking](../../../src/core/capture/control.rs#L7587)
+[crossing collection and checking](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/control.rs#L7587)
 record each crossed resource and query the actual payload. The source's
-[type and row escape checks](../../../src/elaborate.rs#L13706) are distinct
-from this value analysis. [Imported and hidden-capture tests](../../../tests/resource_scope_typing.rs#L299)
-and [payload tests](../../../tests/resource_scope_typing.rs#L625) provide
+[type and row escape checks][elaborate-l13706] are distinct
+from this value analysis. [Imported and hidden-capture tests](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_typing.rs#L299)
+and [payload tests][resource_scope_typing-l625] provide
 examples. Individual queries must not be described as rejecting every unknown
 atom: the complete unknown-to-rejection path is not yet classified.
 
@@ -179,7 +179,7 @@ this slice but must be established or explicitly assumed when relevant.
 
 ## R5 — Retention and snapshots
 
-**Specification and execution.** For [generic contents](../../../spec/static-semantics.md#generic-cell-foundation),
+**Specification and execution.** For [generic contents](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#generic-cell-foundation),
 each initializer and actual builtin replacement must retain only resource
 owners that strictly enclose the target activation at its acquisition. Self,
 younger, incomparable and cyclic retention reject at that operation; a later
@@ -190,19 +190,19 @@ A read snapshot has the actual returned value's dependencies; replacement
 changes the current root, not earlier snapshots. An intercepted write does not
 replace the builtin slot, and an intercepted read uses its handler reply.
 
-**Current checks.** [Initialization](../../../src/core/capture/control.rs#L6470)
+**Current checks.** [Initialization](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/control.rs#L6470)
 records initializer roots, enclosure and predecessor inputs at birth.
-[Request processing](../../../src/core/capture/control.rs#L6551) iterates
+[Request processing][control-l6551] iterates
 possible targets and replacement roots, or links a read to current roots;
-[focused retention checking](../../../src/core/capture/control.rs#L6644)
-checks recorded sites. The [retention predicate](../../../src/core/capture/value.rs#L5981)
+[focused retention checking](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/control.rs#L6644)
+checks recorded sites. The [retention predicate](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/value.rs#L5981)
 accepts a resource atom in the recorded enclosure or a qualifying immutable
 predecessor proof, excluding the focus itself; otherwise it reports a dependency
 failure. Its predecessor case is conditional on separate validity and structural
 birth premises, not a general inference that older unequal owners enclose the
-target. [Typing cases](../../../tests/resource_scope_typing.rs#L1614) distinguish
-snapshots and [self/younger rejection](../../../tests/resource_scope_typing.rs#L1761);
-[execution cases](../../../tests/resource_scope_runtime.rs#L710) distinguish
+target. [Typing cases][resource_scope_typing-l1614] distinguish
+snapshots and [self/younger rejection](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_typing.rs#L1761);
+[execution cases][resource_scope_runtime-l710] distinguish
 handler reply and later stored roots.
 
 **Candidate composition.** Acquisition introduces a target activation and its
@@ -219,7 +219,7 @@ analysis.
 
 ## R6 — Capture and completion
 
-**Specification and execution.** [Capture and release](../../../spec/dynamic-semantics.md#scoped-cell-execution)
+**Specification and execution.** [Capture and release](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution)
 move the same owner, activation and current contents into captured control and
 restore them on resume, in order. Live capacity remains charged throughout.
 Normal return releases the cell. Checked discard closes cells inside its
@@ -228,14 +228,14 @@ required completion outside that segment. Inner release precedes outer release,
 so enclosing cells remain available to inner cleanup. Divergence need not
 release; internal failure disposal is not source completion.
 
-**Current checks.** [Capture and resume machinery](../../../src/eval/machine.rs#L4980)
-moves frames, while [acquisition](../../../src/eval/machine.rs#L4210) tracks
-live resources; [normal release](../../../src/eval/machine.rs#L3469) removes
-the boundary. The [control close traversal](../../../src/core/capture/control.rs#L7032)
-and [discard check](../../../src/core/capture/control.rs#L7181) analyze owned
+**Current checks.** [Capture and resume machinery](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4980)
+moves frames, while [acquisition][machine-l4210] tracks
+live resources; [normal release][machine-l3469] removes
+the boundary. The [control close traversal](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/control.rs#L7032)
+and [discard check][control-l7181] analyze owned
 versus outside completion, in addition to dependency checks. The
-[resource typing cases](../../../tests/resource_scope_typing.rs#L641) include
-owned and outside owners, and [runtime cases](../../../tests/resource_scope_runtime.rs#L735)
+[resource typing cases][resource_scope_typing-l641] include
+owned and outside owners, and [runtime cases](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_runtime.rs#L735)
 cover capture and owned discard. These examples do not establish all paths.
 
 **Candidate composition.** Acquisition introduces exactly one completion
@@ -271,3 +271,19 @@ The prospective judgment language, certificate transport, source inference,
 Core completeness and reconciliation with AD-0007 remain open; a system-level
 soundness and execution correspondence proof is separate from checking an
 individual composition. No tests or builds were run for this trace.
+
+[resource_scope_typing-l625]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_typing.rs#L625
+[control-l6551]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/control.rs#L6551
+[resource_scope_typing-l1614]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_typing.rs#L1614
+[resource_scope_runtime-l710]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_runtime.rs#L710
+[control-l7181]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/control.rs#L7181
+[resource_scope_typing-l641]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_typing.rs#L641
+
+[resolve-l10896]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/resolve.rs#L10896
+[elaborate-l16632]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L16632
+[elaborate-l14218]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L14218
+[validate-l14413]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/validate.rs#L14413
+[machine-l4836]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4836
+[machine-l4210]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4210
+[elaborate-l13706]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L13706
+[machine-l3469]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L3469

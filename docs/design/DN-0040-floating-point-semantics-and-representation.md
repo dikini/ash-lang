@@ -14,6 +14,8 @@
 > normative through the proposal and implementation workflow. It defines no current
 > Float type or arithmetic rules, accepts no representation architecture,
 > and authorizes no implementation. It does not change DN-0036's scope.
+> [DN-0066](DN-0066-c-machine-numerics.md) records the implemented machine
+> scalar slice. The broader design below remains exploratory.
 
 ## Question
 
@@ -25,11 +27,10 @@ backends while avoiding unnecessary boxing and type-related metadata?
 
 ## Context
 
-Current [static semantics](../../spec/static-semantics.md) provide `Int`,
-`Bool` and `Unit` as primitive scalar types. The
-[dynamic semantics](../../spec/dynamic-semantics.md) give `Int` arbitrary
-precision. There is no normative floating-point type, implicit numerical
-coercion regime or general host ABI guarantee.
+At this note's starting point, Ash provided `Int`, `Bool` and `Unit` as
+primitive scalar types. `Int` had arbitrary precision. That baseline had no
+floating-point types, implicit numerical coercions or general host ABI
+guarantee.
 
 [DN-0019](DN-0019-primitive-feature-composition.md) retains a Float composition
 experiment on a separate branch. It demonstrates cross-stage integration

@@ -4,12 +4,16 @@
 - Status: accepted
 - Related: [DN-0023](DN-0023-interfaces-and-implementations.md),
   [relational interface evidence](lib-ash/relational-interfaces-evidence.md),
-  [CP-0041](../proposals/CP-0041-interface-level-prerequisites.md)
+  [CP-0041 (history)](https://github.com/dikini/ash-lang/blob/8760aa25d000a6b234b71e3aed865e5cde128cab/docs/proposals/CP-0041-interface-level-prerequisites.md)
 
 The accepted design covers ordinary interface prerequisites, coherent
-evidence, and rejection of implication cycles. CP-0041 implements this
-scope on the delivery branch. The [specification](../../spec/README.md)
-defines current Ash.
+evidence, and rejection of implication cycles. [The merge at `8760aa25`](https://github.com/dikini/ash-lang/commit/8760aa25d000a6b234b71e3aed865e5cde128cab)
+implemented this scope on `main` and retained the exact tree of candidate
+`638113ef`. The [grammar](../../spec/syntax.md#grammar),
+[static rules](../../spec/static-semantics.md#interfaces-and-constrained-schemes),
+and [evidence lowering](../../spec/elaboration.md#interface-evidence-lowering)
+define current Ash. The [TASK-0076 record](../tasks/README.md#retained-delivery-evidence)
+links the delivery checks. The scope is ordinary interface constraints.
 
 ## Question
 

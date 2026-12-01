@@ -11,9 +11,11 @@ This note records the parity target for standalone LLVM, the implementation
 questions that governed the work, and the evidence required for retirement.
 [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md) governs current build
 behavior and records the retirement of hosted LLVM.
-[TASK-0077](../tasks/TASK-0077-standalone-llvm-builds.md#dn-0077-delivery)
-records the implementation and verification evidence. The specification governs
-Core admission and execution.
+[PR #334](https://github.com/dikini/ash-lang/pull/334) retained the standalone
+parity delivery and hosted LLVM retirement on `main` at `bc80b087`.
+[TASK-0077](../tasks/TASK-0077-standalone-llvm-builds.md#retained-integration)
+records the reviewed tree match, pre-merge gate and retained test rerun.
+The specification governs Core admission and execution.
 
 ## Parity target
 
@@ -49,6 +51,9 @@ records a 304-entry sweep of fixtures that returned results, a valid-corpus
 comparison, and separate linked probes for effects, scalars, native completion,
 tail transfers, and explicit control. The delivery also checks Core validation
 refusals and terminal failures.
+
+The following work items record the questions and starting observations that
+guided the completed delivery.
 
 ### Confirm lowering and observation gaps against validated Core
 
@@ -156,6 +161,8 @@ during [lowering](../../src/build/stage0/lower.rs) and the
 
 ### Retire hosted LLVM
 
+The following criteria governed the completed retirement.
+
 Retire hosted LLVM after the replacement passes the parity and retained
 coverage gates below and the build decision records the retirement. Audit
 the CLI and Rust build API, including fixed-handler linkage, generated-host
@@ -195,3 +202,7 @@ benchmark receipts describe their recorded backend and revision.
 - Audit the final link and exercise the replacement build and benchmark
   commands before retiring the hosted option. Confirm that preserved
   behavioral tests reach the actual standalone executable.
+
+Actual host allocation failures outside the injected sites remain a coverage
+gap. The [runtime diagnostics evidence](../tasks/TASK-0077-standalone-llvm-builds.md#issue-4-runtime-diagnostics-and-failure-parity)
+records the scope of the injected checks.

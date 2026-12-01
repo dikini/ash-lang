@@ -6,7 +6,7 @@ historical [CP-0034](https://github.com/dikini/ash-lang/blob/79c2d0723baa218a127
 is a separate entry module in this directory and must return
 `42 : Int` through the public compiler driver.
 [TASK-0068](../../../../tasks/TASK-0068-top-level-declaration-macros.md) records
-the delivery evidence and remaining gates.
+the retained delivery and acceptance.
 
 The cases cover, in order: a `type`; a `newtype`; an `interface`; an `impl`;
 a `foreign library` without invoking its native

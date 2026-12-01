@@ -19,8 +19,6 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
 ## Proposed changes
 
-- [CP-0041: Interface-level prerequisites](CP-0041-interface-level-prerequisites.md)
-- [CP-0031: Remove the Legacy Integer Cell](CP-0031-remove-legacy-integer-cell.md)
 - [CP-0032: Effects and Resources through Typed Interfaces](CP-0032-row-indexed-handler-contexts.md)
   preserves the integrated transition and the wider design proposals.
   [TASK-0065](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#bounded-scope-acceptance-2026-11-21)
@@ -30,11 +28,16 @@ Use [the template](template.md) and allocate the next `CP-NNNN` ID.
 
 ## Retained changes
 
-The [specification](../../spec/README.md) records the accepted, implemented
-`ffi-ash` language, including generic cells, lexical regions, retained control
-and pinned workers. Their transitions are integrated into Main. The bounded
+The [specification](../../spec/README.md) records current Ash.
+[CP-0041 (history)](https://github.com/dikini/ash-lang/blob/8760aa25d000a6b234b71e3aed865e5cde128cab/docs/proposals/CP-0041-interface-level-prerequisites.md)
+was implemented on `main` at `8760aa25`. See [DN-0069](../design/DN-0069-interface-level-prerequisites.md)
+for the implemented scope and verification links.
+
+[CP-0031 (history)](https://github.com/dikini/ash-lang/blob/a06ef8423fe338b11f9f7513289649282e86b098/docs/proposals/CP-0031-remove-legacy-integer-cell.md)
+was superseded by the [TASK-0065 wholesale removal](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#retained-integration-and-acceptance-2026-11-21),
+which removed both integer and generic cells. The bounded
 [region model evidence](../design/lexical-regions/evidence.md) retains its
-separate proof scope.
+separate historical proof scope.
 
 The [generic cell checkpoint evidence](../design/generic-cell/evidence.md)
 retains the completed transition, verified local Main integration and

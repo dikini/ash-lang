@@ -1,7 +1,7 @@
 # TASK-0068: Top-Level Declaration and Derive Macros
 
 - ID: `TASK-0068`
-- Status: implementation complete; retaining acceptance tracked in #206 and #258
+- Status: complete on `main`
 - Related: [GitHub parent issue #206](https://github.com/dikini/ash-lang/issues/206),
   [retaining acceptance #258](https://github.com/dikini/ash-lang/issues/258),
   [CP-0034](https://github.com/dikini/ash-lang/blob/79c2d0723baa218a127640903f522694580bfc1e/docs/proposals/CP-0034-top-level-declaration-macros.md),
@@ -11,10 +11,21 @@
   [integration corpus](../design/macros/fixtures/README.md).
 
 > This task records delivery of the accepted transition. Current language
-> semantics are defined by the specification. Retaining acceptance is tracked
-> by the linked issues; Main integration is a separate gate. The related
-> CP-0034, plan and work structure links point to their original paths at the
-> exact pre-cleanup commit.
+> semantics are defined by the specification. The linked issues record retaining
+> acceptance. The related CP-0034, plan and work structure links point to their
+> original paths at the exact pre-cleanup commit.
+
+## Main integration and acceptance
+
+[PR #333](https://github.com/dikini/ash-lang/pull/333) retained the macro
+delivery on `main` at `368d9ca4`. The merge and the reviewed candidate
+`1f91ca9c` share tree `658683025451d38b66ea1187ece714069601b0a1`.
+[Issue #206 acceptance readback](https://github.com/dikini/ash-lang/issues/206#issuecomment-6852381199)
+records the matching seven-stage gate. Issues #206 and #258 are closed. All
+45 original work units and 61 acceptance records closed after independent
+readback. The accepted fixed-mutation evidence for #303 and #319 used
+declaration-only `Method` owners for the image case. The concrete program and
+its mutation were checked through Core.
 
 ## Dependencies
 
@@ -30,10 +41,7 @@ record the C1–C4 contract and corpus checks. The E4 checkpoint was retained by
 
 The reviewed structure under [issue #206](https://github.com/dikini/ash-lang/issues/206)
 records seven workstreams, 45 child issues and 112 original prerequisite links.
-The linked issues record criterion acceptance and retaining readback. Development,
-QA, review and acceptance checks remain independent: the developer prepares the
-record, an independent reviewer checks it, and the developer applies and reads it
-back. Main integration remains separate from the retaining branch.
+The linked issues record criterion acceptance and retaining readback.
 
 ## Work
 
@@ -68,7 +76,7 @@ evidence. They do not relax these boundaries for other work.
   appears convenient. Record the reason, return a contract change to its owner,
   and continue independent work within scope.
 
-## Progress
+## Delivery history
 
 The reviewed 45-unit delivery prediction remains 142 points, plus 8 points for
 C1–C4, for 150 predicted points. These are planning estimates, not an effort or
@@ -208,17 +216,16 @@ fresh full verification, retained input equality and acceptance are tracked by
 [the parent issue](https://github.com/dikini/ash-lang/issues/206). Before this
 completion, the last full workspace checkpoint was E4 at
 `17788de140a48a1c1d4a1d3aeb1d1ef2878d0a92`; focused checks do not replace a
-fresh full gate. Main integration is separate.
+fresh full gate. See the [subsequent Main integration](#main-integration-and-acceptance).
 
 The retained downstream repair carries checked original owner and nominal-pair
 facts through validation and the supported image path; the independently
 checked issue records preserve the original positive and fixed mutation evidence.
 For #303 and #319 the user approved a supported-image proof amendment. The
-original concrete method and handwritten control run to 42 and the actual
-Core-use mutation remains a refusal. A concrete method implementation remains
-unsupported by the existing MethodEvidence image boundary; the supported image
-case uses a genuine declaration-only Interface and Method-local owner. No
-concrete implementation or adaptor preservation after image restore is claimed.
+original concrete method and handwritten control ran to 42, and the Core-use
+mutation was refused. The fixed-mutation image evidence used a declaration-only
+Interface and a Method-local `Type` owner. The current checked Effect image has
+separate concrete-method restoration coverage in [its tests](../../src/build/image.rs).
 
 ### Earlier retained acceptances
 
@@ -275,8 +282,8 @@ issues and is not inferred from this list.
   repair and re-review findings. Run the agreed fresh full gate and retain its
   receipts for the exact inputs.
 - Integrate to the authorized retaining branch, verify retained evidence
-  and complete independent acceptance readback. Main integration remains a
-  separate gate under the project workflow.
+  and complete independent acceptance readback. Verify the separate Main
+  integration against the accepted candidate.
 
 ## Durable findings and evidence
 

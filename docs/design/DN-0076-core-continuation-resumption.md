@@ -4,7 +4,8 @@
 - Status: exploring
 - Related: [AD-0008](../decisions/AD-0008-explicit-evaluator-machine.md),
   [DN-0071](DN-0071-block-lowering-experiment.md),
-  [DN-0072](DN-0072-stage-0-native-executable-requirements.md)
+  [DN-0072](DN-0072-stage-0-native-executable-requirements.md),
+  [AD-0018][retirement]
 
 ## Goals
 
@@ -24,11 +25,16 @@ continues to use explicit frame storage.
 
 ### Establish and attribute the baseline
 
-Start from `e47a4c0e`, the verified grouped-binding merge. The [grouped
-comparison][grouped] cut evaluation allocation calls by 11.1% on both
-largest graphs. The prepared Core evaluation and teardown intervals span
-zero. Hosted LLVM improved on the medium and large graphs, and the
-standalone executables were byte-identical.
+The [historical grouped comparison][grouped] measured `e6cf81f4` against
+`2d1d9175`, the grouped-binding change retained by `e47a4c0e`. Evaluation
+allocation calls fell by 11.1% on both largest graphs. The prepared Core
+evaluation and teardown intervals span zero. Hosted LLVM improved on the
+medium and large graphs, and the standalone executables were byte-identical.
+The [hosted callback at that revision][hosted-history] consumed the selected
+arm ordinal and environment. [AD-0018][retirement] records its retirement.
+
+Use a pinned current `main` revision with standalone LLVM for the new baseline.
+Repeat the attribution work below on that revision.
 
 On the largest hit, the evaluation CPU profile collected 4,030 samples.
 `Machine::run_loop`, `Machine::return_from`, and `Machine::apply` accounted
@@ -62,9 +68,9 @@ the input and executable hashes and the measurement settings.
 
 Run the [graph benchmark][search] at all three sizes for the exact first
 ordered route and `Miss`. Use the existing sustained polymorphic map/fold
-control with 400 elements and 32 invocations. Compare Core CLI, hosted
-LLVM, standalone LLVM, and CPython process times alongside the prepared
-Core timings. Use the grouped comparison's paired protocol as the
+control with 400 elements and 32 invocations. Compare source Core CLI,
+built evaluator, standalone LLVM, and CPython process times alongside the
+prepared Core timings. Use the grouped comparison's paired protocol as the
 starting point. Randomize variant order, retain the samples and paired
 intervals, and repeat any result that would determine retention in a
 separate run.
@@ -83,7 +89,7 @@ baseline.
 
 Retain a candidate for delivery when prepared evaluation shows a repeatable
 gain on the large graph cases, the correctness checks agree with the
-baseline, and prepared Core map/fold and the hosted controls show no
+baseline, and prepared Core map/fold and the built evaluator controls show no
 repeatable slowdown. Standalone executable identity is the guard for
 this evaluator experiment.
 
@@ -102,8 +108,8 @@ this evaluator experiment.
    disposal check, then let ordinary `Frame::Match` install
    `Control::Evaluate` directly. Reuse the matcher for the traced and
    syntax-observed paths.
-   The [hosted callback][hosted] consumes the same arm ordinal and
-   environment. Keep that shared selection and verify its host behavior.
+   Preserve the arm ordinal wherever tracing or syntax observation uses it.
+   Check the source CLI and built evaluator on the same fixtures.
 3. **Inspect and measure the prototype.** Confirm at the selected call site
    which moves the release build emits. Compare the prepared and process
    runs, then run the focused parity and resource checks. The [earlier
@@ -119,11 +125,12 @@ this evaluator experiment.
 
 [machine]: ../decisions/AD-0008-explicit-evaluator-machine.md#decision
 [semantics]: ../../spec/dynamic-semantics.md#tuples-constructors-and-matches
-[grouped]: stage-0/README.md#grouped-match-bindings
+[grouped]: https://github.com/dikini/ash-lang/blob/e47a4c0ee0d54d7752dd70d929b6fa4ade6d93dc/docs/design/stage-0/README.md#grouped-match-bindings
 [search]: ../../benchmarks/search/README.md
-[selection]: ../../src/eval/machine.rs#L3175
-[hosted]: ../../src/eval/machine.rs#L4467
+[selection]: ../../src/eval/machine.rs#L3176
+[hosted-history]: https://github.com/dikini/ash-lang/blob/2d1d9175a32d6d0e39514b897b91b84e2d4c1157/src/eval/machine.rs#L4467-L4478
 [direct-delivery]: DN-0071-block-lowering-experiment.md#argument-and-result-delivery-results
 [binding-tests]: ../../src/eval/machine_storage_tests.rs#L743
-[generator-test]: ../../src/driver.rs#L8014
-[native-gate]: ../tasks/TASK-0077-standalone-llvm-builds.md#progress
+[generator-test]: ../../src/driver.rs#L7973
+[native-gate]: ../tasks/TASK-0077-standalone-llvm-builds.md#issue-5-hosted-llvm-retirement
+[retirement]: ../decisions/AD-0018-standalone-llvm-builds.md#hosted-llvm-retirement

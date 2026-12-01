@@ -7,6 +7,7 @@ how the fact is established and composed from certified inputs. No entry below
 claims a completed checker, system-level proof, or permission to remove a
 current verification path. The [specification](../../../spec/README.md)
 remains authoritative for current Ash.
+The linked legacy rules and source describe the inspected first-slice baseline.
 
 The follow-on records develop the remaining premises further:
 [behavioral coverage](first-slice-behavior-coverage-rules.md),
@@ -35,8 +36,8 @@ more than one role, but the roles must not be conflated:
 2. **Legacy.** This includes existing specialized analyses and validation
    paths whose facts the shared judgments are intended to express, as well as
    constructs or implementations explicitly identified as legacy. The
-   separately proposed [legacy integer-cell removal](../../proposals/CP-0031-remove-legacy-integer-cell.md)
-   is a semantic change; it is not current language behavior. Verification
+   [CP-0031 migration to generic cells](https://github.com/dikini/ash-lang/blob/a06ef8423fe338b11f9f7513289649282e86b098/docs/proposals/CP-0031-remove-legacy-integer-cell.md)
+   was superseded by wholesale legacy removal. In this baseline, verification
    paths are the before-state for this migration and remain in place until
    their particular obligations and consumers are covered. A path still
    needed for an unverified subject or a shared consumer must remain until
@@ -145,17 +146,17 @@ See the [joint foundation proposal](../../proposals/CP-0032-row-indexed-handler-
 | Current verifier (2) or implementation evidence (3) | Shared mechanism (1) | Exact remaining gap |
 | --- | --- | --- |
 | **(2) One-shot clause use:** [source and Core](first-slice-verification-audit.md#structural-usage-source-and-core-before-and-after) check clause identity, permitted scope and structural consumption. | Scoped authority and common sequential/alternative composition of a certified capability-use judgment. | Establish its producer and transport through actual clause and opaque-boundary scopes; the static `Consumed` marker alone is not proof of structural use or a dynamic owner. |
-| **(2/3) Continuation as a function:** [ordinary functions are duplicable](../../../spec/static-semantics.md#effects), while a handler's continuation is currently nonduplicable and nonescaping. | Function types with general usage properties and scoped completion obligations. | Determine how a function contract expresses permitted application, duplication, escape and explicit discard. Current normally completing clauses consume the capability once by resume or checked discard; merely allowing an affine value to disappear does not establish cleanup. Future multishot and discard permissions must be considered independently. |
-| **(2/3) Interface effect-row parameters:** the [specification](../../../spec/static-semantics.md#kinds-monotypes-and-schemes) excludes `EffectRow` in interface, implementation and method parameter lists. The checker nevertheless accepts and executes an interface with a row parameter and a closed-row implementation; [an existing test](../../../tests/effect_rows.rs#L405) also uses an interface row parameter. A method-local or implementation row binder instead reaches `kind.internal-state`. | Shared kind and row rules for parameterized interface contracts. | Reconcile the specification, admission and diagnostic paths before relying on interface row polymorphism. Determine which row parameters and constraints the contracts require and specify their checking and Core correspondence. Observed acceptance is not language authority; the internal diagnostic is not a normal source rejection. |
+| **(2/3) Continuation as a function:** [ordinary functions are duplicable](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#effects), while a handler's continuation is currently nonduplicable and nonescaping. | Function types with general usage properties and scoped completion obligations. | Determine how a function contract expresses permitted application, duplication, escape and explicit discard. Current normally completing clauses consume the capability once by resume or checked discard; merely allowing an affine value to disappear does not establish cleanup. Future multishot and discard permissions must be considered independently. |
+| **(2/3) Interface effect-row parameters:** the [specification](../../../spec/static-semantics.md#kinds-monotypes-and-schemes) excludes `EffectRow` in interface, implementation and method parameter lists. The checker nevertheless accepts and executes an interface with a row parameter and a closed-row implementation; [an existing test](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/effect_rows.rs#L405) also uses an interface row parameter. A method-local or implementation row binder instead reaches `kind.internal-state`. | Shared kind and row rules for parameterized interface contracts. | Reconcile the specification, admission and diagnostic paths before relying on interface row polymorphism. Determine which row parameters and constraints the contracts require and specify their checking and Core correspondence. Observed acceptance is not language authority; the internal diagnostic is not a normal source rejection. |
 | **(2) Unknown call followed by discard:** the [traced path](first-slice-verification-audit.md#unknown-callable-request-reaching-a-discard) produces an opaque request alternative and rejects a selected unknown discard in the strict path. | A callable's general guarded request/residual contract, shared selection and capability/close composition, with unknown obligations carried at the boundary. | Establish complete callable and capture interfaces for the same selection and prove the close and outside conditions. An unknown case is not proof that a particular request occurs or discard is actually unsafe. |
-| **(2) Unknown value at resource exit:** [`dependencies`](../../../src/core/capture/value.rs#L7294) projects away traversal completeness; [the concrete trace](first-slice-verification-audit.md#unknown-value-at-a-resource-result) shows an unknown-only body value is not selected by that candidate query. | A complete dependency-cover proposition for the actual value, with shared scope and boundary-crossing composition. | Prove the relation between graph atoms and complete actual-value covers, including scoped opaque inputs. An empty projected list does not prove independence; this one query does not prove whole-program admission. |
-| **(2) Retained value and predecessor:** [`cell_retention`](../../../src/core/capture/value.rs#L5981) tests known root dependencies against enclosure or frozen predecessor sets. | Declared retention conditions applied through general scoped ownership, dependency and implication evidence, including applicable established region or arena facts, with previously established predecessor facts reused. | Determine which current cell requirements follow from a region-backed value's established facts and which need another general contract. Justify complete coverage and actual activation/enclosure across contexts. May-set overlap is not an actual-dependency proof. |
-| **(2) Resource row removal:** [source](../../../src/elaborate.rs#L14309) and [Core](../../../src/core/validate.rs#L14133) check the cell scope's exact instance, with current `Missing` handling described in the [row account](first-slice-resource-rules.md#resolve-the-scopes-type-and-row-premises). The shared row operation itself can contribute to category 1. | General exact-instance equality, row relation and scoped contract application. | A [closed-row correspondence](first-slice-resource-rules.md#closed-row-missing-under-a-successful-resource-scope) derives absence using successful escape checks and scoped substitution in addition to `Missing`. An [open-tail trace](first-slice-resource-rules.md#open-tails-and-deferred-removal) identifies a conditional escape when the target's lack survives outward. Reconcile specification wording and establish remaining closed-tail, unresolved and deferred cases. An unresolved equality or tail is an obligation, not proven absence. |
-| **(2/3) Generic-cell builtin declaration and verification:** [resource resolution](../../../src/resolve.rs#L11298) generates the exact provider and method forwarding declarations; [Core validation](../../../src/core/validate.rs#L14413) authenticates their current shapes and authority. | General declaration-bound operation and resource contracts, evidence production and scoped contract application. | Determine which missing general forms must express provider authority, forwarding behavior, identity and obligations, then establish correspondence to the existing declarations and all consumers. Do not assume the hard-coded admission or verification remains necessary. |
-| **(2/3) Current generic-cell owner and implementation:** [runtime acquisition](../../../src/eval/machine.rs#L4210) and the [generic-cell execution semantics](../../../spec/dynamic-semantics.md#scoped-cell-execution) establish a distinct cell owner, read/write state and release behavior. That separate owner is a legacy candidate; the implementation is evidence, not automatically legacy. | A subject of type `T` with a general mutability property and applicable location/usage facts, using shared state and type rules and applicable effect rules; allocation, disposal and completion come from the resource, with no second cell-specific owner. | Compare the current and intended semantics and affected consumers, including access lifetime, interception, retention, snapshots, capture and failure. Specify missing general forms and any required semantic change; do not assume the region interface already supplies mutable state or that runtime code must be removed. |
-| **(3) Selected clause and pattern:** [Core request dispatch](../../../src/eval/machine.rs#L4654) finds the selected clause and matches its actual operand; the [wildcard trace](first-slice-failure-judgments.md#exclude-a-selected-wildcard-clauses-nonmatch) excludes one particular nonmatch. | Shared authenticated declaration, selection, pattern and guarded case rules; reuse an established pattern interface for that actual subject. | Cover other patterns, lookup and match failures, allocation and disposal using general contracts. A proven wildcard case does not prove every pattern succeeds or that the clause body runs. |
-| **(3) Discard preparation and owned close:** [runtime discard](../../../src/eval/machine.rs#L5254) inspects and reserves before transferring the selected capture; the [failure trace](first-slice-failure-judgments.md#source-handler-request-resume-and-discard-cases) records the phase states. | General guarded transitions, resource/authority movement, scoped completion obligations and failure propositions, composed with the selected capture's contract. | Produce a complete plan, owner and outside interface and applicable capacity, host and disposal evidence. An unproved capacity or close is not a proved failure, and successful transfer is not completed cleanup. |
-| **(3) Cleanup start and finish:** the [runtime transition](../../../src/eval/machine.rs#L3372) starts the action and later checks its `Unit` result before returning the saved value. | A declared completion contract composed by the same generic sequencing, effect, state and evidence rules used for other behaviors. | Prove action-case coverage, phase and saved-value/dependency preservation through actual requests and finish, including failure observations. A possible action is not proof it runs or terminates. |
+| **(2) Unknown value at resource exit:** [`dependencies`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/value.rs#L7294) projects away traversal completeness; [the concrete trace](first-slice-verification-audit.md#unknown-value-at-a-resource-result) shows an unknown-only body value is not selected by that candidate query. | A complete dependency-cover proposition for the actual value, with shared scope and boundary-crossing composition. | Prove the relation between graph atoms and complete actual-value covers, including scoped opaque inputs. An empty projected list does not prove independence; this one query does not prove whole-program admission. |
+| **(2) Retained value and predecessor:** [`cell_retention`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/value.rs#L5981) tests known root dependencies against enclosure or frozen predecessor sets. | Declared retention conditions applied through general scoped ownership, dependency and implication evidence, including applicable established region or arena facts, with previously established predecessor facts reused. | Determine which current cell requirements follow from a region-backed value's established facts and which need another general contract. Justify complete coverage and actual activation/enclosure across contexts. May-set overlap is not an actual-dependency proof. |
+| **(2) Resource row removal:** [source](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L14309) and [Core](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/validate.rs#L14133) check the cell scope's exact instance, with current `Missing` handling described in the [row account](first-slice-resource-rules.md#resolve-the-scopes-type-and-row-premises). The shared row operation itself can contribute to category 1. | General exact-instance equality, row relation and scoped contract application. | A [closed-row correspondence](first-slice-resource-rules.md#closed-row-missing-under-a-successful-resource-scope) derives absence using successful escape checks and scoped substitution in addition to `Missing`. An [open-tail trace](first-slice-resource-rules.md#open-tails-and-deferred-removal) identifies a conditional escape when the target's lack survives outward. Reconcile specification wording and establish remaining closed-tail, unresolved and deferred cases. An unresolved equality or tail is an obligation, not proven absence. |
+| **(2/3) Generic-cell builtin declaration and verification:** [resource resolution](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/resolve.rs#L11298) generates the exact provider and method forwarding declarations; [Core validation](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/validate.rs#L14413) authenticates their current shapes and authority. | General declaration-bound operation and resource contracts, evidence production and scoped contract application. | Determine which missing general forms must express provider authority, forwarding behavior, identity and obligations, then establish correspondence to the existing declarations and all consumers. Do not assume the hard-coded admission or verification remains necessary. |
+| **(2/3) Current generic-cell owner and implementation:** [runtime acquisition](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4210) and the [generic-cell execution semantics](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution) establish a distinct cell owner, read/write state and release behavior. That separate owner is a legacy candidate; the implementation is evidence, not automatically legacy. | A subject of type `T` with a general mutability property and applicable location/usage facts, using shared state and type rules and applicable effect rules; allocation, disposal and completion come from the resource, with no second cell-specific owner. | Compare the current and intended semantics and affected consumers, including access lifetime, interception, retention, snapshots, capture and failure. Specify missing general forms and any required semantic change; do not assume the region interface already supplies mutable state or that runtime code must be removed. |
+| **(3) Selected clause and pattern:** [Core request dispatch](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4654) finds the selected clause and matches its actual operand; the [wildcard trace](first-slice-failure-judgments.md#exclude-a-selected-wildcard-clauses-nonmatch) excludes one particular nonmatch. | Shared authenticated declaration, selection, pattern and guarded case rules; reuse an established pattern interface for that actual subject. | Cover other patterns, lookup and match failures, allocation and disposal using general contracts. A proven wildcard case does not prove every pattern succeeds or that the clause body runs. |
+| **(3) Discard preparation and owned close:** [runtime discard](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L5254) inspects and reserves before transferring the selected capture; the [failure trace](first-slice-failure-judgments.md#source-handler-request-resume-and-discard-cases) records the phase states. | General guarded transitions, resource/authority movement, scoped completion obligations and failure propositions, composed with the selected capture's contract. | Produce a complete plan, owner and outside interface and applicable capacity, host and disposal evidence. An unproved capacity or close is not a proved failure, and successful transfer is not completed cleanup. |
+| **(3) Cleanup start and finish:** the [runtime transition](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L3372) starts the action and later checks its `Unit` result before returning the saved value. | A declared completion contract composed by the same generic sequencing, effect, state and evidence rules used for other behaviors. | Prove action-case coverage, phase and saved-value/dependency preservation through actual requests and finish, including failure observations. A possible action is not proof it runs or terminates. |
 
 ### Effect-to-interface elaboration and function properties
 
@@ -257,7 +258,7 @@ and their captures:
    unresolved obligations needed for those checks; surface inference may
    supply them.
 
-The current [static rules](../../../spec/static-semantics.md#effects) instead
+The current [static rules][static-semantics-effects] instead
 expose a structural resume capability and forbid it from escaping its clause.
 Permitting an ordinary function carrying captured control to escape is an
 extension of current Ash semantics. Derive the transfer, lifetime and later
@@ -351,7 +352,7 @@ the general admissible-binder restriction as an explicit premise.
 The implementation admits an interface row parameter with a closed-row
 implementation and uses the row in evidence selection, while method-local
 and implementation row binders produce an internal compiler failure from
-source. The existing [rigid-row test](../../../tests/effect_rows.rs#L405)
+source. The existing [rigid-row test](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/effect_rows.rs#L405)
 also exercises an interface row parameter. Reconcile these observations with
 the specification; they do not establish a language rule. Any proposal to
 admit additional binders must specify their scope and admissibility, row
@@ -425,8 +426,8 @@ impl<R : EffectRow> Source<Constant, {| R}> {
 }
 ```
 
-The [interface checker](../../../src/kind.rs#L6062) admits the interface-owner
-row but rejects a method-local row; the [implementation checker](../../../src/kind.rs#L6300)
+The [interface checker][kind-l6062] admits the interface-owner
+row but rejects a method-local row; the [implementation checker](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/kind.rs#L6300)
 rejects the implementation binder. These observations do not establish the
 correct design or complete behavior for row-polymorphic evidence.
 
@@ -452,9 +453,9 @@ work; neither establishes which open-row forms should be accepted.
 ### Effect requirements and scoped evidence
 
 Current Ash allows disjoint lexical scopes to provide different methods for
-the same interface and local nominal type. The [scoped evidence example](../../../tests/scoped_evidence_interactions.rs#L918)
+the same interface and local nominal type. The [scoped evidence example](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/scoped_evidence_interactions.rs#L918)
 uses two `Read<Token>` implementations that return different values. A
-separate [example](../../../tests/scoped_evidence_interactions.rs#L391) executes
+separate [example][scoped_evidence_interactions-l391] executes
 one lexical evidence source more than once with different captured values.
 These are existing interface behaviors; neither example declares an
 effect-parameter requirement.
@@ -480,13 +481,13 @@ general interface and correspondence gaps, not `Failure`-specific checks.
 
 ### Running cleanup: trace one existing check
 
-The current [close-segment analysis](../../../src/core/capture/control.rs#L7063)
+The current [close-segment analysis](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/control.rs#L7063)
 rejects a selected discard when the owned segment contains a running cleanup,
 under the strict-safety or actual-capture authentication gate. An
 action-local discard is not rejected merely because an action is running:
 the actual owned and outside segments and their remaining obligations matter.
 Separately, on a normal action return the evaluator's
-[`CleanupCompletion`](../../../src/eval/machine.rs#L3392) checks `Unit` and
+[`CleanupCompletion`][machine-l3392] checks `Unit` and
 the live-owner counter before returning the saved body value. That runtime
 finish is a different event from the earlier static discard rejection; the
 one does not establish the other.
@@ -515,7 +516,7 @@ cleanup-specific verifier.
 
 #### Failure event during cleanup
 
-The current [cleanup typing test](../../../tests/cleanup_typing.rs#L95)
+The current [cleanup typing test](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/cleanup_typing.rs#L95)
 compares a request in the protected body with the same request in its cleanup
 action. An outer handler may discard the first: the action is armed, so owned
 close invokes it. When the request comes from the running action, the same
@@ -568,7 +569,7 @@ Current Ash can express mutable **state through the existing cell API**, not
 declare an ordinary variable mutable. The [source binding grammar](../../../spec/syntax.md#grammar)
 uses `let` and a pattern; the [binding semantics](../../../spec/dynamic-semantics.md#bindings)
 evaluates the initializer and extends an environment. Ordinary heap locations
-are not source-level observable mutation. The [generic-cell contract](../../../spec/static-semantics.md#generic-cell-foundation)
+are not source-level observable mutation. The [generic-cell contract](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#generic-cell-foundation)
 instead provides an opaque access type, provider evidence and explicit
 effectful read/write operations under the current separately owned cell scope.
 `T` describes the cell's payload; writing `T`, an ordinary binding, an effect
@@ -624,9 +625,9 @@ the semantic comparison may instead identify an explicit change.
 
 | Current generic-cell behavior | General property and contract evidence needed |
 | --- | --- |
-| A [read](../../../spec/dynamic-semantics.md#scoped-cell-execution) returns the current ordinary value, preserving shared aggregate identity. A later replacement does not change the earlier result, but the snapshot does not freeze mutable cells reachable through it. | Relate the actual subject and state to the returned value and its own dependencies. Distinguish the previous result from the current stored value and preserve only the properties the applicable transition establishes. The ordinary type `T` alone does not imply copying, borrowing or a deep freeze. |
+| A [read](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution) returns the current ordinary value, preserving shared aggregate identity. A later replacement does not change the earlier result, but the snapshot does not freeze mutable cells reachable through it. | Relate the actual subject and state to the returned value and its own dependencies. Distinguish the previous result from the current stored value and preserve only the properties the applicable transition establishes. The ordinary type `T` alone does not imply copying, borrowing or a deep freeze. |
 | A selected builtin write replaces that activation's current root with a checked `T`. A nearer exact handler can intercept: its reply and any clause or resumed writes determine the actual behavior; interception alone performs no builtin replacement. | Correlate actual selection, operand, subject, state transition and reply. Apply the applicable general operation and control contracts; neither mutability nor an effect-row entry proves a write happened. |
-| Current `R` denotes a distinct scoped cell owner, not a storage region. Copied access refers to that owner; a live-reader closure cannot outlive it, while an independent earlier snapshot may escape. Capture moves the owned scope and resume restores it. See the [static](../../../spec/static-semantics.md#generic-cell-foundation) and [dynamic](../../../spec/dynamic-semantics.md#scoped-cell-execution) rules. | Compose the mutability and actual access/dependency facts with the applicable resource lifetime and control disposition. Determine which current relationships are supplied by the chosen resource boundary and which need further general facts; do not infer a second owner or extend a resource lifetime from mutability. |
+| Current `R` denotes a distinct scoped cell owner, not a storage region. Copied access refers to that owner; a live-reader closure cannot outlive it, while an independent earlier snapshot may escape. Capture moves the owned scope and resume restores it. See the [static](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#generic-cell-foundation) and [dynamic](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution) rules. | Compose the mutability and actual access/dependency facts with the applicable resource lifetime and control disposition. Determine which current relationships are supplied by the chosen resource boundary and which need further general facts; do not infer a second owner or extend a resource lifetime from mutability. |
 | Write preparation can fail before replacement, leaving the root unchanged even though operand effects already happened. Disposal of the replaced last-owned value can fail after the root changed, terminating with incomplete teardown. | Preserve phase-indexed state, prior effects, failure observations and applicable disposal obligations in the general failure contract. A preparation failure is not a rollback of earlier effects, and a post-replacement failure is not evidence that the old root remains. |
 
 The missing producers, scope and source-to-Core correspondence for these
@@ -729,3 +730,9 @@ single row above. The audit must identify the producer, subject, assumptions and
 each consumer of an established fact before a specific old check can be retired.
 Checking a new composition uses its constituent certifications; it does not
 verify a certified Core fragment again.
+
+[static-semantics-effects]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#effects
+
+[kind-l6062]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/kind.rs#L6062
+[scoped_evidence_interactions-l391]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/scoped_evidence_interactions.rs#L391
+[machine-l3392]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L3392

@@ -17,10 +17,10 @@ defines the supported source boundary; the [tool guide](../tools/ash.md) defines
 build inputs and invocation.
 
 The target is `x86_64-unknown-linux-gnu`. Link static archives and ordinary shared
-dependencies through the native linker. Generate `extern "C"` pointer calls and
-actual void or flat pointer-pair returns from the supported signatures. Do not
-introduce a generic ABI engine, stable Core wire format, compiled Ash library
-format or runtime library resolver.
+dependencies through the native linker. Generate `extern "C"` calls with the
+admitted pointer and machine scalar slots, actual void results, and flat
+pointer-pair replies. Do not introduce a generic ABI engine, stable Core wire
+format, compiled Ash library format or runtime library resolver.
 
 [AD-0018](AD-0018-standalone-llvm-builds.md) governs standalone LLVM and
 records the retirement of the hosted LLVM option.
@@ -30,8 +30,8 @@ records the retirement of the hosted LLVM option.
 The front end checks a passive source graph and independently validates typed
 Core with immutable defining symbol facts. Imports preserve exact declaration,
 operation and signature identities without performing native initialization.
-Bindings supply profile, signature and native link name. Ordinary Ash functions,
-handlers and cleanup supply protocol, null/length checks and lifetime policy.
+Bindings supply profile, signature and native link name. Ordinary Ash functions
+and handlers supply protocol, null and length checks, and explicit release.
 The compiler does not verify native behavior or manage foreign ownership.
 
 The evaluator backend takes the checked graph and explicit native inputs,
@@ -45,12 +45,12 @@ generated bridge registrations before evaluation. Startup does not repeat the
 source, Core or capture proof. No live pointer is an image constant. Ordinary
 source handlers retain nearest-handler precedence.
 
-Generated images support ordinary managed construction, generic cells and
-retained control. The build path admits checked Pure and Effect images within
-their supported representations; supported generic metadata and concrete
-method/adapter evidence are retained by the Effect image path. Network scopes
-and operations remain unsupported. Pinned-worker programs execute through the
-source-native interpreter, including admitted host callbacks.
+Generated images support ordinary managed construction and explicit typed
+continuation protocols. The build path admits checked Pure and Effect images
+within their supported representations. Effect images retain supported generic
+metadata and method evidence. Builtin generic cells, legacy retained control,
+automatic cleanup and pinned workers were retired by the
+[TASK-0065 checkpoint](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#retained-integration-and-acceptance-2026-11-21).
 
 Bytes exposes one readonly pointer with managed backing retained through the
 synchronous call. Address preserves a data pointer without integer conversion;
@@ -76,8 +76,8 @@ generated bridge registrations retain their compiler-established associations.
 
 Reuse keys include exact source/dependency identities, profile, compiler version
 and native build inputs. Phase completion or cache reuse does not establish
-external binary validity. Ordinary non-native execution remains available;
-foreign execution requires an explicitly generated and linked host.
+external binary validity. Native requirements need admitted bindings. Evaluator
+builds supply them through a generated linked host.
 
 ### Native preparation and startup gas
 

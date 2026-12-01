@@ -26,10 +26,10 @@ compiler macros.
 | Pinned worker resources, [network rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#pinned-worker-networks) | `@builtin.network`, resource `Pair<N>`, Worker/Registration and sealed IO/Join | Remove resource-owned worker admission/interpreters and high-level builtin API. Do not infer concurrent replay or a replacement worker runtime from sequential coroutine tests. |
 | Scoped cleanup, [cleanup rules](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#scoped-cleanup-actions) | `cleanup` syntax, callback owner and generated cleanup lowering | Remove the language-owned completion form with its consumers. Name which outcomes and guarantees are retired or retained through ordinary typing; do not silently keep a hidden cleanup builtin or require all abnormal-outcome features before deleting an obsolete API. |
 
-The earlier [CP-0031](../../proposals/CP-0031-remove-legacy-integer-cell.md)
-proposes migrating integer cells to generic cells. It remains proposed and
-does not govern this wholesale-removal direction. Its useful consumer evidence
-can transfer; its selected replacement destination does not.
+The earlier [CP-0031](https://github.com/dikini/ash-lang/blob/a06ef8423fe338b11f9f7513289649282e86b098/docs/proposals/CP-0031-remove-legacy-integer-cell.md)
+proposed migrating integer cells to generic cells. The accepted wholesale
+removal superseded that migration. The proposal preserves earlier consumer
+evidence.
 
 ## Crossed compiler boundaries
 

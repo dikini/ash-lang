@@ -2,7 +2,7 @@
 
 This fixed I20 graph exercises declaration syntax.
 [TASK-0068](../../../../tasks/TASK-0068-top-level-declaration-macros.md) records
-the delivery evidence and remaining gates. `outer_forms.ash` imports `inner` from
+the retained delivery and acceptance. `outer_forms.ash` imports `inner` from
 `inner_forms.ash` and emits an invocation of that syntax
 from its definition context. The caller imports a different `inner` from
 `caller_forms.ash`. `main.ash` must return `42 : Int`, showing that the

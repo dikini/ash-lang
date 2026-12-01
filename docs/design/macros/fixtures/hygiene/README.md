@@ -3,7 +3,7 @@
 This fixed I12/I13/I16 graph exercises declaration and derive macros under
 historical [CP-0034](https://github.com/dikini/ash-lang/blob/79c2d0723baa218a127640903f522694580bfc1e/docs/proposals/CP-0034-top-level-declaration-macros.md).
 [TASK-0068](../../../../tasks/TASK-0068-top-level-declaration-macros.md) records
-the delivery evidence and remaining gates.
+the retained delivery and acceptance.
 
 `early_terms.ash` is a supplemental focused case using the same `make_value`
 definition in `early_terms_forms.ash`, isolated from the derive and

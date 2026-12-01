@@ -3,7 +3,7 @@
 These source graphs define the fixed initial corpus for historical
 [CP-0034](https://github.com/dikini/ash-lang/blob/79c2d0723baa218a127640903f522694580bfc1e/docs/proposals/CP-0034-top-level-declaration-macros.md).
 [TASK-0068](../../../tasks/TASK-0068-top-level-declaration-macros.md) records
-the delivery evidence and remaining gates. Handwritten controls and earlier
+the retained delivery and acceptance. Handwritten controls and earlier
 stand-in checks are identified by each fixture README. Each entry file is
 compiled independently from its directory;
 the named module files form its fixed import graph. Negative variants described

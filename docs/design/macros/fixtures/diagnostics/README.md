@@ -2,7 +2,7 @@
 
 These fixed I14/I15 graphs use declaration and derive syntax. Each entry file
 is compiled independently. [TASK-0068](../../../../tasks/TASK-0068-top-level-declaration-macros.md)
-records the delivery evidence and remaining gates. Assert the structured cause
+records the retained delivery and acceptance. Assert the structured cause
 and source roles in both human and JSON diagnostics,
 not a fixed rendering of the message.
 

@@ -128,8 +128,9 @@ The current rules are in [generic cells](https://github.com/dikini/ash-lang/blob
 [cleanup](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/static-semantics.md#scoped-cleanup-actions),
 [cell execution](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/dynamic-semantics.md#scoped-cell-execution) and
 [cleanup execution](https://github.com/dikini/ash-lang/blob/23cd784809422f1551ddeb91e1b4f564dc6b7dbc/spec/dynamic-semantics.md#scoped-cleanup-actions). R1–R10
-refer to the companion catalogue. R1 describes the current legacy cell; its
-removal is proposed in [CP-0031](../../proposals/CP-0031-remove-legacy-integer-cell.md).
+refer to the companion catalogue. R1 describes the legacy integer cell in the
+inspected baseline. [CP-0031](https://github.com/dikini/ash-lang/blob/a06ef8423fe338b11f9f7513289649282e86b098/docs/proposals/CP-0031-remove-legacy-integer-cell.md)
+records the superseded migration to generic cells.
 
 | ID | Subject, fact and establishing premises | Consumer, preservation or discharge | Current representation and boundary need |
 | --- | --- | --- | --- |

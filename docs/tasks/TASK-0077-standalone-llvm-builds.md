@@ -1,10 +1,33 @@
 # TASK-0077: Standalone LLVM builds
 
 - ID: `TASK-0077`
-- Status: active
+- Status: complete on `main`
 - Related: [AD-0018][decision],
   [DN-0072](../design/DN-0072-stage-0-native-executable-requirements.md),
   [DN-0077](../design/DN-0077-standalone-llvm-core-parity.md)
+
+## Retained integration
+
+[PR #334](https://github.com/dikini/ash-lang/pull/334) retained DN-0077 on
+`main` at `bc80b087`. The retained commit and reviewed candidate `e7780411`
+have the same tree, `b688aa7bff9165ab3d17668aa013b0ba5c1fd7b7`.
+The final pre-merge `cargo xtask verify` gate passed seven fresh stages on
+that candidate: formatting, metadata, check, build, Clippy, tests, and
+documentation. The PR records the receipt and independent re-review.
+
+At the retained `main` commit, the following reruns passed with one Cargo
+build job. The linked suite passed all 14 tests and the CLI suite passed
+the one localized rejection test for the retired backend.
+
+```sh
+cargo test --locked --test program_build_standalone -- --include-ignored --test-threads=1
+cargo test --locked --test module_cli \
+  retired_llvm_backend_is_rejected_with_localized_build_usage -- --exact
+```
+
+[AD-0018][decision] records the current build decision. [DN-0077][parity]
+sets the standing parity requirement for new executable Core forms. Actual
+host allocation failures outside the injected sites remain a coverage gap.
 
 ## Dependencies
 
@@ -543,8 +566,8 @@ Focused verification passed.
 Injected limits target corresponding operations. Backend storage layouts
 and cumulative work totals differ. The tests cover the named refusals,
 the result-publication boundary, and the reported native traces. Actual host
-allocation failures outside the injected sites remain a coverage gap. The full
-integration gate and hosted LLVM retirement remain pending.
+allocation failures outside the injected sites remain a coverage gap. The
+[retained integration](#retained-integration) records the final gate and reruns.
 
 ### Issue 5 hosted LLVM retirement
 
@@ -636,6 +659,7 @@ The fresh gate for the final candidate, including this evidence record,
 is recorded in `target/dn0077-issue5/verify-final/latest.json`.
 
 [decision]: ../decisions/AD-0018-standalone-llvm-builds.md
+[parity]: ../design/DN-0077-standalone-llvm-core-parity.md#parity-target
 [verification]: ../design/stage-0/README.md#run
 [baseline]: ../design/stage-0/README.md#four-way-baseline
 [search]: ../design/stage-0/README.md#generic-list-search

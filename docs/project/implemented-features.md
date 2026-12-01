@@ -30,6 +30,7 @@ retained evidence, rather than reporting a new test run.
 | Visibility and facades: public/private declarations, qualified and targeted imports, renaming, targeted re-exports, opaque types and hidden carriers. Defining identities survive import routes. | [Imports](../../spec/name-resolution.md#imports-and-namespaces), [visibility](../../spec/name-resolution.md#public-private-and-opaque-declarations); [DN-0022](../design/DN-0022-passive-static-modules.md). | [Module visibility](../../tests/module_visibility.rs), [library imports](../../tests/library_imports.rs). |
 | Fixed kinds, including higher-kinded parameters and kind-correct bare or partial type applications. Ash does not infer function kinds from use. | [Kinds](../../spec/static-semantics.md#kinds-monotypes-and-schemes); [kind evidence](../design/lib-ash/kinds-evidence.md). | [Kinds](../../tests/kinds.rs), [kinded modules](../../tests/kind_modules.rs), [resource bounds](../../tests/kind_resources.rs). |
 | Method-only interfaces, constrained rank-1 globals, anonymous implementations, prerequisites and explicit implementation import/re-export. Selected evidence lowers to ordinary functions. | [Interfaces](../../spec/static-semantics.md#interfaces-and-constrained-schemes), [implementations](../../spec/static-semantics.md#implementations), [evidence](../../spec/elaboration.md#interface-evidence-lowering); [DN-0023](../design/DN-0023-interfaces-and-implementations.md). | [Interfaces](../../tests/interfaces.rs), [selection](../../tests/interface_selection.rs), [interface modules](../../tests/interface_modules.rs). |
+| Interface-level `implies` prerequisites. Complete applications expand to ordinary requirements, with shared coherent witnesses and declaration-cycle rejection. | [Static rules](../../spec/static-semantics.md#interfaces-and-constrained-schemes), [evidence lowering](../../spec/elaboration.md#interface-evidence-lowering); [DN-0069](../design/DN-0069-interface-level-prerequisites.md). | [Interface regressions](../../tests/interfaces.rs). |
 | Explicit method-local type parameters: one authenticated method scheme can be instantiated at different types. | [Interfaces and constrained schemes](../../spec/static-semantics.md#interfaces-and-constrained-schemes); [method-parameter evidence](../design/lib-ash/method-parameters-evidence.md). | [Interface corpus](../../tests/interface_corpus.rs), [method resource bounds](../../tests/method_parameter_resources.rs). |
 | Multi-parameter relational interfaces with one total forward determination edge, coherence checks and dependent-argument improvement. No associated-type projections or arbitrary dependency graphs. | [Constraint satisfaction](../../spec/static-semantics.md#constraint-satisfaction-and-checked-evidence); [relational-interface evidence](../design/lib-ash/relational-interfaces-evidence.md). | [Implementations](../../tests/implementations.rs), [selection](../../tests/interface_selection.rs), [summary authentication](../../tests/interface_generic_summary.rs). |
 | Scoped exact interface evidence through lexical `with`, tied to an active local nominal. Supplied methods may capture earlier values; this is not local implementation search or proof evidence. | [Scoped exact evidence](../../spec/static-semantics.md#scoped-exact-evidence); [scoped evidence report](../design/effect-ash/scoped-evidence-evidence.md). | [Scoped evidence](../../tests/scoped_evidence.rs), [interactions](../../tests/scoped_evidence_interactions.rs). |
@@ -56,14 +57,19 @@ semantics.
 | CLI execution of one entry module with named roots and value/type output. No stdin program or implicit native host build. | [`ash` tool guide](../tools/ash.md). | [CLI](../../tests/cli.rs), [module CLI](../../tests/module_cli.rs), [public driver](../../src/driver.rs). |
 | Structured diagnostics, causal source labels, human/short/JSON presentation and English/Bulgarian localization. | [AD-0010](../decisions/AD-0010-human-diagnostic-presentation-and-localization.md), [diagnostic options](../tools/ash.md#diagnostic-formats-and-locales). | [Presentation](../../tests/diagnostic_presentation.rs), [JSON](../../tests/diagnostic_json.rs), [catalogues](../../tests/diagnostic_catalogues.rs). |
 | Generated whole-program Rust hosts with typed bridges, explicit static/shared inputs and runtime reconstruction of trusted compiler-validated Core. No stable Core wire format or implicit native compilation during ordinary run. | [AD-0013](../decisions/AD-0013-generated-native-bridges-and-program-builds.md), [build guide](../tools/ash.md#building-an-executable). | [Native hosts](../../tests/program_build_native.rs), [program builds](../../tests/program_build.rs), [normal preparation](../../tests/foreign_native_program_preparation.rs). |
+| Opt-in standalone LLVM builds for independently validated executable Pure and Effect Core on x86-64 GNU. Executables link generated objects with platform startup and declared native inputs. | [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md), [standalone build guide](../tools/ash.md#standalone-llvm-builds). | [Linked tests](../../tests/program_build_standalone.rs), [retained verification](../tasks/TASK-0077-standalone-llvm-builds.md#retained-integration). |
 | Cumulative input-derived compiler, rewrite, preparation and startup work allowances, paid sizing, overflow/exhaustion checks and separate depth limits. An allowance is no universal complexity or native correctness guarantee. | [AD-0013 gas policy](../decisions/AD-0013-generated-native-bridges-and-program-builds.md#native-preparation-and-startup-gas), [failure/work rules](../../spec/static-semantics.md#failure-ownership-and-constraint-resources). | [Work reporting](../../tests/compiler_work_reporting.rs), [preparation regressions](../../tests/foreign_native_program_preparation.rs). |
 | Root Cargo workspace containing the compiler and verification tooling. Native calls reside in explicitly generated linked hosts. | [Dependency policy](dependencies.md), [generated builds](../decisions/AD-0013-generated-native-bridges-and-program-builds.md). | [Workspace](../../Cargo.toml), [bridge generation](../../src/build/bridge.rs), [verification tool](../../xtask/src/main.rs). |
 
 ## Foreign boundary and historical evidence
 
-The supported mapping is whole Unit to no C arguments; whole Address or Bytes
-to one pointer; flat Address/Bytes tuples to pointers in order; Address results
-to pointers; Unit results to actual C void. Bytes is argument-only. Its backing
+The [supported mapping](../../spec/static-semantics.md#source-foreign-declarations)
+includes whole `Unit` as no C arguments or an actual C void result,
+Address-like pointers, flat pairs of Address-like results, and flat argument
+tuples of admitted slots in source order. Unscoped symbols with an empty
+phase contract can take readonly `Bytes` pointers and pass or return canonical
+machine scalars by value, including `F32` and `F64` as C `float` and `double`.
+`Bytes` is argument-only. Its backing
 is held through the synchronous call, without hidden length, NUL or encoding.
 Native code must not mutate or free managed backing. A retained or returned
 pointer requires the module to keep the original Bytes alive for later use;
@@ -71,9 +77,9 @@ Address does not infer that relation.
 
 The direct SQLite version/source-id getter canary checks non-null and repeat
 pointer equality. It does not read text or establish full SQLite coverage.
-Numeric slots, out-pointers, callbacks, variadics, structs by value, nested tuples
-and Address-to-Bytes/String or arbitrary memory-read/write operations remain
-unsupported. Ordinary functions express binding policy;
+Mathematical `Int` slots, out-pointers, callbacks, variadics, general structs by
+value, nested tuples and Address-to-Bytes/String or arbitrary memory-read/write
+operations remain unsupported. Ordinary functions express binding policy;
 foreign behavior remains assumed rather than ensured.
 
 [DN-0036](../design/DN-0036-foreign-library-and-memory-provider-experiments.md)
@@ -89,7 +95,11 @@ storage or compiler-managed foreign resource lifecycle is claimed.
 | Execution path | Supported features | Current limitation |
 | --- | --- | --- |
 | Source interpreter | Ordinary managed values, typed continuations and exact native calls | Native calls need admitted host callbacks; the ordinary CLI does not build native bindings implicitly. |
-| Generated host | Values and typed C calls | Exact admitted signatures. |
+| Evaluator host (default) | Typed C bridges and [checked Core image](../tools/ash.md#building-an-executable) | Exact signatures and supported image metadata. |
+| Standalone LLVM | [`ash build --backend standalone`](../tools/ash.md#standalone-llvm-builds) | x86-64 GNU and the qualified LLVM toolchain. |
+
+Hosted LLVM is retired. The [retirement decision](../decisions/AD-0018-standalone-llvm-builds.md#hosted-llvm-retirement)
+preserves the evaluator as the default build.
 
 Legacy effects, implicit handlers, cells, allocation providers, cleanup, Store,
 hooks and pinned workers are retired. The lexical-region finite model remains
@@ -104,8 +114,8 @@ ownership transfer and moving collection,
 general cancellation and automatic checkpoint insertion are not implemented.
 Neither are full SQLite bindings, richer ABI mappings, protected or isolated
 foreign execution, ambient floating-point environment controls, filesystem and
-serialization APIs, a native Ash
-backend, source proof terms, general associated projections, existential
+serialization APIs, selectable runtime services, interactive native execution,
+source proof terms, general associated projections, existential
 packaging or first-class polymorphic source values.
 
 ## Verification

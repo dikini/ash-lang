@@ -70,8 +70,8 @@ The generator does not infer PR closure or delete published executables.
 ### Standalone LLVM builds
 
 Select `ash build --backend standalone --output ./program entry.ash` on
-x86-64 GNU. This profile accepts closed results made from Boolean, Int, Unit,
-Bytes, String, tuples, and ordinary nominal data. Module and local newtypes
+x86-64 GNU. The profile observes Boolean, Int, Unit, machine scalars, Bytes,
+String, tuples, and ordinary nominal data. Module and local newtypes
 use their checked representations. Results keep the original nominal type
 spelling. Function and address values render as `<function>` and `<address>`.
 The profile supports recursion, higher-order calls with captures, and guarded
@@ -321,15 +321,16 @@ Address has no constructor, integer conversion, arithmetic, dereference or
 automatic release. It carries no ownership or resource escape authority.
 
 Whole Unit means zero C arguments. Whole Address or Bytes means one pointer.
-An unscoped signature may pass a canonical machine scalar by value or return
-one scalar. A flat tuple supplies its arguments in source order. Address results
-preserve pointers including null; Unit results use actual C void. A flat
+Bytes pointers and by-value canonical machine scalar arguments or results
+require an unscoped symbol with an empty phase contract. A flat tuple supplies
+its arguments in source order. Address results preserve pointers including
+null. Unit results use actual C void. A flat
 `(Address, Address)` result uses the supported two-pointer ABI. Its actual
 managed fields and heap slot are prepared before C; after a successful call,
 publication is infallible. Exact symbol bindings, ABI and explicit Scope checks
 still apply. Bytes is argument-only. Mathematical `Int` slots, String inputs,
-Unit tuple slots, nested tuples, out-pointers, callbacks, variadics and structs
-by value are unsupported.
+Unit tuple slots, nested tuples, out-pointers, callbacks, variadics and general
+structs by value are unsupported.
 
 Bytes supplies a readonly pointer whose backing is held through the synchronous
 call. No length, terminator or encoding is implicit. Empty Bytes promises no
@@ -347,11 +348,12 @@ authority, compiler validation and work/depth rules remain in force.
 
 ### Execution support
 
-The interpreter and generated hosts support ordinary managed values, explicit
-typed continuation protocols and the supported pointer/void/pair native calls.
-Native calls require admitted callbacks or a generated linked host. The build
-path retains checked generic metadata and concrete method/adapter evidence.
-Legacy cell, Store, worker, handler and cleanup facilities are not admitted.
+The interpreter, generated evaluator hosts and standalone executables support
+ordinary managed values, explicit typed continuation protocols and the admitted
+native signatures. The interpreter needs admitted callbacks for native calls.
+Builds resolve native inputs through their selected backend. Checked Effect
+images retain supported generic metadata and method evidence. Legacy cell,
+Store, worker, implicit handler and automatic cleanup facilities are retired.
 
 ### Generated-host linkage checks
 

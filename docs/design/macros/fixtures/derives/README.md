@@ -2,7 +2,7 @@
 
 These fixed I09 and R03–R05 graphs use declaration and derive syntax. Every
 entry is a separate module. [TASK-0068](../../../../tasks/TASK-0068-top-level-declaration-macros.md)
-records the delivery evidence and remaining gates.
+records the retained delivery and acceptance.
 
 - `main.ash` applies two derives to a type and a newtype. It must return
   `42 : Int`; the original subjects are each retained once and the private

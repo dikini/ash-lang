@@ -6,8 +6,9 @@ the [resource trace](first-slice-resource-trace.md). The rules are candidates
 for composing established judgments; they are not Ash syntax, implemented
 certificates, an accepted change, or a soundness proof. The
 [specification](../../../spec/README.md) defines current Ash.
-[CP-0031](../../proposals/CP-0031-remove-legacy-integer-cell.md) proposes
-removing the legacy integer cell; that removal is not current behavior.
+[CP-0031](https://github.com/dikini/ash-lang/blob/a06ef8423fe338b11f9f7513289649282e86b098/docs/proposals/CP-0031-remove-legacy-integer-cell.md)
+records the superseded migration from integer cells to generic cells.
+The linked cell rules and implementation are historical baseline evidence.
 
 The question is whether a new acquisition, access, crossing or close can be
 checked from facts already established for its constituents. The judgment
@@ -74,7 +75,7 @@ does not need a second checker merely because it is a resource. This does not
 require every resource to have an interface bound.
 
 Current Ash does not provide a general source resource-declaration facility.
-Its [generic cell](../../../spec/static-semantics.md#generic-cell-foundation)
+Its [generic cell](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#generic-cell-foundation)
 instead illustrates a different relationship: acquisition introduces a fresh
 resource identity `R` and sealed `Provider<R,T>` evidence for the body. The
 provider is an **output** of that successful acquisition, not evidence that a
@@ -245,9 +246,9 @@ judgments above. Their names organize the existing trace; they do not specify
 new cell-specific typechecker rules or authorize repeating a certified check.
 
 The [legacy
-scope](../../../spec/static-semantics.md#scoped-cells-and-resource-dependencies)
+scope](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#scoped-cells-and-resource-dependencies)
 checks its initializer as `Int` before introducing its fresh `R`; the [generic
-scope](../../../spec/static-semantics.md#generic-cell-foundation) checks it
+scope][static-semantics-generic-cell-foundation] checks it
 against the fixed monomorphic payload `T`. In either case the body receives a
 fresh rigid identity, a duplicable non-owning access, sealed provider evidence
 and an exact local cell interpreter. `T` may be abstract in the surrounding
@@ -313,8 +314,8 @@ completion checks.
 `resource_remove` is a candidate partial operation: remove the exact instance
 when present; preserve the row if it is proved absent; reject removal when an
 open tail makes presence ambiguous. The current
-[source](../../../src/elaborate.rs#L14309) and
-[Core](../../../src/core/validate.rs#L14133) paths use structural exact
+[source][elaborate-l14309] and
+[Core][validate-l14133] paths use structural exact
 removal and preserve the row on its `Missing` result. Source qualification
 defers that removal as an equation when cleanup-row equations are pending;
 the stated result applies when the removal is resolved. Core takes the direct
@@ -333,7 +334,7 @@ specification rule needs clarification before this candidate is treated as a
 full normative translation. The [Core-validation
 list](../../../spec/elaboration.md#validation-boundary) also says `Int` for each
 resource initializer, whereas generic static semantics and [the
-validator](../../../src/core/validate.rs#L14413) use `T`. These discrepancies
+validator][validate-l14413] use `T`. These discrepancies
 are not resolved here.
 
 ### Resolve the scope's type and row premises
@@ -342,7 +343,7 @@ For the proposed generic-cell judgment, the initializer's value type is the
 same fixed monomorphic payload `T` used by the access, provider and operation
 instance in the body. The initializer is checked in the preceding environment;
 it does not receive the fresh owner or provider. This follows the generic
-[static rule](../../../spec/static-semantics.md#generic-cell-foundation),
+[static rule](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#generic-cell-foundation),
 generic lowering and the current validator. The conflicting `Int` sentence in
 the Core-validation list should be reconciled by a specification correction;
 it is not a rule that a generic payload must also have type `Int`. This record
@@ -408,11 +409,11 @@ boundary: it fixes the fresh rigid `R` and cannot introduce `R` into any free
 parameter or remaining inference variable in that row. Under these conditions
 `lacks` for this closed body row and `I` follows; no body analysis is repeated.
 
-The reasoning uses more than `Missing`. The [source removal](../../../src/elaborate/cleanup_rows.rs#L712)
-keeps the resolved row on `Missing`, and the [scope](../../../src/elaborate.rs#L14297)
+The reasoning uses more than `Missing`. The [source removal](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate/cleanup_rows.rs#L712)
+keeps the resolved row on `Missing`, and the [scope](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L14297)
 unions that row with the initializer's effects. Successful union retains its
 known members, while the scope rejects `R` in the resulting outward row and
-also checks [deferred inference escapes](../../../src/elaborate.rs#L13729).
+also checks [deferred inference escapes](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L13729).
 Consequently a retained member such as `Ops<R,U>`, even with `U` different
 from `T`, would expose `R` and the scope could not pass. A remaining member
 such as `Ops<A,U>`, where `A` belongs to the preceding scope, cannot become
@@ -421,11 +422,11 @@ and rigid against enclosing parameters and other acquisitions. A different
 effect identity also stays different. There is no tail to introduce another
 member. For example, an inner resource `B` may retain an enclosing resource's
 `Ops<A,Int>`; it is not the inner `Ops<B,Int>` and remains outward. The
-existing [nested-cell test](../../../tests/resource_scope_typing.rs#L2235)
+existing [nested-cell test](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_typing.rs#L2235)
 exercises distinct enclosing and inner identities with the same payload.
 
-Current Core independently [preserves the row on `Missing`](../../../src/core/validate.rs#L14133)
-and checks the resource node's expected union; its [type-scope traversal](../../../src/core/validate.rs#L12040)
+Current Core independently [preserves the row on `Missing`](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/validate.rs#L14133)
+and checks the resource node's expected union; its [type-scope traversal](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/validate.rs#L12040)
 binds the identity in the body, not in the resource node's outward annotation.
 This is correspondence evidence for the conditional argument, not a request to
 run Core validation again on a certified fragment. In particular, this does
@@ -441,16 +442,16 @@ removal returns `Missing` only if the tail already records the **exact** target
 in its lacks set; otherwise it returns `Ambiguous`. An exact known member is
 removed by the separate present case. The tail constraint does not by itself
 establish semantic absence of the target from every parameterized known member.
-The [row kernel](../../../src/types.rs#L977) makes that distinction.
+The [row kernel][types-l977] makes that distinction.
 
 There is a narrower current-path consequence. If `Missing` is resolved on an
 open row, the full effect row is used for resource checking, and that same
 open tail and its lacks facts survive the initializer union to the outward
 escape check, the scope cannot pass: the retained lack `Ops<R,T>` itself
-mentions the local `R`. Successful [union](../../../src/types.rs#L892)
+mentions the local `R`. Successful [union](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/types.rs#L892)
 retains the lacks facts, and the source
-[escape traversal](../../../src/types.rs#L395) visits their arguments. Core's
-[scope-variable collection](../../../src/core/validate.rs#L12454) likewise
+[escape traversal][types-l395] visits their arguments. Core's
+[scope-variable collection][validate-l12454] likewise
 visits them, and its resource node's outward annotation is outside the body
 binder. This is a conditional correspondence about the actual full row; it is
 not a claim that every such internal row is reachable from a source program or
@@ -461,7 +462,7 @@ that later point.
 
 If cleanup qualification has a pending row equation, the source path records
 `Remove(row, I, absent)` instead of deciding the removal immediately. Its
-[solver](../../../src/elaborate/cleanup_rows.rs#L467) resolves the input and
+[solver][cleanup_rows-l467] resolves the input and
 applies exact removal during iteration, then checks deferred resource escapes
 after solving. A `Missing` seen during an intermediate iteration is not a
 certificate of the final case. If the converged input is the same closed row
@@ -481,20 +482,20 @@ behavior and outstanding obligations. This is a candidate correspondence
 for the new type-system interface, not a claim that current Core already
 carries these certificates or that current validation has been removed.
 
-The current [resource scheduling](../../../src/elaborate.rs#L16630) checks
+The current [resource scheduling][elaborate-l16630] checks
 the initializer against the fixed generic payload before
-[`enter_resource_body`](../../../src/elaborate.rs#L14218) installs the
+[`enter_resource_body`][elaborate-l14218] installs the
 body-local handle and active acquisition. The resulting body includes the
 provider wrapper and the original user computation; it is the actual body
-child of the [constructed resource node](../../../src/elaborate.rs#L14382).
-The Core [`ResourceScopeNode`](../../../src/core/effect.rs#L353) stores the
+child of the [constructed resource node](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L14382).
+The Core [`ResourceScopeNode`][effect-l353] stores the
 acquisition authority, typed handle and two child node identities. Its exact
 effect instance is reconstructed from the handle type, but shape reconstruction
 alone does not authenticate the provider. Core
-[`validate_resource_node`](../../../src/core/validate.rs#L14413) additionally
+[`validate_resource_node`][validate-l14413] additionally
 checks authority and origins, child types and outward row, and the unique
 matching provider method owners and definitions. The
-[type-scope traversal](../../../src/core/validate.rs#L12030) discharges the
+[type-scope traversal][validate-l12030] discharges the
 resource identity from the body child, not the initializer child. These are
 different checks; a typed handle alone does not establish all of them.
 
@@ -570,8 +571,8 @@ parameter and a forwarding method whose body performs the corresponding
 `Ops<R,T>` operation on that parameter; the generated lexical evidence
 application is the exact `Provider<R,T>`. The wrapper is a block containing
 that evidence declaration followed by the original body. See
-[`finish_resource_expression`](../../../src/resolve.rs#L11298). Core
-[resource validation](../../../src/core/validate.rs#L14460) checks, for each
+[`finish_resource_expression`][resolve-l11298]. Core
+[resource validation][validate-l14460] checks, for each
 method, the matching lexical owner and one definition whose callable body is
 the corresponding request with its parameter as operand. It authenticates
 the exact authority, method and operation identities and type arguments;
@@ -652,7 +653,7 @@ implementation correspondence obligations, not completed proofs.
 ## R3 and R5: acquire, select, read and write
 
 These rules describe normal successful cases of the [cell execution
-steps](../../../spec/dynamic-semantics.md#scoped-cell-execution), not a
+steps][dynamic-semantics-scoped-cell-execution], not a
 source-level exception model. `enclosing(sigma)` is the established set of
 resource activations strictly enclosing the prospective acquisition at that
 actual entry. For each case, `D subset-of birth(a)` checks every actual retained
@@ -684,7 +685,7 @@ it is not a general rule that any older or unequal owner encloses `a`. The
 make the needed conditional facts explicit. Their coverage and correspondence
 to current admission remain unproved, so the displayed subset rule is
 sufficient, not a claim to admit every current program. See
-[retention checking](../../../src/core/capture/value.rs#L5981).
+[retention checking](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/value.rs#L5981).
 
 A request first uses the ordinary operation and provider contracts and the
 established [nearest-boundary
@@ -728,12 +729,12 @@ effects. Terminal disposal can fail after replacement. Neither failure is an
 extra source branch. A later clearing write cannot make an earlier invalid
 retention valid.
 
-The [snapshot fixture](../../../tests/resource_scope_typing.rs#L1614)
+The [snapshot fixture](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_typing.rs#L1614)
 distinguishes an independent old closure from a later same-typed closure
 retaining an outer cell; [self and younger retention
-cases](../../../tests/resource_scope_typing.rs#L1761) also include later
+cases][resource_scope_typing-l1761] also include later
 clearing. The [handler-reply
-fixture](../../../tests/resource_scope_typing.rs#L1818) uses the actual
+fixture][resource_scope_typing-l1818] uses the actual
 intercepted read reply, not the builtin root. These tests were inspected, not
 run for this record.
 
@@ -769,7 +770,7 @@ outer dependency. A known closure, selected field, imported helper, method or
 reply supplies facts about its actual output. Merely executing a dependent
 callback does not make its independent returned value dependent; returning the
 dependent callback does. The [paired callback
-cases](../../../tests/resource_scope_typing.rs#L667) illustrate this
+cases][resource_scope_typing-l667] illustrate this
 distinction. A request payload is checked even when the eventual body result is
 independent. Strict inputs must complete before their result is published. Where
 a relevant independence proof is unavailable, the candidate leaves an obligation
@@ -819,7 +820,7 @@ abandoned inner close precedes outer close. Captured cells remain live and
 charged until completed; divergence is not evidence of release. An inner discard
 that does not own a surrounding cell leaves that owner and its required
 completion intact. The [owned and outside-owner typing
-cases](../../../tests/resource_scope_typing.rs#L641) are evidence for the
+cases][resource_scope_typing-l641] are evidence for the
 distinction, not a proof of the candidate rules.
 
 ## Ownership facts for cell and cleanup control checks
@@ -993,15 +994,15 @@ family account-successful-completion:
     GAMMA; L, phi |- OwnerInv(s', M, Q - o) and o is discharged
 ```
 
-The ordinary [return loop](../../../src/eval/machine.rs#L1930) pops a frame
+The ordinary [return loop][machine-l1930] pops a frame
 before the pending-disposal and owner-count checks. The propositions above
 must therefore carry the same popped owner as the transition's temporary
 ownership, rather than assert that it remains on the active frame stack. An
 early failure can drop that moved frame and is terminal; it does not establish
 a successful release, an action start or a reusable owner. A worker's
 preflight checks occur before its pop and are supplied by that excluded
-context's own interface. The [cell return](../../../src/eval/machine.rs#L3469)
-and [cleanup start and finish](../../../src/eval/machine.rs#L3372) show the
+context's own interface. The [cell return](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L3469)
+and [cleanup start and finish][machine-l3372] show the
 checks whose underflow, duplicate-start and non-Unit alternatives these
 propositions address. Disposal, preparation, work and capacity failures remain
 separate.
@@ -1056,8 +1057,8 @@ selected cell's instance is the same `I`. The
 supplies the actual selected boundary, including any nearer source-handler
 interception. If the source handler wins, its clause contract applies instead
 and this builtin conclusion is not used. The
-[runtime search](../../../src/eval/machine.rs#L4440) and
-[generic interpreter](../../../src/eval/machine.rs#L4902) distinguish exact
+[runtime search][machine-l4440] and
+[generic interpreter][machine-l4902] distinguish exact
 instance selection from the later handle and pair checks. The result excludes
 only those malformed operation, identity, handle and shape branches; it does
 not establish sufficient work, trace reservation, valid independent backing,
@@ -1090,11 +1091,11 @@ new verification run over each checked fragment.
 | Control selection, actual cell targets, correlated roots and birth facts | R3/R5 check builtin access, every target/replacement and snapshots; source interception follows its own clause. | Prove coverage for joins, recursive activations, conditional predecessors and writes in clauses or restored control. |
 | Capture, outside completion, close and action contracts | R6 transfers or closes only owned activations and preserves other obligations. | Establish their composition and effect rows under the separate discard and cleanup rules. |
 
-Current [resource elaboration](../../../src/elaborate.rs#L14218) and [Core
-validation](../../../src/core/validate.rs#L14413) authenticate types, rows and
+Current [resource elaboration][elaborate-l14218] and [Core
+validation][validate-l14413] authenticate types, rows and
 authority. The current [value
-analysis](../../../src/core/capture/value.rs#L6184) and [control
-analysis](../../../src/core/capture/control.rs#L6470) also reconstruct result,
+analysis][value-l6184] and [control
+analysis][control-l6470] also reconstruct result,
 payload, contents and retention relationships; they are not yet these reusable
 judgments. Source checking, imported summaries and independent validation can
 have different subjects or assumptions. No current check is shown removable
@@ -1110,3 +1111,30 @@ acquisition preparation and disposal failures still occur. The agreed
 requires their internal cases to be ruled out for the no-error conclusion;
 the necessary guards and evidence remain to be completed. No rule here proves
 termination.
+
+[static-semantics-generic-cell-foundation]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#generic-cell-foundation
+[cleanup_rows-l467]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate/cleanup_rows.rs#L467
+[dynamic-semantics-scoped-cell-execution]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution
+[resource_scope_typing-l1761]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_typing.rs#L1761
+[resource_scope_typing-l1818]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_typing.rs#L1818
+[resource_scope_typing-l667]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_typing.rs#L667
+[resource_scope_typing-l641]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/tests/resource_scope_typing.rs#L641
+[value-l6184]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/value.rs#L6184
+[control-l6470]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/capture/control.rs#L6470
+
+[elaborate-l14309]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L14309
+[validate-l14133]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/validate.rs#L14133
+[validate-l14413]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/validate.rs#L14413
+[types-l977]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/types.rs#L977
+[types-l395]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/types.rs#L395
+[validate-l12454]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/validate.rs#L12454
+[elaborate-l16630]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L16630
+[elaborate-l14218]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/elaborate.rs#L14218
+[effect-l353]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/effect.rs#L353
+[validate-l12030]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/validate.rs#L12030
+[resolve-l11298]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/resolve.rs#L11298
+[validate-l14460]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/core/validate.rs#L14460
+[machine-l1930]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L1930
+[machine-l3372]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L3372
+[machine-l4440]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4440
+[machine-l4902]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/src/eval/machine.rs#L4902

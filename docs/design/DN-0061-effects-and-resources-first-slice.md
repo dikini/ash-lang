@@ -4,7 +4,7 @@
 - Status: exploring
 - Related: [DN-0059](DN-0059-compositional-contracts-and-evidence.md),
   [DN-0060](DN-0060-typed-data-and-control-roadmap.md),
-  [CP-0031](../proposals/CP-0031-remove-legacy-integer-cell.md),
+  [CP-0031](https://github.com/dikini/ash-lang/blob/a06ef8423fe338b11f9f7513289649282e86b098/docs/proposals/CP-0031-remove-legacy-integer-cell.md),
   [CP-0032](../proposals/CP-0032-row-indexed-handler-contexts.md),
   [AD-0007](../decisions/AD-0007-typed-core-dialects.md).
 
@@ -245,7 +245,7 @@ ordinary lexical dependencies of a handler implementation are separate from
 that function and follow the same rules as other implementation dependencies.
 
 This is a proposed semantic change, not a description of current Ash. Current
-[request and resume rules](../../spec/dynamic-semantics.md#effect-handlers-and-completion)
+[request and resume rules](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#effect-handlers-and-completion)
 select from the active control and restore the captured handler into the
 resuming clause's context. Thus an enclosing effect implementation can differ
 on a later invocation of the same handler. For example, if an outer `Ask`
@@ -426,19 +426,19 @@ themselves define Ash behavior.
 
 ## Current starting points
 
-The [effect rules](../../spec/static-semantics.md#effects) specify exact
+The [effect rules][static-semantics-effects] specify exact
 requests and handlers, structural one-shot completion and checked discard.
-The [generic-cell rules](../../spec/static-semantics.md#generic-cell-foundation)
+The [generic-cell rules](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#generic-cell-foundation)
 specify a fixed payload type for each acquisition, stored dependencies,
 snapshots and scope completion. They distinguish the cell's current contents
 from earlier read snapshots and require retained resource owners to strictly
 enclose the target activation. Capture and resumption must preserve the actual
 activation and its ownership relationships. The
-[cleanup rules](../../spec/static-semantics.md#scoped-cleanup-actions) specify
+[cleanup rules][static-semantics-scoped-cleanup-actions] specify
 the action's effects and the required completion of a running action or close.
 The
-[dynamic handler rules](../../spec/dynamic-semantics.md#effect-handlers-and-completion)
-and [cell execution rules](../../spec/dynamic-semantics.md#scoped-cell-execution)
+[dynamic handler rules](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#effect-handlers-and-completion)
+and [cell execution rules](https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/dynamic-semantics.md#scoped-cell-execution)
 describe capture, restoration and closing. The specification states intended
 current behavior; the audit must check its completeness and correspondence
 with the implementation.
@@ -454,17 +454,14 @@ must be reused where their premises hold.
 
 ## Remove the legacy integer cell
 
-As part of this slice, remove the separate legacy integer-cell facility and
-use generic cells instantiated at `Int` for its uses. Migrate affected programs,
-tests, fixtures and documentation to the generic API. Apply the generic
-resource and control judgments rather than maintaining a second verification
-path for integer cells. [CP-0031](../proposals/CP-0031-remove-legacy-integer-cell.md)
-records the proposed semantic transition and required evidence. Until the
-complete change is retained, the current specification and the before map
-continue to describe both facilities.
+[CP-0031](https://github.com/dikini/ash-lang/blob/a06ef8423fe338b11f9f7513289649282e86b098/docs/proposals/CP-0031-remove-legacy-integer-cell.md)
+proposed migrating integer-cell uses to generic cells instantiated at `Int`
+and using the generic resource and control judgments. The
+[TASK-0065 wholesale removal](../tasks/TASK-0065-effects-through-ordinary-interface-composition.md#retained-integration-and-acceptance-2026-11-21)
+superseded that migration by removing both facilities.
 
-That proposal uses the currently available generic cell for this migration;
-it does not establish its separate owner as the intended final resource or
+The proposal used the generic cell available at that checkpoint;
+it left its separate owner open as a final resource or
 storage model. The comparison above must determine how its behavior can be
 expressed by a mutable variable and general resource, state and effect
 contracts, what changes observably, and whether that later change requires a
@@ -523,3 +520,6 @@ They must challenge the chosen judgments without being treated as implemented
 or assigning them semantics in this slice. In particular, permission to resume,
 discard or duplicate control, and ownership of its resources, are distinct
 questions.
+
+[static-semantics-effects]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#effects
+[static-semantics-scoped-cleanup-actions]: https://github.com/dikini/ash-lang/blob/c3b2c18d44c452c872edd798b4fcab40c80907d2/spec/static-semantics.md#scoped-cleanup-actions
