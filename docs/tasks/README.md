@@ -7,6 +7,18 @@ language semantics.
 
 Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
+## Active deliveries
+
+- [TASK-0078: Verified Core modules and incremental cache](TASK-0078-verified-core-modules-and-incremental-cache.md)
+  implements [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md)
+  (shared Verified Module Summary, module-local Core validation, per-module
+  `ExecutionMetadata`, sectioned flat-table binary cache, and opt-in
+  `--cache-dir`).
+- [TASK-0079: Incremental standalone native modules](TASK-0079-incremental-standalone-native-modules.md)
+  implements [AD-0020](../decisions/AD-0020-incremental-standalone-native-modules.md)
+  (toolchain-cached `libash_rt_<abi>.a`, LLVM-only link-glue, per-module `.o`
+  scalar profile, sibling Native Binding Records, and ELF admission).
+
 ## Planned and paused deliveries
 
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)

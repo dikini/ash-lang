@@ -25,3 +25,5 @@ Use [the template](template.md) and allocate the next `AD-NNNN` ID.
 - [AD-0014: Rust verification stage reuse](AD-0014-rust-verification-stage-reuse.md)
 - [AD-0017: Pinned worker host and transport](AD-0017-pinned-worker-host-and-transport.md)
 - [AD-0018: Standalone LLVM builds](AD-0018-standalone-llvm-builds.md)
+- [AD-0019: Verified Core modules and incremental cache](AD-0019-verified-core-modules-and-incremental-cache.md)
+- [AD-0020: Incremental standalone native modules](AD-0020-incremental-standalone-native-modules.md)
