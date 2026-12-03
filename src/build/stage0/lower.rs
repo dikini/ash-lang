@@ -973,11 +973,10 @@ impl<'a> Lowering<'a> {
         self.pay(name.len() + library.len() + symbol.arguments().len() + 1)?;
         let mut import = NativeImport::from_checked(symbol);
         debug_assert_eq!(result, import.result);
-        if let Some((slot, target)) = self
-            .module
-            .as_ref()
-            .and_then(|module| module.foreign.get(&operation))
-        {
+        if let Some(module) = &self.module {
+            let (slot, target) = module.foreign.get(&operation).ok_or(Failure::Unsupported(
+                "native module request is absent from the executable provider plan",
+            ))?;
             import.slot = Some(*slot);
             import.target = target.clone();
         }

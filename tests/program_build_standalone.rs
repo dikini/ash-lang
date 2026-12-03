@@ -570,6 +570,81 @@ void ash_task_provider(void) { puts("competitor"); }
 
 #[test]
 #[ignore = "requires the qualified LLVM toolchain"]
+fn standalone_keeps_declared_provider_slots_when_entry_switches_foreign_calls() {
+    let fixture = Fixture::new();
+    let provider = fixture.0.join("provider.ash");
+    let caller = fixture.0.join("caller.ash");
+    fs::write(&provider, "pub probe : Unit -> Bool\nprobe () = true\n").unwrap();
+    let archive = fixture.static_archive(
+        "foreign",
+        r#"#include <stdio.h>
+void ash_test_a(void) { puts("a"); }
+void ash_test_b(void) { puts("b"); }
+"#,
+    );
+    let cache = fixture.0.join("cache");
+    for (slot, (called, expected_hits)) in [("a", "hits=0 codegen=2"), ("b", "hits=1 codegen=1")]
+        .into_iter()
+        .enumerate()
+    {
+        fs::write(
+            &caller,
+            format!(
+                r#"import provider as P
+
+foreign library Foreign {{
+    profile "x86_64-unknown-linux-gnu"
+    symbol A : Unit -> Unit {{ name "ash_test_a" callable a }}
+    symbol B : Unit -> Unit {{ name "ash_test_b" callable b }}
+}}
+
+main : Unit -> Bool ! {{A, B}}
+main () = {{
+    let () = {called} ()
+    P.probe ()
+}}
+"#
+            ),
+        )
+        .unwrap();
+        let directory = fixture.0.join(called);
+        fs::create_dir(&directory).unwrap();
+        let output = directory.join("program");
+        check_success(
+            &fixture
+                .build_options(
+                    &output,
+                    true,
+                    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/libraries/std")),
+                )
+                .arg("--native-static-for")
+                .arg(format!("Foreign={}", archive.display()))
+                .arg("--cache-dir")
+                .arg(&cache)
+                .arg(&caller)
+                .output()
+                .unwrap(),
+        );
+        let run = Command::new(output).output().unwrap();
+        check_success(&run);
+        assert_eq!(run.stdout, format!("{called}\ntrue : Bool\n").as_bytes());
+        let project = fs::read_dir(directory.join(".ash-build"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let log = fs::read_to_string(project.path().join("native-build.log")).unwrap();
+        assert!(log.contains(expected_hits), "{log}");
+        let adapter = fs::read_to_string(project.path().join("native-adapter-0.ll")).unwrap();
+        assert!(
+            adapter.contains(&format!("@__ash_s0_provider{slot} =")),
+            "{adapter}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain"]
 fn standalone_module_links_reject_incompatible_direct_foreign_signatures() {
     let fixture = Fixture::new();
     let cache = fixture.0.join("cache");
@@ -1344,6 +1419,79 @@ main () = match M.i32_from_int 42 {
     ] {
         let core = fixture.compare_after_source_removal(source);
         assert_eq!(core, expected);
+    }
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn cached_standalone_float_literals_match_core() {
+    let fixture = Fixture::new();
+    for (scalar, expected) in [("F32", "1.0 : F32\n"), ("F64", "1.0 : F64\n")] {
+        let entry = fixture.0.join(format!("{scalar}.ash"));
+        fs::write(
+            &entry,
+            format!("import @builtin.machine as M\nmain : Unit -> M.{scalar}\nmain () = 1.0\n"),
+        )
+        .unwrap();
+        let core_cache = fixture.0.join(format!("{scalar}-core-cache"));
+        let standalone_cache = fixture.0.join(format!("{scalar}-standalone-cache"));
+        for mode in ["off", "cold", "warm"] {
+            let native = fixture.0.join(format!("{scalar}-{mode}"));
+            let mut core = Command::new(env!("CARGO_BIN_EXE_ash"));
+            let mut standalone = fixture.build_options(
+                &native,
+                true,
+                Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/libraries/std")),
+            );
+            for command in [&mut core, &mut standalone] {
+                command.env_remove("ASH_CACHE_DIR");
+            }
+            if mode != "off" {
+                core.arg("--cache-dir").arg(&core_cache);
+                standalone.arg("--cache-dir").arg(&standalone_cache);
+            }
+            let evaluated = core.arg(&entry).output().unwrap();
+            check_success(&evaluated);
+            check_success(&standalone.arg(&entry).output().unwrap());
+            let compiled = Command::new(native).output().unwrap();
+            check_success(&compiled);
+            assert_eq!(evaluated.stdout, expected.as_bytes(), "{scalar} {mode}");
+            assert_eq!(compiled.stdout, evaluated.stdout, "{scalar} {mode}");
+            assert_eq!(compiled.stderr, evaluated.stderr, "{scalar} {mode}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain and native build cache"]
+fn prepared_standalone_exposes_generated_llvm_with_caching() {
+    use ash::{
+        build::{BuildBackend, BuildConfiguration, build_prepared, prepare_program},
+        driver::{RunConfiguration, compile_path},
+        module::ModuleRoots,
+    };
+
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("entry.ash");
+    fs::write(&entry, "main : Unit -> Bool\nmain () = true\n").unwrap();
+    let cache = fixture.0.join("cache");
+    for mode in ["off", "cold", "warm"] {
+        let mut run = RunConfiguration::new(entry.clone(), ModuleRoots::empty());
+        let mut build = BuildConfiguration::new(fixture.0.join(mode));
+        build.backend = BuildBackend::Standalone;
+        if mode != "off" {
+            run = run.with_cache_dir(cache.clone());
+            build.cache_dir = Some(cache.clone());
+        }
+        let compiled = compile_path(run).unwrap();
+        let prepared = prepare_program(&compiled, build).unwrap();
+        let llvm = prepared
+            .generated_llvm()
+            .unwrap_or_else(|| panic!("{mode}: missing LLVM"));
+        assert!(llvm.contains("define "), "{mode}: {llvm}");
+        if mode == "cold" {
+            build_prepared(prepared).unwrap();
+        }
     }
 }
 

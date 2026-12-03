@@ -237,6 +237,37 @@ fn generated_pointer_hosts_preserve_native_calls_and_bytes_with_both_linkages() 
     check_pointer_hosts(BuildBackend::Evaluator);
 }
 
+#[test]
+fn warm_evaluator_host_preserves_shared_foreign_library_identity() {
+    let fixture = Fixture::new();
+    let [archive, _] = fixture.native_inputs();
+    let entry = fixture.0.join("entry.ash");
+    fs::write(&entry, POINTERS).unwrap();
+    fs::write(fixture.0.join("native.ash"), NATIVE).unwrap();
+    let cache_dir = fixture.0.join("cache");
+    let cargo_cache = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"));
+    for mode in ["cold", "warm"] {
+        let compiled = compile_path(
+            RunConfiguration::new(entry.clone(), ModuleRoots::empty())
+                .with_cache_dir(cache_dir.clone()),
+        )
+        .unwrap();
+        let mut configuration = BuildConfiguration::new(fixture.0.join(mode));
+        configuration.native_inputs = vec![archive.clone()];
+        configuration.cargo_target_directory = Some(cargo_cache.join("ffi-native-hosts"));
+        let built = build_prepared(prepare_program(&compiled, configuration).unwrap()).unwrap();
+        let (output, trace) = run_host(built.executable(), &fixture, false);
+        assert!(output.status.success(), "{mode}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            b"(true, true, true, true, true, true, true, (), true)\n"
+        );
+        assert_eq!(trace, b"mepbbrf");
+    }
+}
+
 fn check_pointer_hosts(backend: BuildBackend) {
     let fixture = Fixture::new();
     let inputs = fixture.native_inputs();
@@ -614,6 +645,96 @@ main () = {body}
             format!("{expected} : {}\n", core.type_display()).as_bytes()
         );
         assert!(output.stderr.is_empty(), "{output:?}");
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#[test]
+#[ignore = "requires the qualified standalone LLVM toolchain"]
+fn cached_standalone_requires_only_used_symbols_from_selected_providers() {
+    let fixture = Fixture::new();
+    let entry = fixture.0.join("entry.ash");
+    fs::write(
+        &entry,
+        r#"foreign library Fixture {
+    profile "x86_64-unknown-linux-gnu"
+    symbol Dormant : Unit -> Unit { name "missing_dormant" callable dormant }
+    symbol Hit : Unit -> Unit { name "actual_hit" callable hit }
+}
+
+main : Unit -> Bool ! {Hit, Dormant}
+main () = {
+    let () = hit ()
+    true
+}
+"#,
+    )
+    .unwrap();
+    let source = fixture.0.join("provider.c");
+    let object = fixture.0.join("provider.o");
+    let archive = fixture.0.join("provider.a");
+    let shared = fixture.0.join("provider.so");
+    fs::write(
+        &source,
+        "#include <stdio.h>\nvoid actual_hit(void) { puts(\"hit\"); }\n",
+    )
+    .unwrap();
+    checked_tool(
+        Command::new("cc")
+            .args(["-fPIC", "-c"])
+            .arg(source)
+            .arg("-o")
+            .arg(&object),
+    );
+    checked_tool(Command::new("ar").arg("crs").arg(&archive).arg(&object));
+    checked_tool(
+        Command::new("cc")
+            .arg("-shared")
+            .arg(object)
+            .arg("-o")
+            .arg(&shared),
+    );
+    for (selector, provider) in [
+        ("--native-static-for", archive),
+        ("--native-shared-for", shared),
+    ] {
+        let cache = fixture.0.join(format!("{selector}-cache"));
+        for mode in ["off", "cold", "warm"] {
+            let directory = fixture.0.join(format!("{selector}-{mode}"));
+            fs::create_dir(&directory).unwrap();
+            let output = directory.join("program");
+            let mut command = Command::new(env!("CARGO_BIN_EXE_ash"));
+            command
+                .env_remove("ASH_CACHE_DIR")
+                .args(["build", "--backend", "standalone", selector])
+                .arg(format!("Fixture={}", provider.display()))
+                .arg("--output")
+                .arg(&output);
+            if mode != "off" {
+                command.arg("--cache-dir").arg(&cache);
+            }
+            checked_tool(command.arg(&entry));
+            let run = Command::new(output).output().unwrap();
+            assert!(run.status.success(), "{selector} {mode}: {run:?}");
+            assert_eq!(run.stdout, b"hit\ntrue : Bool\n");
+            assert!(run.stderr.is_empty());
+            if mode != "off" {
+                let expected = if mode == "cold" {
+                    "standalone modules: hits=0 codegen=1"
+                } else {
+                    "standalone modules: hits=1 codegen=0"
+                };
+                assert!(
+                    fs::read_dir(directory.join(".ash-build"))
+                        .unwrap()
+                        .any(|project| {
+                            fs::read_to_string(project.unwrap().path().join("native-build.log"))
+                                .is_ok_and(|log| log.contains(expected))
+                        }),
+                    "{selector} {mode}: missing {expected}"
+                );
+            }
+        }
     }
 }
 

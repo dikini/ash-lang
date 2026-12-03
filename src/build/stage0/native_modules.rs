@@ -17,7 +17,8 @@ use crate::{
         module_cache::{ModuleCache, encode_hex, hash_source_bytes, publish_bytes},
     },
     core::{
-        NodeId, ValidatedEffectProgram,
+        EffectExprKind, EffectOperation, NodeId, PureComputation, PureExprKind,
+        ValidatedEffectProgram,
         module_container::codec::BufWriter,
         verified_module::{ExternalAssumption, VerifiedDefinitionFact},
     },
@@ -238,9 +239,16 @@ pub(in crate::build) fn prepare(
     } else {
         lower::native_interpretations(core, work)?
     };
-    if !interpreted.is_empty() && has_unreached_exports(inputs, &symbols, work)? {
-        return Ok(None);
-    }
+    let requested = if interpreted.is_empty() {
+        HashSet::new()
+    } else {
+        let reached = reachable_definitions(inputs, work)?;
+        // A pure export can contain a latent foreign callable in its body.
+        if symbols.keys().any(|binder| !reached.contains(binder)) {
+            return Ok(None);
+        }
+        reachable_requests(core, &reached, work)?
+    };
     let mut native_plan = Program::without_functions(false);
     // A module may bring in any runtime slice. Use the existing link-name
     // checks conservatively across the whole executable before using objects.
@@ -259,7 +267,7 @@ pub(in crate::build) fn prepare(
                 "native dependency has no checked foreign contract",
             ))?;
         let native_name = contract.symbol().native_name();
-        if link_names.contains(native_name) {
+        if requested.contains(&operation) && link_names.contains(native_name) {
             return Err(Failure::Invalid(
                 "foreign symbol collides with a native module export",
             ));
@@ -272,17 +280,21 @@ pub(in crate::build) fn prepare(
             contract.prepared().name(),
             contract.symbol_index(),
             operation,
-            NativeImport::from_checked(contract),
+            contract,
         ));
     }
     planned_operations.sort_unstable_by(|a, b| (&a.0, a.1, a.2).cmp(&(&b.0, b.1, b.2)));
-    let operations = planned_operations
-        .into_iter()
-        .map(|(_, _, _, operation, import)| {
+    // Number slots by declared authority so changing a producer body does not
+    // renumber another module's imports or change its object-cache premises.
+    let mut declared_bindings = HashMap::new();
+    for (slot, (_, _, _, operation, contract)) in planned_operations.into_iter().enumerate() {
+        declared_bindings.insert(operation, (slot, contract));
+        if requested.contains(&operation) {
+            let mut import = NativeImport::from_checked(contract);
+            import.slot = Some(slot);
             native_plan.imports.push(import);
-            operation
-        })
-        .collect::<Vec<_>>();
+        }
+    }
     if native_symbols::helper_namespace(&native_plan, work)?.is_some() {
         return Ok(None);
     }
@@ -291,10 +303,18 @@ pub(in crate::build) fn prepare(
         Err(Failure::Unsupported(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let foreign_bindings: HashMap<OperationId, (usize, Target)> = operations
-        .into_iter()
-        .enumerate()
-        .map(|(slot, operation)| (operation, (slot, native_plan.imports[slot].target.clone())))
+    let targets: HashMap<_, _> = native_plan
+        .imports
+        .iter()
+        .filter_map(|import| import.library.as_ref().map(|(id, _)| (*id, &import.target)))
+        .collect();
+    let target_for = |library| targets.get(&library).copied().unwrap_or(&Target::Direct);
+    let foreign_bindings: HashMap<OperationId, (usize, Target)> = declared_bindings
+        .iter()
+        .filter(|(operation, _)| requested.contains(operation))
+        .map(|(&operation, &(slot, contract))| {
+            (operation, (slot, target_for(contract.library()).clone()))
+        })
         .collect();
     for module in sources {
         let summary = &module.summary;
@@ -330,29 +350,27 @@ pub(in crate::build) fn prepare(
                 if let ExternalAssumption::ForeignSymbol {
                     library, operation, ..
                 } = assumption
-                    && let Some((slot, target)) = foreign_bindings.get(operation)
+                    && let Some(&(slot, contract)) = declared_bindings.get(operation)
                 {
-                    let symbol = native_plan.imports[*slot].name.as_str();
-                    let mode = match target {
-                        Target::Direct => {
-                            imports.insert(symbol.to_owned());
-                            0
-                        }
+                    let symbol = contract.symbol().native_name();
+                    let mode = match target_for(contract.library()) {
+                        Target::Direct => 0,
                         Target::Archive(_) => 1,
                         Target::Shared(_) => 2,
                     };
-                    let slot = if mode == 0 {
-                        0
-                    } else {
-                        imports.insert(format!("__ash_s0_provider{slot}"));
-                        *slot as u64
-                    };
+                    if requested.contains(operation) {
+                        imports.insert(if mode == 0 {
+                            symbol.to_owned()
+                        } else {
+                            format!("__ash_s0_provider{slot}")
+                        });
+                    }
                     foreign.insert((
                         current.canonical_id().canonical_bytes(),
                         library.as_str(),
                         symbol,
                         mode,
-                        slot,
+                        if mode == 0 { 0 } else { slot as u64 },
                     ));
                 }
             }
@@ -500,14 +518,10 @@ pub(in crate::build) fn prepare(
     }))
 }
 
-// Even a pure export may carry a latent foreign callable in its body.
-// Leave unreachable exports to whole-program lowering when the entry
-// installs native interpretations.
-fn has_unreached_exports(
+fn reachable_definitions(
     inputs: &NativeModuleInputs,
-    symbols: &HashMap<BinderId, ModuleFunction>,
     work: &mut TypeWorkBudget,
-) -> StageResult<bool> {
+) -> StageResult<HashSet<BinderId>> {
     let mut definitions: HashMap<BinderId, &VerifiedDefinitionFact> = HashMap::new();
     let mut main = None;
     for module in &inputs.modules {
@@ -535,7 +549,60 @@ fn has_unreached_exports(
             pending.extend(definition.external_dependencies.iter().copied());
         }
     }
-    Ok(symbols.keys().any(|binder| !reached.contains(binder)))
+    Ok(reached)
+}
+
+fn reachable_requests(
+    core: &ValidatedEffectProgram,
+    reached: &HashSet<BinderId>,
+    work: &mut TypeWorkBudget,
+) -> StageResult<HashSet<OperationId>> {
+    let mut pending = Vec::new();
+    let mut root = core.root();
+    // The verified linker wraps the entry in module binding groups. Scan
+    // reachable definitions and eager initializers, then the entry itself.
+    loop {
+        work.charge(1).map_err(|_| Failure::Resource)?;
+        match &core.node(root).ok_or("missing verified native entry")?.kind {
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::RecursiveBind(
+                group,
+            ))) => {
+                work.charge(group.members().len())
+                    .map_err(|_| Failure::Resource)?;
+                pending.extend(group.members().iter().filter_map(|member| {
+                    reached
+                        .contains(&member.binder().id())
+                        .then_some(member.initializer())
+                }));
+                root = group.body();
+            }
+            EffectExprKind::Pure(PureExprKind::Computation(PureComputation::Bind(binding))) => {
+                pending.push(binding.initializer());
+                root = binding.body();
+            }
+            _ => break,
+        }
+    }
+    pending.push(root);
+    let mut visited = HashSet::new();
+    let mut requests = HashSet::new();
+    while let Some(node) = pending.pop() {
+        work.charge(1).map_err(|_| Failure::Resource)?;
+        if !visited.insert(node) {
+            continue;
+        }
+        let kind = &core
+            .node(node)
+            .ok_or("missing verified native request node")?
+            .kind;
+        if let EffectExprKind::Operation(EffectOperation::Request(request)) = kind {
+            requests.insert(request.operation());
+        }
+        let children = kind.child_count();
+        work.charge(children).map_err(|_| Failure::Resource)?;
+        pending.extend((0..children).filter_map(|child| kind.child_at(child)));
+    }
+    Ok(requests)
 }
 
 fn observed(result_llvm_type: &'static str, type_display: &str) -> GlueOutput {

@@ -19,6 +19,7 @@ use crate::{
         CoreBuilder, CoreMatchArm, CorePattern, CorePatternKind, NodeId, Primitive,
         PureComputation, PureExprKind, PureValue, ValidatedProgram,
     },
+    foreign::{checked_source::NativeLibraryId, source_contract::PreparedForeignLibrary},
     integer::Integer,
     module::ModuleId,
     resolved::{
@@ -708,8 +709,7 @@ struct Encoder<'a> {
     sources: HashMap<SourceId, u32>,
     binders: HashMap<BinderId, u32>,
     remapped: Vec<Option<u32>>,
-    prepared_libraries:
-        HashMap<*const crate::foreign::source_contract::PreparedForeignLibrary, u32>,
+    prepared_libraries: HashMap<NativeLibraryId, (Arc<PreparedForeignLibrary>, u32)>,
     native_symbols: HashMap<
         crate::types::OperationId,
         (
@@ -8525,7 +8525,7 @@ impl Decoder<'_> {
 }
 
 // Additional Encoder state:
-// prepared_libraries: HashMap<*const PreparedForeignLibrary, u32>,
+// prepared_libraries: one checked prepared library per defining identity.
 // native_symbols: HashMap<OperationId, (*const CheckedForeignSymbol, u32)>,
 // call_codecs: HashMap<*const CheckedForeignCallCodec, u32>.
 // Reserve each entry fallibly and precharge before every lookup/insert.
@@ -8553,11 +8553,33 @@ impl Encoder<'_> {
 
     fn encode_prepared_library(
         &mut self,
-        original: &Arc<crate::foreign::source_contract::PreparedForeignLibrary>,
+        identity: NativeLibraryId,
+        original: &Arc<PreparedForeignLibrary>,
     ) -> Result<u32, ImageFailure> {
         charge(self.work, 1)?;
-        let key = Arc::as_ptr(original);
-        if let Some(slot) = self.prepared_libraries.get(&key) {
+        if let Some((existing, slot)) = self.prepared_libraries.get(&identity) {
+            // Module containers can reconstruct the same library separately
+            // for each member. Coalesce only identical checked records.
+            if !Arc::ptr_eq(existing, original) {
+                charge(self.work, original.name().len())?;
+                for symbol in original.symbols() {
+                    charge(
+                        self.work,
+                        1 + symbol.name().len() + symbol.native_name().len(),
+                    )?;
+                }
+                let same_source = |left: &Origin, right: &Origin| matches!((left, right), (Origin::Source(a), Origin::Source(b)) if a == b);
+                if !existing.same_contract(original)
+                    || !same_source(existing.origin(), original.origin())
+                    || !existing
+                        .symbols()
+                        .iter()
+                        .zip(original.symbols())
+                        .all(|(a, b)| same_source(a.origin(), b.origin()))
+                {
+                    return Err(ImageFailure::InvalidRecord);
+                }
+            }
             return Ok(*slot);
         }
         charge(self.work, 1)?;
@@ -8599,7 +8621,8 @@ impl Encoder<'_> {
             },
             self.work,
         )?;
-        self.prepared_libraries.insert(key, slot);
+        self.prepared_libraries
+            .insert(identity, (Arc::clone(original), slot));
         Ok(slot)
     }
 
@@ -8623,7 +8646,8 @@ impl Encoder<'_> {
         self.native_symbols
             .try_reserve(1)
             .map_err(|_| ImageFailure::Resource)?;
-        let prepared_library = self.encode_prepared_library(original.prepared())?;
+        let prepared_library =
+            self.encode_prepared_library(original.library(), original.prepared())?;
         let operation = self.operation_identity(original.operation())?;
         let slot = push(
             &mut self.image.native_symbols,
@@ -11315,9 +11339,9 @@ fn encode_native_preparation(
                     .prepared_libraries
                     .get(library_slot)
                     .ok_or(ImageFailure::InvalidRecord)?;
-                let original_library_slot = encoder
+                let (_, original_library_slot) = encoder
                     .prepared_libraries
-                    .get(&Arc::as_ptr(original.prepared()))
+                    .get(&original.library())
                     .ok_or(ImageFailure::InvalidRecord)?;
                 if *original_library_slot != record.prepared_library {
                     return Err(ImageFailure::InvalidRecord.into());

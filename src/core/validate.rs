@@ -10240,12 +10240,17 @@ impl<'program, 'source, F: CoreOperationFamily + ScopeFamily> Validator<'program
                 self.validate_intrinsic_identity(*intrinsic, id)?;
                 intrinsic.expected_type()
             }
-            PureValue::Float(literal) => Type::Nominal(
-                literal
+            PureValue::Float(literal) => {
+                let nominal = literal
                     .nominal_type()
-                    .filter(|id| self.program.registry.nominal(*id).is_some())
-                    .ok_or_else(|| ValidationError::new(ValidationReason::Registry, Some(id)))?,
-            ),
+                    .ok_or_else(|| ValidationError::new(ValidationReason::Registry, Some(id)))?;
+                if self.program.registry.nominal(nominal).is_none()
+                    && !self.authenticated_abstract_nominal(nominal)?
+                {
+                    return Err(ValidationError::new(ValidationReason::Registry, Some(id)));
+                }
+                Type::Nominal(nominal)
+            }
             PureValue::Integer(integer) => {
                 if integer.value().to_i128().is_none() {
                     self.charge_type_work(

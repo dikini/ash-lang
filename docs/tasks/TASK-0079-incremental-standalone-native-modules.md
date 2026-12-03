@@ -142,6 +142,12 @@ accepted.
   plan, and use whole-program lowering for public non-intrinsic implementation
   methods. A follow-up check also keeps unreachable exports out of the
   incremental native path when the entry installs foreign interpretations.
+- The cache regression repairs keep provider slots and object premises tied to
+  declared authority and limit provider binding to reachable requests. The
+  evaluator image shares prepared library records by defining identity.
+  Independent Core validation admits authenticated opaque floating-point types,
+  and incremental standalone preparation exposes its executable glue through
+  `generated_llvm()`.
 
 ### Two-caller benchmark
 

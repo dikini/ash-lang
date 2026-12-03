@@ -133,7 +133,7 @@ fn archive_bindings(
             });
             archives.push(ArchiveBinding {
                 input,
-                index,
+                index: import.binding_slot(index),
                 symbol: import.name.clone(),
                 export: exports[&import.name] == Some(input)
                     && c_identifier

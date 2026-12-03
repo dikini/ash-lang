@@ -163,10 +163,11 @@ impl PreparedProgramBuild {
         &self.generated_rust
     }
 
-    /// Borrows the generated LLVM IR for a standalone build.
+    /// Borrows the generated LLVM IR for a standalone build. Incremental builds
+    /// expose the executable glue here and compile or reuse module objects separately.
     #[must_use]
     pub fn generated_llvm(&self) -> Option<&str> {
-        self.llvm.as_deref()
+        self.llvm.as_deref().or(self.glue_llvm.as_deref())
     }
 
     /// Returns cumulative preparation charges, including encoding and emission.
