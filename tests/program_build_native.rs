@@ -1,5 +1,8 @@
 //! Public pointer, void and Bytes observations through generated native hosts.
 
+#[path = "support/warm_runtime.rs"]
+mod warm_runtime;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -111,8 +114,12 @@ fn build_case(
             _ => unreachable!("whole-program fixture input"),
         };
         let output = directory.join("program");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ash"));
+        if let Some(cache) = warm_runtime::cache_dir() {
+            command.env("ASH_CACHE_DIR", cache);
+        }
         checked_tool(
-            Command::new(env!("CARGO_BIN_EXE_ash"))
+            command
                 .args(["build", "--backend", "standalone", option])
                 .arg(library)
                 .arg("--output")
@@ -129,7 +136,8 @@ fn build_case(
             .unwrap()
             .unwrap()
             .path();
-        assert!(project.join("ash-module.ll").is_file());
+        assert!(project.join("ash-glue.o").is_file());
+        assert!(project.join("ash-program.o").is_file());
         assert!(project.join("native-link.map").is_file());
         assert!(!project.join("Cargo.toml").exists());
         fs::remove_dir_all(ledger).unwrap();
@@ -523,6 +531,9 @@ main () = match M.usize_from_int 16 {
     ] {
         let mut configuration = BuildConfiguration::new(fixture.0.join(name));
         configuration.backend = backend;
+        if backend == BuildBackend::Standalone {
+            configuration.cache_dir = warm_runtime::cache_dir();
+        }
         configuration.cargo_target_directory = Some(cache.join("ffi-native-hosts"));
         let prepared = prepare_program(&compiled, configuration).unwrap();
         if let Some(ir) = prepared.generated_llvm() {
@@ -635,6 +646,7 @@ main () = {body}
         assert_eq!(core.value_display(), expected);
         let mut configuration = BuildConfiguration::new(fixture.0.join("program"));
         configuration.backend = BuildBackend::Standalone;
+        configuration.cache_dir = warm_runtime::cache_dir();
         let prepared = prepare_program(&compiled, configuration).unwrap();
         assert!(!prepared.generated_llvm().unwrap().contains("fixture_make"));
         let executable = build_prepared(prepared).unwrap();
@@ -699,9 +711,11 @@ main () = {
         ("--native-shared-for", shared),
     ] {
         let cache = fixture.0.join(format!("{selector}-cache"));
+        warm_runtime::seed(&cache);
         for mode in ["off", "cold", "warm"] {
             let directory = fixture.0.join(format!("{selector}-{mode}"));
             fs::create_dir(&directory).unwrap();
+            let _cold = (mode == "off").then(|| warm_runtime::ColdRuntime::allow(&directory));
             let output = directory.join("program");
             let mut command = Command::new(env!("CARGO_BIN_EXE_ash"));
             command

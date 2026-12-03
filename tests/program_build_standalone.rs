@@ -1,5 +1,8 @@
 #![cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 
+#[path = "support/warm_runtime.rs"]
+mod warm_runtime;
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -17,6 +20,7 @@ struct Fixture(PathBuf);
 fn standalone_scalar_modules_reuse_two_callers_after_provider_edit() {
     let fixture = Fixture::new();
     let cache = fixture.0.join("cache");
+    warm_runtime::seed(&cache);
     let provider = fixture.0.join("provider.ash");
     let callers = ["first", "second"].map(|name| fixture.0.join(format!("{name}.ash")));
     fs::write(
@@ -207,6 +211,7 @@ fn standalone_scalar_module_admission_rebuilds_invalid_pairs() {
 
     let fixture = Fixture::new();
     let cache = fixture.0.join("cache");
+    warm_runtime::seed(&cache);
     let provider = fixture.0.join("provider.ash");
     let caller = fixture.0.join("caller.ash");
     let output = fixture.0.join("program");
@@ -303,7 +308,10 @@ fn standalone_scalar_module_admission_rebuilds_invalid_pairs() {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     fs::write(runtime_digest, hash).unwrap();
-    build();
+    {
+        let _cold = warm_runtime::ColdRuntime::allow(&fixture.0);
+        build();
+    }
     assert_eq!(fs::read(runtime).unwrap(), canonical_runtime);
 
     let entry_record = entry.with_extension("ashn");
@@ -331,6 +339,7 @@ fn standalone_module_tuple_and_transitive_foreign_library_link() {
     let object = fixture.0.join("native.o");
     let archive = fixture.0.join("libnative.a");
     let cache = fixture.0.join("cache");
+    warm_runtime::seed(&cache);
     let output = fixture.0.join("program");
     let source = r#"import @builtin.machine as M
 
@@ -583,6 +592,7 @@ void ash_test_b(void) { puts("b"); }
 "#,
     );
     let cache = fixture.0.join("cache");
+    warm_runtime::seed(&cache);
     for (slot, (called, expected_hits)) in [("a", "hits=0 codegen=2"), ("b", "hits=1 codegen=1")]
         .into_iter()
         .enumerate()
@@ -648,6 +658,7 @@ main () = {{
 fn standalone_module_links_reject_incompatible_direct_foreign_signatures() {
     let fixture = Fixture::new();
     let cache = fixture.0.join("cache");
+    warm_runtime::seed(&cache);
     let caller = fixture.0.join("caller.ash");
     let output = fixture.0.join("program");
     fs::write(
@@ -733,6 +744,8 @@ main () = {
 #[ignore = "requires the qualified LLVM toolchain"]
 fn standalone_module_cache_keeps_whole_program_implementation_evidence() {
     let fixture = Fixture::new();
+    let cache = fixture.0.join("cache");
+    warm_runtime::seed(&cache);
     let caller = fixture.0.join("caller.ash");
     let output = fixture.0.join("program");
     fs::write(
@@ -764,7 +777,7 @@ main () = probe true
                 Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/libraries/std")),
             )
             .arg("--cache-dir")
-            .arg(fixture.0.join("cache"))
+            .arg(&cache)
             .arg(&caller)
             .output()
             .unwrap(),
@@ -845,6 +858,9 @@ impl Fixture {
         command.arg("build").arg("--output").arg(output);
         if standalone {
             command.args(["--backend", "standalone"]);
+            if let Some(cache) = warm_runtime::cache_dir() {
+                command.env("ASH_CACHE_DIR", cache);
+            }
         } else {
             command
                 .arg("--cargo-target-dir")
@@ -881,7 +897,8 @@ impl Fixture {
         let projects = fs::read_dir(self.0.join(".ash-build")).unwrap();
         assert!(projects.filter_map(Result::ok).any(|entry| {
             let path = entry.path();
-            path.join("ash-module.ll").is_file()
+            path.join("ash-glue.o").is_file()
+                && path.join("ash-program.o").is_file()
                 && path.join("native-link.map").is_file()
                 && !path.join("Cargo.toml").exists()
         }));
@@ -1345,7 +1362,7 @@ import sys
 
 arguments = sys.argv[1:]
 for argument in arguments:
-    if argument.endswith("ash-module.ll"):
+    if pathlib.Path(argument).name.startswith("ash-module") and argument.endswith(".ll"):
         source = pathlib.Path(argument)
         text = source.read_text()
         operation = " = mul i128 %wide_left"
@@ -1435,7 +1452,9 @@ fn cached_standalone_float_literals_match_core() {
         .unwrap();
         let core_cache = fixture.0.join(format!("{scalar}-core-cache"));
         let standalone_cache = fixture.0.join(format!("{scalar}-standalone-cache"));
+        warm_runtime::seed(&standalone_cache);
         for mode in ["off", "cold", "warm"] {
+            let _cold = (mode == "off").then(|| warm_runtime::ColdRuntime::allow(&fixture.0));
             let native = fixture.0.join(format!("{scalar}-{mode}"));
             let mut core = Command::new(env!("CARGO_BIN_EXE_ash"));
             let mut standalone = fixture.build_options(
@@ -1475,6 +1494,7 @@ fn prepared_standalone_exposes_generated_llvm_with_caching() {
     let entry = fixture.0.join("entry.ash");
     fs::write(&entry, "main : Unit -> Bool\nmain () = true\n").unwrap();
     let cache = fixture.0.join("cache");
+    warm_runtime::seed(&cache);
     for mode in ["off", "cold", "warm"] {
         let mut run = RunConfiguration::new(entry.clone(), ModuleRoots::empty());
         let mut build = BuildConfiguration::new(fixture.0.join(mode));
@@ -1964,7 +1984,10 @@ fn standalone_cached_runtime_archive_eliminates_c_compilation_on_warm_builds() {
 
     // Cold build: populates libash_rt_v1.a once (7 C runtime slices + control.ll).
     let before_cold = standalone_runtime_c_compilation_count();
-    let cold_bool = build_one("cold-bool", SCALAR);
+    let cold_bool = {
+        let _cold = warm_runtime::ColdRuntime::allow(&fixture.0);
+        build_one("cold-bool", SCALAR)
+    };
     let cold_compilations = standalone_runtime_c_compilation_count() - before_cold;
     assert_eq!(
         cold_compilations, 7,
@@ -2138,7 +2161,8 @@ fn standalone_cached_runtime_archive_quarantines_and_rebuilds_corrupt_entries() 
     let entry = fixture.0.join("entry.ash");
     fs::write(&entry, "main : Unit -> Int\nmain () = 6 * 7\n").unwrap();
 
-    let run_build = |name: &str| {
+    let run_build = |name: &str, cold: bool| {
+        let _cold = cold.then(|| warm_runtime::ColdRuntime::allow(&fixture.0));
         let output = fixture.0.join(name);
         let mut config = BuildConfiguration::new(output);
         config.backend = BuildBackend::Standalone;
@@ -2161,17 +2185,17 @@ fn standalone_cached_runtime_archive_quarantines_and_rebuilds_corrupt_entries() 
     };
 
     // Cold build creates valid archive.
-    run_build("cold");
+    run_build("cold", true);
     let original_bytes = fs::read(&archive_path).unwrap();
     assert!(original_bytes.len() > 100);
 
     // 1. Truncated archive is quarantined and rebuilt cleanly.
     fs::write(&archive_path, &original_bytes[..20]).unwrap();
     let before_trunc = standalone_runtime_c_compilation_count();
-    run_build("after-truncate");
+    run_build("after-truncate", true);
     assert_eq!(standalone_runtime_c_compilation_count() - before_trunc, 7);
     let before_warm_1 = standalone_runtime_c_compilation_count();
-    run_build("warm-after-truncate");
+    run_build("warm-after-truncate", false);
     assert_eq!(standalone_runtime_c_compilation_count() - before_warm_1, 0);
 
     // 2. Single-bit flip in the middle of the archive is caught by SHA-256 and rebuilt.
@@ -2180,23 +2204,23 @@ fn standalone_cached_runtime_archive_quarantines_and_rebuilds_corrupt_entries() 
     flipped[mid] ^= 0x01;
     fs::write(&archive_path, &flipped).unwrap();
     let before_flip = standalone_runtime_c_compilation_count();
-    run_build("after-bitflip");
+    run_build("after-bitflip", true);
     assert_eq!(standalone_runtime_c_compilation_count() - before_flip, 7);
     let before_warm_2 = standalone_runtime_c_compilation_count();
-    run_build("warm-after-bitflip");
+    run_build("warm-after-bitflip", false);
     assert_eq!(standalone_runtime_c_compilation_count() - before_warm_2, 0);
 
     // 3. Missing .sha256 sidecar triggers clean rebuild and republishes sidecar.
     fs::remove_file(&sha_path).unwrap();
     let before_missing_sha = standalone_runtime_c_compilation_count();
-    run_build("after-missing-sha");
+    run_build("after-missing-sha", true);
     assert_eq!(
         standalone_runtime_c_compilation_count() - before_missing_sha,
         7
     );
     assert!(sha_path.is_file());
     let before_warm_3 = standalone_runtime_c_compilation_count();
-    run_build("warm-after-missing-sha");
+    run_build("warm-after-missing-sha", false);
     assert_eq!(standalone_runtime_c_compilation_count() - before_warm_3, 0);
 }
 
@@ -2214,6 +2238,7 @@ fn standalone_linked_binary_audits_zero_leaked_runtime_symbols_and_keeps_provide
 
     let fixture = Fixture::new();
     let cache_dir = fixture.0.join("cache");
+    warm_runtime::seed(&cache_dir);
     let entry = fixture.0.join("audit.ash");
     fs::write(
         &entry,
@@ -2383,11 +2408,14 @@ fn standalone_default_build_without_cache_dir_writes_nothing_outside_build_dir()
     let binary = out_dir.join("program");
     fs::write(&entry, SCALAR).unwrap();
 
-    let output = fixture
-        .build_command(&entry, &binary, true)
-        .env_remove("ASH_CACHE_DIR")
-        .output()
-        .unwrap();
+    let output = {
+        let _cold = warm_runtime::ColdRuntime::allow(&out_dir);
+        fixture
+            .build_command(&entry, &binary, true)
+            .env_remove("ASH_CACHE_DIR")
+            .output()
+            .unwrap()
+    };
     check_success(&output);
     assert!(!unused_cache.exists());
 

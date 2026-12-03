@@ -1,7 +1,7 @@
 # TASK-0079: Incremental standalone native modules
 
 - ID: `TASK-0079`
-- Status: active
+- Status: complete on `main`
 - Related: [AD-0020](../decisions/AD-0020-incremental-standalone-native-modules.md),
   [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md),
   [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md),
@@ -65,9 +65,9 @@ accepted.
 
 - Design accepted in [DN-0079](../design/DN-0079-compiled-native-modules.md) and
   architecture locked in [AD-0020](../decisions/AD-0020-incremental-standalone-native-modules.md).
-- B1 and B2 are implemented in the local candidate. B2 uses the verified
-  Core summaries and artifact hashes delivered by TASK-0078. Integration
-  and acceptance remain pending.
+- B1 and B2 landed in `0e192108`. B2 uses the verified Core summaries and
+  artifact hashes delivered by TASK-0078. The cache regression repairs landed
+  in `0ca4659c`.
 
 ## Connected delivery
 
@@ -103,8 +103,15 @@ accepted.
 
 ## Local evidence
 
+- The [warm native parity runner](../../tools/verify_warm_native.py) passed both
+  full suites with Ubuntu Clang 21.1.8 on x86-64 GNU. All 26 standalone tests
+  and 12 native tests passed. The compiler guard recorded 82 warm standalone
+  links and 19 warm native links with zero runtime C compilations. The explicit
+  cold, uncached, and archive recovery controls compiled 54 runtime C inputs.
+- The repaired tree passed `cargo xtask verify` and matched all 90 differential
+  fixtures across Core and standalone with the cache disabled, cold, and warm.
 - `cargo test --locked --test program_build_standalone --test program_build_native -- --include-ignored --test-threads=1`
-  passed all 33 tests with Clang 21.1.8.
+  passed all 33 tests on the original delivery with Clang 21.1.8.
 - On the original delivery branch, `cargo xtask verify` reached the workspace
   test stage. Two architecture inventory failures reproduce against the source
   at `caa9be87`. After adding the three summary-retention fields to the

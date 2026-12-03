@@ -249,6 +249,11 @@ Whole-task acceptance covers the same-toolchain scope below.
   actual callable's diagnostic origin.
   Independent admission of distributed artifacts remains future work under
   [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md).
+- **Cache regression repairs.** `0ca4659c` preserves foreign library identity
+  when a warm Core cache supplies a generated evaluator host. It also validates
+  imported opaque `F32` and `F64` literals through their authenticated kind facts.
+  Regression tests exercise warm evaluator startup and both literal widths in
+  Core and standalone with caching disabled, cold, and warm.
 - **Gate.** The focused run passed 31 module/container unit tests and two
   incremental CLI tests. The later quotation change passed 17 corpus tests
   and seven declaration quotation tests. The import-provenance change passed
