@@ -102,12 +102,17 @@ tracks active value identities and renders a repeated value on that path as
 
 With `--cache-dir` or `ASH_CACHE_DIR`, standalone builds reuse
 `libash_rt_v1.a` for the matching compiler and target. Eligible modules also
-reuse native objects and their sibling binding records. This profile covers
-monomorphic function exports over Unit, Bool, and machine scalars. A flat
-tuple of two to eight Boolean or machine scalar arguments crosses the
-module boundary in separate scalar slots. Imports outside this profile use
-whole-program lowering. Explicit native providers keep their existing archive
-or shared-library binding rules.
+reuse ELF objects and their version 2 Native Binding Records. The object
+profile supports monomorphic exports with Unit, Bool, Int, machine scalars,
+eligible pure first-class closures, and supported module-defined nominal values.
+A flat tuple of two to eight Boolean or machine scalar arguments crosses the
+module boundary in separate scalar slots. Defining modules provide the result
+observers for nominals, including opaque types and newtypes. After a private
+layout edit changes a Core premise, a caller object can be reused if the
+caller lowers to identical LLVM and its binding and ELF checks pass.
+
+Programs outside the object profile use whole-program lowering. Explicit
+native providers keep their archive or shared-library binding rules.
 `ash` and `--backend evaluator` require source or verified Core for execution.
 Private native cache entries cannot substitute for either input.
 

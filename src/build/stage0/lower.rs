@@ -22,8 +22,9 @@ use crate::{
 
 use super::ir::{
     ADDRESS, BOOL, BYTES, BlockId, ERASED, End, Failure, Function, FunctionId, INT, Instruction,
-    IntegerLiteral, Invoke, LayoutId, MAX_FIELD_ARGUMENTS, ModuleFunction, NativeImport,
-    NativeReturn, Program, Reg, Repr, Reservation, STORAGE, STRING, StageResult, Ty, UNIT,
+    IntegerLiteral, Invoke, LayoutId, MAX_FIELD_ARGUMENTS, ModuleFunction, ModuleObserver,
+    NativeImport, NativeReturn, Program, Reg, Repr, Reservation, STORAGE, STRING, StageResult, Ty,
+    UNIT,
 };
 
 mod checked_core;
@@ -83,6 +84,8 @@ pub(super) fn native_interpretations(
 
 pub(super) struct ModuleExports<'a> {
     pub symbols: &'a HashMap<BinderId, ModuleFunction>,
+    pub observers: &'a HashMap<NominalTypeId, ModuleObserver>,
+    pub observer_exports: &'a [NominalTypeId],
     pub source_modules: &'a HashSet<crate::module::ModuleId>,
     pub aliases: &'a HashSet<BinderId>,
     pub foreign: &'a HashMap<OperationId, (usize, super::native_symbols::Target)>,
@@ -142,6 +145,10 @@ fn lower_checked(
         .map_err(|_| Failure::Resource)?;
     quote_guards.extend(guards.iter().copied());
     let native_library = module.as_ref().is_some_and(|module| !module.entry);
+    let mut program = Program::without_functions(native_library);
+    // A module can receive tagged recursive slots from another object, even
+    // when it has no local recursive bindings or result observer.
+    program.recursive_data = module.is_some();
     let mut lower = Lowering {
         module,
         module_functions: HashMap::new(),
@@ -157,7 +164,7 @@ fn lower_checked(
         nominals: HashMap::new(),
         interpreted,
         native_imports: HashMap::new(),
-        program: Program::without_functions(native_library),
+        program,
     };
     let mut root = core.root();
     loop {
@@ -224,7 +231,8 @@ fn lower_checked(
             | Repr::Machine(_)
             | Repr::Address
             | Repr::Closure { .. }
-    ) {
+    ) && !(lower.module.is_some() && result_type == ERASED)
+    {
         return Err("entry result outside the standalone observation profile".into());
     }
     lower.code.push(None);
@@ -258,8 +266,11 @@ fn lower_checked(
         }
     }
     lower.finish_pending_bodies()?;
-    if !native_library && !matches!(result_source.unqualified_shape(), Type::Bool | Type::Int) {
-        lower.program.display = Some(lower.observe_result(result_source)?);
+    let display = (!native_library
+        && !matches!(result_source.unqualified_shape(), Type::Bool | Type::Int))
+    .then_some(result_source);
+    if lower.module.is_some() || display.is_some() {
+        lower.program.display = lower.observe_module(display)?;
     }
     lower.program.helper_namespace =
         super::native_symbols::helper_namespace(&lower.program, lower.work)?;

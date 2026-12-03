@@ -258,8 +258,8 @@ pub(super) fn emit_module(
         let fields: Vec<_> = layout
             .tag
             .map(|_| "i32")
-            .or(layout.captures.then_some("ptr"))
             .into_iter()
+            .chain(["ptr", "ptr"].into_iter().filter(|_| layout.captures))
             .chain(
                 layout
                     .fields
@@ -288,10 +288,11 @@ pub(super) fn emit_module(
             callable[*function] = true;
         }
     }
-    let calls = program
-        .functions
-        .iter()
-        .any(|function| function.module.is_some() || function.has_calls());
+    let calls = callable.iter().any(|&value| value)
+        || program
+            .functions
+            .iter()
+            .any(|function| function.module.is_some() || function.has_calls());
     if calls || program.display.is_some() {
         control::runtime(&mut ir);
     }
@@ -299,7 +300,7 @@ pub(super) fn emit_module(
         if callable[id] && function.capture_layout.is_none() {
             writeln!(
                 ir,
-                "@__ash_s0_code{id} = private constant ptr @__ash_s0_closure{id}"
+                "@__ash_s0_code{id} = private constant {{ ptr, ptr }} {{ ptr @__ash_s0_closure{id}, ptr @__ash_s0_push_closure{id} }}"
             )
             .unwrap();
         }
@@ -399,7 +400,7 @@ fn load_field(
 ) {
     let info = &program.layouts[layout];
     let ty = info.fields[index];
-    let offset = index + usize::from(info.tag.is_some() || info.captures);
+    let offset = index + usize::from(info.tag.is_some()) + 2 * usize::from(info.captures);
     let register = register_type(program, ty);
     let stored = storage_type(program, info.tuple, ty);
     writeln!(
@@ -884,8 +885,9 @@ fn emit_instructions(
                 }
                 for (index, field) in fields.iter().enumerate() {
                     let field_ty = layout_info.fields[index];
-                    let offset =
-                        index + usize::from(layout_info.tag.is_some() || layout_info.captures);
+                    let offset = index
+                        + usize::from(layout_info.tag.is_some())
+                        + 2 * usize::from(layout_info.captures);
                     let address = format!("%field{reg}_{index}");
                     writeln!(ir, "  {address} = getelementptr %layout{layout}, ptr %r{record}, i32 0, i32 {offset}").unwrap();
                     if layout_info.tuple && program.word_value(field_ty) && ty(*field) != "i64" {
@@ -905,7 +907,7 @@ fn emit_instructions(
                 environment,
             } => {
                 if let Some(record) = environment {
-                    writeln!(ir, "  store ptr @__ash_s0_closure{function}, ptr %r{record}\n  %r{reg} = getelementptr i8, ptr %r{record}, i64 0").unwrap();
+                    writeln!(ir, "  store ptr @__ash_s0_closure{function}, ptr %r{record}\n  %starter{reg} = getelementptr ptr, ptr %r{record}, i64 1\n  store ptr @__ash_s0_push_closure{function}, ptr %starter{reg}\n  %r{reg} = getelementptr i8, ptr %r{record}, i64 0").unwrap();
                 } else {
                     writeln!(
                         ir,

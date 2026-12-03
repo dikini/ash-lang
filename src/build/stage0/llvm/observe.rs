@@ -34,10 +34,34 @@ pub(super) fn emit(ir: &mut String, program: &Program, display: &ResultDisplay) 
         ir.push_str("%s0_render_path = type { ptr, i64, i64 }\ndeclare hidden i32 @__ash_s0_render_enter(ptr, ptr)\ndeclare hidden void @__ash_s0_render_leave(ptr, ptr)\n");
     }
     for id in 0..display.nodes.len() {
+        if let DisplayForm::External(symbols) = &display.nodes[id].form {
+            writeln!(ir, r#"
+declare hidden i1 @{show}(ptr, ptr, i64, ptr, ptr, ptr, i1, i32)
+declare hidden ptr @{push}(ptr, ptr, ptr, i64, ptr, ptr, ptr, i1)
+define internal i1 @__ash_s0_show{id}(ptr %ctx, ptr %stream, i64 %word, ptr %path, ptr %args, ptr %incoming, i1 %flat, i32 %depth) {{
+  %ok = musttail call i1 @{show}(ptr %ctx, ptr %stream, i64 %word, ptr %path, ptr %args, ptr %incoming, i1 %flat, i32 %depth)
+  ret i1 %ok
+}}
+define internal ptr @__ash_s0_push_render{id}(ptr %ctx, ptr %parent, ptr %stream, i64 %word, ptr %path, ptr %args, ptr %incoming, i1 %flat) {{
+  %frame = musttail call ptr @{push}(ptr %ctx, ptr %parent, ptr %stream, i64 %word, ptr %path, ptr %args, ptr %incoming, i1 %flat)
+  ret ptr %frame
+}}
+"#, show = symbols.show, push = symbols.push).unwrap();
+            continue;
+        }
         emit_node(ir, program, display, id, false);
         emit_node(ir, program, display, id, true);
     }
-    let root = display.root;
+    for (id, symbols) in &display.exports {
+        writeln!(
+            ir,
+            "@{} = hidden alias i1 (ptr, ptr, i64, ptr, ptr, ptr, i1, i32), ptr @__ash_s0_show{id}",
+            symbols.show
+        )
+        .unwrap();
+        writeln!(ir, "@{} = hidden alias ptr (ptr, ptr, ptr, i64, ptr, ptr, ptr, i1), ptr @__ash_s0_push_render{id}", symbols.push).unwrap();
+    }
+    let Some(root) = display.root else { return };
     let path = if program.recursive_data {
         "%path"
     } else {
@@ -251,6 +275,7 @@ initialize:
         DisplayForm::Uninhabited => {
             writeln!(writer.ir, "  call void @__ash_s0_record_failure(ptr %ctx, i32 {OBSERVATION_FAILURE})\n  br label %fail").unwrap();
         }
+        DisplayForm::External(_) => unreachable!("imported observers have no local body"),
         DisplayForm::Machine(kind) => {
             writeln!(writer.ir, "  %scalar_write = call i32 @__ash_s0_scalar_write(ptr %stream, i64 %value, i32 {}, i32 {}, i32 {})\n  %scalar_written = icmp ne i32 %scalar_write, 0\n  br i1 %scalar_written, label %scalar_done, label %storage\nscalar_done:", kind.width(), i32::from(kind.signed()), i32::from(kind.float())).unwrap();
         }

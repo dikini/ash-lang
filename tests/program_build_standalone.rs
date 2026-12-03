@@ -17,6 +17,322 @@ struct Fixture(PathBuf);
 
 #[test]
 #[ignore = "requires the qualified LLVM toolchain"]
+fn standalone_native_nominal_observers_live_in_the_provider() {
+    let fixture = Fixture::new();
+    let cache = fixture.0.join("cache");
+    warm_runtime::seed(&cache);
+    let provider = fixture.0.join("provider.ash");
+    let producer = r#"pub opaque type Chain<A> = End(A)
+    | More(Chain<A>)
+
+deep : (Int, Chain<Bool>) -> Chain<Bool>
+deep (n, current) = match n == 600 {
+    true => current
+    false => deep(n + 1, More(current))
+}
+
+pub make : Bool -> Chain<Bool>
+make value = deep(0, End(value))
+
+pub opaque type Unused = Hidden(Bool)
+"#;
+    fs::write(&provider, producer).unwrap();
+    fs::write(
+        fixture.0.join("entry.ash"),
+        "import provider as P\n\nmain : Unit -> P.Chain<Bool>\nmain () = P.make true\n",
+    )
+    .unwrap();
+    let before = fixture.build_and_compare_cached(&cache);
+    let objects = fixture.cached_native_objects(&cache);
+    assert_eq!(objects.len(), 2);
+    let mut observer_definitions = 0;
+    let mut observer_imports = 0;
+    let mut provider_object = None;
+    let mut caller_object = None;
+    let mut observer_symbol = None;
+    for path in objects.keys() {
+        let symbols = Command::new("llvm-nm-21").arg(path).output().unwrap();
+        check_success(&symbols);
+        for line in String::from_utf8(symbols.stdout).unwrap().lines() {
+            if line.contains("__ash_v2_w_") {
+                observer_definitions += usize::from(line.contains(" T "));
+                observer_imports += usize::from(line.contains(" U "));
+                if line.contains(" T ") {
+                    provider_object = Some(path.clone());
+                }
+                if line.contains(" U ") {
+                    caller_object = Some(path.clone());
+                    observer_symbol = line.split_whitespace().last().map(str::to_owned);
+                }
+            }
+        }
+    }
+    assert_eq!((observer_definitions, observer_imports), (2, 1));
+    let symbols = Command::new("llvm-nm-21")
+        .arg(fixture.0.join("program"))
+        .output()
+        .unwrap();
+    check_success(&symbols);
+    assert_eq!(
+        String::from_utf8_lossy(&symbols.stdout)
+            .matches("__ash_v2_w_")
+            .count(),
+        1
+    );
+
+    let provider_object = provider_object.unwrap();
+    let original = fs::read(&provider_object).unwrap();
+    check_success(
+        &Command::new("llvm-objcopy-21")
+            .arg(format!("--localize-symbol={}", observer_symbol.unwrap()))
+            .arg(&provider_object)
+            .output()
+            .unwrap(),
+    );
+    use sha2::{Digest, Sha256};
+    let record_path = provider_object.with_extension("ashn");
+    let mut record = fs::read(&record_path).unwrap();
+    let digest_offset = record.len() - 32;
+    record[digest_offset..].copy_from_slice(&Sha256::digest(fs::read(&provider_object).unwrap()));
+    fs::write(&record_path, record).unwrap();
+    assert_eq!(fixture.build_and_compare_cached(&cache), before);
+    assert_eq!(fs::read(&provider_object).unwrap(), original);
+
+    let (path, clang) = fixture.clang_probe(
+        r#"#!/usr/bin/env python3
+import os
+import pathlib
+import sys
+
+for arg in sys.argv[1:]:
+    if '-c' in sys.argv and arg.endswith('.ll') and 'define hidden { i1, ptr } @__ash_s0_f0(' in pathlib.Path(arg).read_text():
+        marker = os.environ.get('ASH_ENTRY_CODEGEN')
+        if marker is None:
+            sys.exit('opaque provider layout change recompiled the entry object')
+        pathlib.Path(marker).touch()
+os.execv(os.environ['ASH_REAL_CLANG'], [os.environ['ASH_REAL_CLANG'], *sys.argv[1:]])
+"#,
+    );
+    let entry = fixture.0.join("entry.ash");
+    let output = fixture.0.join("program");
+    let observed_build = || {
+        let mut build = fixture.build_options(
+            &output,
+            true,
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/libraries/std")),
+        );
+        build
+            .env("PATH", &path)
+            .env("ASH_REAL_CLANG", &clang)
+            .arg("--cache-dir")
+            .arg(&cache)
+            .arg(&entry);
+        build
+    };
+    // The LLVM receipt cannot admit an object whose binding record is missing.
+    fs::remove_file(caller_object.unwrap().with_extension("ashn")).unwrap();
+    let codegen_marker = fixture.0.join("entry-codegen");
+    check_success(
+        &observed_build()
+            .env("ASH_ENTRY_CODEGEN", &codegen_marker)
+            .output()
+            .unwrap(),
+    );
+    assert!(codegen_marker.is_file());
+
+    // Inserting a private constructor changes the provider's discriminants.
+    // The consumer must continue to use its existing object and render via P.
+    fs::write(
+        &provider,
+        producer.replace("= End(A)", "= Extra(Bool)\n    | End(A)"),
+    )
+    .unwrap();
+    check_success(
+        &observed_build()
+            .env_remove("ASH_ENTRY_CODEGEN")
+            .output()
+            .unwrap(),
+    );
+    let native = Command::new(output).output().unwrap();
+    check_success(&native);
+    assert_eq!(native.stdout, before);
+    let report = fixture.build_with_glue_limit(
+        &cache,
+        "@__ash_s0_control_limit_value = hidden constant i64 -1",
+        "@__ash_s0_control_limit_value = hidden constant i64 0",
+    );
+    assert!(report.contains(r#""value":"complete""#), "{report}");
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain"]
+fn standalone_native_nominal_consumers_resolve_recursive_slots() {
+    let fixture = Fixture::new();
+    let cache = fixture.0.join("cache");
+    warm_runtime::seed(&cache);
+    fs::write(
+        fixture.0.join("provider.ash"),
+        r#"pub type Chain = End
+    | Link((Bool, Chain))
+
+pub cycle : Unit -> Chain
+cycle () = {
+    let rec saved : Chain = Link((true, saved))
+    saved
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("entry.ash"),
+        r#"import provider as P
+
+main : Unit -> Bool
+main () = match P.cycle () {
+    P.End => false
+    P.Link((_, next)) => match next {
+        P.End => false
+        P.Link((value, _)) => value
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(fixture.build_and_compare_cached(&cache), b"true : Bool\n");
+    assert_eq!(fixture.cached_native_objects(&cache).len(), 2);
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain"]
+fn standalone_native_newtype_observer_recovers_opaque_word() {
+    let fixture = Fixture::new();
+    let cache = fixture.0.join("cache");
+    warm_runtime::seed(&cache);
+    fs::write(
+        fixture.0.join("provider.ash"),
+        r#"pub opaque newtype Token = Token(Bool)
+
+pub issue : Bool -> Token
+issue value = Token(value)
+
+pub invert : Token -> Token
+invert (Token value) = match value {
+    true => Token(false)
+    false => Token(true)
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("entry.ash"),
+        "import provider as P\n\nmain : Unit -> P.Token\nmain () = P.invert(P.issue false)\n",
+    )
+    .unwrap();
+    assert!(
+        fixture
+            .build_and_compare_cached(&cache)
+            .starts_with(b"true : ")
+    );
+    assert_eq!(fixture.cached_native_objects(&cache).len(), 2);
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain"]
+fn standalone_native_closures_cross_object_boundaries() {
+    let fixture = Fixture::new();
+    let cache = fixture.0.join("cache");
+    warm_runtime::seed(&cache);
+    let provider = fixture.0.join("provider.ash");
+    fs::write(
+        fixture.0.join("entry.ash"),
+        r#"import provider as P
+
+deep : (Int, Bool -> Bool) -> Bool
+deep (count, callback) = match count == 600 {
+    true => callback true
+    false => match deep(count + 1, callback) {
+        true => true
+        false => false
+    }
+}
+
+main : Unit -> Bool
+main () = match P.call(P.identity ()) {
+    true => deep(0, P.capture true)
+    false => false
+}
+"#,
+    )
+    .unwrap();
+    let write_provider = |result| {
+        fs::write(
+            &provider,
+            format!(
+                "pub identity : Unit -> (Bool -> Bool)\nidentity () = fn(value) {{\n    value\n}}\n\n\
+                 pub call : (Bool -> Bool) -> Bool\ncall callback = callback true\n\n\
+                 pub capture : Bool -> (Bool -> Bool)\ncapture saved = fn(value) {{\n    match value {{\n        true => {result}\n        false => saved\n    }}\n}}\n"
+            ),
+        )
+        .unwrap();
+    };
+    write_provider("saved");
+    assert_eq!(fixture.build_and_compare_cached(&cache), b"true : Bool\n");
+    let before = fixture.cached_native_objects(&cache);
+    assert_eq!(
+        before.len(),
+        2,
+        "provider and entry must compile separately"
+    );
+    write_provider("false");
+    assert_eq!(fixture.build_and_compare_cached(&cache), b"false : Bool\n");
+    let after = fixture.cached_native_objects(&cache);
+    assert_eq!(after.len(), 3);
+    for (path, modified) in before {
+        assert_eq!(after.get(&path), Some(&modified));
+    }
+    // Both old and current producer generations are cached. Corrupt the
+    // binding revision for every current-path candidate and require recovery.
+    for path in after.keys() {
+        let path = path.with_extension("ashn");
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[b"ASHNAT\0".len()] = 1;
+        fs::write(path, bytes).unwrap();
+    }
+    assert_eq!(fixture.build_and_compare_cached(&cache), b"false : Bool\n");
+    assert_eq!(
+        after
+            .keys()
+            .filter(|path| fs::read(path.with_extension("ashn")).unwrap()[b"ASHNAT\0".len()] == 2)
+            .count(),
+        2
+    );
+
+    fs::write(
+        &provider,
+        r#"pub capture : Bool -> (Bool -> Bool)
+capture saved = fn(value) {
+    match (18446744073709551616 + 1 == 18446744073709551617) {
+        true => saved
+        false => value
+    }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("entry.ash"),
+        "import provider as P\n\nmain : Unit -> Bool\nmain () = (P.capture true) false\n",
+    )
+    .unwrap();
+    assert_eq!(fixture.build_and_compare_cached(&cache), b"true : Bool\n");
+    let report =
+        fixture.build_with_glue_limit(&cache, "i64 18446744073709551615, i32 0", "i64 1, i32 0");
+    assert!(report.contains("runtime.work-budget-exhausted"), "{report}");
+    assert!(report.contains(r#""value":"complete""#), "{report}");
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain"]
 fn standalone_scalar_modules_reuse_two_callers_after_provider_edit() {
     let fixture = Fixture::new();
     let cache = fixture.0.join("cache");
@@ -113,12 +429,12 @@ main () = deep 0
     assert!(ir.iter().any(|source| {
         source
             .lines()
-            .any(|line| line.contains("musttail call") && line.contains("@__ash_v1_f_"))
+            .any(|line| line.contains("musttail call") && line.contains("@__ash_v2_f_"))
     }));
     assert!(ir.iter().any(|source| {
         source
             .lines()
-            .any(|line| line.contains("call ptr @__ash_v1_p_") && line.contains("ptr %"))
+            .any(|line| line.contains("call ptr @__ash_v2_p_") && line.contains("ptr %"))
     }));
 
     fs::write(
@@ -565,7 +881,7 @@ void ash_task_provider(void) { puts("competitor"); }
                 .unwrap()
                 .lines()
                 .filter_map(|line| line.split_whitespace().last())
-                .find(|name| name.starts_with("__ash_v1_f_"))
+                .find(|name| name.starts_with("__ash_v2_f_"))
                 .map(str::to_owned)
         })
         .unwrap();
@@ -966,6 +1282,96 @@ impl Fixture {
         }
         command.arg("--root").arg(format!("std={}", std.display()));
         command
+    }
+
+    fn build_and_compare_cached(&self, cache: &Path) -> Vec<u8> {
+        let entry = self.0.join("entry.ash");
+        let output = self.0.join("program");
+        check_success(
+            &self
+                .build_options(
+                    &output,
+                    true,
+                    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/libraries/std")),
+                )
+                .arg("--cache-dir")
+                .arg(cache)
+                .arg(&entry)
+                .output()
+                .unwrap(),
+        );
+        let native = Command::new(output).output().unwrap();
+        let core = Command::new(env!("CARGO_BIN_EXE_ash"))
+            .arg(entry)
+            .output()
+            .unwrap();
+        check_success(&native);
+        check_success(&core);
+        assert_eq!(native.stdout, core.stdout);
+        assert_eq!(native.stderr, core.stderr);
+        native.stdout
+    }
+
+    fn cached_native_objects(
+        &self,
+        cache: &Path,
+    ) -> std::collections::BTreeMap<PathBuf, std::time::SystemTime> {
+        let directory =
+            ash::build::module_cache::ModuleCache::new(cache.to_owned()).native_cache_dir();
+        fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "o"))
+            .map(|path| {
+                let modified = fs::metadata(&path).unwrap().modified().unwrap();
+                (path, modified)
+            })
+            .collect()
+    }
+
+    fn build_with_glue_limit(&self, cache: &Path, from: &str, to: &str) -> String {
+        let (path, clang) = self.clang_probe(
+            r#"#!/usr/bin/env python3
+import os
+import pathlib
+import sys
+
+for arg in sys.argv[1:]:
+    if '-c' in sys.argv and arg.endswith('ash-glue.ll'):
+        source = pathlib.Path(arg)
+        text = source.read_text()
+        old, new = os.environ['ASH_LIMIT_FROM'], os.environ['ASH_LIMIT_TO']
+        assert text.count(old) == 1
+        source.write_text(text.replace(old, new))
+os.execv(os.environ['ASH_REAL_CLANG'], [os.environ['ASH_REAL_CLANG'], *sys.argv[1:]])
+"#,
+        );
+        let output = self.0.join("limited");
+        check_success(
+            &self
+                .build_options(
+                    &output,
+                    true,
+                    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/libraries/std")),
+                )
+                .env("PATH", path)
+                .env("ASH_REAL_CLANG", clang)
+                .env("ASH_LIMIT_FROM", from)
+                .env("ASH_LIMIT_TO", to)
+                .arg("--cache-dir")
+                .arg(cache)
+                .arg(self.0.join("entry.ash"))
+                .output()
+                .unwrap(),
+        );
+        let result = Command::new(output)
+            .args(["--message-format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        String::from_utf8(result.stderr).unwrap()
     }
 
     fn clang_probe(&self, script: &str) -> (std::ffi::OsString, PathBuf) {

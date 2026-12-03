@@ -167,19 +167,27 @@ fn verify_function(
         ));
     }
     if function.module.is_some() {
-        let scalar = |ty, allow_unit| {
+        let lane = |ty, single| {
             matches!(program.types[ty], Repr::Bool | Repr::Machine(_))
-                || allow_unit && matches!(program.types[ty], Repr::Unit)
+                || single
+                    && matches!(
+                        program.types[ty],
+                        Repr::Unit
+                            | Repr::Erased
+                            | Repr::Int
+                            | Repr::Nominal
+                            | Repr::Closure { .. }
+                    )
         };
         let parameter_count = function.parameters.len();
         if function.capture_layout.is_some()
-            || !(scalar(function.result, true) || id == 0 && function.result == INT)
+            || !lane(function.result, true)
             || parameter_count > super::ir::MAX_FIELD_ARGUMENTS
             || function.parameters.iter().any(|&reg| {
                 function
                     .registers
                     .get(reg)
-                    .is_none_or(|&ty| !scalar(ty, parameter_count == 1))
+                    .is_none_or(|&ty| !lane(ty, parameter_count == 1))
             })
         {
             return Err(Failure::Invalid("invalid standalone module ABI signature"));

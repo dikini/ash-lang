@@ -29,57 +29,22 @@ pub(super) fn shallow_entry(ir: &mut String, push: &str, arguments: &str, result
     writeln!(ir, "  %tagged = insertvalue {{ i1, {result} }} zeroinitializer, i1 %status, 0\n  %result = insertvalue {{ i1, {result} }} %tagged, {result} %value, 1\n  ret {{ i1, {result} }} %result").unwrap();
 }
 
-/// The existing fast closure pointer identifies a compiled slow starter. This
-/// resolver runs only on the cold path and leaves capture records unchanged.
 pub(super) fn emit(
     ir: &mut String,
     program: &Program,
     callable: &[bool],
     refuse: Option<Reservation>,
 ) {
-    let closure_ids: Vec<_> = (0..program.functions.len())
-        .filter(|id| callable[*id])
-        .collect();
-    let count = closure_ids.len();
-    if count > 0 {
-        for (table, prefix) in [("fast", "closure"), ("explicit", "push_closure")] {
-            let entries = closure_ids
-                .iter()
-                .map(|id| format!("ptr @__ash_s0_{prefix}{id}"))
-                .collect::<Vec<_>>();
-            writeln!(
-                ir,
-                "@__ash_s0_{table}_closures = private constant [{count} x ptr] [{}]",
-                entries.join(", ")
-            )
-            .unwrap();
-        }
-        writeln!(ir, "
-define internal ptr @__ash_s0_push_indirect(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %environment, i64 %argument) {{
+    ir.push_str(
+        "define internal ptr @__ash_s0_push_indirect(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %environment, i64 %argument) {
 entry:
-  %fast = load ptr, ptr %environment
-  br label %find
-find:
-  %index = phi i64 [ 0, %entry ], [ %next, %advance ]
-  %address = getelementptr [{count} x ptr], ptr @__ash_s0_fast_closures, i32 0, i64 %index
-  %candidate = load ptr, ptr %address
-  %matches = icmp eq ptr %fast, %candidate
-  br i1 %matches, label %push, label %advance
-advance:
-  %next = add i64 %index, 1
-  %more = icmp ult i64 %next, {count}
-  br i1 %more, label %find, label %invalid
-invalid:
-  unreachable
-push:
-  %entry_slot = getelementptr [{count} x ptr], ptr @__ash_s0_explicit_closures, i32 0, i64 %index
+  %entry_slot = getelementptr ptr, ptr %environment, i64 1
   %starter = load ptr, ptr %entry_slot
   %frame = call ptr %starter(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %environment, i64 %argument)
   ret ptr %frame
-}}").unwrap();
-    } else {
-        ir.push_str("define internal ptr @__ash_s0_push_indirect(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %environment, i64 %argument) {\n  unreachable\n}\n");
-    }
+}
+",
+    );
 
     for (id, function) in program.functions.iter().enumerate() {
         let inputs: Vec<_> = function.blocks.iter().map(block_inputs).collect();

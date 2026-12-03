@@ -247,7 +247,8 @@ Whole-task acceptance covers the same-toolchain scope below.
   short output and uses coordinate-only producer labels in human output.
   A failing generator step in a separate source-absent module preserves the
   actual callable's diagnostic origin.
-  Independent admission of distributed artifacts remains future work under
+  [TASK-0085](TASK-0085-independent-source-free-core-admission.md) tracks
+  independent admission of distributed artifacts under
   [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md).
 - **Cache regression repairs.** `0ca4659c` preserves foreign library identity
   when a warm Core cache supplies a generated evaluator host. It also validates

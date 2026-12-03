@@ -51,8 +51,14 @@ impl NativeRuntime {
             || program.uses_packed
             || program.uses_machine
             || (program.display.is_none() && program.functions[0].result == ir::INT);
-        let control =
-            program.display.is_some() || program.functions.iter().any(ir::Function::has_calls);
+        let control = program.display.is_some()
+            || program.functions.iter().any(ir::Function::has_calls)
+            || program
+                .functions
+                .iter()
+                .flat_map(|function| &function.blocks)
+                .flat_map(|block| &block.instructions)
+                .any(|(_, op)| matches!(op, ir::Instruction::Closure { .. }));
         Self {
             control,
             integers,

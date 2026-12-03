@@ -24,22 +24,30 @@ use crate::{
     },
     driver::{CompiledProgram, NativeModuleInputs},
     machine_scalar::ScalarKind,
-    module::CanonicalModuleId,
-    resolved::BinderId,
-    types::{OperationId, Type, TypeWorkBudget},
+    module::{CanonicalModuleId, ModuleId},
+    resolved::{BinderId, ResolvedNominalDeclarationKind},
+    types::{Kind, NominalTypeId, OperationId, Type, TypeWorkBudget},
 };
 
 use super::{
     NativeRuntime,
-    ir::{Failure, MAX_FIELD_ARGUMENTS, ModuleFunction, NativeImport, Program, StageResult},
+    ir::{
+        Failure, MAX_FIELD_ARGUMENTS, ModuleFunction, ModuleObserver, NativeImport, Program,
+        StageResult,
+    },
     llvm::{self, GlueOutput, GlueSpec},
     lower,
     native_symbols::{self, ArchiveBinding, Selection, Target},
     tail, verify,
 };
 
-const ABI_REV: u8 = 1;
-const SCALAR_ENTRY_PAIR: u8 = 1;
+const ABI_REV: u8 = 2;
+const ENTRY_PAIR: u8 = 1;
+const CLOSURE_LANE: u8 = 0x80;
+const NOMINAL_POINTER_LANE: u8 = 0x81;
+const NOMINAL_APPLICATION: u8 = 0x82;
+const INT_LANE: u8 = 0x83;
+const NOMINAL_WORD_LANE: u8 = 0x84;
 
 #[derive(Debug)]
 pub(in crate::build) struct PreparedModules {
@@ -55,11 +63,15 @@ pub(in crate::build) struct PreparedModule {
     pub code: ObjectCode,
     binding: Binding,
     path: PathBuf,
+    code_index: Option<ObserverCodeIndex>,
 }
 
 #[derive(Debug)]
 pub(in crate::build) enum ObjectCode {
-    Cached(Vec<u8>),
+    Cached {
+        bytes: Vec<u8>,
+        refresh_binding: bool,
+    },
     Lowered(String),
 }
 
@@ -68,6 +80,12 @@ struct Binding {
     premise: Vec<u8>,
     exports: BTreeSet<String>,
     imports: BTreeSet<String>,
+}
+
+#[derive(Debug)]
+struct ObserverCodeIndex {
+    path: PathBuf,
+    llvm: [u8; 32],
 }
 
 impl Binding {
@@ -91,7 +109,15 @@ impl PreparedModule {
         // Each file is published atomically. During a racing publication a
         // reader can miss, but it can only admit a pair with a matching digest.
         publish_bytes(&self.path, object)?;
-        publish_bytes(&self.path.with_extension("ashn"), &record)
+        publish_bytes(&self.path.with_extension("ashn"), &record)?;
+        if let Some(index) = &self.code_index {
+            let mut receipt = [0; 96];
+            receipt[..32].copy_from_slice(&index.llvm);
+            receipt[32..64].copy_from_slice(&hash_source_bytes(&self.binding.premise));
+            receipt[64..].copy_from_slice(&record[record.len() - 32..]);
+            publish_bytes(&index.path, &receipt)?;
+        }
+        Ok(())
     }
 }
 
@@ -110,16 +136,15 @@ pub(in crate::build) fn prepare(
     selections: &[Selection<'_>],
     work: &mut TypeWorkBudget,
 ) -> StageResult<Option<PreparedModules>> {
-    let output = match compiled.ty().unqualified_shape() {
-        Type::Bool => GlueOutput::Bool,
-        Type::Int => GlueOutput::Int,
-        Type::Unit => observed("i8", compiled.type_display()),
-        Type::Nominal(id) if ScalarKind::from_nominal(*id).is_some() => {
-            observed("i64", compiled.type_display())
-        }
-        _ => return Ok(None),
+    let registry = core.registry();
+    let nominal_kind = |id| registry.nominal(id).map(|fact| fact.declaration_kind);
+    let observed_nominal = |id| {
+        matches!(
+            nominal_kind(id),
+            Some(ResolvedNominalDeclarationKind::Data | ResolvedNominalDeclarationKind::Newtype)
+        )
     };
-    let observes = matches!(output, GlueOutput::Observed { .. });
+    let output_nominal = compiled.ty().unqualified_shape().outer_nominal();
     let sources: Vec<_> = inputs
         .modules
         .iter()
@@ -136,6 +161,96 @@ pub(in crate::build) fn prepare(
         .iter()
         .map(|module| module.summary.module_id())
         .collect();
+    let canonical_ids = sources
+        .iter()
+        .map(|module| (module.summary.module_id(), module.summary.canonical_id()))
+        .collect::<HashMap<_, _>>();
+    let output = match compiled.ty().unqualified_shape() {
+        Type::Bool => GlueOutput::Bool,
+        Type::Int => GlueOutput::Int,
+        Type::Unit => observed("i8", compiled.type_display()),
+        Type::Nominal(id) if ScalarKind::from_nominal(*id).is_some() => {
+            observed("i64", compiled.type_display())
+        }
+        _ => match output_nominal
+            .filter(|id| canonical_ids.contains_key(&id.module()))
+            .and_then(nominal_kind)
+        {
+            Some(ResolvedNominalDeclarationKind::Data) => observed("ptr", compiled.type_display()),
+            Some(ResolvedNominalDeclarationKind::Newtype) => {
+                observed("i64", compiled.type_display())
+            }
+            _ => return Ok(None),
+        },
+    };
+    let observes = matches!(output, GlueOutput::Observed { .. });
+    let mut nominal_exports = BTreeSet::new();
+    let mut signatures_by_binder = HashMap::new();
+    for module in &sources {
+        let summary = &module.summary;
+        work.charge(summary.nominals().len() + summary.definitions().len())
+            .map_err(|_| Failure::Resource)?;
+        for nominal in summary.nominals() {
+            if nominal.is_public && observed_nominal(nominal.id) {
+                nominal_exports.insert(nominal.id);
+            }
+        }
+        for definition in summary
+            .definitions()
+            .iter()
+            .filter(|def| def.is_public && def.runtime_safe)
+        {
+            if summary
+                .direct_intrinsic_aliases()
+                .iter()
+                .any(|alias| alias.binder == definition.binder)
+            {
+                continue;
+            }
+            if definition.is_implementation_method {
+                return Ok(None);
+            }
+            let Some(signature) = signature(
+                &definition.core_type,
+                &canonical_ids,
+                nominal_kind,
+                &mut nominal_exports,
+                work,
+            )?
+            else {
+                return Ok(None);
+            };
+            signatures_by_binder.insert(definition.binder, signature);
+        }
+    }
+    if let Some(id) = output_nominal
+        && nominal_kind(id) == Some(ResolvedNominalDeclarationKind::Newtype)
+    {
+        if id.module() == inputs.entry && !id.is_lexical() {
+            nominal_exports.insert(id);
+        } else if !nominal_exports.contains(&id) {
+            return Ok(None);
+        }
+    }
+    let mut observers = HashMap::new();
+    let mut observer_exports = HashMap::<_, Vec<_>>::new();
+    for nominal in nominal_exports {
+        let Some(canonical) = canonical_ids.get(&nominal.module()) else {
+            continue;
+        };
+        let identity = nominal.declaration().to_string();
+        observers.insert(
+            nominal,
+            ModuleObserver {
+                show: mangle(canonical, "w", &identity),
+                push: mangle(canonical, "wp", &identity),
+            },
+        );
+        observer_exports
+            .entry(nominal.module())
+            .or_default()
+            .push(nominal);
+    }
     let aliases = sources
         .iter()
         .flat_map(|module| {
@@ -158,18 +273,8 @@ pub(in crate::build) fn prepare(
             .iter()
             .filter(|def| def.is_public && def.runtime_safe)
         {
-            if summary
-                .direct_intrinsic_aliases()
-                .iter()
-                .any(|alias| alias.binder == definition.binder)
-            {
+            let Some(signature) = signatures_by_binder.remove(&definition.binder) else {
                 continue;
-            }
-            if definition.is_implementation_method {
-                return Ok(None);
-            }
-            let Some(signature) = signature(&definition.core_type) else {
-                return Ok(None);
             };
             let fast = mangle(summary.canonical_id(), "f", &definition.spelling);
             let push = mangle(summary.canonical_id(), "p", &definition.spelling);
@@ -188,7 +293,7 @@ pub(in crate::build) fn prepare(
             );
         }
         let mut writer = BufWriter::new();
-        writer.write_u8(SCALAR_ENTRY_PAIR);
+        writer.write_u8(ENTRY_PAIR);
         writer
             .write_len(signatures.len())
             .map_err(|_| Failure::Resource)?;
@@ -198,6 +303,44 @@ pub(in crate::build) fn prepare(
             writer
                 .write_bytes(&signature)
                 .map_err(|_| Failure::Resource)?;
+        }
+        let owned_observers = observer_exports
+            .get(&summary.module_id())
+            .map_or(&[][..], Vec::as_slice);
+        writer
+            .write_len(owned_observers.len())
+            .map_err(|_| Failure::Resource)?;
+        for nominal in owned_observers {
+            let observer = &observers[nominal];
+            if !link_names.insert(observer.show.clone())
+                || !link_names.insert(observer.push.clone())
+            {
+                return Err(Failure::Invalid("duplicate native observer export"));
+            }
+            exports.extend([observer.show.clone(), observer.push.clone()]);
+            writer
+                .write_str(&observer.show)
+                .map_err(|_| Failure::Resource)?;
+            writer
+                .write_str(&observer.push)
+                .map_err(|_| Failure::Resource)?;
+            let parameters = registry.nominal_parameters(*nominal).unwrap_or_default();
+            writer
+                .write_len(parameters.len())
+                .map_err(|_| Failure::Resource)?;
+            let mut kinds: Vec<_> = parameters.iter().rev().map(|param| &param.kind).collect();
+            while let Some(kind) = kinds.pop() {
+                work.charge(1).map_err(|_| Failure::Resource)?;
+                writer.write_u8(match kind {
+                    Kind::Type => 0,
+                    Kind::Scope => 1,
+                    Kind::EffectRow => 2,
+                    Kind::Arrow(domain, codomain) => {
+                        kinds.extend([codomain.as_ref(), domain.as_ref()]);
+                        3
+                    }
+                });
+            }
         }
         let signatures = writer.into_vec();
         interfaces.insert(
@@ -316,6 +459,14 @@ pub(in crate::build) fn prepare(
             (operation, (slot, target_for(contract.library()).clone()))
         })
         .collect();
+    let mut header = BufWriter::new();
+    header.write_raw(b"ASHNAT\0");
+    header.write_u8(ABI_REV);
+    header
+        .write_str(NATIVE_TARGET)
+        .map_err(|_| Failure::Resource)?;
+    header.write_raw(&crate::build::runtime_fingerprint());
+    let header = header.into_vec();
     for module in sources {
         let summary = &module.summary;
         let owner = summary.module_id();
@@ -333,6 +484,7 @@ pub(in crate::build) fn prepare(
         }
 
         let mut imports = BTreeSet::new();
+        let mut imports_nominals = false;
         let mut premises = BTreeMap::new();
         let mut foreign = BTreeSet::new();
         let mut visited = HashSet::new();
@@ -385,6 +537,7 @@ pub(in crate::build) fn prepare(
                 }
                 todo.push(premise.module_id);
                 if let Some(interface) = interfaces.get(&premise.module_id) {
+                    imports_nominals |= observer_exports.contains_key(&premise.module_id);
                     imports.extend(interface.exports.iter().cloned());
                     premises.insert(
                         premise.canonical_id.canonical_bytes(),
@@ -395,12 +548,7 @@ pub(in crate::build) fn prepare(
         }
 
         let mut writer = BufWriter::new();
-        writer.write_raw(b"ASHNAT\0");
-        writer.write_u8(ABI_REV);
-        writer
-            .write_str(NATIVE_TARGET)
-            .map_err(|_| Failure::Resource)?;
-        writer.write_raw(&crate::build::runtime_fingerprint());
+        writer.write_raw(&header);
         writer.write_bool(entry);
         writer
             .write_bytes(&summary.canonical_id().canonical_bytes())
@@ -449,8 +597,12 @@ pub(in crate::build) fn prepare(
                     .record(object)
                     .is_some_and(|expected| expected == *record)
             });
-        let code = if let Some((object, _)) = cached {
-            ObjectCode::Cached(object)
+        let mut code_index = None;
+        let code = if let Some((bytes, _)) = cached {
+            ObjectCode::Cached {
+                bytes,
+                refresh_binding: false,
+            }
         } else {
             let start = Instant::now();
             let lowered = lower::lower_module(
@@ -458,6 +610,8 @@ pub(in crate::build) fn prepare(
                 guards,
                 lower::ModuleExports {
                     symbols: &symbols,
+                    observers: &observers,
+                    observer_exports: observer_exports.get(&owner).map_or(&[], Vec::as_slice),
                     source_modules: &source_modules,
                     aliases: &aliases,
                     foreign: &foreign_bindings,
@@ -480,12 +634,26 @@ pub(in crate::build) fn prepare(
             verify::program(&program, work)?;
             let ir = llvm::emit_module(&program, None, work)?;
             lowering += start.elapsed();
-            ObjectCode::Lowered(ir)
+            // Hidden layout facts can change a dependency's verified Core
+            // summary without changing a caller's LLVM. Re-lower with the
+            // current facts before using an earlier native object in that case.
+            code_index = imports_nominals.then(|| observer_code_index(&cache, &ir));
+            match code_index
+                .as_ref()
+                .and_then(|index| read_observer_code(&cache, index, &binding, &header))
+            {
+                Some(bytes) => ObjectCode::Cached {
+                    bytes,
+                    refresh_binding: true,
+                },
+                None => ObjectCode::Lowered(ir),
+            }
         };
         modules.push(PreparedModule {
             code,
             binding,
             path,
+            code_index,
         });
     }
     let glue = llvm::emit_glue(
@@ -516,6 +684,45 @@ pub(in crate::build) fn prepare(
         runtime,
         archive_bindings,
     }))
+}
+
+fn observer_code_index(cache: &Path, ir: &str) -> ObserverCodeIndex {
+    let mut digest = Sha256::new();
+    digest.update(b"ash.observer_module_llvm.v1\0");
+    digest.update([ABI_REV]);
+    digest.update(crate::build::runtime_fingerprint());
+    digest.update(ir.as_bytes());
+    let llvm: [u8; 32] = digest.finalize().into();
+    ObserverCodeIndex {
+        path: cache.join("observer-code").join(encode_hex(&llvm)),
+        llvm,
+    }
+}
+
+fn read_observer_code(
+    cache: &Path,
+    index: &ObserverCodeIndex,
+    binding: &Binding,
+    header: &[u8],
+) -> Option<Vec<u8>> {
+    let receipt: [u8; 96] = fs::read(&index.path).ok()?.try_into().ok()?;
+    if index.llvm != receipt[..32] {
+        return None;
+    }
+    let key = &receipt[32..64];
+    let path = cache.join(format!("{}.o", encode_hex(key)));
+    let previous = fs::read(path.with_extension("ashn")).ok()?;
+    let (premise, proof) = previous.split_at_checked(previous.len().checked_sub(33)?)?;
+    if !premise.starts_with(header) || hash_source_bytes(premise) != key {
+        return None;
+    }
+    let object = fs::read(path).ok()?;
+    let slices = elf::audit(&object, &binding.exports, &binding.imports)?;
+    let digest = hash_source_bytes(&object);
+    if slices != proof[0] || digest != proof[1..] || digest != receipt[64..] {
+        return None;
+    }
+    Some(object)
 }
 
 fn reachable_definitions(
@@ -613,21 +820,74 @@ fn observed(result_llvm_type: &'static str, type_display: &str) -> GlueOutput {
     }
 }
 
-fn signature(ty: &Type) -> Option<Vec<u8>> {
-    let function = ty.function_view()?;
-    if function.authority().is_some() {
-        return None;
-    }
-    let result = lane(function.value())?;
-    let mut signature = match function.domain().unqualified_shape() {
-        Type::Tuple(fields) if (2..=MAX_FIELD_ARGUMENTS).contains(&fields.len()) => fields
-            .iter()
-            .map(|field| lane(field).filter(|&lane| lane != 0))
-            .collect::<Option<Vec<_>>>()?,
-        single => vec![lane(single)?],
+fn signature(
+    ty: &Type,
+    canonical_ids: &HashMap<ModuleId, &CanonicalModuleId>,
+    nominal_kind: impl Fn(NominalTypeId) -> Option<ResolvedNominalDeclarationKind>,
+    nominal_exports: &mut BTreeSet<NominalTypeId>,
+    work: &mut TypeWorkBudget,
+) -> StageResult<Option<Vec<u8>>> {
+    let Some(function) = ty.function_view() else {
+        return Ok(None);
     };
-    signature.push(result);
-    Some(signature)
+    if function.authority().is_some() {
+        return Ok(None);
+    }
+    let mut pending = vec![function.value()];
+    let mut signature = match function.domain().unqualified_shape() {
+        Type::Tuple(fields)
+            if (2..=MAX_FIELD_ARGUMENTS).contains(&fields.len())
+                && fields
+                    .iter()
+                    .all(|field| lane(field).is_some_and(|lane| lane != 0)) =>
+        {
+            pending.extend(fields.iter().rev());
+            vec![fields.len() as u8]
+        }
+        single => {
+            pending.push(single);
+            vec![1]
+        }
+    };
+    while let Some(ty) = pending.pop() {
+        work.charge(1).map_err(|_| Failure::Resource)?;
+        if let Some(lane) = lane(ty) {
+            signature.push(lane);
+        } else if let Some(closure) = ty.function_view()
+            && closure.authority().is_none()
+            && closure.effects().is_none()
+        {
+            signature.push(CLOSURE_LANE);
+            pending.extend([closure.value(), closure.domain()]);
+        } else {
+            match ty.unqualified_shape() {
+                Type::Application(constructor, argument) => {
+                    signature.push(NOMINAL_APPLICATION);
+                    pending.extend([argument.as_ref(), constructor.as_ref()]);
+                }
+                Type::Int => signature.push(INT_LANE),
+                Type::Nominal(id) if !id.is_lexical() => {
+                    let Some(canonical) = canonical_ids.get(&id.module()) else {
+                        return Ok(None);
+                    };
+                    let lane = match nominal_kind(*id) {
+                        Some(ResolvedNominalDeclarationKind::Data) => NOMINAL_POINTER_LANE,
+                        Some(ResolvedNominalDeclarationKind::Newtype) => NOMINAL_WORD_LANE,
+                        _ => return Ok(None),
+                    };
+                    nominal_exports.insert(*id);
+                    let identity = canonical.canonical_bytes();
+                    work.charge(identity.len()).map_err(|_| Failure::Resource)?;
+                    signature.push(lane);
+                    signature.extend_from_slice(&(identity.len() as u64).to_le_bytes());
+                    signature.extend_from_slice(&identity);
+                    signature.extend_from_slice(&id.declaration().to_le_bytes());
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+    Ok(Some(signature))
 }
 
 fn lane(ty: &Type) -> Option<u8> {

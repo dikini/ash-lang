@@ -1,6 +1,6 @@
 //! Compile constructor declarations to finite observation workers and closures.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::{
     machine_scalar::ScalarKind,
@@ -50,11 +50,35 @@ enum DisplayTask<'a> {
 }
 
 impl Lowering<'_> {
-    pub(super) fn observe_result(&mut self, ty: &Type) -> StageResult<ResultDisplay> {
+    pub(super) fn observe_module(
+        &mut self,
+        ty: Option<&Type>,
+    ) -> StageResult<Option<ResultDisplay>> {
         let mut graph = DisplayGraph::default();
-        let root = self.display_node(ty, &[], &mut graph)?;
+        let root = ty
+            .map(|ty| self.display_node(ty, &[], &mut graph))
+            .transpose()?;
+        let mut exports = BTreeMap::new();
+        if let Some(module) = &self.module {
+            for &nominal in module.observer_exports {
+                exports.insert(graph.worker(nominal), module.observers[&nominal].clone());
+            }
+        }
+        if graph.nodes.is_empty() {
+            return Ok(None);
+        }
         let registry = self.core.registry();
         while let Some((nominal, worker)) = graph.pending.pop() {
+            if let Some(module) = &self.module
+                && nominal.module() != module.owner
+                && let Some(symbols) = module.observers.get(&nominal)
+            {
+                graph.nodes[worker] = Some(DisplayNode {
+                    repr: ERASED,
+                    form: DisplayForm::External(symbols.clone()),
+                });
+                continue;
+            }
             let declaration = registry
                 .nominal(nominal)
                 .ok_or("missing nominal result declaration")?;
@@ -91,15 +115,16 @@ impl Lowering<'_> {
                 };
             graph.nodes[worker] = Some(DisplayNode { repr, form });
         }
-        Ok(ResultDisplay {
-            label: registry.display_type(ty),
+        Ok(Some(ResultDisplay {
+            label: ty.map_or_else(String::new, |ty| registry.display_type(ty)),
             root,
             nodes: graph
                 .nodes
                 .into_iter()
                 .map(|node| node.expect("sealed display worker"))
                 .collect(),
-        })
+            exports,
+        }))
     }
 
     fn display_node(

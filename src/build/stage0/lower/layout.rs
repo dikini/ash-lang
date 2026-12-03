@@ -72,7 +72,17 @@ impl Lowering<'_> {
                     tasks.push(Task::Tuple(fields.len()));
                 }
                 _ => {
-                    if let Some(representation) = self.newtype_representation(shape)? {
+                    if self.module.as_ref().is_some_and(|module| {
+                        shape.outer_nominal().is_some_and(|id| {
+                            module.observers.contains_key(&id)
+                                && self.core.registry().nominal(id).is_some_and(|nominal| {
+                                    nominal.declaration_kind
+                                        == ResolvedNominalDeclarationKind::Newtype
+                                })
+                        })
+                    }) {
+                        layouts.push(ERASED);
+                    } else if let Some(representation) = self.newtype_representation(shape)? {
                         let representation = IterativeTypeOwner::new(representation);
                         tasks.try_reserve(1).map_err(|_| Failure::Resource)?;
                         tasks.push(Task::Derived(representation));

@@ -887,9 +887,15 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
         for (index, module) in prepared.native_modules.iter().enumerate() {
             let stem = format!("ash-module-{index}");
             match &module.code {
-                ObjectCode::Cached(bytes) => {
+                ObjectCode::Cached {
+                    bytes,
+                    refresh_binding,
+                } => {
                     let path = project.join(format!("{stem}.o"));
                     fs::write(&path, bytes)?;
+                    if *refresh_binding {
+                        module.publish(bytes)?;
+                    }
                     objects.push(path);
                     hits += 1;
                 }
@@ -972,6 +978,9 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     link.arg(format!("--target={NATIVE_TARGET}"))
         .arg(link_object)
         .args(inputs);
+    if !prepared.native_modules.is_empty() {
+        link.arg("-Wl,--gc-sections");
+    }
     if runtime_features.shared {
         link.arg("-ldl");
     }
@@ -1119,6 +1128,9 @@ fn compile_llvm(
         .arg(&source)
         .arg("-o")
         .arg(&object);
+    if stem.starts_with("ash-module-") {
+        compiler.arg("-ffunction-sections");
+    }
     for mut tool in [verifier, compiler] {
         let status = tool
             .stdout(Stdio::from(log.try_clone()?))

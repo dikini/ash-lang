@@ -56,10 +56,9 @@
    - Record phase timing measurements (checking, lowering, LLVM codegen, and
      linking) on the 1-provider + 2-callers benchmark.
 
-Follow-on ABI profiles (inline 2-word closure headers, per-nominal `__show`
-observer hooks, `void **modules` stateful module data globals, and polymorphic
-evidence/handlers) will open as separate tasks after Increment B2 evidence is
-accepted.
+The [follow-up tasks](README.md#incremental-core-and-native-module-follow-ups)
+track cross-module closures, nominal observers, allocated module globals,
+polymorphic evidence, and handlers and continuations after Increment B2.
 
 ## Progress
 

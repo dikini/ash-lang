@@ -1,33 +1,62 @@
 # Tasks
 
-Tasks plan and record active implementation work authorized by an accepted
-change proposal or architectural decision. They may record dependencies, work,
-progress, verification, discoveries, and deviations. They never define
-language semantics.
+Tasks plan and record work, including exploratory assignments and implementation
+authorized by an accepted change proposal or architectural decision. They may
+record dependencies, work, progress, verification, discoveries, and deviations.
+They never define language semantics.
 
 Use [the template](template.md) and allocate the next `TASK-NNNN` ID.
 
-## Active deliveries
-
-- [TASK-0078: Verified Core modules and incremental cache](TASK-0078-verified-core-modules-and-incremental-cache.md)
-  implements [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md)
-  (shared Verified Module Summary, module-local Core validation, per-module
-  `ExecutionMetadata`, sectioned flat-table binary cache, and opt-in
-  `--cache-dir`).
-- [TASK-0079: Incremental standalone native modules](TASK-0079-incremental-standalone-native-modules.md)
-  implements [AD-0020](../decisions/AD-0020-incremental-standalone-native-modules.md)
-  (toolchain-cached `libash_rt_<abi>.a`, LLVM-only link-glue, per-module `.o`
-  scalar profile, sibling Native Binding Records, and ELF admission).
-
-## Planned and paused deliveries
+## Pending deliveries
 
 - [TASK-0066: Effects and Resources Syntax Sugar and DX](TASK-0066-effects-resources-syntax-and-dx.md)
   plans a separate source proposal over the accepted ordinary foundation.
 - [TASK-0069: Effects and Resources Foundation Proofs](TASK-0069-effects-foundation-proof-correspondence.md)
   tracks wider call and frame proofs, soundness, and compiler correspondence.
 
+### Incremental Core and native module follow-ups
+
+The reserved native ABI extensions build on the completed scalar profile.
+Their tasks specify the provider/consumer checks:
+
+- [TASK-0080: Cross-module native closures](TASK-0080-cross-module-native-closures.md)
+- [TASK-0081: Native observers for module nominals](TASK-0081-native-observers-for-module-nominals.md)
+
+[TASK-0082: Invocation-owned native module globals](TASK-0082-invocation-owned-native-module-globals.md)
+is deferred until a concrete library shows a need for implicit initialization.
+
+The evidence and control designs establish which callable contracts they need
+before scheduling product delivery:
+
+- [TASK-0083: Design the native polymorphic evidence profile](TASK-0083-native-polymorphic-evidence-profile.md)
+- [TASK-0084: Design the native handler and continuation profile](TASK-0084-native-handler-and-continuation-profile.md)
+
+[TASK-0086: Explore standard library boundaries and packaging](TASK-0086-standard-library-boundaries-and-packaging.md)
+is the first library packaging work. Its toolchain-shipped example supplies
+module identity, artifact discovery, and admission evidence for
+[TASK-0089: Design tooling for packages and third-party libraries](TASK-0089-design-package-and-library-tooling.md).
+The tooling design can start in parallel and uses that evidence before
+proposing its first delivery slice.
+
+[TASK-0085: Independent source-free Core admission](TASK-0085-independent-source-free-core-admission.md)
+can start independently. The library streams use its admission evidence if
+they distribute Core without source.
+
+[TASK-0087: Default cache rollout](TASK-0087-default-cache-rollout.md) depends on
+parity and corruption-recovery evidence.
+
 ## Retained delivery evidence
 
+- [TASK-0088: Reconcile the incremental build trajectory](TASK-0088-reconcile-incremental-build-trajectory.md)
+  records shipped incremental build support and the outstanding packaging work.
+- [TASK-0078: Verified Core modules and incremental cache](TASK-0078-verified-core-modules-and-incremental-cache.md#acceptance-evidence)
+  is complete on `main`. [AD-0019](../decisions/AD-0019-verified-core-modules-and-incremental-cache.md)
+  governs the Verified Module Summary, module-local Core validation,
+  per-module `ExecutionMetadata`, and the opt-in Core cache.
+- [TASK-0079: Incremental standalone native modules](TASK-0079-incremental-standalone-native-modules.md#local-evidence)
+  is complete on `main`. [AD-0020](../decisions/AD-0020-incremental-standalone-native-modules.md)
+  governs the toolchain-cached runtime archive, executable glue, per-module
+  scalar `.o` profile, Native Binding Records, and ELF admission.
 - [TASK-0077: Standalone LLVM builds](TASK-0077-standalone-llvm-builds.md#retained-integration)
   is complete on `main` at `bc80b087`. [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md)
   governs the build path and [DN-0077](../design/DN-0077-standalone-llvm-core-parity.md#parity-target)

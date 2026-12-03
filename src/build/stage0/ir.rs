@@ -1,5 +1,7 @@
 //! Executable representations and typed SSA for the concrete stage-0 profile.
 
+use std::collections::BTreeMap;
+
 use crate::foreign::checked_source::{CheckedForeignSymbol, NativeArgument, NativeResult};
 use crate::machine_scalar::{MachineOperation, ScalarKind};
 use crate::types::TypeWorkBudget;
@@ -62,7 +64,7 @@ pub struct Layout {
     pub tuple: bool,
     pub tag: Option<u32>,
     pub nominal: Option<Ty>,
-    // A capture record starts with the indirect call entry, then its fields.
+    // A capture record starts with the fast entry and control starter.
     pub captures: bool,
     pub fields: Vec<Ty>,
 }
@@ -89,8 +91,15 @@ pub struct Program {
 #[derive(Debug)]
 pub struct ResultDisplay {
     pub label: String,
-    pub root: usize,
+    pub root: Option<usize>,
     pub nodes: Vec<DisplayNode>,
+    pub exports: BTreeMap<usize, ModuleObserver>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ModuleObserver {
+    pub show: String,
+    pub push: String,
 }
 
 #[derive(Debug)]
@@ -109,6 +118,7 @@ pub enum DisplayForm {
     Function,
     Address,
     Uninhabited,
+    External(ModuleObserver),
     Machine(ScalarKind),
     Tuple {
         layout: LayoutId,

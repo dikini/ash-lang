@@ -331,7 +331,7 @@ impl Invocation {
         }
 
         let root = Observer {
-            node: display.root,
+            node: display.root.expect("result observer root"),
             arguments: 0,
         };
         let mut pending = vec![Step::Value {
@@ -454,7 +454,9 @@ impl Invocation {
                 DisplayForm::Int => output.push_str(&self.integer(value).to_string()),
                 DisplayForm::Address => output.push_str("<address>"),
                 DisplayForm::Function => output.push_str("<function>"),
-                DisplayForm::Uninhabited => return Err(INVALID_OBSERVATION),
+                DisplayForm::Uninhabited | DisplayForm::External(_) => {
+                    return Err(INVALID_OBSERVATION);
+                }
                 DisplayForm::Machine(kind) => output.push_str(&value.scalar(*kind).to_string()),
                 DisplayForm::Bytes | DisplayForm::String => {
                     use std::fmt::Write;
