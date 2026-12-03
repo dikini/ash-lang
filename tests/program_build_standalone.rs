@@ -655,6 +655,104 @@ main () = {{
 
 #[test]
 #[ignore = "requires the qualified LLVM toolchain"]
+fn standalone_reuses_caller_when_producer_switches_foreign_calls() {
+    let fixture = Fixture::new();
+    let producer = fixture.0.join("producer.ash");
+    let caller = fixture.0.join("entry.ash");
+    let cache = fixture.0.join("cache");
+    warm_runtime::seed(&cache);
+    let archive = fixture.static_archive(
+        "foreign",
+        r#"#include <stdio.h>
+void actual_first(void) { puts("first"); }
+void actual_second(void) { puts("second"); }
+"#,
+    );
+    // The declaration template captures the private effect identities for main.
+    // The two native callables stay private to the producer.
+    let source = r#"foreign library Fixture {
+    profile "x86_64-unknown-linux-gnu"
+    symbol First : Unit -> Unit { name "actual_first" callable first }
+    symbol Second : Unit -> Unit { name "actual_second" callable second }
+}
+
+pub probe : Unit -> Bool ! {First, Second}
+probe () = {
+    let () = first ()
+    true
+}
+
+pub syntax declaration: (make_entry) $entry:ident => {
+    $entry : Unit -> Bool ! {First, Second}
+    $entry () = probe ()
+}
+"#;
+    fs::write(
+        &caller,
+        "import producer (syntax make_entry)\nmake_entry main\n",
+    )
+    .unwrap();
+    let build = |called: &str, dormant: &str, expected_reuse: &str| {
+        let directory = fixture.0.join(called);
+        fs::create_dir(&directory).unwrap();
+        let output = directory.join("program");
+        check_success(
+            &fixture
+                .build_options(
+                    &output,
+                    true,
+                    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/libraries/std")),
+                )
+                .arg("--native-static-for")
+                .arg(format!("Fixture={}", archive.display()))
+                .arg("--cache-dir")
+                .arg(&cache)
+                .arg(&caller)
+                .output()
+                .unwrap(),
+        );
+        let run = Command::new(output).output().unwrap();
+        check_success(&run);
+        assert_eq!(run.stdout, format!("{called}\ntrue : Bool\n").as_bytes());
+        let project = fs::read_dir(directory.join(".ash-build"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let log = fs::read_to_string(project.join("native-build.log")).unwrap();
+        assert!(log.contains(expected_reuse), "{log}");
+        let adapter = fs::read_to_string(project.join("native-adapter-0.ll")).unwrap();
+        assert!(adapter.contains(&format!("actual_{called}")), "{adapter}");
+        assert!(!adapter.contains(&format!("actual_{dormant}")), "{adapter}");
+        project
+    };
+
+    fs::write(&producer, source).unwrap();
+    let before = build("first", "second", "hits=0 codegen=2");
+    let caller_ir = fs::read_to_string(before.join("ash-module-1.ll")).unwrap();
+    assert!(
+        caller_ir
+            .lines()
+            .any(|line| { line.starts_with("define hidden ") && line.contains("@__ash_s0_f0(") })
+    );
+
+    fs::write(
+        &producer,
+        source.replace("let () = first ()", "let () = second ()"),
+    )
+    .unwrap();
+    let after = build("second", "first", "hits=1 codegen=1");
+    assert!(after.join("ash-module-0.ll").is_file());
+    assert!(!after.join("ash-module-1.ll").exists());
+    assert_eq!(
+        fs::read(before.join("ash-module-1.o")).unwrap(),
+        fs::read(after.join("ash-module-1.o")).unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "requires the qualified LLVM toolchain"]
 fn standalone_module_links_reject_incompatible_direct_foreign_signatures() {
     let fixture = Fixture::new();
     let cache = fixture.0.join("cache");
