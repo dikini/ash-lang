@@ -23,6 +23,10 @@ A nonempty `ASH_CACHE_DIR` overrides the default location. An explicit
 and writes regardless of the environment. Supply at most one cache option,
 before the entry path.
 
+With the experimental `resource-calibration` feature, setting
+`ASH_CALIBRATION_OBSERVE` or `ASH_CALIBRATION_LIMIT` skips automatic cache
+discovery. `ASH_CACHE_DIR` and `--cache-dir` still select an explicit directory.
+
 Cached containers are private to the exact compiler revision and keyed by
 canonical module identity, source text, resolved dependency graph, dependency
 semantic hashes, and selected syntax hashes (including procedural transformer

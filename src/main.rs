@@ -372,11 +372,21 @@ impl CacheSelection {
                 .filter(|path| path.is_absolute())
         };
         match self {
-            Self::Default => env::var_os("ASH_CACHE_DIR")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| absolute_path("XDG_CACHE_HOME").map(|path| path.join("ash")))
-                .or_else(|| absolute_path("HOME").map(|path| path.join(".cache/ash"))),
+            Self::Default => {
+                let configured_directory = env::var_os("ASH_CACHE_DIR")
+                    .filter(|value| !value.is_empty())
+                    .map(PathBuf::from);
+                // Calibration measures the source pipeline in both observation modes.
+                if cfg!(feature = "resource-calibration")
+                    && (env::var_os("ASH_CALIBRATION_OBSERVE").is_some()
+                        || env::var_os("ASH_CALIBRATION_LIMIT").is_some())
+                {
+                    return configured_directory;
+                }
+                configured_directory
+                    .or_else(|| absolute_path("XDG_CACHE_HOME").map(|path| path.join("ash")))
+                    .or_else(|| absolute_path("HOME").map(|path| path.join(".cache/ash")))
+            }
             Self::Directory(path) => Some(path),
             Self::Disabled => None,
         }
