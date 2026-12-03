@@ -1,4 +1,7 @@
 /* Explicit shared provider resolution for GNU x86-64. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
 #include <link.h>
 

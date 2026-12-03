@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, fmt::Write};
 
 use super::super::NATIVE_STACK_FRAME_SPILL_DEPTH;
 use super::{
-    Arguments, emit_instructions, emit_simple_invoke, erase_word, load_field, machine,
+    Arguments, emit_instructions, emit_simple_invoke, erase_word, load_field, machine, push_name,
     recover_word, register_type,
 };
 use crate::build::stage0::ir::{
@@ -13,12 +13,18 @@ use crate::build::stage0::ir::{
 };
 
 pub(super) fn runtime(ir: &mut String) {
-    ir.push_str("@__ash_s0_control_limit_value = private constant i64 -1\n");
-    ir.push_str(include_str!("../control.ll"));
+    ir.push_str(
+        "%s0_control = type { ptr, ptr, i64, ptr, { i1, i64 } }\n\
+declare hidden ptr @__ash_s0_push_control(ptr, ptr, ptr, i64, ptr)\n\
+declare hidden ptr @__ash_s0_pop_control(ptr)\n\
+declare hidden ptr @__ash_s0_enter_control(ptr, ptr, ptr, i64, ptr, ptr)\n\
+declare hidden ptr @__ash_s0_return_control(ptr, { i1, i64 })\n\
+declare hidden void @__ash_s0_run_control(ptr, ptr)\n",
+    );
 }
 
-pub(super) fn shallow_entry(ir: &mut String, id: FunctionId, arguments: &str, result: &str) {
-    writeln!(ir, "entry:\n  %shallow = icmp ult i32 %depth, {NATIVE_STACK_FRAME_SPILL_DEPTH}\n  br i1 %shallow, label %b0, label %explicit\nexplicit:\n  %reply = alloca {{ i1, i64 }}\n  store {{ i1, i64 }} zeroinitializer, ptr %reply\n  %frame = call ptr @__ash_s0_push{id}(ptr %ctx, ptr null, ptr %reply, ptr null, ptr %r1, {arguments})\n  call void @__ash_s0_run_control(ptr %ctx, ptr %frame)\n  %answer = load {{ i1, i64 }}, ptr %reply\n  %status = extractvalue {{ i1, i64 }} %answer, 0\n  %word = extractvalue {{ i1, i64 }} %answer, 1").unwrap();
+pub(super) fn shallow_entry(ir: &mut String, push: &str, arguments: &str, result: &str) {
+    writeln!(ir, "entry:\n  %shallow = icmp ult i32 %depth, {NATIVE_STACK_FRAME_SPILL_DEPTH}\n  br i1 %shallow, label %b0, label %explicit\nexplicit:\n  %reply = alloca {{ i1, i64 }}\n  store {{ i1, i64 }} zeroinitializer, ptr %reply\n  %frame = call ptr @{push}(ptr %ctx, ptr null, ptr %reply, ptr null, ptr %r1, {arguments})\n  call void @__ash_s0_run_control(ptr %ctx, ptr %frame)\n  %answer = load {{ i1, i64 }}, ptr %reply\n  %status = extractvalue {{ i1, i64 }} %answer, 0\n  %word = extractvalue {{ i1, i64 }} %answer, 1").unwrap();
     recover_word(ir, "value", "word", result);
     writeln!(ir, "  %tagged = insertvalue {{ i1, {result} }} zeroinitializer, i1 %status, 0\n  %result = insertvalue {{ i1, {result} }} %tagged, {result} %value, 1\n  ret {{ i1, {result} }} %result").unwrap();
 }
@@ -133,19 +139,32 @@ impl FunctionWriter<'_> {
             .iter()
             .map(|reg| format!("{} %r{reg}", self.ty(*reg)))
             .collect::<Vec<_>>();
-        writeln!(ir, "
-define internal ptr @__ash_s0_push{id}(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %r1, {}) {{
+        let push = push_name(self.function, id);
+        let imported = self
+            .function
+            .module
+            .as_ref()
+            .is_some_and(|module| module.imported);
+        if !imported {
+            let linkage = if self.function.module.is_some() {
+                "hidden"
+            } else {
+                "internal"
+            };
+            writeln!(ir, "
+define {linkage} ptr @{push}(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %r1, {}) {{
 entry:
   %frame = call ptr @__ash_s0_enter_control(ptr %ctx, ptr %parent, ptr @__ash_s0_step{id}_0, i64 {bytes}, ptr %reply, ptr %reused)
   %allocated = icmp ne ptr %frame, null
   br i1 %allocated, label %initialize, label %return
 initialize:
   %values = getelementptr %s0_control, ptr %frame, i64 1", params.join(", ")).unwrap();
-        self.store(ir, 1, "r1");
-        for reg in &self.function.parameters {
-            self.store(ir, *reg, &format!("r{reg}"));
+            self.store(ir, 1, "r1");
+            for reg in &self.function.parameters {
+                self.store(ir, *reg, &format!("r{reg}"));
+            }
+            ir.push_str("  br label %return\nreturn:\n  ret ptr %frame\n}\n");
         }
-        ir.push_str("  br label %return\nreturn:\n  ret ptr %frame\n}\n");
 
         if !callable {
             return;
@@ -173,7 +192,7 @@ entry:").unwrap();
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        writeln!(ir, "  %frame = call ptr @__ash_s0_push{id}(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %environment, {operands})\n  ret ptr %frame\n}}").unwrap();
+        writeln!(ir, "  %frame = call ptr @{push}(ptr %ctx, ptr %parent, ptr %reply, ptr %reused, ptr %environment, {operands})\n  ret ptr %frame\n}}").unwrap();
     }
 
     fn step(&self, ir: &mut String, block: BlockId) {
@@ -313,9 +332,10 @@ entry:
                     .map(|reg| format!("{} %r{reg}", self.ty(*reg)))
                     .collect::<Vec<_>>()
                     .join(", ");
+                let push = push_name(&self.program.functions[target], target);
                 writeln!(
                     ir,
-                    "  %child = call ptr @__ash_s0_push{target}({context}, ptr null, {params})"
+                    "  %child = call ptr @{push}({context}, ptr null, {params})"
                 )
                 .unwrap();
             }

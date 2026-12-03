@@ -1924,6 +1924,19 @@ fn compile_path_incremental_once(
             type_display,
             compilation_work,
             provenance,
+            native_modules: match retention {
+                ProvenanceRetention::Retain => Some(super::NativeModuleInputs {
+                    entry: entry_id,
+                    modules: slots
+                        .iter()
+                        .map(|slot| super::NativeModuleInput {
+                            summary: Arc::clone(&slot.summary),
+                            artifact_hash: slot.artifact_hash,
+                        })
+                        .collect(),
+                }),
+                ProvenanceRetention::Discard => None,
+            },
         })
     })();
 

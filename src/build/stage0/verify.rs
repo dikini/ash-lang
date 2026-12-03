@@ -126,16 +126,24 @@ fn verify_function(
             .len()
             .saturating_add(function.blocks.len()),
     )?;
+    let imported = function
+        .module
+        .as_ref()
+        .is_some_and(|module| module.imported);
     if function.result >= program.types.len()
         || function.registers.get(1) != Some(&STORAGE)
         || function
             .registers
             .iter()
             .any(|&ty| ty >= program.types.len())
-        || function
-            .blocks
-            .first()
-            .is_none_or(|entry| entry.parameter.is_some())
+        || if imported {
+            !function.blocks.is_empty() || function.capture_layout.is_some()
+        } else {
+            function
+                .blocks
+                .first()
+                .is_none_or(|entry| entry.parameter.is_some())
+        }
         || function.parameters.is_empty()
     {
         return Err(Failure::Invalid("invalid standalone function signature"));
@@ -157,6 +165,28 @@ fn verify_function(
         return Err(Failure::Invalid(
             "standalone parameters do not match the tuple entry",
         ));
+    }
+    if function.module.is_some() {
+        let scalar = |ty, allow_unit| {
+            matches!(program.types[ty], Repr::Bool | Repr::Machine(_))
+                || allow_unit && matches!(program.types[ty], Repr::Unit)
+        };
+        let parameter_count = function.parameters.len();
+        if function.capture_layout.is_some()
+            || !(scalar(function.result, true) || id == 0 && function.result == INT)
+            || parameter_count > super::ir::MAX_FIELD_ARGUMENTS
+            || function.parameters.iter().any(|&reg| {
+                function
+                    .registers
+                    .get(reg)
+                    .is_none_or(|&ty| !scalar(ty, parameter_count == 1))
+            })
+        {
+            return Err(Failure::Invalid("invalid standalone module ABI signature"));
+        }
+    }
+    if imported {
+        return Ok(());
     }
     let mut definitions = slots(function.registers.len(), None)?;
     define(&mut definitions, 1, Definition::Entry)?;

@@ -14,23 +14,15 @@
   [TASK-0079](../tasks/TASK-0079-incremental-standalone-native-modules.md)
 
 > This note records an accepted design for separately compiled native Ash
-> modules layered onto [DN-0078](DN-0078-verified-core-modules.md), governed by
-> [AD-0020](../decisions/AD-0020-incremental-standalone-native-modules.md) and
-> tracked by
-> [TASK-0079](../tasks/TASK-0079-incremental-standalone-native-modules.md).
-> **Implementation status:** not yet implemented. Accepted scope covers
-> same-toolchain incremental `.o` objects paired with sibling flat-table Native
-> Binding Records, the uniform `(fast with ptr %env, __push)` direct-entry pair
-> over `Unit`/`Bool`/machine scalars with type-directed flat scalar-tuple
-> unpacking (`2..=8`), toolchain-cached `libash_rt_<abi>.a` + LLVM-only
-> link-glue with `-r`/`--localize-hidden`, canonical SHA-256 ELF symbol
-> mangling, producer validation with ELF symbol-table admission, companion-Core
-> requirement for `--backend evaluator`, and target boundaries for later
-> extensions (`void **modules` slot, inline 2-word closure headers, per-nominal
-> `__show` hooks). Distributed library `.a` packaging (`DN-0025`), shared
-> libraries (`.so`), and a cross-version binary ABI remain deferred or
-> excluded. Current standalone builds remain governed by
-> [AD-0018](../decisions/AD-0018-standalone-llvm-builds.md).
+> modules layered onto [DN-0078](DN-0078-verified-core-modules.md).
+> [TASK-0079](../tasks/TASK-0079-incremental-standalone-native-modules.md)
+> records verification for the first scalar profile, the ELF object cache,
+> and the shared runtime archive under
+> [AD-0020](../decisions/AD-0020-incremental-standalone-native-modules.md).
+> Module data slots, cross-module closure layouts, nominal observer hooks,
+> distributed library archives, and a cross-version binary ABI are follow-on
+> boundaries. Current language rules remain in the
+> [specification](../../spec/README.md).
 
 ## Question
 

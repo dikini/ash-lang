@@ -12,7 +12,7 @@ declare hidden void @__ash_s0_record_control(ptr, i32)
 declare hidden void @__ash_s0_record_integer(ptr, i32)
 declare hidden void @__ash_s0_record_observation(ptr, i32)
 
-define hidden zeroext i1 @__ash_s0_charge(ptr %ctx, i64 %work) {
+define internal zeroext i1 @__ash_s0_charge(ptr %ctx, i64 %work) {
 entry:
   %paid = call i1 @__ash_s0_charge_at(ptr %ctx, i64 %work, i32 0)
   ret i1 %paid

@@ -22,8 +22,8 @@ use crate::{
 
 use super::ir::{
     ADDRESS, BOOL, BYTES, BlockId, ERASED, End, Failure, Function, FunctionId, INT, Instruction,
-    IntegerLiteral, Invoke, LayoutId, MAX_FIELD_ARGUMENTS, NativeImport, NativeReturn, Program,
-    Reg, Repr, Reservation, STORAGE, STRING, StageResult, Ty, UNIT,
+    IntegerLiteral, Invoke, LayoutId, MAX_FIELD_ARGUMENTS, ModuleFunction, NativeImport,
+    NativeReturn, Program, Reg, Repr, Reservation, STORAGE, STRING, StageResult, Ty, UNIT,
 };
 
 mod checked_core;
@@ -52,6 +52,14 @@ pub fn lower_effect(
     quote_guards: &[NodeId],
     work: &mut TypeWorkBudget,
 ) -> StageResult<Program> {
+    let interpreted = native_interpretations(core, work)?;
+    lower_effect_with_modules(core, quote_guards, None, interpreted, work)
+}
+
+pub(super) fn native_interpretations(
+    core: &ValidatedEffectProgram,
+    work: &mut TypeWorkBudget,
+) -> StageResult<HashSet<OperationId>> {
     work.charge(core.nodes().len())
         .map_err(|_| Failure::Resource)?;
     let mut interpreted = HashSet::new();
@@ -70,22 +78,61 @@ pub fn lower_effect(
             );
         }
     }
+    Ok(interpreted)
+}
+
+pub(super) struct ModuleExports<'a> {
+    pub symbols: &'a HashMap<BinderId, ModuleFunction>,
+    pub source_modules: &'a HashSet<crate::module::ModuleId>,
+    pub aliases: &'a HashSet<BinderId>,
+    pub foreign: &'a HashMap<OperationId, (usize, super::native_symbols::Target)>,
+    pub owner: crate::module::ModuleId,
+    pub entry: bool,
+}
+
+pub(super) fn lower_module(
+    core: &ValidatedEffectProgram,
+    quote_guards: &[NodeId],
+    module: ModuleExports<'_>,
+    interpreted: &HashSet<OperationId>,
+    work: &mut TypeWorkBudget,
+) -> StageResult<Program> {
+    work.charge(interpreted.len())
+        .map_err(|_| Failure::Resource)?;
+    lower_effect_with_modules(core, quote_guards, Some(module), interpreted.clone(), work)
+}
+
+fn lower_effect_with_modules(
+    core: &ValidatedEffectProgram,
+    quote_guards: &[NodeId],
+    module: Option<ModuleExports<'_>>,
+    interpreted: HashSet<OperationId>,
+    work: &mut TypeWorkBudget,
+) -> StageResult<Program> {
     lower_checked(
         CheckedCore::Effect(&core.shared()),
         quote_guards,
         interpreted,
+        module,
         work,
     )
 }
 
 pub fn lower_pure(core: &ValidatedProgram, work: &mut TypeWorkBudget) -> StageResult<Program> {
-    lower_checked(CheckedCore::Pure(&core.shared()), &[], HashSet::new(), work)
+    lower_checked(
+        CheckedCore::Pure(&core.shared()),
+        &[],
+        HashSet::new(),
+        None,
+        work,
+    )
 }
 
 fn lower_checked(
     core: CheckedCore<'_>,
     guards: &[NodeId],
     interpreted: HashSet<OperationId>,
+    module: Option<ModuleExports<'_>>,
     work: &mut TypeWorkBudget,
 ) -> StageResult<Program> {
     work.charge(guards.len()).map_err(|()| Failure::Resource)?;
@@ -94,7 +141,10 @@ fn lower_checked(
         .try_reserve(guards.len())
         .map_err(|_| Failure::Resource)?;
     quote_guards.extend(guards.iter().copied());
+    let native_library = module.as_ref().is_some_and(|module| !module.entry);
     let mut lower = Lowering {
+        module,
+        module_functions: HashMap::new(),
         core,
         quote_guards,
         work,
@@ -107,31 +157,7 @@ fn lower_checked(
         nominals: HashMap::new(),
         interpreted,
         native_imports: HashMap::new(),
-        program: Program {
-            helper_namespace: None,
-            types: vec![
-                Repr::Bool,
-                Repr::Unit,
-                Repr::Storage,
-                Repr::Erased,
-                Repr::Address,
-                Repr::Int,
-                Repr::Bytes,
-                Repr::String,
-            ],
-            layouts: Vec::new(),
-            functions: Vec::new(),
-            imports: Vec::new(),
-            display: None,
-            uses_integers: false,
-            integer_literals: Vec::new(),
-            recursive_data: false,
-            recursive_groups: Vec::new(),
-            uses_packed: false,
-            uses_machine: false,
-            uses_deferred: false,
-            packed_literals: Vec::new(),
-        },
+        program: Program::without_functions(native_library),
     };
     let mut root = core.root();
     loop {
@@ -162,8 +188,30 @@ fn lower_checked(
             _ => break,
         }
     }
+    if let Some(module) = &lower.module {
+        lower.globals.retain(|binder, _| {
+            binder
+                .module()
+                .is_none_or(|id| id == module.owner || !module.source_modules.contains(&id))
+                || module.symbols.contains_key(binder)
+                || module.aliases.contains(binder)
+        });
+    }
+    if let Some(module) = &lower.module {
+        for (&binder, symbols) in module.symbols {
+            if let Some(&definition) = lower.globals.get(&binder) {
+                let mut symbols = symbols.clone();
+                symbols.imported = binder.module() != Some(module.owner);
+                lower.module_functions.insert(definition, symbols);
+            }
+        }
+    }
     let result_source = core.node(root).ok_or("missing entry")?.ty;
-    let result_type = lower.ty(result_source)?;
+    let result_type = if native_library {
+        UNIT
+    } else {
+        lower.ty(result_source)?
+    };
     if !matches!(
         lower.program.types[result_type],
         Repr::Bool
@@ -181,12 +229,36 @@ fn lower_checked(
     }
     lower.code.push(None);
     let mut entry = Function::new(UNIT, result_type);
+    if lower.module.as_ref().is_some_and(|module| module.entry) {
+        entry.module = Some(ModuleFunction {
+            fast: "__ash_s0_f0".to_owned(),
+            push: "__ash_s0_push0".to_owned(),
+            imported: false,
+        });
+    }
     let mut block = 0;
-    let result = lower.expression(root, None, &mut entry, &mut block, Locals::new())?;
+    let result = if native_library {
+        entry.emit(0, UNIT, Instruction::Unit)
+    } else {
+        lower.expression(root, None, &mut entry, &mut block, Locals::new())?
+    };
     entry.end(block, End::Return(result));
     lower.code[0] = Some(entry);
+    if let Some(module) = &lower.module {
+        let mut exports = module
+            .symbols
+            .keys()
+            .filter(|binder| binder.module() == Some(module.owner))
+            .copied()
+            .collect::<Vec<_>>();
+        exports.sort_unstable();
+        for binder in exports {
+            let definition = *lower.globals.get(&binder).ok_or("missing native export")?;
+            lower.function(definition, &[], None)?;
+        }
+    }
     lower.finish_pending_bodies()?;
-    if !matches!(result_source.unqualified_shape(), Type::Bool | Type::Int) {
+    if !native_library && !matches!(result_source.unqualified_shape(), Type::Bool | Type::Int) {
         lower.program.display = Some(lower.observe_result(result_source)?);
     }
     lower.program.helper_namespace =
@@ -231,6 +303,7 @@ pub(super) fn normalize(program: &mut Program, work: &mut TypeWorkBudget) -> Sta
 }
 
 struct PendingBody {
+    entry_block: BlockId,
     id: FunctionId,
     source: NodeId,
     body: Function,
@@ -239,6 +312,8 @@ struct PendingBody {
 }
 
 struct Lowering<'a> {
+    module: Option<ModuleExports<'a>>,
+    module_functions: HashMap<NodeId, ModuleFunction>,
     work: &'a mut TypeWorkBudget,
     core: CheckedCore<'a>,
     quote_guards: HashSet<NodeId>,
@@ -487,6 +562,13 @@ impl<'a> Lowering<'a> {
         function: &Function,
         locals: &Locals,
     ) -> StageResult<Vec<(BinderId, Ty, Reg)>> {
+        if self
+            .module_functions
+            .get(&id)
+            .is_some_and(|module| module.imported)
+        {
+            return Ok(Vec::new());
+        }
         self.core
             .function_capture_binders(id)
             .ok_or("missing checked capture layout")?
@@ -507,7 +589,8 @@ impl<'a> Lowering<'a> {
         captures: &[(BinderId, Ty)],
         fields: Option<TupleParameters>,
     ) -> StageResult<FunctionId> {
-        let key = (id, fields.is_some());
+        let module = self.module_functions.get(&id).cloned();
+        let key = (id, module.is_none() && fields.is_some());
         if let Some(&function) = self.definitions.get(&key) {
             return Ok(function);
         }
@@ -522,6 +605,15 @@ impl<'a> Lowering<'a> {
         self.code.push(None);
         self.definitions.insert(key, function);
         let mut body = Function::new(domain, result);
+        body.module = module;
+        if body.module.as_ref().is_some_and(|module| module.imported) {
+            if let Repr::Tuple(layout) = self.program.types[domain] {
+                body.bind_field_parameters(&self.program.layouts[layout].fields);
+            }
+            body.blocks.clear();
+            self.code[function] = Some(body);
+            return Ok(function);
+        }
         let mut locals = Locals::from([(node.parameter().id(), 0)]);
         if !captures.is_empty() {
             let layout = self
@@ -541,6 +633,14 @@ impl<'a> Lowering<'a> {
                 locals.insert(binder, field);
             }
         }
+        let fields =
+            if body.module.is_some() && matches!(self.program.types[domain], Repr::Tuple(_)) {
+                self.core
+                    .tuple_parameters(node.body(), node.parameter().id())
+            } else {
+                fields
+            };
+        let mut entry_block = 0;
         let source = if let Some(plan) = fields {
             let Repr::Tuple(layout) = self.program.types[domain] else {
                 return Err("field entry requires a checked tuple domain".into());
@@ -559,9 +659,32 @@ impl<'a> Lowering<'a> {
             );
             plan.arm
         } else {
+            if body.module.is_some()
+                && let Repr::Tuple(layout) = self.program.types[domain]
+            {
+                body.bind_field_parameters(&self.program.layouts[layout].fields);
+                let record = Self::reserve(
+                    &mut body,
+                    &mut entry_block,
+                    layout,
+                    0,
+                    Reservation::Ordinary,
+                );
+                let fields = body.parameters.clone();
+                let tuple = body.emit(
+                    entry_block,
+                    domain,
+                    Instruction::Initialize {
+                        record,
+                        layout,
+                        fields,
+                    },
+                );
+                locals.insert(node.parameter().id(), tuple);
+            }
             node.body()
         };
-        self.schedule_body(function, source, body, locals, false)?;
+        self.schedule_body_at(function, source, body, locals, false, entry_block)?;
         Ok(function)
     }
 
@@ -573,9 +696,22 @@ impl<'a> Lowering<'a> {
         locals: Locals,
         coerce_result: bool,
     ) -> StageResult<()> {
+        self.schedule_body_at(id, source, body, locals, coerce_result, 0)
+    }
+
+    fn schedule_body_at(
+        &mut self,
+        id: FunctionId,
+        source: NodeId,
+        body: Function,
+        locals: Locals,
+        coerce_result: bool,
+        entry_block: BlockId,
+    ) -> StageResult<()> {
         self.pay(1)?;
         self.pending.try_reserve(1).map_err(|_| Failure::Resource)?;
         self.pending.push(PendingBody {
+            entry_block,
             id,
             source,
             body,
@@ -587,6 +723,7 @@ impl<'a> Lowering<'a> {
 
     fn finish_pending_bodies(&mut self) -> StageResult<()> {
         while let Some(PendingBody {
+            entry_block,
             id,
             source,
             mut body,
@@ -595,7 +732,7 @@ impl<'a> Lowering<'a> {
         }) = self.pending.pop()
         {
             let result = body.result;
-            let mut block = 0;
+            let mut block = entry_block;
             let value = self.expression(
                 source,
                 coerce_result.then_some(result),
@@ -834,13 +971,16 @@ impl<'a> Lowering<'a> {
         let name = symbol.symbol().native_name();
         let library = symbol.prepared().name();
         self.pay(name.len() + library.len() + symbol.arguments().len() + 1)?;
-        let import = NativeImport {
-            name: name.to_owned(),
-            arguments: symbol.arguments().to_vec(),
-            result,
-            library: Some((symbol.library(), library.to_owned())),
-            target: Default::default(),
-        };
+        let mut import = NativeImport::from_checked(symbol);
+        debug_assert_eq!(result, import.result);
+        if let Some((slot, target)) = self
+            .module
+            .as_ref()
+            .and_then(|module| module.foreign.get(&operation))
+        {
+            import.slot = Some(*slot);
+            import.target = target.clone();
+        }
         self.native_imports
             .try_reserve(1)
             .map_err(|_| Failure::Resource)?;

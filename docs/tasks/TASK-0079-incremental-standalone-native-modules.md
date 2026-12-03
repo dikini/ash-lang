@@ -65,8 +65,23 @@ accepted.
 
 - Design accepted in [DN-0079](../design/DN-0079-compiled-native-modules.md) and
   architecture locked in [AD-0020](../decisions/AD-0020-incremental-standalone-native-modules.md).
-- Implementation not yet started; Increment B1 can run alongside
-  `TASK-0078` once `--cache-dir` plumbing is agreed.
+- B1 and B2 are implemented in the local candidate. B2 uses the verified
+  Core summaries and artifact hashes delivered by TASK-0078. Integration
+  and acceptance remain pending.
+
+## Connected delivery
+
+1. Verify the runtime archive, executable glue, and final symbol isolation
+   through both native integration suites with their LLVM tests enabled.
+2. Carry the verified module identity, summary, and artifact fingerprint from
+   the incremental driver into standalone preparation. Lower eligible exports
+   and direct imports against one typed scalar ABI. Check that the final
+   executable calls the provider object for both shallow and explicit control.
+3. Admit objects and their binding records together before relinking. Compare
+   two callers before and after a provider body edit, with separate phase
+   timings, Core parity, and negative admission cases.
+4. Run `cargo xtask verify` on the integrated tree. Record evidence and leave
+   review and retention gates pending until they occur.
 
 ## Verification
 
@@ -86,10 +101,60 @@ accepted.
     and
   - clean `cargo xtask verify` across the workspace.
 
-## Discoveries
+## Local evidence
 
-None yet.
+- `cargo test --locked --test program_build_standalone --test program_build_native -- --include-ignored --test-threads=1`
+  passed all 33 tests with Clang 21.1.8.
+- On the original delivery branch, `cargo xtask verify` reached the workspace
+  test stage. Two architecture inventory failures reproduce against the source
+  at `caa9be87`. After adding the three summary-retention fields to the
+  inventory, the remaining missing-field list matches that baseline. The
+  isolated baseline test for the deep recursive group also overflows its
+  256 KiB stack. That branch did not establish a full workspace gate.
+- `cargo xtask verify --step format --step metadata --step check --step build --step clippy --step documentation`
+  passed all six stages on the final code.
+- The runtime archive is reusable across output modes. It includes a separate
+  `capture.o` for observed results. Builds that rename runtime helpers adapt a
+  staged archive and reuse the canonical cached archive.
+- Both callers matched Core evaluation before and after the provider began
+  allocating large integers. The provider retained its semantic and ABI hashes
+  across distinct Core artifacts. Both caller objects stayed byte-for-byte
+  unchanged.
+  The caller with 600 nested calls exercised the provider's control starter.
+  Generated LLVM included a cross-module `musttail` from the scalar forwarder.
+- The failure probe limited work in the executable glue. The provider ran out
+  of work after reserving the first large integer, and the executable reported
+  complete cleanup. This probe measures native failure handling. The successful
+  runs supply the Core comparison.
+- Admission rejected a changed object digest, a sidecar with an incompatible
+  revision or premise, a rehashed ELF object with an unexpected global or
+  undeclared external, and a correctly hashed runtime archive missing
+  `control.o`. The available source supplied the replacements. The standalone
+  link refused a missing transitive foreign library. The evaluator refused a
+  dependency with only native cache artifacts.
+- A selected static provider won against a second archive with the same symbol.
+  The merged Ash object exposed only `main`. A separate cold and warm shared
+  provider check confirmed that only the cold build compiled module objects,
+  and that the glue opened the selected provider in both builds.
+- Review identified foreign interpretation authority, link-wide signature
+  consistency, and implementation-method identity gaps. The repairs derive
+  binding from verified entry interpretations, check the combined foreign
+  plan, and use whole-program lowering for public non-intrinsic implementation
+  methods. A follow-up check also keeps unreachable exports out of the
+  incremental native path when the entry installs foreign interpretations.
 
-## Deviations
+### Two-caller benchmark
 
-None yet.
+Single runs with Rust 1.97.1 and Ubuntu Clang 21.1.8 on x86-64 GNU.
+Times are milliseconds. Checking includes verified Core assembly. The LLVM
+interval includes the executable glue and staging cached objects. Runtime
+archive preparation falls outside the LLVM and linker intervals.
+
+| Build | Object hits | Objects compiled | Checking | Lowering | LLVM | Linking |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold first caller | 0 | 2 | 33.078 | 0.650 | 173.487 | 99.400 |
+| Cold second caller | 1 | 1 | 29.807 | 0.964 | 124.727 | 89.198 |
+| Warm first caller | 2 | 0 | 8.981 | 0 | 52.453 | 84.242 |
+| Warm second caller | 2 | 0 | 10.248 | 0 | 51.512 | 90.134 |
+| Edited provider, first caller | 1 | 1 | 17.212 | 0.413 | 107.093 | 84.998 |
+| Edited provider, second caller | 2 | 0 | 9.629 | 0 | 47.406 | 82.170 |

@@ -1,16 +1,7 @@
 /* Exact Int operations for the GNU x86-64 standalone ABI. */
 
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
-
-extern bool __ash_s0_charge(void *invocation, uint64_t work);
-extern void *__ash_s0_integer_reserve(void *invocation, uint64_t bytes, uint64_t magnitude);
-extern void __ash_s0_integer_failure(void *invocation, uint8_t reason);
 
 struct Integer {
     size_t count;
@@ -18,26 +9,48 @@ struct Integer {
     uint32_t digits[];
 };
 
-struct Digits {
-    const uint32_t *data;
-    size_t count;
-    bool negative;
-    uint32_t inline_digits[2];
-};
+typedef AshWord Word;
 
-typedef uint64_t Word;
+void *__ash_s0_reserve_backing(struct AshInvocation *ctx, size_t bytes, size_t work,
+                               bool forced, uint32_t site, size_t requested) {
+    uint32_t phase = site == ASH_NATIVE_PAIR ? ASH_ACCESS
+        : (site == ASH_CAPTURE_RECORD ? ASH_CAPTURE : ASH_EVALUATION);
+    if (ctx->work < work) {
+        __ash_s0_record_work(ctx, work, ctx->work, phase);
+        return NULL;
+    }
+    ctx->work -= work;
+    if (!forced) {
+        struct AshAllocation *node = malloc(bytes + sizeof *node);
+        if (node) {
+            node->next = ctx->head;
+            ctx->head = node;
+            ctx->reservations += 1;
+            return node + 1;
+        }
+    }
+    __ash_s0_record_reservation(ctx, site, requested, forced ? 1U : 0U);
+    return NULL;
+}
+
+static void *integer_reserve(void *invocation, size_t bytes, size_t magnitude) {
+    if (bytes > SIZE_MAX - sizeof(struct AshAllocation)) {
+        __ash_s0_record_integer(invocation, ASH_CAPACITY);
+        return NULL;
+    }
+    return __ash_s0_reserve_backing(invocation, bytes, 0, false, ASH_PACKED, magnitude);
+}
 
 static bool small(Word word) {
-    return (word & 1) != 0;
+    return ash_small(word);
 }
 
 static int64_t unpack_small(Word word) {
-    /* The GNU x86-64 target uses arithmetic signed right shift. */
-    return ((int64_t)word) >> 1;
+    return ash_unpack_small(word);
 }
 
 static Word pack_small(int64_t number) {
-    return (((Word)number) << 1) | 1;
+    return ash_pack_small(number);
 }
 
 static bool fits_small(__int128 number) {
@@ -45,7 +58,7 @@ static bool fits_small(__int128 number) {
     return number >= -boundary && number < boundary;
 }
 
-static void borrow_digits(Word word, struct Digits *view) {
+void __ash_s0_integer_borrow_digits(Word word, struct AshDigits *view) {
     if (small(word)) {
         int64_t number = unpack_small(word);
         uint64_t magnitude = number < 0 ? -(uint64_t)number : (uint64_t)number;
@@ -62,15 +75,19 @@ static void borrow_digits(Word word, struct Digits *view) {
     }
 }
 
+static void borrow_digits(Word word, struct AshDigits *view) {
+    __ash_s0_integer_borrow_digits(word, view);
+}
+
 static void size_overflow(void *invocation) {
-    __ash_s0_integer_failure(invocation, 3);
+    __ash_s0_record_integer(invocation, ASH_CAPACITY);
 }
 
 static size_t byte_width(uint64_t nonzero) {
     return (64U - (unsigned)__builtin_clzll(nonzero) + 7U) / 8U;
 }
 
-static size_t magnitude_bytes(Word word) {
+size_t __ash_s0_integer_magnitude_bytes(Word word) {
     if (small(word)) {
         int64_t value = unpack_small(word);
         uint64_t magnitude = value < 0 ? -(uint64_t)value : (uint64_t)value;
@@ -79,6 +96,10 @@ static size_t magnitude_bytes(Word word) {
     const struct Integer *integer = (const void *)(uintptr_t)word;
     return (integer->count - 1) * sizeof(uint32_t)
         + byte_width(integer->digits[integer->count - 1]);
+}
+
+static size_t magnitude_bytes(Word word) {
+    return __ash_s0_integer_magnitude_bytes(word);
 }
 
 static bool charge_binary(void *invocation, Word left, Word right, char op) {
@@ -99,8 +120,8 @@ static bool charge_binary(void *invocation, Word left, Word right, char op) {
     return __ash_s0_charge(invocation, work == SIZE_MAX ? work : work + 1);
 }
 
-static Word publish(void *invocation, const uint32_t *digits, size_t count, bool negative,
-                    size_t header_work) {
+Word __ash_s0_integer_publish(void *invocation, const uint32_t *digits, size_t count,
+                              bool negative, size_t header_work) {
     while (count != 0 && digits[count - 1] == 0) {
         --count;
     }
@@ -125,7 +146,7 @@ static Word publish(void *invocation, const uint32_t *digits, size_t count, bool
     if (!__ash_s0_charge(invocation, magnitude + header_work)) {
         return 0;
     }
-    struct Integer *integer = __ash_s0_integer_reserve(invocation, bytes, magnitude);
+    struct Integer *integer = integer_reserve(invocation, bytes, magnitude);
     if (!integer) {
         return 0;
     }
@@ -135,6 +156,11 @@ static Word publish(void *invocation, const uint32_t *digits, size_t count, bool
     return (Word)(uintptr_t)integer;
 }
 
+static Word publish(void *invocation, const uint32_t *digits, size_t count, bool negative,
+                    size_t header_work) {
+    return __ash_s0_integer_publish(invocation, digits, count, negative, header_work);
+}
+
 Word __ash_s0_integer_literal(void *invocation, const uint32_t *digits, size_t count, int negative) {
     if (!__ash_s0_charge(invocation, count)) {
         return 0;
@@ -142,7 +168,7 @@ Word __ash_s0_integer_literal(void *invocation, const uint32_t *digits, size_t c
     return publish(invocation, digits, count, negative != 0, 0);
 }
 
-static int compare_magnitude(const struct Digits *left, const struct Digits *right) {
+static int compare_magnitude(const struct AshDigits *left, const struct AshDigits *right) {
     if (left->count != right->count) {
         return left->count < right->count ? -1 : 1;
     }
@@ -162,12 +188,12 @@ static uint32_t *scratch(void *invocation, size_t count) {
     }
     uint32_t *digits = malloc(size);
     if (!digits) {
-        __ash_s0_integer_failure(invocation, 2);
+        __ash_s0_record_integer(invocation, ASH_STORAGE);
     }
     return digits;
 }
 
-static uint64_t limb(const struct Digits *view, size_t position) {
+static uint64_t limb(const struct AshDigits *view, size_t position) {
     return position < view->count ? view->data[position] : 0;
 }
 
@@ -182,7 +208,7 @@ Word __ash_s0_integer_add(void *invocation, Word left, Word right) {
         }
     }
 
-    struct Digits a, b;
+    struct AshDigits a, b;
     borrow_digits(left, &a);
     borrow_digits(right, &b);
     size_t length = a.count > b.count ? a.count : b.count;
@@ -207,7 +233,7 @@ Word __ash_s0_integer_add(void *invocation, Word left, Word right) {
         }
         output[length++] = (uint32_t)carry;
     } else {
-        const struct Digits *larger = &a, *smaller = &b;
+        const struct AshDigits *larger = &a, *smaller = &b;
         if (compare_magnitude(&a, &b) < 0) {
             larger = &b;
             smaller = &a;
@@ -239,7 +265,7 @@ Word __ash_s0_integer_multiply(void *invocation, Word left, Word right) {
         }
     }
 
-    struct Digits a, b;
+    struct AshDigits a, b;
     borrow_digits(left, &a);
     borrow_digits(right, &b);
     if (a.count == 0 || b.count == 0) {
@@ -282,7 +308,7 @@ int __ash_s0_integer_equal(void *invocation, Word left, Word right) {
     if (small(left) || small(right)) {
         return 0;
     }
-    struct Digits a, b;
+    struct AshDigits a, b;
     borrow_digits(left, &a);
     borrow_digits(right, &b);
     if (a.negative != b.negative || a.count != b.count) {
@@ -302,7 +328,7 @@ Word __ash_s0_integer_split256(void *invocation, Word value) {
         int64_t number = unpack_small(value);
         return pack_small(number < 0 ? -1 : number >> 8);
     }
-    struct Digits digits;
+    struct AshDigits digits;
     borrow_digits(value, &digits);
     if (digits.negative) {
         return pack_small(-1);
@@ -334,7 +360,7 @@ Word __ash_s0_integer_low_byte(Word value) {
 
 /* Format a large value for either observation path before publication. */
 static char *large_integer_text(void *invocation, Word value, char **owned) {
-    struct Digits view;
+    struct AshDigits view;
     borrow_digits(value, &view);
     size_t places, work;
     if (__builtin_mul_overflow(view.count, 10, &places)
@@ -353,7 +379,7 @@ static char *large_integer_text(void *invocation, Word value, char **owned) {
     char *text = malloc(places);
     if (!text) {
         free(digits);
-        __ash_s0_integer_failure(invocation, 2);
+        __ash_s0_record_integer(invocation, ASH_STORAGE);
         return NULL;
     }
     memcpy(digits, view.data, view.count * sizeof *digits);
@@ -393,13 +419,13 @@ int __ash_s0_integer_write(void *invocation, FILE *stream, Word value) {
     return written;
 }
 
-#ifdef ASH_SCALAR_INTEGER_OUTPUT
 bool __ash_s0_integer_output(void *invocation, struct AshOutput *output, Word value) {
     const char *first, *end;
     if (small(value)) {
         int64_t number = unpack_small(value);
         char *limit = output->inline_integer + sizeof output->inline_integer;
-        char *digits = ash_unsigned_decimal(limit, number < 0 ? (uint64_t)-number : (uint64_t)number);
+        char *digits = __ash_s0_unsigned_decimal(
+            limit, number < 0 ? (uint64_t)-number : (uint64_t)number);
         if (number < 0)
             *--digits = '-';
         first = digits;
@@ -408,11 +434,10 @@ bool __ash_s0_integer_output(void *invocation, struct AshOutput *output, Word va
         first = large_integer_text(invocation, value, &output->owned);
         if (!first)
             return false;
-        end = ash_string_end(first);
+        end = __ash_s0_string_end(first);
     }
     output->text = first;
     output->length = (size_t)(end - first);
     output->suffix = " : Int\n";
     return true;
 }
-#endif

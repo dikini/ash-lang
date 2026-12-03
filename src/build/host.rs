@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -143,7 +144,11 @@ pub struct PreparedProgramBuild {
     generated_rust: String,
     native_payloads: Option<emit::NativePayloads>,
     llvm: Option<String>,
+    glue_llvm: Option<String>,
     standalone_runtime: Option<stage0::NativeRuntime>,
+    native_modules: Vec<stage0::native_modules::PreparedModule>,
+    lowering: Duration,
+    checking: Option<Duration>,
     archive_bindings: Vec<stage0::ArchiveBinding>,
     archive_files: Vec<(usize, ArchiveIdentity)>,
     helper_namespace: Option<usize>,
@@ -449,18 +454,53 @@ pub fn prepare_program(
         validate_native_input(input, index)?;
     }
     if configuration.backend == BuildBackend::Standalone {
-        let mut archive_files = Vec::new();
+        let lowering_started = Instant::now();
+        let StandaloneProviders {
+            selections,
+            archive_files,
+        } = provider_selections(
+            &configuration.native_inputs,
+            program.retained_source_paths(),
+            &mut work,
+        )?;
+        if let (Some(cache), Some(modules), Some((core, _)), Some(guards)) = (
+            configuration.cache_dir.as_deref(),
+            program.native_modules(),
+            program.effect_build_input(),
+            program.effect_build_quote_guards(),
+        ) && let Some(code) = stage0::native_modules::prepare(
+            program,
+            modules,
+            core,
+            guards,
+            cache,
+            &selections,
+            &mut work,
+        )
+        .map_err(|error| BuildFailure(Failure::Standalone(error)))?
+        {
+            return Ok(PreparedProgramBuild {
+                configuration,
+                generated_rust: String::new(),
+                native_payloads: None,
+                llvm: None,
+                glue_llvm: Some(code.glue),
+                standalone_runtime: Some(code.runtime),
+                native_modules: code.modules,
+                lowering: code.lowering,
+                checking: None,
+                archive_bindings: code.archive_bindings,
+                archive_files,
+                helper_namespace: None,
+                preparation_work: work.used(),
+                compilation_work: *program.compilation_work(),
+            });
+        }
         let code = if let Some((core, _)) = program.effect_build_input() {
             let guards = program
                 .effect_build_quote_guards()
                 .ok_or(BuildFailure(Failure::UnsupportedProgram))?;
-            let providers = provider_selections(
-                &configuration.native_inputs,
-                program.retained_source_paths(),
-                &mut work,
-            )?;
-            archive_files = providers.archive_files;
-            stage0::prepare_effect(core, guards, &providers.selections, &mut work)
+            stage0::prepare_effect(core, guards, &selections, &mut work)
         } else if let Some((core, _)) = program.pure_build_input() {
             if !configuration.native_inputs.is_empty() {
                 return Err(BuildFailure(Failure::UnsupportedProgram));
@@ -475,7 +515,11 @@ pub fn prepare_program(
             generated_rust: String::new(),
             native_payloads: None,
             llvm: Some(code.llvm),
+            glue_llvm: Some(code.glue_llvm),
             standalone_runtime: Some(code.runtime),
+            native_modules: Vec::new(),
+            lowering: lowering_started.elapsed(),
+            checking: None,
             archive_bindings: code.archive_bindings,
             archive_files,
             helper_namespace: code.helper_namespace,
@@ -524,7 +568,11 @@ pub fn prepare_program(
         generated_rust,
         native_payloads,
         llvm: None,
+        glue_llvm: None,
         standalone_runtime: None,
+        native_modules: Vec::new(),
+        lowering: Duration::ZERO,
+        checking: None,
         archive_bindings: Vec::new(),
         archive_files: Vec::new(),
         helper_namespace: None,
@@ -819,45 +867,63 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     let project = fresh_project(&parent.join(".ash-build"))?;
     let build_log = project.join("native-build.log");
     let log = fs::File::create(&build_log)?;
-    let ir = prepared
-        .llvm
-        .expect("standalone preparation produces LLVM IR");
-    let object = compile_llvm(&project, &build_log, &log, "ash-module", &ir)?;
-    let source = project.join("standalone-runtime.c");
-    let runtime = project.join("standalone-runtime.o");
+    let glue_ir = prepared
+        .glue_llvm
+        .expect("standalone preparation produces link-glue LLVM IR");
     let runtime_features = prepared
         .standalone_runtime
         .expect("standalone preparation selects native runtime features");
-    fs::write(&source, runtime_features.source(prepared.helper_namespace))?;
-    let status = Command::new("clang-21")
-        .arg(format!("--target={NATIVE_TARGET}"))
-        .args([
-            "-std=gnu11",
-            "-O2",
-            "-fPIC",
-            "-fvisibility=hidden",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-c",
-        ])
-        .arg(source)
-        .arg("-o")
-        .arg(&runtime)
-        .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log.try_clone()?))
-        .status();
-    if !status.is_ok_and(|status| status.success()) {
-        return Err(BuildFailure(Failure::NativeTool(build_log)));
-    }
-    // Resolve generated LLVM and C helpers before localizing them and
-    // admitting the declared native inputs to the final link.
+    verify_clang_version(&log)?;
+    let codegen_started = Instant::now();
+    let glue_object = compile_llvm(&project, &build_log, &log, "ash-glue", &glue_ir)?;
+    let mut objects = Vec::new();
+    let mut hits = 0;
+    let generated_source = if let Some(ir) = prepared.llvm {
+        objects.push(compile_llvm(&project, &build_log, &log, "ash-module", &ir)?);
+        project.join("ash-module.ll")
+    } else {
+        use stage0::native_modules::ObjectCode;
+        for (index, module) in prepared.native_modules.iter().enumerate() {
+            let stem = format!("ash-module-{index}");
+            match &module.code {
+                ObjectCode::Cached(bytes) => {
+                    let path = project.join(format!("{stem}.o"));
+                    fs::write(&path, bytes)?;
+                    objects.push(path);
+                    hits += 1;
+                }
+                ObjectCode::Lowered(ir) => {
+                    let path = compile_llvm(&project, &build_log, &log, &stem, ir)?;
+                    module.publish(&fs::read(&path)?)?;
+                    objects.push(path);
+                }
+            }
+        }
+        project.join("ash-glue.ll")
+    };
+    let codegen = codegen_started.elapsed();
+    let runtime_archive = stage0::ensure_runtime_archive(
+        &project,
+        &log,
+        prepared.configuration.cache_dir.as_deref(),
+        &runtime_features,
+        prepared.helper_namespace,
+    )
+    .map_err(|error| match error {
+        stage0::ArchiveError::Io(io_error) => BuildFailure::from(io_error),
+        stage0::ArchiveError::NativeTool => BuildFailure(Failure::NativeTool(build_log.clone())),
+    })?;
+    // Merge link-glue, compiled module object(s), and cached static runtime
+    // archive before localizing hidden helpers and admitting declared foreign
+    // providers to the final link.
+    let linking_started = Instant::now();
     let link_object = project.join("ash-program.o");
     let status = Command::new("clang-21")
         .arg(format!("--target={NATIVE_TARGET}"))
         .args(["-nostdlib", "-r"])
-        .arg(&object)
-        .arg(&runtime)
+        .arg(&glue_object)
+        .args(&objects)
+        .arg(&runtime_archive)
         .arg("-o")
         .arg(&link_object)
         .stdout(Stdio::from(log.try_clone()?))
@@ -916,8 +982,20 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
         .arg("-o")
         .arg(&staging)
         .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log))
+        .stderr(Stdio::from(log.try_clone()?))
         .status();
+    if !prepared.native_modules.is_empty() {
+        use io::Write as _;
+        writeln!(
+            &log,
+            "standalone modules: hits={hits} codegen={} checking_us={} lowering_us={} llvm_us={} linking_us={}",
+            objects.len() - hits,
+            prepared.checking.map_or(0, |time| time.as_micros()),
+            prepared.lowering.as_micros(),
+            codegen.as_micros(),
+            linking_started.elapsed().as_micros(),
+        )?;
+    }
     let result = if status.is_ok_and(|status| status.success()) {
         fs::rename(&staging, &output).map_err(BuildFailure::from)
     } else {
@@ -929,7 +1007,7 @@ fn build_standalone(prepared: PreparedProgramBuild) -> Result<BuiltProgram, Buil
     result?;
     Ok(BuiltProgram {
         executable: output,
-        generated_source: project.join("ash-module.ll"),
+        generated_source,
         build_log,
         preparation_work: prepared.preparation_work,
         compilation_work: prepared.compilation_work,
@@ -994,13 +1072,7 @@ fn bind_archive(
     Ok(object)
 }
 
-fn compile_llvm(
-    project: &Path,
-    log_path: &Path,
-    log: &fs::File,
-    stem: &str,
-    ir: &str,
-) -> Result<PathBuf, BuildFailure> {
+fn verify_clang_version(log: &fs::File) -> Result<(), BuildFailure> {
     use io::Write;
     let version = Command::new("clang-21")
         .arg("--version")
@@ -1020,6 +1092,18 @@ fn compile_llvm(
     }
     let mut diagnostics = log.try_clone()?;
     diagnostics.write_all(&version.stdout)?;
+    Ok(())
+}
+
+fn compile_llvm(
+    project: &Path,
+    log_path: &Path,
+    log: &fs::File,
+    stem: &str,
+    ir: &str,
+) -> Result<PathBuf, BuildFailure> {
+    use io::Write;
+    let mut diagnostics = log.try_clone()?;
     let source = project.join(format!("{stem}.ll"));
     let object = project.join(format!("{stem}.o"));
     fs::write(&source, ir)?;
@@ -1060,9 +1144,15 @@ pub fn build_path(
     if source.cache_dir.is_none() {
         source.cache_dir = configuration.cache_dir.clone();
     }
-    build_compiled_path(compile_path(source), configuration)
+    let checking_started = Instant::now();
+    let program = compile_path(source).map_err(|error| BuildFailure(Failure::Source(error)))?;
+    let checking = checking_started.elapsed();
+    let mut prepared = prepare_program(&program, configuration)?;
+    prepared.checking = Some(checking);
+    build_prepared(prepared)
 }
 
+#[cfg(test)]
 pub(crate) fn build_compiled_path(
     compiled: Result<CompiledProgram, FileFailure>,
     configuration: BuildConfiguration,

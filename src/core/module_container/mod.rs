@@ -28,7 +28,7 @@
 //! trees), and charges `TypeWorkBudget` before every allocation from
 //! untrusted bytes.
 
-mod codec;
+pub(crate) mod codec;
 mod core_codec;
 mod quote_codec;
 mod summary_codec;

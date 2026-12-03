@@ -8,13 +8,7 @@ use super::super::ir::{
 };
 use super::{erase_word, load_field, recover_word, register_type};
 
-pub(super) fn emit(
-    ir: &mut String,
-    program: &Program,
-    display: &ResultDisplay,
-    entry: &str,
-    providers: &str,
-) {
+pub(super) fn emit(ir: &mut String, program: &Program, display: &ResultDisplay) {
     for (name, text) in [
         ("open", "("),
         ("close", ")"),
@@ -28,7 +22,6 @@ pub(super) fn emit(
     ] {
         string(ir, name, text);
     }
-    string(ir, "suffix", &format!(" : {}\n", display.label));
     for (id, node) in display.nodes.iter().enumerate() {
         if let DisplayForm::Nominal(cases) = &node.form {
             for case in cases {
@@ -38,14 +31,13 @@ pub(super) fn emit(
     }
     ir.push_str(include_str!("../render_control.ll"));
     if program.recursive_data {
-        ir.push_str("%s0_render_path = type { ptr, i64, i64 }\ndeclare i32 @__ash_s0_render_enter(ptr, ptr)\ndeclare void @__ash_s0_render_leave(ptr, ptr)\n");
+        ir.push_str("%s0_render_path = type { ptr, i64, i64 }\ndeclare hidden i32 @__ash_s0_render_enter(ptr, ptr)\ndeclare hidden void @__ash_s0_render_leave(ptr, ptr)\n");
     }
     for id in 0..display.nodes.len() {
         emit_node(ir, program, display, id, false);
         emit_node(ir, program, display, id, true);
     }
     let root = display.root;
-    let result = register_type(program, program.functions[0].result);
     let path = if program.recursive_data {
         "%path"
     } else {
@@ -61,31 +53,16 @@ pub(super) fn emit(
     } else {
         ""
     };
-    let mut prepare = String::new();
-    erase_word(&mut prepare, "word", "value", result);
     writeln!(
         ir,
         r#"
-define internal i32 @__ash_s0_render_result(ptr %ctx, ptr %stream, i64 %word) {{
+define hidden i32 @__ash_s0_render_result(ptr %ctx, ptr %stream, i64 %word) {{
 entry:
 {path_init}
   %shown = call i1 @__ash_s0_show{root}(ptr %ctx, ptr %stream, i64 %word, ptr {path}, ptr null, ptr null, i1 false, i32 0)
 {path_cleanup}
   %status = zext i1 %shown to i32
   ret i32 %status
-}}
-
-define internal zeroext i1 @__ash_s0_run(ptr %ctx, ptr %output) {{
-entry:
-{providers}  %evaluated = call {{ i1, {result} }} @__ash_s0_{entry}(ptr %ctx, i8 0, ptr null, i32 0)
-  %ok = extractvalue {{ i1, {result} }} %evaluated, 0
-  br i1 %ok, label %observe, label %failure
-observe:
-  %value = extractvalue {{ i1, {result} }} %evaluated, 1
-{prepare}  %ready = call zeroext i1 @__ash_s0_capture_output(ptr %ctx, ptr %output, i64 %word, ptr @__ash_s0_render_result, ptr @__ash_s0_show_suffix)
-  ret i1 %ready
-failure:
-  ret i1 false
 }}
 "#
     )

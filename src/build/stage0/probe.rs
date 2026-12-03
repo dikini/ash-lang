@@ -23,6 +23,7 @@ mod tail_calls;
 
 fn control_fixture(function: ir::Function) -> ir::Program {
     ir::Program {
+        native_library: false,
         helper_namespace: None,
         types: vec![ir::Repr::Bool, ir::Repr::Unit, ir::Repr::Storage],
         layouts: Vec::new(),
@@ -104,6 +105,7 @@ fn standalone_tail_lowering_preserves_native_cleanup_after_a_call() {
     target.end(0, ir::End::Return(0));
     program.functions.push(target);
     program.imports.push(ir::NativeImport {
+        slot: None,
         name: "fixture_release".to_owned(),
         arguments: Vec::new(),
         result: ir::NativeReturn::Void,
@@ -620,6 +622,7 @@ fn standalone_verifier_requires_the_native_pair_reply_reservation() {
     let mut program = control_fixture(ir::Function::new(ir::UNIT, ir::UNIT));
     program.types.extend([ir::Repr::Erased, ir::Repr::Address]);
     program.imports.push(ir::NativeImport {
+        slot: None,
         name: "fixture_pair".to_owned(),
         arguments: Vec::new(),
         result: ir::NativeReturn::PointerPair,
@@ -690,6 +693,7 @@ fn standalone_verifier_requires_the_native_pair_reply_reservation() {
     };
     *work = 3;
     program.imports.push(ir::NativeImport {
+        slot: None,
         name: "fixture_trace".into(),
         arguments: vec![],
         result: ir::NativeReturn::Void,
@@ -1137,25 +1141,40 @@ fn link_with_work(
     archives: &[PathBuf],
     runtime_work: u64,
 ) -> PathBuf {
-    let contents = llvm::emit_with_runtime_work(
+    let emitted = llvm::emit_with_limits(
         program,
         refuse,
         counts,
         runtime_work,
+        u64::MAX,
         &mut TypeWorkBudget::unbounded(),
     )
     .unwrap();
-    link_ir(directory, name, program, archives, &contents)
+    link_ir_with_glue(
+        directory,
+        name,
+        program,
+        archives,
+        &emitted.module,
+        &emitted.glue,
+    )
 }
 
-fn control_limited_ir(graph: &ir::Program, bytes: u64) -> String {
-    let contents = llvm::emit(graph, None, false, &mut TypeWorkBudget::unbounded()).unwrap();
-    let limit = "@__ash_s0_control_limit_value = private constant i64 -1";
-    assert!(contents.contains(limit));
-    contents.replace(
-        limit,
-        &format!("@__ash_s0_control_limit_value = private constant i64 {bytes}"),
+fn control_limited_ir(graph: &ir::Program, bytes: u64) -> llvm::EmittedLlvm {
+    let emitted = llvm::emit_with_limits(
+        graph,
+        None,
+        false,
+        u64::MAX,
+        bytes,
+        &mut TypeWorkBudget::unbounded(),
     )
+    .unwrap();
+    assert!(emitted.glue.contains(&format!(
+        "@__ash_s0_control_limit_value = hidden constant i64 {}",
+        bytes as i64
+    )));
+    emitted
 }
 
 fn link_ir(
@@ -1165,43 +1184,77 @@ fn link_ir(
     archives: &[PathBuf],
     contents: &str,
 ) -> PathBuf {
+    let glue = llvm::emit_program_glue(
+        program,
+        false,
+        u64::MAX,
+        u64::MAX,
+        &mut TypeWorkBudget::unbounded(),
+    )
+    .unwrap();
+    link_ir_with_glue(directory, name, program, archives, contents, &glue)
+}
+
+fn link_ir_with_glue(
+    directory: &Path,
+    name: &str,
+    program: &ir::Program,
+    archives: &[PathBuf],
+    module_ir: &str,
+    glue_ir: &str,
+) -> PathBuf {
     let stem = directory.join(name);
     let ir = stem.with_extension("ll");
     let object = stem.with_extension("o");
+    let glue_path = stem.with_extension("glue.ll");
+    let glue_object = stem.with_extension("glue.o");
+    let program_object = stem.with_extension("program.o");
     let map = stem.with_extension("map");
-    fs::write(&ir, contents).expect("write emitted LLVM IR");
-    command(
-        Command::new("opt-21")
-            .args(["-passes=verify", "-disable-output"])
-            .arg(&ir),
-    );
-    command(
-        Command::new("clang-21")
-            .args(["-O3", "-c"])
-            .arg(&ir)
-            .arg("-o")
-            .arg(&object),
-    );
-    let mut inputs = archives.to_vec();
-    let source = stem.with_extension("runtime.c");
-    let runtime_object = stem.with_extension("runtime.o");
-    fs::write(
-        &source,
-        super::NativeRuntime::for_program(program).source(program.helper_namespace),
+    fs::write(&ir, module_ir).expect("write emitted LLVM IR");
+    fs::write(&glue_path, glue_ir).expect("write emitted glue LLVM IR");
+    for (source, out) in [(&glue_path, &glue_object), (&ir, &object)] {
+        command(
+            Command::new("opt-21")
+                .args(["-passes=verify", "-disable-output"])
+                .arg(source),
+        );
+        command(
+            Command::new("clang-21")
+                .args(["-O3", "-fPIC", "-c"])
+                .arg(source)
+                .arg("-o")
+                .arg(out),
+        );
+    }
+    let rt_dir = directory.join(format!("{name}-rt"));
+    fs::create_dir_all(&rt_dir).expect("create probe runtime dir");
+    let log = fs::File::create(rt_dir.join("rt.log")).expect("create probe rt log");
+    let runtime_archive = super::ensure_runtime_archive(
+        &rt_dir,
+        &log,
+        None,
+        &super::NativeRuntime::for_program(program),
+        program.helper_namespace,
     )
-    .unwrap();
+    .expect("build probe runtime archive");
     command(
         Command::new("clang-21")
-            .args(["-std=gnu11", "-O2", "-c"])
-            .arg(source)
-            .arg("-o")
-            .arg(&runtime_object),
-    );
-    inputs.push(runtime_object);
-    command(
-        Command::new("clang-21")
+            .args(["-nostdlib", "-r"])
+            .arg(&glue_object)
             .arg(&object)
-            .args(&inputs)
+            .arg(&runtime_archive)
+            .arg("-o")
+            .arg(&program_object),
+    );
+    command(
+        Command::new("llvm-objcopy-21")
+            .arg("--localize-hidden")
+            .arg(&program_object),
+    );
+    command(
+        Command::new("clang-21")
+            .arg(&program_object)
+            .args(archives)
             .arg("-Xlinker")
             .arg("-Map")
             .arg("-Xlinker")
@@ -1209,7 +1262,7 @@ fn link_ir(
             .arg("-o")
             .arg(&stem),
     );
-    audit(&stem, &map, &object, &inputs);
+    audit(&stem, &map, &program_object, archives);
     stem
 }
 

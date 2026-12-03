@@ -1,6 +1,10 @@
 /* Scalar boundaries use exact bit lanes. Arithmetic itself is emitted in LLVM. */
 
+#include <inttypes.h>
 #include <locale.h>
+#include <string.h>
+
+typedef AshWord Word;
 
 struct ScalarResult {
     Word bits;
@@ -8,8 +12,8 @@ struct ScalarResult {
 };
 
 struct ScalarResult __ash_s0_scalar_construct(Word integer, int width, int is_signed) {
-    struct Digits digits;
-    borrow_digits(integer, &digits);
+    struct AshDigits digits;
+    __ash_s0_integer_borrow_digits(integer, &digits);
     if (digits.count > 2)
         return (struct ScalarResult){0, 1};
 
@@ -31,7 +35,7 @@ Word __ash_s0_scalar_inspect(void *invocation, Word bits, int is_signed) {
     bool negative = is_signed && (bits >> 63) != 0;
     Word magnitude = negative ? -bits : bits;
     uint32_t digits[2] = {(uint32_t)magnitude, (uint32_t)(magnitude >> 32)};
-    return publish(invocation, digits, 2, negative, 0);
+    return __ash_s0_integer_publish(invocation, digits, 2, negative, 0);
 }
 
 /* Rust's shortest display chooses the upper decimal on an exact midpoint.

@@ -2,9 +2,16 @@
 ; The remaining addressable bytes descend with each live frame.
 ; Tests may inject a smaller capacity at the same reservation boundary.
 ; Header fields are parent, step, remaining bytes, reply address, and child reply.
+target triple = "x86_64-unknown-linux-gnu"
+
 %s0_control = type { ptr, ptr, i64, ptr, { i1, i64 } }
 
-define internal ptr @__ash_s0_push_control(ptr %ctx, ptr %parent, ptr %step, i64 %slots, ptr %reply) {
+@__ash_s0_control_limit_value = external hidden constant i64
+declare hidden void @__ash_s0_record_control(ptr, i32)
+declare ptr @malloc(i64)
+declare void @free(ptr)
+
+define hidden ptr @__ash_s0_push_control(ptr %ctx, ptr %parent, ptr %step, i64 %slots, ptr %reply) {
 entry:
   %limit = load i64, ptr @__ash_s0_control_limit_value
   %root = icmp eq ptr %parent, null
@@ -43,7 +50,7 @@ publish:
   ret ptr %frame
 }
 
-define internal ptr @__ash_s0_pop_control(ptr %frame) {
+define hidden ptr @__ash_s0_pop_control(ptr %frame) {
 entry:
   %parent = load ptr, ptr %frame
   call void @free(ptr %frame)
@@ -52,7 +59,7 @@ entry:
 
 ; A tail transfer keeps the original parent and result destination. Replacing
 ; a frame releases its capacity before reserving a larger one.
-define internal ptr @__ash_s0_enter_control(ptr %ctx, ptr %parent, ptr %step, i64 %slots, ptr %reply, ptr %reused) {
+define hidden ptr @__ash_s0_enter_control(ptr %ctx, ptr %parent, ptr %step, i64 %slots, ptr %reply, ptr %reused) {
 entry:
   %fresh = icmp eq ptr %reused, null
   br i1 %fresh, label %push, label %inspect
@@ -84,7 +91,7 @@ push:
   ret ptr %frame
 }
 
-define internal ptr @__ash_s0_return_control(ptr %frame, { i1, i64 } %value) {
+define hidden ptr @__ash_s0_return_control(ptr %frame, { i1, i64 } %value) {
 entry:
   %destination = getelementptr %s0_control, ptr %frame, i32 0, i32 3
   %reply = load ptr, ptr %destination
@@ -93,7 +100,7 @@ entry:
   ret ptr %parent
 }
 
-define internal void @__ash_s0_run_control(ptr %ctx, ptr %first) {
+define hidden void @__ash_s0_run_control(ptr %ctx, ptr %first) {
 entry:
   br label %loop
 loop:

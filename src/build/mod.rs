@@ -31,6 +31,14 @@ pub use host::{
     PreparedProgramBuild, build_path, build_prepared, prepare_program,
 };
 
+/// Returns the cumulative count of standalone C runtime slice compilations in
+/// this process (test instrumentation for cached `libash_rt_v1.a` verification).
+#[doc(hidden)]
+#[must_use]
+pub fn standalone_runtime_c_compilation_count() -> usize {
+    stage0::c_compilation_count()
+}
+
 use std::{error::Error, fmt};
 
 /// Result owner used only by matching-compiler generated hosts.

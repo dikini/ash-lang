@@ -66,12 +66,14 @@ fn mutual_and_captured_tail_calls_keep_one_live_activation() {
 
     // Use the same compiled storage path with a small live limit. A chain of
     // 1200 suspended callers refuses even though many calls run natively.
-    let full = link_ir(
+    let limited = control_limited_ir(&graph, 4096);
+    let full = super::link_ir_with_glue(
         &directory,
         "resumptions",
         &graph,
         &[],
-        &control_limited_ir(&graph, 4096),
+        &limited.module,
+        &limited.glue,
     );
     let output = Command::new(full).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
@@ -101,8 +103,15 @@ fn mutual_and_captured_tail_calls_keep_one_live_activation() {
     assert_eq!(execute::execute_display(&graph).unwrap(), expected);
 
     let contents = control_limited_ir(&graph, 4096);
-    assert!(contents.contains("musttail call"));
-    let tight = link_ir(&directory, "tail-transfers", &graph, &[], &contents);
+    assert!(contents.module.contains("musttail call"));
+    let tight = super::link_ir_with_glue(
+        &directory,
+        "tail-transfers",
+        &graph,
+        &[],
+        &contents.module,
+        &contents.glue,
+    );
     let production = publish(&compiled, directory.join("ordinary"), &[]);
     for binary in [tight, production] {
         let output = command(&mut Command::new(binary));

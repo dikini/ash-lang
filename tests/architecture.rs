@@ -969,7 +969,10 @@ const KIND_SITES: &[KindSite] = &[
     kind_site!("src/driver.rs::CompiledCore.Effect.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
     kind_site!("src/driver.rs::CompiledCore.Pure.0", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
     kind_site!("src/driver.rs::CompiledProgram.core", FieldCoreCarrierRetentionPreservedCarrierCoreAdmissionCoreTypeCoreTree, Shared),
+    kind_site!("src/driver.rs::CompiledProgram.native_modules", FieldVerifiedSummary, Shared),
     kind_site!("src/driver.rs::CompiledProgram.ty", FieldTransientValueTypeValuePipelineObservationPipelineTypeObservation),
+    kind_site!("src/driver.rs::NativeModuleInput.summary", FieldVerifiedSummary, Shared),
+    kind_site!("src/driver.rs::NativeModuleInputs.modules", FieldVerifiedSummary, Shared),
     kind_site!("src/driver.rs::ObservationMetadata.ty", FieldTransientValueTypeValuePipelineObservationPipelineTypeObservation),
     kind_site!("src/foreign/checked_source.rs::CheckedForeignSymbol.source_signature", FieldForeignTypesOwned),
     // Scalar preflights own their original resolved annotation under the

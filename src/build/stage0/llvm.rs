@@ -1,6 +1,6 @@
 //! Native code generation from the same graph used by reference execution.
 
-use std::fmt::Write;
+use std::{borrow::Cow, fmt::Write};
 
 use crate::{core::Primitive, types::TypeWorkBudget};
 
@@ -18,23 +18,214 @@ pub(super) mod native;
 mod observe;
 mod packed;
 
-pub fn emit(
+/// Emitted LLVM IR split into the program module (`ash-module.ll`) and the
+/// minimal per-executable link-glue (`ash-glue.ll`).
+#[derive(Debug)]
+pub(super) struct EmittedLlvm {
+    pub module: String,
+    pub glue: String,
+}
+
+/// Entry-point output formatting strategy wired into `ash-glue.ll`.
+#[derive(Debug)]
+pub(in crate::build) enum GlueOutput {
+    /// Scalar `Bool` entry returning `{ i1, i1 }`.
+    Bool,
+    /// Scalar `Int` entry returning `{ i1, i64 }`.
+    Int,
+    /// Observed compound/nominal/packed/machine entry rendered through
+    /// `@<render_symbol>(ptr %ctx, ptr %stream, i64 %word)`.
+    Observed {
+        /// LLVM scalar/pointer type returned in `{ i1, <ty> }` by the entry.
+        result_llvm_type: &'static str,
+        /// Hidden symbol name of the observer callback in the module object.
+        render_symbol: String,
+        /// Type display label printed after `" : "`.
+        type_label: String,
+    },
+}
+
+/// Specification for generating the minimal LLVM-only per-executable
+/// `ash-glue.ll` object. Structured so Increment B2 can supply a mangled
+/// entry symbol and extend startup with `@<mod>__slot` / `@<mod>__init`.
+#[derive(Debug)]
+pub(in crate::build) struct GlueSpec {
+    /// Hidden entry symbol matching `{ i1, <ret> } @<sym>(ptr %ctx, i8 %unit, ptr %env, i32 %depth)`.
+    pub entry_symbol: String,
+    /// Output formatting hook selected for the executable's `main` result.
+    pub output: GlueOutput,
+    /// Initial work meter passed to `__ash_s0_start`.
+    pub runtime_work: u64,
+    /// Explicit-control byte capacity exposed via `@__ash_s0_control_limit_value`.
+    pub control_limit: u64,
+    /// Whether `__ash_s0_start` prints backing reservation counts (internal probe mode).
+    pub report_allocations: bool,
+    /// Optional helper namespace chosen to avoid foreign symbol collisions.
+    pub helper_namespace: Option<usize>,
+}
+
+pub(super) fn emit(
     program: &Program,
     refuse: Option<Reservation>,
     report_allocations: bool,
     work: &mut TypeWorkBudget,
-) -> StageResult<String> {
-    emit_with_runtime_work(program, refuse, report_allocations, u64::MAX, work)
+) -> StageResult<EmittedLlvm> {
+    emit_with_limits(
+        program,
+        refuse,
+        report_allocations,
+        u64::MAX,
+        u64::MAX,
+        work,
+    )
 }
 
-pub(super) fn emit_with_runtime_work(
+pub(super) fn emit_with_limits(
     program: &Program,
     refuse: Option<Reservation>,
     report_allocations: bool,
     runtime_work: u64,
+    control_limit: u64,
+    work: &mut TypeWorkBudget,
+) -> StageResult<EmittedLlvm> {
+    let module = emit_module(program, refuse, work)?;
+    let glue = emit_program_glue(
+        program,
+        report_allocations,
+        runtime_work,
+        control_limit,
+        work,
+    )?;
+    Ok(EmittedLlvm { module, glue })
+}
+
+pub(super) fn emit_program_glue(
+    program: &Program,
+    report_allocations: bool,
+    runtime_work: u64,
+    control_limit: u64,
+    work: &mut TypeWorkBudget,
+) -> StageResult<String> {
+    let entry_symbol = if program.functions[0].can_fail() {
+        "__ash_s0_f0".to_owned()
+    } else {
+        "__ash_s0_closure0".to_owned()
+    };
+    let output = if let Some(display) = &program.display {
+        GlueOutput::Observed {
+            result_llvm_type: register_type(program, program.functions[0].result),
+            render_symbol: "__ash_s0_render_result".to_owned(),
+            type_label: display.label.clone(),
+        }
+    } else if program.functions[0].result == INT {
+        GlueOutput::Int
+    } else {
+        GlueOutput::Bool
+    };
+    let spec = GlueSpec {
+        entry_symbol,
+        output,
+        runtime_work,
+        control_limit,
+        report_allocations: report_allocations && program.display.is_none(),
+        helper_namespace: program.helper_namespace,
+    };
+    emit_glue(&spec, Some(program), work)
+}
+
+pub(in crate::build) fn emit_glue(
+    spec: &GlueSpec,
+    providers_program: Option<&Program>,
     work: &mut TypeWorkBudget,
 ) -> StageResult<String> {
     let mut ir = String::from("target triple = \"x86_64-unknown-linux-gnu\"\n");
+    writeln!(
+        ir,
+        "@__ash_s0_control_limit_value = hidden constant i64 {}",
+        spec.control_limit as i64
+    )
+    .unwrap();
+    ir.push_str("declare hidden i32 @__ash_s0_start(i32, ptr, ptr, ptr, i64, i32)\n");
+    if let Some(program) = providers_program {
+        native::declare_glue_providers(&mut ir, program);
+    }
+    let providers = match providers_program {
+        Some(program) => native::entry_setup(program, "failure", work)?,
+        None => String::new(),
+    };
+    let (result_ty, prepare) = match &spec.output {
+        GlueOutput::Bool => {
+            ir.push_str("declare hidden void @__ash_s0_scalar_output(ptr, ptr)\n");
+            observe::string(&mut ir, "true", "true : Bool\n");
+            observe::string(&mut ir, "false", "false : Bool\n");
+            (
+                "i1",
+                "  %text = select i1 %value, ptr @__ash_s0_show_true, ptr @__ash_s0_show_false\n  call void @__ash_s0_scalar_output(ptr %output, ptr %text)\n  ret i1 true\n"
+                    .to_owned(),
+            )
+        }
+        GlueOutput::Int => {
+            ir.push_str("declare hidden zeroext i1 @__ash_s0_integer_output(ptr, ptr, i64)\n");
+            (
+                "i64",
+                "  %ready = call zeroext i1 @__ash_s0_integer_output(ptr %ctx, ptr %output, i64 %value)\n  ret i1 %ready\n"
+                    .to_owned(),
+            )
+        }
+        GlueOutput::Observed {
+            result_llvm_type,
+            render_symbol,
+            type_label,
+        } => {
+            ir.push_str(
+                "declare hidden zeroext i1 @__ash_s0_capture_output(ptr, ptr, i64, ptr, ptr)\n",
+            );
+            writeln!(ir, "declare hidden i32 @{render_symbol}(ptr, ptr, i64)").unwrap();
+            observe::string(&mut ir, "suffix", &format!(" : {type_label}\n"));
+            let mut body = String::new();
+            erase_word(&mut body, "word", "value", result_llvm_type);
+            writeln!(
+                body,
+                "  %ready = call zeroext i1 @__ash_s0_capture_output(ptr %ctx, ptr %output, i64 %word, ptr @{render_symbol}, ptr @__ash_s0_show_suffix)\n  ret i1 %ready"
+            )
+            .unwrap();
+            (*result_llvm_type, body)
+        }
+    };
+    writeln!(
+        ir,
+        "declare hidden {{ i1, {result_ty} }} @{}(ptr, i8, ptr, i32)\n\
+define internal zeroext i1 @__ash_s0_run(ptr %ctx, ptr %output) {{\n\
+entry:\n\
+{providers}  %evaluated = call {{ i1, {result_ty} }} @{}(ptr %ctx, i8 0, ptr null, i32 0)\n\
+  %ok = extractvalue {{ i1, {result_ty} }} %evaluated, 0\n\
+  br i1 %ok, label %success, label %failure\n\
+success:\n\
+  %value = extractvalue {{ i1, {result_ty} }} %evaluated, 1\n\
+{prepare}failure:\n\
+  ret i1 false\n\
+}}\n\
+define i32 @main(i32 %argc, ptr %argv, ptr %environment) {{\n\
+  %status = call i32 @__ash_s0_start(i32 %argc, ptr %argv, ptr %environment, ptr @__ash_s0_run, i64 {}, i32 {})\n\
+  ret i32 %status\n\
+}}\n",
+        spec.entry_symbol,
+        spec.entry_symbol,
+        spec.runtime_work,
+        u32::from(spec.report_allocations),
+    )
+    .unwrap();
+    work.charge(ir.len()).map_err(|()| Failure::Resource)?;
+    rename_helper_namespace(ir, spec.helper_namespace, work)
+}
+
+pub(super) fn emit_module(
+    program: &Program,
+    refuse: Option<Reservation>,
+    work: &mut TypeWorkBudget,
+) -> StageResult<String> {
+    let mut ir =
+        String::from("target triple = \"x86_64-unknown-linux-gnu\"\nsource_filename = \"ash\"\n");
     ir.push_str(include_str!("runtime.ll"));
     if program.recursive_data {
         ir.push_str(include_str!("recursive.ll"));
@@ -97,7 +288,10 @@ pub(super) fn emit_with_runtime_work(
             callable[*function] = true;
         }
     }
-    let calls = program.functions.iter().any(Function::has_calls);
+    let calls = program
+        .functions
+        .iter()
+        .any(|function| function.module.is_some() || function.has_calls());
     if calls || program.display.is_some() {
         control::runtime(&mut ir);
     }
@@ -114,56 +308,42 @@ pub(super) fn emit_with_runtime_work(
     if calls {
         control::emit(&mut ir, program, &callable, refuse);
     }
-    let entry = if program.functions[0].can_fail() {
-        "f0"
-    } else {
-        "closure0"
-    };
-    let providers = native::entry_setup(program, "failure", work)?;
     if let Some(display) = &program.display {
-        observe::emit(&mut ir, program, display, entry, &providers);
-    } else {
-        emit_scalar(
-            &mut ir,
-            entry,
-            program.functions[0].result == INT,
-            &providers,
-        );
+        observe::emit(&mut ir, program, display);
     }
-    writeln!(
-        ir,
-        "define i32 @main(i32 %argc, ptr %argv, ptr %environment) {{
-  %status = call i32 @__ash_s0_start(i32 %argc, ptr %argv, ptr %environment, ptr @__ash_s0_run, i64 {runtime_work}, i32 {})
-  ret i32 %status
-}}",
-        u32::from(report_allocations && program.display.is_none())
-    )
-    .unwrap();
     work.charge(ir.len()).map_err(|()| Failure::Resource)?;
-    if let Some(namespace) = program.helper_namespace {
-        // Generated names use bare LLVM identifiers. Checked foreign names
-        // use quoted, exact linker names. User strings are byte-escaped.
-        const GENERATED: &str = "@__ash_s0_";
-        let prefix = format!("@{}", super::native_symbols::helper_prefix(namespace));
-        let mut renamed = String::new();
-        let mut position = 0;
-        work.charge(ir.len()).map_err(|_| Failure::Resource)?;
-        for (offset, _) in ir.match_indices(GENERATED) {
-            let span = &ir[position..offset];
-            renamed
-                .try_reserve(span.len() + prefix.len())
-                .map_err(|_| Failure::Resource)?;
-            renamed.push_str(span);
-            renamed.push_str(&prefix);
-            position = offset + GENERATED.len();
-        }
+    rename_helper_namespace(ir, program.helper_namespace, work)
+}
+
+fn rename_helper_namespace(
+    ir: String,
+    helper_namespace: Option<usize>,
+    work: &mut TypeWorkBudget,
+) -> StageResult<String> {
+    let Some(namespace) = helper_namespace else {
+        return Ok(ir);
+    };
+    // Generated names use bare LLVM identifiers. Checked foreign names
+    // use quoted, exact linker names. User strings are byte-escaped.
+    const GENERATED: &str = "@__ash_s0_";
+    let prefix = format!("@{}", super::native_symbols::helper_prefix(namespace));
+    let mut renamed = String::new();
+    let mut position = 0;
+    work.charge(ir.len()).map_err(|_| Failure::Resource)?;
+    for (offset, _) in ir.match_indices(GENERATED) {
+        let span = &ir[position..offset];
         renamed
-            .try_reserve(ir.len() - position)
+            .try_reserve(span.len() + prefix.len())
             .map_err(|_| Failure::Resource)?;
-        renamed.push_str(&ir[position..]);
-        return Ok(renamed);
+        renamed.push_str(span);
+        renamed.push_str(&prefix);
+        position = offset + GENERATED.len();
     }
-    Ok(ir)
+    renamed
+        .try_reserve(ir.len() - position)
+        .map_err(|_| Failure::Resource)?;
+    renamed.push_str(&ir[position..]);
+    Ok(renamed)
 }
 
 fn register_type(program: &Program, ty: Ty) -> &'static str {
@@ -264,6 +444,20 @@ fn emit_tail_return(ir: &mut String, block: BlockId, result: &str, value: &str, 
     writeln!(ir, "  %tail_ok{block} = insertvalue {{ i1, {result} }} zeroinitializer, i1 {status}, 0\n  %tail_result{block} = insertvalue {{ i1, {result} }} %tail_ok{block}, {result} %{value}, 1\n  ret {{ i1, {result} }} %tail_result{block}").unwrap();
 }
 
+fn fast_name(function: &Function, id: FunctionId) -> Cow<'_, str> {
+    function.module.as_ref().map_or_else(
+        || Cow::Owned(format!("__ash_s0_f{id}")),
+        |module| Cow::Borrowed(module.fast.as_str()),
+    )
+}
+
+fn push_name(function: &Function, id: FunctionId) -> Cow<'_, str> {
+    function.module.as_ref().map_or_else(
+        || Cow::Owned(format!("__ash_s0_push{id}")),
+        |module| Cow::Borrowed(module.push.as_str()),
+    )
+}
+
 fn emit_function(
     ir: &mut String,
     program: &Program,
@@ -287,14 +481,52 @@ fn emit_function(
     } else {
         result.to_owned()
     };
+    let fast = fast_name(function, id);
+    if function
+        .module
+        .as_ref()
+        .is_some_and(|module| module.imported)
+    {
+        let parameters = function
+            .parameters
+            .iter()
+            .map(|&reg| ty(reg))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let push = push_name(function, id);
+        writeln!(
+            ir,
+            "declare hidden {native_result} @{fast}(ptr, {parameters}, ptr, i32)"
+        )
+        .unwrap();
+        writeln!(
+            ir,
+            "declare hidden ptr @{push}(ptr, ptr, ptr, ptr, ptr, {parameters})"
+        )
+        .unwrap();
+        if callable {
+            emit_callable(ir, program, function, id, true);
+        }
+        return;
+    }
+    let linkage = if function.module.is_some() || (id == 0 && fallible && !program.native_library) {
+        "hidden"
+    } else {
+        "internal"
+    };
     writeln!(
         ir,
-        "\ndefine internal {native_result} @__ash_s0_f{id}(ptr %ctx, {}, ptr %r1, i32 %depth) {{",
+        "\ndefine {linkage} {native_result} @{fast}(ptr %ctx, {}, ptr %r1, i32 %depth) {{",
         operands(&function.parameters)
     )
     .unwrap();
     if function.has_calls() {
-        control::shallow_entry(ir, id, &operands(&function.parameters), result);
+        control::shallow_entry(
+            ir,
+            &push_name(function, id),
+            &operands(&function.parameters),
+            result,
+        );
     }
     let mut incoming = vec![Vec::<(String, String)>::new(); function.blocks.len()];
     for (predecessor, block) in function.blocks.iter().enumerate() {
@@ -334,7 +566,7 @@ fn emit_function(
             }
             End::Jump { block, .. } => writeln!(ir, "  br label %b{block}").unwrap(),
             End::TailSelf { arguments, .. } => {
-                writeln!(ir, "  %call{block_id} = musttail call {native_result} @__ash_s0_f{id}(ptr %ctx, {}, ptr null, i32 %depth)\n  ret {native_result} %call{block_id}", operands(arguments.registers())).unwrap();
+                writeln!(ir, "  %call{block_id} = musttail call {native_result} @{fast}(ptr %ctx, {}, ptr null, i32 %depth)\n  ret {native_result} %call{block_id}", operands(arguments.registers())).unwrap();
             }
             End::TailCall {
                 callee, arguments, ..
@@ -342,15 +574,16 @@ fn emit_function(
                 match callee {
                     Callee::Direct(target) => {
                         let callee = &program.functions[*target];
+                        let fast = fast_name(callee, *target);
                         let args = operands(arguments.registers());
                         if native_tail_compatible(program, function, callee) {
-                            writeln!(ir, "  %call{block_id} = musttail call {native_result} @__ash_s0_f{target}(ptr %ctx, {args}, ptr null, i32 %depth)\n  ret {native_result} %call{block_id}").unwrap();
+                            writeln!(ir, "  %call{block_id} = musttail call {native_result} @{fast}(ptr %ctx, {args}, ptr null, i32 %depth)\n  ret {native_result} %call{block_id}").unwrap();
                         } else {
                             writeln!(ir, "  %tail_depth{block_id} = add i32 %depth, 1").unwrap();
                             if callee.can_fail() {
-                                writeln!(ir, "  %call{block_id} = call {native_result} @__ash_s0_f{target}(ptr %ctx, {args}, ptr null, i32 %tail_depth{block_id})\n  ret {native_result} %call{block_id}").unwrap();
+                                writeln!(ir, "  %call{block_id} = call {native_result} @{fast}(ptr %ctx, {args}, ptr null, i32 %tail_depth{block_id})\n  ret {native_result} %call{block_id}").unwrap();
                             } else {
-                                writeln!(ir, "  %call{block_id} = call {result} @__ash_s0_f{target}(ptr %ctx, {args}, ptr null, i32 %tail_depth{block_id})").unwrap();
+                                writeln!(ir, "  %call{block_id} = call {result} @{fast}(ptr %ctx, {args}, ptr null, i32 %tail_depth{block_id})").unwrap();
                                 emit_tail_return(
                                     ir,
                                     block_id,
@@ -425,7 +658,8 @@ fn emit_function(
                         arguments,
                     } if !program.functions[*target].can_fail() => {
                         let returned = ty(function.parameter(*success));
-                        writeln!(ir, "  %result{block_id} = call {returned} @__ash_s0_f{target}(ptr %ctx, {}, ptr null, i32 %depth{block_id})\n  br label %b{success}", operands(arguments.registers())).unwrap();
+                        let fast = fast_name(&program.functions[*target], *target);
+                        writeln!(ir, "  %result{block_id} = call {returned} @{fast}(ptr %ctx, {}, ptr null, i32 %depth{block_id})\n  br label %b{success}", operands(arguments.registers())).unwrap();
                         continue;
                     }
                     Invoke::Call {
@@ -461,7 +695,8 @@ fn emit_function(
                         arguments,
                     } => {
                         let returned = ty(function.parameter(*success));
-                        writeln!(ir, "  %call{block_id} = call {{ i1, {returned} }} @__ash_s0_f{target}(ptr %ctx, {}, ptr null, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 0\n  %result{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 1", operands(arguments.registers())).unwrap();
+                        let fast = fast_name(&program.functions[*target], *target);
+                        writeln!(ir, "  %call{block_id} = call {{ i1, {returned} }} @{fast}(ptr %ctx, {}, ptr null, i32 %depth{block_id})\n  %test{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 0\n  %result{block_id} = extractvalue {{ i1, {returned} }} %call{block_id}, 1", operands(arguments.registers())).unwrap();
                     }
                     Invoke::Call {
                         callee: Callee::Closure(_) | Callee::CheckedHandler(_),
@@ -484,7 +719,7 @@ fn emit_function(
         }
     }
     writeln!(ir, "}}").unwrap();
-    if callable || (id == 0 && !fallible) {
+    if callable || (id == 0 && !fallible && !program.native_library) {
         emit_callable(ir, program, function, id, id != 0);
     }
 }
@@ -801,7 +1036,12 @@ fn emit_callable(
     } else {
         (argument, "argument")
     };
-    writeln!(ir, "\ndefine internal {{ i1, {returned} }} @__ash_s0_closure{id}(ptr %ctx, {incoming} %{name}, ptr %environment, i32 %depth) {{\nentry:").unwrap();
+    let linkage = if id == 0 && !word {
+        "hidden"
+    } else {
+        "internal"
+    };
+    writeln!(ir, "\ndefine {linkage} {{ i1, {returned} }} @__ash_s0_closure{id}(ptr %ctx, {incoming} %{name}, ptr %environment, i32 %depth) {{\nentry:").unwrap();
     if word {
         recover_word(ir, "argument", "word", argument);
     }
@@ -822,7 +1062,8 @@ fn emit_callable(
         }
         operands.join(", ")
     };
-    let target = format!("@__ash_s0_f{id}(ptr %ctx, {arguments}, ptr %environment, i32 %depth)");
+    let fast = fast_name(function, id);
+    let target = format!("@{fast}(ptr %ctx, {arguments}, ptr %environment, i32 %depth)");
     if function.can_fail() {
         writeln!(ir, "  %returned = call {{ i1, {result} }} {target}").unwrap();
         if !word {
@@ -844,38 +1085,4 @@ fn emit_callable(
         "value"
     };
     writeln!(ir, "  %header = insertvalue {{ i1, {returned} }} zeroinitializer, i1 %status, 0\n  %reply = insertvalue {{ i1, {returned} }} %header, {returned} %{value}, 1\n  ret {{ i1, {returned} }} %reply\n}}").unwrap();
-}
-
-fn emit_scalar(ir: &mut String, entry: &str, integer: bool, providers: &str) {
-    let (result, prepare) = if integer {
-        (
-            "i64",
-            "  %ready = call zeroext i1 @__ash_s0_integer_output(ptr %ctx, ptr %output, i64 %value)
-  ret i1 %ready",
-        )
-    } else {
-        observe::string(ir, "true", "true : Bool\n");
-        observe::string(ir, "false", "false : Bool\n");
-        (
-            "i1",
-            "  %text = select i1 %value, ptr @__ash_s0_show_true, ptr @__ash_s0_show_false
-  call void @__ash_s0_scalar_output(ptr %output, ptr %text)
-  ret i1 true",
-        )
-    };
-    writeln!(
-        ir,
-        "define internal zeroext i1 @__ash_s0_run(ptr %ctx, ptr %output) {{
-entry:
-{providers}  %evaluated = call {{ i1, {result} }} @__ash_s0_{entry}(ptr %ctx, i8 0, ptr null, i32 0)
-  %ok = extractvalue {{ i1, {result} }} %evaluated, 0
-  br i1 %ok, label %success, label %failure
-success:
-  %value = extractvalue {{ i1, {result} }} %evaluated, 1
-{prepare}
-failure:
-  ret i1 false
-}}"
-    )
-    .unwrap();
 }

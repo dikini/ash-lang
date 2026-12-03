@@ -1,6 +1,6 @@
 //! Executable representations and typed SSA for the concrete stage-0 profile.
 
-use crate::foreign::checked_source::NativeArgument;
+use crate::foreign::checked_source::{CheckedForeignSymbol, NativeArgument, NativeResult};
 use crate::machine_scalar::{MachineOperation, ScalarKind};
 use crate::types::TypeWorkBudget;
 
@@ -69,6 +69,7 @@ pub struct Layout {
 
 #[derive(Debug)]
 pub struct Program {
+    pub native_library: bool,
     pub helper_namespace: Option<usize>,
     pub types: Vec<Repr>,
     pub layouts: Vec<Layout>,
@@ -158,9 +159,31 @@ pub struct NativeImport {
     pub result: NativeReturn,
     pub library: Option<(crate::foreign::checked_source::NativeLibraryId, String)>,
     pub target: super::native_symbols::Target,
+    pub slot: Option<usize>,
 }
 
 impl NativeImport {
+    pub(super) fn from_checked(symbol: &CheckedForeignSymbol) -> Self {
+        let result = match symbol.result() {
+            NativeResult::Void => NativeReturn::Void,
+            NativeResult::Address => NativeReturn::Address,
+            NativeResult::PointerPair => NativeReturn::PointerPair,
+            NativeResult::Scalar(kind) => NativeReturn::Scalar(kind),
+        };
+        Self {
+            name: symbol.symbol().native_name().to_owned(),
+            arguments: symbol.arguments().to_vec(),
+            result,
+            library: Some((symbol.library(), symbol.prepared().name().to_owned())),
+            target: Default::default(),
+            slot: None,
+        }
+    }
+
+    pub(super) fn binding_slot(&self, local: usize) -> usize {
+        self.slot.unwrap_or(local)
+    }
+
     pub fn same_abi(&self, other: &Self) -> bool {
         self.matches_abi(other.result, &other.arguments)
     }
@@ -191,8 +214,16 @@ impl NativeImport {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct ModuleFunction {
+    pub fast: String,
+    pub push: String,
+    pub imported: bool,
+}
+
 #[derive(Debug)]
 pub struct Function {
+    pub(super) module: Option<ModuleFunction>,
     pub result: Ty,
     pub capture_layout: Option<LayoutId>,
     // Register 0 describes the source domain. Register 1 is the environment.
@@ -400,6 +431,7 @@ impl Function {
     pub fn new(domain: Ty, result: Ty) -> Self {
         Self {
             result,
+            module: None,
             capture_layout: None,
             parameters: vec![0],
             registers: vec![domain, STORAGE],
@@ -463,12 +495,13 @@ impl Function {
     }
 
     pub fn can_fail(&self) -> bool {
-        self.blocks.iter().any(|block| {
-            matches!(
-                block.end,
-                Some(End::Invoke { .. } | End::TailSelf { .. } | End::TailCall { .. })
-            )
-        })
+        self.module.is_some()
+            || self.blocks.iter().any(|block| {
+                matches!(
+                    block.end,
+                    Some(End::Invoke { .. } | End::TailSelf { .. } | End::TailCall { .. })
+                )
+            })
     }
 
     pub fn has_calls(&self) -> bool {
@@ -488,6 +521,35 @@ impl Function {
 }
 
 impl Program {
+    pub(super) fn without_functions(native_library: bool) -> Self {
+        Self {
+            native_library,
+            helper_namespace: None,
+            types: vec![
+                Repr::Bool,
+                Repr::Unit,
+                Repr::Storage,
+                Repr::Erased,
+                Repr::Address,
+                Repr::Int,
+                Repr::Bytes,
+                Repr::String,
+            ],
+            layouts: Vec::new(),
+            functions: Vec::new(),
+            imports: Vec::new(),
+            display: None,
+            uses_integers: false,
+            integer_literals: Vec::new(),
+            recursive_data: false,
+            recursive_groups: Vec::new(),
+            uses_packed: false,
+            uses_machine: false,
+            uses_deferred: false,
+            packed_literals: Vec::new(),
+        }
+    }
+
     pub(super) fn compatible_word_view(
         &self,
         from: Ty,

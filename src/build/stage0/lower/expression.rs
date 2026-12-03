@@ -41,6 +41,7 @@ enum Task<'a> {
         fields: Option<usize>,
         returned: Ty,
     },
+    Unpack(LayoutId),
     NativeCall(Option<usize>, Ty),
     Bind(BinderId, NodeId, Scope),
     Match(&'a MatchNode, Ty, Scope),
@@ -212,6 +213,19 @@ impl<'a> Expression<'a, '_> {
                     };
                     let callee = target.unwrap_or_else(|| Callee::Closure(self.take()));
                     self.invoke(returned, Invoke::Call { callee, arguments })?;
+                }
+                Task::Unpack(layout) => {
+                    let record = self.take();
+                    for (index, &ty) in lower.program.layouts[layout].fields.iter().enumerate() {
+                        self.emit(
+                            ty,
+                            Instruction::Field {
+                                record,
+                                layout,
+                                index,
+                            },
+                        )?;
+                    }
                 }
                 Task::NativeCall(import, ty) => {
                     let operand = self.take();
@@ -713,6 +727,32 @@ impl<'a> Expression<'a, '_> {
         let argument_node = lower.core.node(argument).ok_or("missing call argument")?;
         if !coerce && lower.ty(argument_node.ty)? != domain {
             return Err("call argument representation mismatch".into());
+        }
+        if lower.module_functions.contains_key(&definition)
+            && let Repr::Tuple(layout) = lower.program.types[domain]
+        {
+            let target = Callee::Direct(lower.function(definition, &[], None)?);
+            let fields = &lower.program.layouts[layout].fields;
+            self.push(Task::Call {
+                target: Some(target),
+                fields: Some(fields.len()),
+                returned,
+            })?;
+            if let NodeKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) =
+                argument_node.kind
+            {
+                self.body.invoke(
+                    &mut self.block,
+                    UNIT,
+                    Invoke::PrepareArguments(2 * fields.len() + 1),
+                );
+                for (&operand, &ty) in tuple.elements().iter().zip(fields).rev() {
+                    self.argument(operand, ty, coerce, locals.clone())?;
+                }
+                return Ok(());
+            }
+            self.push(Task::Unpack(layout))?;
+            return self.argument(argument, domain, coerce, locals);
         }
         if let Repr::Tuple(layout) = lower.program.types[domain]
             && let NodeKind::Pure(PureExprKind::Computation(PureComputation::Tuple(tuple))) =

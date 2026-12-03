@@ -96,8 +96,20 @@ The profile supports recursion, higher-order calls with captures, and guarded
 recursive data. Recursive data renderers accept reusable renderer closures for
 type arguments, including partially applied type constructors. Observation
 tracks active value identities and renders a repeated value on that path as
-`<cycle>`. The build uses `clang-21` version 21.1.8, `opt-21`,
-`llvm-objcopy-21`, and the GNU platform startup and linker.
+`<cycle>`. The build uses `clang-21` version 21.1.8, `opt-21`, `llvm-ar-21`,
+`llvm-objcopy-21`, and the GNU platform startup and linker. It uses
+`llvm-nm-21` when a checked foreign symbol requires renaming runtime helpers.
+
+With `--cache-dir` or `ASH_CACHE_DIR`, standalone builds reuse
+`libash_rt_v1.a` for the matching compiler and target. Eligible modules also
+reuse native objects and their sibling binding records. This profile covers
+monomorphic function exports over Unit, Bool, and machine scalars. A flat
+tuple of two to eight Boolean or machine scalar arguments crosses the
+module boundary in separate scalar slots. Imports outside this profile use
+whole-program lowering. Explicit native providers keep their existing archive
+or shared-library binding rules.
+`ash` and `--backend evaluator` require source or verified Core for execution.
+Private native cache entries cannot substitute for either input.
 
 A built executable accepts the following startup options, in either order.
 
@@ -141,13 +153,13 @@ The standalone Int profile supports exact addition, multiplication, equality,
 and base-256 splitting, including uses as function values. Small values travel
 in one machine word. Larger results use
 invocation-owned digit storage. Both paths pay the operand-magnitude
-arithmetic charge. The build compiles the integer support through Clang
+arithmetic charge. The linker takes integer support from the runtime archive
 when the lowered graph uses Int.
 
 Canonical Bytes and String operations preserve byte length, exact equality,
 checked byte indexing and append, and UTF-8 validation. Copies use managed
-backing owned by the invocation. The compiler builds their native support
-alongside the integer helpers when the lowered program uses packed values.
+backing owned by the invocation. The linker takes packed and integer support
+from the runtime archive when the lowered program uses packed values.
 
 Machine scalars retain their exact widths and bits. The build lowers
 checked integer arithmetic, comparisons, conversions, and the sealed
@@ -191,9 +203,11 @@ through the platform C startup, runs generated code, and prints its result
 with its type. Compound results use renderers generated for the checked
 type. The executable finishes rendering before writing the result to stdout.
 It links with the platform C library and the declared linker inputs. The
-build retains `ash-module.ll`, `ash-module.o`, the localized
-`ash-program.o`, the native link map, and the native build log in
-`.ash-build`. The Cargo cache option applies to evaluator builds.
+build retains the executable glue, any newly emitted module LLVM IR,
+the module objects, the localized `ash-program.o`, the native link map,
+and the native build log in `.ash-build`. For incremental native links, the
+log records module cache hits and phase timings. The Cargo cache option
+applies to evaluator builds.
 
 Preparation accepts retained checked Pure Core and Effect Core. A retained
 compiler quotation guard reports `runtime.foreign-binding` if execution

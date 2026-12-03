@@ -107,6 +107,18 @@ pub struct CompiledProgram {
     type_display: String,
     compilation_work: crate::compiler_work::CompilationWork,
     provenance: RetainedSources,
+    native_modules: Option<NativeModuleInputs>,
+}
+
+/// Verified premises and body fingerprints retained for native object preparation.
+pub(crate) struct NativeModuleInputs {
+    pub(crate) entry: ModuleId,
+    pub(crate) modules: Vec<NativeModuleInput>,
+}
+
+pub(crate) struct NativeModuleInput {
+    pub(crate) summary: Arc<crate::core::VerifiedModuleSummary>,
+    pub(crate) artifact_hash: [u8; 32],
 }
 
 #[derive(Clone, Copy)]
@@ -159,6 +171,10 @@ impl CompiledProgram {
             CompiledCore::Effect(_, guards) if !self.provenance.files.is_empty() => Some(guards),
             CompiledCore::Pure(_) | CompiledCore::Effect(_, _) => None,
         }
+    }
+
+    pub(crate) fn native_modules(&self) -> Option<&NativeModuleInputs> {
+        self.native_modules.as_ref()
     }
 
     pub(crate) fn retained_source_paths(&self) -> &[(ModuleId, PathBuf)] {
@@ -1339,6 +1355,7 @@ where
         type_display,
         compilation_work,
         provenance,
+        native_modules: _,
     } = program;
     drop(provenance);
     execute_prepared(
@@ -3154,6 +3171,7 @@ fn compile_verified_core(
         type_display,
         compilation_work: *compilation_work,
         provenance,
+        native_modules: None,
     })
 }
 
@@ -4614,6 +4632,7 @@ where
         type_display,
         compilation_work: *compilation_work,
         provenance: RetainedSources::default(),
+        native_modules: None,
     })
 }
 
@@ -4645,6 +4664,7 @@ where
         type_display,
         compilation_work: *compilation_work,
         provenance: RetainedSources::default(),
+        native_modules: None,
     })
 }
 

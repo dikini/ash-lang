@@ -106,11 +106,9 @@ pub(super) fn declare_imports(ir: &mut String, program: &Program) {
             .any(|import| import.target == Target::Direct && import.name == name);
         declare(ir, &format!("@{name}"), result, arguments, source_import);
     }
-    if loads_providers(program) {
-        ir.push_str("declare hidden ptr @__ash_s0_open_provider(ptr)\ndeclare hidden ptr @__ash_s0_find_provider_symbol(ptr, ptr)\n");
-    }
     let mut declared = HashSet::new();
     for (index, import) in program.imports.iter().enumerate() {
+        let index = import.binding_slot(index);
         match &import.target {
             Target::Direct => {
                 if !shares_llvm_declaration(&import.name) && declared.insert(&import.name) {
@@ -130,11 +128,28 @@ pub(super) fn declare_imports(ir: &mut String, program: &Program) {
                 )
                 .unwrap();
             }
-            Target::Shared(path) => {
-                writeln!(ir, "@__ash_s0_provider{index} = private global ptr null").unwrap();
-                foreign_string(ir, "path", index, path.as_os_str().as_encoded_bytes());
-                foreign_string(ir, "symbol", index, import.name.as_bytes());
+            Target::Shared(_) => {
+                writeln!(ir, "@__ash_s0_provider{index} = external hidden global ptr").unwrap();
             }
+        }
+    }
+}
+
+pub(super) fn declare_glue_providers(ir: &mut String, program: &Program) {
+    if !loads_providers(program) {
+        return;
+    }
+    ir.push_str(
+        "declare hidden void @__ash_s0_record_failure(ptr, i32)\n\
+declare hidden ptr @__ash_s0_open_provider(ptr)\n\
+declare hidden ptr @__ash_s0_find_provider_symbol(ptr, ptr)\n",
+    );
+    for (index, import) in program.imports.iter().enumerate() {
+        let index = import.binding_slot(index);
+        if let Target::Shared(path) = &import.target {
+            writeln!(ir, "@__ash_s0_provider{index} = hidden global ptr null").unwrap();
+            foreign_string(ir, "path", index, path.as_os_str().as_encoded_bytes());
+            foreign_string(ir, "symbol", index, import.name.as_bytes());
         }
     }
 }
@@ -161,6 +176,7 @@ pub(super) fn entry_setup(
     let mut opened = HashMap::new();
     let mut symbols = HashMap::<_, Vec<(_, _, &NativeImport)>>::new();
     for (index, import) in program.imports.iter().enumerate() {
+        let index = import.binding_slot(index);
         let Target::Shared(path) = &import.target else {
             continue;
         };
@@ -267,6 +283,7 @@ pub(super) fn emit_call(
     arguments: &[Reg],
     backing: Option<(Reg, LayoutId)>,
 ) {
+    let index = import.binding_slot(index);
     let name = match import.target {
         Target::Direct if shares_llvm_declaration(&import.name) => format!("@{}", import.name),
         Target::Direct => link_name(&import.name),

@@ -12,7 +12,7 @@
 //!
 //! Sibling native compilation artifacts (`TASK-0079` / `AD-0020` — per-module
 //! `.o` + flat-table Native Binding Record sidecars and toolchain-cached
-//! `libash_rt_<abi>.a`) are reserved under:
+//! `libash_rt_<abi>.a`) are stored under:
 //!
 //! ```text
 //! <cache_dir>/native/v1/<compiler_fp_16hex>/
@@ -197,7 +197,7 @@ impl ModuleCache {
             .join(encode_hex(&self.compiler_fingerprint[..8]))
     }
 
-    /// Reserved sibling subdirectory for native backend object/sidecar/runtime
+    /// Sibling subdirectory for native backend object/sidecar/runtime
     /// caching (`TASK-0079` / `AD-0020`).
     #[must_use]
     pub fn native_cache_dir(&self) -> PathBuf {
@@ -236,30 +236,7 @@ impl ModuleCache {
     /// Returns any filesystem error encountered while creating the cache
     /// directory, writing the temporary file, or atomically renaming it.
     pub(crate) fn publish(&self, key: &ModuleCacheKey, bytes: &[u8]) -> io::Result<()> {
-        let dir = self.core_cache_dir();
-        fs::create_dir_all(&dir)?;
-        let target = dir.join(format!("{}.ashm", key.to_hex()));
-        let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let tmp_name = format!(".tmp-{pid}-{seq}-{}.ashm", &key.to_hex()[..16]);
-        let tmp_path = dir.join(tmp_name);
-
-        let write_result = (|| -> io::Result<()> {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)?;
-            file.write_all(bytes)?;
-            file.flush()?;
-            drop(file);
-            fs::rename(&tmp_path, &target)?;
-            Ok(())
-        })();
-
-        if write_result.is_err() {
-            let _ = fs::remove_file(&tmp_path);
-        }
-        write_result
+        publish_bytes(&self.core_entry_path(key), bytes)
     }
 }
 
@@ -443,7 +420,36 @@ impl PrebuiltModuleProvider {
     }
 }
 
-fn encode_hex(bytes: &[u8]) -> String {
+pub(super) fn publish_bytes(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(dir)?;
+    let pid = std::process::id();
+    let (tmp_path, mut file) = loop {
+        let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!(".tmp-{pid}-{seq}"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => break (path, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    };
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.flush()?;
+        drop(file);
+        fs::rename(&tmp_path, target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp_path);
+    }
+    result
+}
+
+pub(super) fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {

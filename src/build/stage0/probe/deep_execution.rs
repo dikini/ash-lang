@@ -149,12 +149,14 @@ main () = {
         assert!(output.stderr.is_empty());
 
         if name == "non-tail-500000" {
-            let binary = link_ir(
+            let limited = control_limited_ir(&graph, 4096);
+            let binary = super::link_ir_with_glue(
                 &directory,
                 "control-storage",
                 &graph,
                 &[],
-                &control_limited_ir(&graph, 4096),
+                &limited.module,
+                &limited.glue,
             );
             let output = Command::new(binary).output().unwrap();
             assert_eq!(output.status.code(), Some(2));

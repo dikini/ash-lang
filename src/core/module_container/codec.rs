@@ -51,12 +51,12 @@ use super::{ContainerError, ModuleRemapper};
 // Low-level safe little-endian binary reader / writer
 // ---------------------------------------------------------------------------
 
-pub(super) struct BufWriter {
+pub(crate) struct BufWriter {
     buf: Vec<u8>,
 }
 
 impl BufWriter {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { buf: Vec::new() }
     }
 
@@ -66,19 +66,19 @@ impl BufWriter {
         }
     }
 
-    pub(super) fn into_vec(self) -> Vec<u8> {
+    pub(crate) fn into_vec(self) -> Vec<u8> {
         self.buf
     }
 
-    pub(super) fn write_raw(&mut self, bytes: &[u8]) {
+    pub(crate) fn write_raw(&mut self, bytes: &[u8]) {
         self.buf.extend_from_slice(bytes);
     }
 
-    pub(super) fn write_u8(&mut self, v: u8) {
+    pub(crate) fn write_u8(&mut self, v: u8) {
         self.buf.push(v);
     }
 
-    pub(super) fn write_bool(&mut self, v: bool) {
+    pub(crate) fn write_bool(&mut self, v: bool) {
         self.write_u8(u8::from(v));
     }
 
@@ -86,7 +86,7 @@ impl BufWriter {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
-    pub(super) fn write_u64(&mut self, v: u64) {
+    pub(crate) fn write_u64(&mut self, v: u64) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
@@ -94,19 +94,19 @@ impl BufWriter {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
-    pub(super) fn write_len(&mut self, len: usize) -> Result<(), ContainerError> {
+    pub(crate) fn write_len(&mut self, len: usize) -> Result<(), ContainerError> {
         let len = u32::try_from(len).map_err(|_| ContainerError::ResourceExhausted)?;
         self.write_u32(len);
         Ok(())
     }
 
-    pub(super) fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), ContainerError> {
+    pub(crate) fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), ContainerError> {
         self.write_len(bytes.len())?;
         self.write_raw(bytes);
         Ok(())
     }
 
-    pub(super) fn write_str(&mut self, text: &str) -> Result<(), ContainerError> {
+    pub(crate) fn write_str(&mut self, text: &str) -> Result<(), ContainerError> {
         self.write_bytes(text.as_bytes())
     }
 }

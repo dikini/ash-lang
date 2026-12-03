@@ -6,9 +6,11 @@ mod execute;
 mod ir;
 mod llvm;
 mod lower;
+pub(super) mod native_modules;
 mod native_symbols;
 #[cfg(test)]
 mod probe;
+mod runtime_archive;
 mod tail;
 mod verify;
 
@@ -34,87 +36,65 @@ use crate::{
 
 #[derive(Debug)]
 pub(super) struct NativeRuntime {
+    control: bool,
     integers: bool,
     packed: bool,
     machine: bool,
     render: bool,
     capture: bool,
-    scalar_integer: bool,
-    managed: bool,
     pub shared: bool,
 }
 
 impl NativeRuntime {
     fn for_program(program: &ir::Program) -> Self {
-        let integers = program.uses_integers || program.uses_packed || program.uses_machine;
-        let managed = integers
-            || program
-                .functions
-                .iter()
-                .flat_map(|function| &function.blocks)
-                .any(|block| {
-                    matches!(
-                        block.end,
-                        Some(ir::End::Invoke {
-                            operation: ir::Invoke::Reserve { .. }
-                                | ir::Invoke::ReserveRecursive { .. },
-                            ..
-                        })
-                    )
-                });
+        let integers = program.uses_integers
+            || program.uses_packed
+            || program.uses_machine
+            || (program.display.is_none() && program.functions[0].result == ir::INT);
+        let control =
+            program.display.is_some() || program.functions.iter().any(ir::Function::has_calls);
         Self {
+            control,
             integers,
             packed: program.uses_packed,
             machine: program.uses_machine,
             render: program.recursive_data && program.display.is_some(),
             capture: program.display.is_some(),
-            scalar_integer: program.display.is_none() && program.functions[0].result == ir::INT,
-            managed,
             shared: native_symbols::loads_providers(program),
         }
     }
 
-    pub(super) fn source(&self, helper_namespace: Option<usize>) -> String {
-        let mut source = String::new();
+    fn required_slices(&self) -> Vec<runtime_archive::RuntimeSlice> {
+        use runtime_archive::RuntimeSlice;
+        let mut slices = vec![RuntimeSlice::Runtime];
         if self.capture {
-            source.push_str("#define ASH_CAPTURE_OUTPUT\n");
+            slices.push(RuntimeSlice::Capture);
         }
-        if self.scalar_integer {
-            source.push_str("#define ASH_SCALAR_INTEGER_OUTPUT\n");
+        if self.control {
+            slices.push(RuntimeSlice::Control);
         }
-        if self.managed {
-            source.push_str("#define ASH_MANAGED_BACKING\n");
-        }
-        source.push_str(include_str!("runtime.c"));
-        source.push_str(diagnostics::data());
         if self.integers {
-            source.push_str(include_str!("integer.c"));
+            slices.push(RuntimeSlice::Integer);
         }
         if self.packed {
-            source.push_str(include_str!("packed.c"));
+            slices.push(RuntimeSlice::Packed);
         }
         if self.machine {
-            source.push_str(include_str!("machine.c"));
+            slices.push(RuntimeSlice::Machine);
         }
         if self.render {
-            source.push_str(include_str!("render_path.c"));
+            slices.push(RuntimeSlice::Render);
         }
         if self.shared {
-            source.push_str(include_str!("native_binding.c"));
+            slices.push(RuntimeSlice::NativeBinding);
         }
-        if let Some(namespace) = helper_namespace {
-            source.replace(
-                native_symbols::HELPER_PREFIX,
-                &native_symbols::helper_prefix(namespace),
-            )
-        } else {
-            source
-        }
+        slices
     }
 }
 
 pub(super) struct PreparedCode {
     pub llvm: String,
+    pub glue_llvm: String,
     pub helper_namespace: Option<usize>,
     pub runtime: NativeRuntime,
     pub archive_bindings: Vec<ArchiveBinding>,
@@ -149,8 +129,10 @@ fn prepare(
     tail::lower(&mut program, work)?;
     verify::program(&program, work)?;
     let archive_bindings = native_symbols::bind(&mut program, selections, work)?;
+    let emitted = llvm::emit(&program, None, false, work)?;
     Ok(PreparedCode {
-        llvm: llvm::emit(&program, None, false, work)?,
+        llvm: emitted.module,
+        glue_llvm: emitted.glue,
         helper_namespace: program.helper_namespace,
         runtime: NativeRuntime::for_program(&program),
         archive_bindings,
@@ -160,3 +142,4 @@ fn prepare(
 pub(super) use ir::Failure;
 pub(super) use llvm::native::archive_adapter;
 pub(super) use native_symbols::{ArchiveBinding, Selection, Target, archive_export_name};
+pub(super) use runtime_archive::{ArchiveError, c_compilation_count, ensure_runtime_archive};
